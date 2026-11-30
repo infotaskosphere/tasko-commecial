@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import api from '@/lib/api';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import { createJournalEntry } from '@/lib/journalEntriesApi';
 import { normalizeCompanies } from "@/lib/companies";
 import { useDark } from '@/hooks/useDark';
@@ -127,6 +128,7 @@ function JournalEntriesInner() {
       setLoading(false);
     }
   };
+  useReadCacheRefresh(['/journal-entries'], () => fetchAll());
   // Best-effort: which entries are currently causing a mismatch. This
   // never blocks or errors the page — if it fails, entries just render
   // without highlighting instead of the page breaking.

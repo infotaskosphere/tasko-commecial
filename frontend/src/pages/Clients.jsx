@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import api from '@/lib/api';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import SendFromSelect from '@/components/SendFromSelect';
 import { lookupPincode } from '@/lib/pincode';
 import {
@@ -5165,6 +5166,7 @@ export default function Clients() {
       setClientsLoading(false);
     }
   }, []);
+  useReadCacheRefresh(['/clients'], fetchClients);
 
   const fetchUsers = useCallback(async () => {
     try { const r = await api.get('/users'); setUsers(r.data); }

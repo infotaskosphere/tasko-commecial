@@ -16,9 +16,29 @@
 
 const SECOND = 1000;
 
-/** [path prefix, lifetime in ms]. The first match wins. */
+/** [path prefix, lifetime in ms, show-while-refreshing window in ms]. The first match wins.
+ *  With a third value, an answer older than its lifetime but inside that window is returned AT ONCE
+ *  and refreshed in the background; when the fresh answer differs, `onRefresh(path)` fires so the
+ *  page can re-read it (lists, totals). Any write by this browser still empties the cache first. */
+const MINUTE = 60 * SECOND;
 export const DEFAULT_RULES = [
   ["/finix/ai/ask", 0],
+  ["/invoices/stats", 10 * SECOND, 15 * MINUTE],
+  ["/invoices/next-number", 0],
+  ["/invoices/", 0],
+  ["/invoices", 10 * SECOND, 15 * MINUTE],
+  ["/purchase-invoices/facets", 10 * SECOND, 15 * MINUTE],
+  ["/purchase-invoices/", 0],
+  ["/purchase-invoices", 10 * SECOND, 15 * MINUTE],
+  ["/journal-entries/", 0],
+  ["/journal-entries", 10 * SECOND, 15 * MINUTE],
+  ["/clients/", 0],
+  ["/clients", 10 * SECOND, 15 * MINUTE],
+  ["/leads/", 0],
+  ["/leads", 10 * SECOND, 15 * MINUTE],
+  ["/unprepared-incomes", 10 * SECOND, 15 * MINUTE],
+  ["/bank-accounts/", 0],
+  ["/bank-accounts", 10 * SECOND, 15 * MINUTE],
   ["/reports/", 120 * SECOND],
   ["/finix/ai/", 120 * SECOND],
   ["/gst-portal/", 120 * SECOND],
@@ -68,14 +88,15 @@ export function createReadCache({
   writeIgnore = DEFAULT_WRITE_IGNORE,
   maxEntries = MAX_ENTRIES,
   onClear = () => {},
+  onRefresh = () => {},
 }) {
   const entries = new Map(); // key -> { at, ttl, response }
   const inflight = new Map(); // key -> Promise<response>
   let epoch = 0;
 
-  const ttlFor = (path) => {
-    for (const [prefix, ttl] of rules) if (path.startsWith(prefix)) return ttl;
-    return 0;
+  const ruleFor = (path) => {
+    for (const [prefix, ttl, swr = 0] of rules) if (path.startsWith(prefix)) return { ttl, swr };
+    return { ttl: 0, swr: 0 };
   };
 
   const tokenTag = () => {
@@ -95,6 +116,7 @@ export function createReadCache({
   }
 
   function store(key, ttl, response) {
+    entries.delete(key);
     if (entries.size >= maxEntries) entries.delete(entries.keys().next().value);
     entries.set(key, { at: now(), ttl, response: { ...response, data: clone(response.data) } });
   }
@@ -104,11 +126,11 @@ export function createReadCache({
     if (config.signal || config.cancelToken || config.onDownloadProgress) return null;
     if (config.responseType && config.responseType !== "json") return null;
     const path = pathOf(config);
-    const ttl = ttlFor(path);
+    const { ttl, swr } = ruleFor(path);
     if (!ttl) return null;
     const url = String(config.url || "");
     const key = `${tokenTag()}|${url}|${stable(config.params || {})}`;
-    return { key, ttl };
+    return { key, ttl, swr, path };
   }
 
   async function adapter(config) {
@@ -126,25 +148,41 @@ export function createReadCache({
 
     const plan = cacheable(config, method);
     if (!plan) return baseAdapter(config);
-    const { key, ttl } = plan;
+    const { key, ttl, swr, path } = plan;
+
+    const fetchAndStore = () => {
+      const startedIn = epoch;
+      const request = Promise.resolve(baseAdapter(config)).then((response) => {
+        if (response && response.status === 200 && startedIn === epoch) store(key, ttl, response);
+        return response;
+      });
+      inflight.set(key, request);
+      const drop = () => { if (inflight.get(key) === request) inflight.delete(key); };
+      request.then(drop, drop);
+      return request;
+    };
 
     const hit = entries.get(key);
     if (hit) {
-      if (now() - hit.at < hit.ttl) return copyOf(hit.response, config);
+      const age = now() - hit.at;
+      if (age < hit.ttl) return copyOf(hit.response, config);
+      if (swr && age < hit.ttl + swr) {
+        // Show what this browser last saw now; refresh it in the background.
+        if (!inflight.has(key)) {
+          const before = JSON.stringify(hit.response.data);
+          fetchAndStore().then((fresh) => {
+            if (fresh && fresh.status === 200 && JSON.stringify(fresh.data) !== before) {
+              try { onRefresh(path); } catch { /* listeners must not break requests */ }
+            }
+          }, () => {});
+        }
+        return copyOf(hit.response, config);
+      }
       entries.delete(key);
     }
 
     if (inflight.has(key)) return inflight.get(key).then((r) => copyOf(r, config));
-
-    const startedIn = epoch;
-    const request = Promise.resolve(baseAdapter(config)).then((response) => {
-      if (response && response.status === 200 && startedIn === epoch) store(key, ttl, response);
-      return response;
-    });
-    inflight.set(key, request);
-    const drop = () => { if (inflight.get(key) === request) inflight.delete(key); };
-    request.then(drop, drop);
-    return request.then((r) => copyOf(r, config));
+    return fetchAndStore().then((r) => copyOf(r, config));
   }
 
   return { adapter, clear, size: () => entries.size, _entries: entries };

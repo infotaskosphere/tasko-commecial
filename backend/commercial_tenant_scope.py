@@ -786,9 +786,13 @@ async def get_current_user_with_customer_scope(
     # Resolve database routing from the central customer registry, never from
     # a client-supplied company_id, license_id, header, or JWT database claim.
     raw_db = getattr(_dependencies, "_raw_db", _dependencies.db)
-    customer_record = await raw_db.commercial_license_customers.find_one(
-        {"id": str(customer_id)},
-        {"_id": 0, "tenant_database_name": 1, "tenant_database_status": 1},
+    from backend import auth_cache as _auth_cache
+    customer_record = await _auth_cache.cached(
+        ("customer_routing", str(customer_id)), 30.0,
+        lambda: raw_db.commercial_license_customers.find_one(
+            {"id": str(customer_id)},
+            {"_id": 0, "tenant_database_name": 1, "tenant_database_status": 1},
+        ),
     )
     from backend.tenant_database_manager import tenant_database_for_customer
     database_name = tenant_database_for_customer(customer_id, customer_record)

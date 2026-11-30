@@ -1660,6 +1660,13 @@ def _is_licensee_company_record(
 
 
 async def _licensee_identity_sets(owner_id: str = "") -> Dict[str, set]:
+    # Reads every licence and licensee user: cached briefly (cleared on any user/company/licence write).
+    from backend import auth_cache
+    return await auth_cache.cached(("licensee_identity_sets", owner_id), 60.0,
+                                   lambda: _licensee_identity_sets_uncached(owner_id))
+
+
+async def _licensee_identity_sets_uncached(owner_id: str = "") -> Dict[str, set]:
     raw = _tenant_raw_db()
     license_rows = await raw.commercial_licenses.find(
         {}, {"_id": 0, "id": 1, "customer_id": 1, "company_id": 1}
@@ -1785,7 +1792,9 @@ async def _platform_owner_operational_companies(current_user: User) -> List[Dict
     if cached and cached.get("user_id") == user_id:
         return [dict(company) for company in cached.get("companies", [])]
 
-    rows = await raw.companies.find({}, {"_id": 0}).sort("name", 1).to_list(5000)
+    from backend import auth_cache
+    rows = await auth_cache.cached(("company_registry",), 30.0,
+                                   lambda: raw.companies.find({}, {"_id": 0}).sort("name", 1).to_list(5000))
     identity_sets = await _licensee_identity_sets(user_id)
     verified_owner_ids = await _verified_owner_workspace_ids(current_user, rows)
     filtered = [

@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import SearchableSelect from '@/components/ui/SearchableSelect.jsx';
 import api from '@/lib/api';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import { clientOptions, companyOptions, fetchPurchaseMasters, normalizeClients } from '@/lib/companies';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext.jsx';
@@ -152,6 +153,7 @@ function Purchase() {
   const [bankAccounts, setBankAccounts] = useState([]);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
+  useReadCacheRefresh(['/purchase-invoices'], refresh);
 
   // ── master data: companies come from Company Profiles (Master Data), clients from Clients ──
   const loadMasters = useCallback(async () => {

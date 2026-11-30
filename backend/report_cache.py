@@ -48,8 +48,13 @@ def ttl_seconds() -> float:
 
 
 def bump(collection: str) -> None:
-    """Called after any write; only finance collections matter."""
+    """Called after any write; only finance collections matter (auth lookups are cleared too)."""
     global _revision
+    try:
+        from backend import auth_cache
+        auth_cache.note_write(collection)
+    except Exception:
+        pass
     if collection in FINANCE_COLLECTIONS:
         _revision += 1
 

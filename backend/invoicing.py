@@ -4755,7 +4755,8 @@ async def list_invoices(
     total = await db.invoices.count_documents(q)
     skip = (page - 1) * page_size
     invoices = await (
-        db.invoices.find(q, {"_id": 0})
+        # The status history grows with every change and is fetched per invoice when opened.
+        db.invoices.find(q, {"_id": 0, "status_history": 0})
         .sort("created_at", -1)
         .skip(skip)
         .limit(page_size)

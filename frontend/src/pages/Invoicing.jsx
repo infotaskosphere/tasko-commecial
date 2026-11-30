@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import api from '@/lib/api';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import { fetchOrgEmailStatus } from '@/components/SendFromSelect';
 import { lookupPincode, isInterState } from '@/lib/pincode';
 import { fetchCompanies, normalizeCompanies, recordBelongsToCompany } from "@/lib/companies";
@@ -6441,6 +6442,8 @@ const fetchAll = useCallback(async () => {
       setLoading(false);
     }
   }, []);
+  // Shown at once from memory on revisit; re-read when the background refresh finds changes.
+  useReadCacheRefresh(['/invoices', '/clients', '/leads', '/unprepared-incomes'], fetchAll);
 
   // handleBulkDelete depends on fetchAll — declared AFTER it ✓
   const handleBulkDelete = useCallback(async () => {

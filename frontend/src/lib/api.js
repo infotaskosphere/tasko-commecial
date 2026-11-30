@@ -306,11 +306,16 @@ const api = axios.create({
 // Shared read cache: reports and AI summaries that were already loaded come back instantly instead of
 // being recomputed. Writes empty it; see readCache.js. `{ cache: false }` on a request bypasses it.
 export const READ_CACHE_CLEARED_EVENT = "read-cache-cleared";
+export const READ_CACHE_REFRESHED_EVENT = "read-cache-refreshed";
 const readCache = createReadCache({
   baseAdapter: (config) => axios.getAdapter(axios.defaults.adapter)(config),
   getToken: () => { try { return getToken(); } catch { return ""; } },
   onClear: () => {
     try { window.dispatchEvent(new CustomEvent(READ_CACHE_CLEARED_EVENT)); } catch {}
+  },
+  // A list shown from memory got newer data in the background: pages listening re-read it.
+  onRefresh: (path) => {
+    try { window.dispatchEvent(new CustomEvent(READ_CACHE_REFRESHED_EVENT, { detail: { path } })); } catch {}
   },
 });
 api.defaults.adapter = readCache.adapter;

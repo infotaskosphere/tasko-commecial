@@ -10,7 +10,7 @@ import jwt
 from motor.motor_asyncio import AsyncIOMotorClient
 from bson import ObjectId
 from backend.models import User, AuditLog
-from backend.tenant_runtime import set_authenticated_company, set_platform_owner, set_platform_owner_company_ids, platform_owner_company_ids, set_platform_owner_company_aliases, TenantAwareDatabase
+from backend.tenant_runtime import set_authenticated_company, set_platform_owner, set_platform_owner_company_ids, platform_owner_company_ids, set_platform_owner_company_aliases, platform_owner_company_aliases, TenantAwareDatabase
 from backend.platform_owner import is_platform_owner
 logger=logging.getLogger("dependencies")
 def personal_birthday_candidates(client):
@@ -439,6 +439,28 @@ async def _owner_operational_companies(user) -> List[Dict[str, Any]]:
 
 
 async def _canonicalize_platform_owner_company(user):
+    """Cached for 30 s per owner identity (cleared on user/company/licence writes); see _canonicalize_uncached."""
+    if not is_platform_owner(user):
+        set_platform_owner_company_ids([])
+        set_platform_owner_company_aliases({})
+        return user
+    import json as _json
+    from backend import auth_cache as _auth_cache
+    key = ("owner_canonical", _json.dumps(user.model_dump(), sort_keys=True, default=str))
+
+    async def compute():
+        resolved = await _canonicalize_uncached(user)
+        return {"user": resolved.model_dump(), "ids": sorted(platform_owner_company_ids()),
+                "aliases": dict(platform_owner_company_aliases())}
+
+    out = await _auth_cache.cached(key, 30.0, compute)
+    # Re-establish this request's owner allow-list from the (verified) result.
+    set_platform_owner_company_ids(out["ids"])
+    set_platform_owner_company_aliases(out["aliases"])
+    return User.model_validate(out["user"])
+
+
+async def _canonicalize_uncached(user):
     """Resolve the canonical owner workspace and establish a request-local owner allow-list.
 
     Selection precedence: explicitly configured workspace ID/name, a unique
@@ -766,11 +788,14 @@ async def _canonicalize_platform_owner_company(user):
     # Keep exactly one canonical marker among companies this owner is allowed
     # to operate. Do not touch any licensee company record.
     try:
-        await raw_db.companies.update_one(
-            {"id": canonical_id},
-            {"$set": {"is_platform_owner_workspace": True, "status": "active"}},
-        )
-        other_owner_ids = [value for value in allowed_ids if value != canonical_id]
+        # Write only when something is actually different (this runs for every owner login check).
+        if not (selected.get("is_platform_owner_workspace") is True and str(selected.get("status") or "active") == "active"):
+            await raw_db.companies.update_one(
+                {"id": canonical_id},
+                {"$set": {"is_platform_owner_workspace": True, "status": "active"}},
+            )
+        other_owner_ids = [value for value in allowed_ids if value != canonical_id
+                           and (company_by_id.get(value) or {}).get("is_platform_owner_workspace") is True]
         if other_owner_ids:
             await raw_db.companies.update_many(
                 {
@@ -799,7 +824,8 @@ async def _canonicalize_platform_owner_company(user):
 
     user_id = str(getattr(user, "id", "") or "").strip()
     email = str(getattr(user, "email", "") or "").strip().lower()
-    if user_id and email:
+    if user_id and email and (current_id != canonical_id
+                              or str(getattr(user, "company_name", "") or "") not in ("", canonical_name)):
         try:
             await raw_db.users.update_one(
                 {"id": user_id, "email": email},
@@ -892,7 +918,8 @@ async def get_current_user(credentials=Depends(security)) -> User:
         user_query = {"$or": [{"id": str(user_id)}, {"_id": ObjectId(str(user_id))}]}
 
     # Not `db`: its users collection needs an authenticated company id.
-    document = await raw_db.users.find_one(user_query)
+    from backend import auth_cache as _auth_cache
+    document = await _auth_cache.cached(("user_doc", str(user_id)), 20.0, lambda: raw_db.users.find_one(user_query))
     if document is None:
         raise HTTPException(status_code=401, detail="User not found")
     if device_owner_id and (document.get("is_active") is False
@@ -1196,5 +1223,6 @@ def get_user_permissions(current_user):
     return {}
 async def get_db():yield db
 admin_required=require_admin
-_raw_db=db
+from backend.auth_cache import ClearingDatabase as _ClearingDatabase
+_raw_db=_ClearingDatabase(db)   # writes to users/companies/licences clear the login cache
 db=TenantAwareDatabase(_raw_db, mongo_client=client)
