@@ -23,7 +23,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { CheckCircle2, Loader2, Mail, Star, Trash2, AlertTriangle } from 'lucide-react';
+import { CheckCircle2, Loader2, Mail, RefreshCw, Star, Trash2, AlertTriangle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { fetchOrgEmailStatus, ORG_EMAIL_SETTINGS_PATH } from '@/components/SendFromSelect';
 
@@ -76,10 +76,10 @@ export default function OrganisationEmail({ isDark = false, returnPath, personal
     load();
   }, [load]);
 
-  const startOAuth = async (provider, personal) => {
+  const startOAuth = async (provider, personal, loginHint) => {
     setBusy(`${provider}-${personal ? 'me' : 'org'}`);
     try {
-      const res = await api.post(`/organisation-email/${provider}/start`, { return_path: returnPath || currentPath(), personal: !!personal });
+      const res = await api.post(`/organisation-email/${provider}/start`, { return_path: returnPath || currentPath(), personal: !!personal, login_hint: loginHint || undefined });
       window.location.href = res.data.auth_url;
     } catch (err) {
       setBusy('');
@@ -138,12 +138,19 @@ export default function OrganisationEmail({ isDark = false, returnPath, personal
           {personal && <span className="ml-2 text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 align-middle">Only you</span>}
         </p>
         <p className={`text-[11px] ${muted}`}>{KIND_LABEL[m.kind] || 'Email account'}{m.from_name ? ` · sends as “${m.from_name}”` : ''}</p>
-        {m.last_error && (
+        {m.needs_reconnect ? (
+          <p className="text-[11px] text-red-600 mt-1 flex items-start gap-1"><AlertTriangle className="h-3 w-3 mt-0.5" />{m.kind === 'microsoft' ? 'Microsoft' : 'Google'} ended this app's sign-in. Reconnect to send again; paused campaigns continue after Resume.</p>
+        ) : m.last_error && (
           <p className="text-[11px] text-red-600 mt-1 flex items-start gap-1"><AlertTriangle className="h-3 w-3 mt-0.5" />Last send failed: {m.last_error}</p>
         )}
       </div>
       {(personal || canManage) && (
         <div className="flex items-center gap-1.5">
+          {(m.kind === 'google' || m.kind === 'microsoft') && (m.needs_reconnect || m.last_error) && (
+            <Button size="sm" variant={m.needs_reconnect ? 'default' : 'outline'} className="h-8 rounded-lg text-xs gap-1" disabled={!!busy} onClick={() => startOAuth(m.kind, personal, m.from_email)}>
+              <RefreshCw className="h-3.5 w-3.5" />Reconnect
+            </Button>
+          )}
           {!m.is_default && !personal && (
             <Button size="sm" variant="outline" className="h-8 rounded-lg text-xs gap-1" disabled={!!busy} onClick={() => makeDefault(m.id)}>
               {busy === m.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Star className="h-3.5 w-3.5" />}Make default

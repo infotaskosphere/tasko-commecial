@@ -44,6 +44,7 @@ async def save_oauth_sender(*, company_id: str, user_id: Optional[str], kind: st
                 "scopes": sorted(scopes),
                 "verified_at": now,
                 "last_error": None,
+                "needs_reconnect": False,
                 "deleted": False,
                 "updated_at": now,
             },

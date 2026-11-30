@@ -497,6 +497,13 @@ async def _run_campaign(campaign: dict) -> None:
                 try:
                     await channel.send(recipient)
                 except Exception as exc:
+                    if _is_sender_disconnected(exc):
+                        # The MAILBOX lost its permission (Google/Microsoft ended the sign-in): nothing was
+                        # sent and no recipient is at fault. Put this one back in the queue and pause the
+                        # whole campaign at once, with what to do, instead of failing people one by one.
+                        await db[RECIPIENTS].update_one({"id": recipient["id"]}, {"$set": {"status": "pending", "updated_at": iso()}})
+                        await _sender_disconnected(campaign, channel, str(exc))
+                        return
                     error = str(getattr(exc, "detail", None) or exc)[:500] or type(exc).__name__
                 backoff = channel.backoff(error) if error and hasattr(channel, "backoff") else None
                 if backoff:
@@ -540,6 +547,50 @@ async def _run_campaign(campaign: dict) -> None:
         {"id": campaign_id, "lease_owner": WORKER_ID},
         {"$set": {"lease_owner": None, "lease_until": None}},
     )
+
+
+def _is_sender_disconnected(exc: Exception) -> bool:
+    try:
+        from .google_sender import GoogleAccessRevoked
+        if isinstance(exc, GoogleAccessRevoked):
+            return True
+    except Exception:
+        pass
+    try:
+        from backend.mail_connect import MicrosoftAccessRevoked
+        if isinstance(exc, MicrosoftAccessRevoked):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+SENDER_DISCONNECTED = "sender_disconnected"
+# Errors written on recipients by earlier versions when the mailbox (not the person) was the problem.
+SENDER_ERROR_PATTERN = r"revoked or expired|did not grant permission to send|Reconnect this (Gmail|Outlook)"
+
+
+async def _sender_disconnected(campaign: dict, channel, detail: str) -> None:
+    sender = getattr(channel, "sender", None)
+    email = getattr(sender, "from_email", "") or ""
+    kind = getattr(sender, "kind", "") or ""
+    provider = {"google": "Google", "microsoft": "Microsoft"}.get(kind, "The provider")
+    now = iso()
+    await recompute_stats(campaign["id"])
+    await _set_campaign(
+        campaign["id"], status="paused", lease_owner=None, lease_until=None, pause_code=SENDER_DISCONNECTED,
+        sender_problem={"sender_id": getattr(sender, "id", None), "from_email": email, "kind": kind, "at": now,
+                        "detail": detail[:300]},
+        last_error=(f"{provider} ended this app's access to {email or 'the sending mailbox'}, so sending stopped. "
+                    "Nothing was lost: no one was marked failed for it. Reconnect the mailbox, and the campaign "
+                    "continues from where it stopped."),
+    )
+    sender_id = getattr(sender, "id", None)
+    if sender_id:
+        from .common import SENDERS as _SENDERS
+        await raw_db()[_SENDERS].update_one({"id": sender_id}, {"$set": {
+            "needs_reconnect": True, "last_error": f"{provider} access ended: reconnect this mailbox.", "updated_at": now}})
+    logger.warning("EngageX campaign %s paused: sender %s disconnected (%s)", campaign["id"], email, detail[:200])
 
 
 async def _spread_wait(campaign: dict) -> Optional[tuple]:

@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { minimiseCampaign } from '@/lib/campaignDock';
 import CampaignLiveEdit, { CampaignPlanCard } from './CampaignLiveEdit';
+import { LiveProgress, SenderDisconnectedCard, isSenderDisconnected } from './CampaignLive';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmptyState, LoadingState } from '@/components/ui/PageKit';
 import { engagexApi, engagexError } from '@/lib/engagexApi';
@@ -84,7 +85,8 @@ export function CampaignTable({ channel, refreshKey, onOpen, emptyAction, extraA
                       <p className="font-semibold text-slate-800 dark:text-slate-100">{c.name}</p>
                       <p className="text-[11px] text-slate-500">{c.created_by_name}{c.scheduled_at && c.status === 'scheduled' ? ` · sends ${fmtDateTime(c.scheduled_at)}` : ''}</p>
                     </td>
-                    <td className="px-4 py-3"><StatusBadge status={c.status} />{c.last_error && c.status === 'paused' && <AlertTriangle className="ml-1.5 inline h-3.5 w-3.5 text-amber-500" title={c.last_error} />}</td>
+                    <td className="px-4 py-3"><StatusBadge status={c.status} />{c.last_error && c.status === 'paused' && <AlertTriangle className="ml-1.5 inline h-3.5 w-3.5 text-amber-500" title={c.last_error} />}
+                      {isSenderDisconnected(c) && <p className="mt-1 text-[10px] font-bold text-rose-600">Mailbox disconnected · open to reconnect</p>}</td>
                     <td className="px-4 py-3">
                       {c.status === 'draft' ? <span className="text-xs text-slate-400">Not sent</span> : (
                         <>
@@ -115,7 +117,7 @@ export function CampaignTable({ channel, refreshKey, onOpen, emptyAction, extraA
 
 const RECIPIENT_FILTERS = { all: 'All', pending: 'Pending', sent: 'Sent', failed: 'Failed', skipped: 'Skipped' };
 
-export function CampaignSheet({ channel, campaignId, open, onOpenChange, onChanged, onEditDraft, onDuplicate }) {
+export function CampaignSheet({ channel, campaignId, open, onOpenChange, onChanged, onEditDraft, onDuplicate, reconnected = false }) {
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
@@ -135,7 +137,8 @@ export function CampaignSheet({ channel, campaignId, open, onOpenChange, onChang
 
   useEffect(() => { if (open) { setData(null); setFilter('all'); setQ(''); setPage(1); } }, [open, campaignId]);
   useEffect(() => { if (open) load(); }, [open, load]);
-  usePolling(() => load(true), 10000, open && data && isActive(data.campaign.status));
+  // The live panel polls a light endpoint every few seconds; the full view (recipient list) refreshes less often.
+  usePolling(() => load(true), 20000, open && data && isActive(data.campaign.status));
 
   const campaign = data?.campaign;
   const st = campaign?.stats || {};
@@ -191,28 +194,32 @@ export function CampaignSheet({ channel, campaignId, open, onOpenChange, onChang
               );
             })()}
 
-            {campaign.last_error && ['paused', 'failed', 'draft'].includes(campaign.status) && (
+            {isSenderDisconnected(campaign) ? (
+              <SenderDisconnectedCard campaign={campaign} channel={channel} justReconnected={reconnected}
+                onResumed={() => { load(); onChanged?.(); }} />
+            ) : campaign.last_error && ['paused', 'failed', 'draft'].includes(campaign.status) && (
               <div className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
                 <AlertTriangle className="h-4 w-4 shrink-0" />{campaign.last_error}
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {[['Recipients', st.total], ['Sent', st.sent], ['Failed', st.failed], channel === 'email' ? ['Opened', st.opened] : ['Skipped', st.skipped]].map(([label, value]) => (
-                <div key={label} className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
-                  <p className="text-[11px] font-semibold text-slate-500">{label}</p>
-                  <p className="text-lg font-extrabold text-slate-800 dark:text-slate-100">{fmtNumber(value || 0)}</p>
-                </div>
-              ))}
-            </div>
-            {campaign.status !== 'draft' && <DeliveryBar stats={st} className="h-2.5" />}
+            {campaign.status === 'draft' ? (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[['Recipients', st.total], ['Sent', st.sent], ['Failed', st.failed], channel === 'email' ? ['Opened', st.opened] : ['Skipped', st.skipped]].map(([label, value]) => (
+                  <div key={label} className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                    <p className="text-[11px] font-semibold text-slate-500">{label}</p>
+                    <p className="text-lg font-extrabold text-slate-800 dark:text-slate-100">{fmtNumber(value || 0)}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <LiveProgress channel={channel} campaignId={campaign.id} active={isActive(campaign.status)}
+                onProgress={() => load(true)} />
+            )}
             {campaign.status !== 'draft' && <CampaignPlanCard campaign={campaign} channel={channel} />}
             {campaign.status === 'scheduled' && <p className="text-xs text-violet-600 dark:text-violet-300">Scheduled for {fmtDateTime(campaign.scheduled_at)}</p>}
-            {campaign.status === 'running' && campaign.throttled_until && new Date(campaign.throttled_until) > new Date() && (
-              <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
-                <p className="font-semibold">Waiting — continues automatically at {fmtDateTime(campaign.throttled_until)}</p>
-                {campaign.last_error && <p className="mt-0.5">{campaign.last_error}</p>}
-              </div>
+            {campaign.status === 'running' && campaign.throttled_until && new Date(campaign.throttled_until) > new Date() && campaign.last_error && (
+              <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">{campaign.last_error}</p>
             )}
 
             <div className="flex flex-wrap gap-2">

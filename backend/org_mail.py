@@ -149,8 +149,12 @@ async def send_org_email(
     except Exception as exc:
         reason = str(exc) or exc.__class__.__name__
         if sender.kind != "platform":
+            from backend.engagex.worker import _is_sender_disconnected
+
             await raw_db()[SENDERS].update_one(
-                {"company_id": company_id, "id": sender.id}, {"$set": {"last_error": reason[:300], "updated_at": iso()}}
+                {"company_id": company_id, "id": sender.id},
+                {"$set": {"last_error": reason[:300], "updated_at": iso(),
+                          **({"needs_reconnect": True} if _is_sender_disconnected(exc) else {})}},
             )
             detail = f"Could not send from {sender.from_email}: {reason}. Check the mailbox in Settings → Email Accounts → Organisation Email."
         else:
@@ -192,6 +196,7 @@ def _public(doc: dict) -> dict:
         "is_default": bool(doc.get("is_default")) and not doc.get("owner_user_id"),
         "personal": bool(doc.get("owner_user_id")),
         "last_error": doc.get("last_error"),
+        "needs_reconnect": bool(doc.get("needs_reconnect")),
         "last_sent_at": doc.get("last_sent_at"),
         "connected_at": doc.get("verified_at") or doc.get("created_at"),
     }

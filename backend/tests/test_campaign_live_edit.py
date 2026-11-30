@@ -78,3 +78,44 @@ def test_plan_estimates_days_from_the_tightest_daily_cap(env):
     assert plan["per_day"] == 400  # Gmail's safe cap beats the 500 chosen
     assert plan["days_left"] == 25 and plan["remaining"] == 9700
     assert plan["mailbox"]["provider"] == "Gmail" and plan["window"] == {"start": 10, "end": 19}
+
+
+def test_resume_waits_for_reconnect_then_requeues_disconnect_failures(env, monkeypatch):
+    raw, ex, routes = env
+    from backend.engagex import worker
+    monkeypatch.setattr(worker, "kick", lambda: None)
+    resume = routes["email_campaign_resume"]
+    _run(raw.engagex_campaigns.insert_one(_campaign("paused")))
+    _run(raw.engagex_email_senders.insert_one({"id": "exs_1", "company_id": "c1", "kind": "google",
+                                               "from_email": "info.prodigist@gmail.com", "needs_reconnect": True}))
+    _run(raw.engagex_recipients.insert_many([
+        {"id": "a", "company_id": "c1", "campaign_id": "c", "status": "failed", "seq": 1,
+         "error": "Google access was revoked or expired. Reconnect this Gmail account in MailMaster → Senders."},
+        {"id": "b", "company_id": "c1", "campaign_id": "c", "status": "failed", "seq": 2, "error": "550 no such user"},
+    ]))
+    with pytest.raises(HTTPException) as exc:
+        _run(resume("c", USER))
+    assert exc.value.status_code == 409 and exc.value.detail["code"] == "sender_disconnected"
+
+    _run(raw.engagex_email_senders.update_one({"id": "exs_1"}, {"$set": {"needs_reconnect": False}}))
+    out = _run(resume("c", USER))
+    assert out == {"status": "queued", "requeued": 1}
+    by_id = {r["id"]: r["status"] for r in _run(raw.engagex_recipients.find({}).to_list(10))}
+    assert by_id == {"a": "pending", "b": "failed"}  # only the mailbox-caused failure is resent
+
+
+def test_progress_reports_today_and_latest_deliveries(env):
+    raw, ex, routes = env
+    from backend.engagex import common
+    progress = routes["email_campaign_progress"]
+    doc = _campaign("running")
+    doc["stats"] = {"total": 3, "sent": 2, "pending": 1, "failed": 0}
+    _run(raw.engagex_campaigns.insert_one(doc))
+    now = common.iso()
+    _run(raw.engagex_recipients.insert_many([
+        {"id": f"r{i}", "company_id": "c1", "campaign_id": "c", "email": f"p{i}@x.test", "status": "sent",
+         "sent_at": now, "updated_at": now, "seq": i} for i in range(2)
+    ] + [{"id": "r9", "company_id": "c1", "campaign_id": "c", "email": "p9@x.test", "status": "pending", "seq": 9}]))
+    out = _run(progress("c", USER))
+    assert out["sent_today"] == 2 and out["state"] == "sending" and len(out["recent"]) == 2
+    assert out["per_day"] and out["stats"]["sent"] == 2 and out["next_at"]

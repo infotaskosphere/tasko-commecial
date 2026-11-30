@@ -1053,6 +1053,60 @@ def _register_campaign_routes(channel: str, prefix: str) -> None:
                 logger.debug("Campaign plan estimate failed: %s", exc)
         return {"campaign": out, "recipients": {"items": recipients, "total": total, "page": page_no, "page_size": page_size}}
 
+    @router.get(f"{prefix}/campaigns/{{campaign_id}}/progress", name=f"{channel}_campaign_progress")
+    async def campaign_progress(campaign_id: str, current_user: User = Depends(get_current_user)):
+        """Light, frequently polled view of a campaign: counts, today's sends, what it is doing now and
+        the latest deliveries. Reads the counters the worker keeps (no recount)."""
+        require_page(current_user, page)
+        company_id = workspace_company_id(current_user)
+        doc = await _campaign_or_404(company_id, campaign_id, channel, light=True)
+        settings = doc.get("settings") or {}
+        from .spread import _tz, _window
+        tz = _tz(settings.get("timezone"))
+        now_utc = utcnow()
+        local = now_utc.astimezone(tz)
+        day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        coll = raw_db()[RECIPIENTS]
+        sent_today = await coll.count_documents(
+            {"campaign_id": campaign_id, "status": "sent", "sent_at": {"$gte": iso(day_start)}})
+        recent = await coll.find(
+            {"campaign_id": campaign_id, "status": {"$in": ["sent", "failed", "sending"]}},
+            {"_id": 0, "name": 1, "email": 1, "phone": 1, "status": 1, "sent_at": 1, "updated_at": 1, "opened_at": 1, "error": 1},
+        ).sort("updated_at", DESCENDING).limit(12).to_list(12)
+        last_sent = next((r.get("sent_at") for r in recent if r.get("status") == "sent" and r.get("sent_at")), None)
+        plan = None
+        try:
+            plan = await _campaign_plan(doc)
+        except Exception:
+            plan = None
+        status = doc.get("status")
+        throttled = doc.get("throttled_until")
+        window = _window(settings)
+        state, next_at = status, None
+        if status == "running":
+            if throttled and str(throttled) > iso(now_utc):
+                next_at = throttled
+                reason = str(doc.get("last_error") or "")
+                state = ("outside_hours" if "sending hours" in reason.lower() or (window and not (window[0] <= local.hour < window[1]))
+                         else "daily_limit" if "limit" in reason.lower() else "waiting")
+            else:
+                state = "sending"
+                if last_sent and plan:
+                    try:
+                        from datetime import datetime as _dt
+                        nxt = _dt.fromisoformat(str(last_sent).replace("Z", "+00:00")) + timedelta(seconds=float(plan.get("seconds_between") or 0))
+                        next_at = iso(max(nxt, now_utc))
+                    except Exception:
+                        next_at = None
+        return {
+            "id": doc["id"], "status": status, "state": state, "next_at": next_at, "server_time": iso(now_utc),
+            "stats": doc.get("stats") or {}, "sent_today": sent_today,
+            "per_day": (plan or {}).get("per_day"), "remaining": (plan or {}).get("remaining"),
+            "finish_estimate": (plan or {}).get("finish_estimate"), "last_sent_at": last_sent,
+            "last_error": doc.get("last_error"), "pause_code": doc.get("pause_code"), "sender_problem": doc.get("sender_problem"),
+            "recent": recent,
+        }
+
     @router.put(f"{prefix}/campaigns/{{campaign_id}}/live", name=f"{channel}_campaign_live_edit")
     async def live_edit(campaign_id: str, body: LiveEditIn, current_user: User = Depends(get_current_user)):
         """Change a paused or scheduled campaign. Messages already sent stay as
@@ -1085,14 +1139,35 @@ def _register_campaign_routes(channel: str, prefix: str) -> None:
     async def resume(campaign_id: str, current_user: User = Depends(get_current_user)):
         require_page(current_user, page)
         company_id = workspace_company_id(current_user)
+        doc = await _campaign_or_404(company_id, campaign_id, channel, light=True)
+        if doc.get("status") != "paused":
+            raise HTTPException(status_code=409, detail="Only paused campaigns can be resumed.")
+        sender_id = (doc.get("settings") or {}).get("sender_id")
+        if channel == "email" and sender_id:
+            sender = await raw_db()[SENDERS].find_one({"id": sender_id}, {"_id": 0, "needs_reconnect": 1, "from_email": 1})
+            if sender and sender.get("needs_reconnect"):
+                raise HTTPException(status_code=409, detail={
+                    "code": "sender_disconnected",
+                    "message": f"{sender.get('from_email') or 'The sending mailbox'} must be reconnected first: "
+                               "use Reconnect, then Resume.",
+                })
+        # Recipients that "failed" only because the mailbox had lost access go back in the queue.
+        requeued = await raw_db()[RECIPIENTS].update_many(
+            scoped(company_id, {"campaign_id": campaign_id, "status": "failed",
+                                "error": {"$regex": worker.SENDER_ERROR_PATTERN, "$options": "i"}}),
+            {"$set": {"status": "pending", "error": None, "updated_at": iso()}},
+        )
         res = await raw_db()[CAMPAIGNS].update_one(
             scoped(company_id, {"id": campaign_id, "channel": channel, "status": "paused"}),
-            {"$set": {"status": "queued", "updated_at": iso(), "last_error": None, "lease_owner": None, "lease_until": None}},
+            {"$set": {"status": "queued", "updated_at": iso(), "last_error": None, "lease_owner": None, "lease_until": None,
+                      "pause_code": None, "sender_problem": None}},
         )
         if not res.matched_count:
             raise HTTPException(status_code=409, detail="Only paused campaigns can be resumed.")
+        if requeued.modified_count:
+            await worker.recompute_stats(campaign_id)
         worker.kick()
-        return {"status": "queued"}
+        return {"status": "queued", "requeued": requeued.modified_count}
 
     @router.post(f"{prefix}/campaigns/{{campaign_id}}/cancel", name=f"{channel}_campaign_cancel")
     async def cancel(campaign_id: str, current_user: User = Depends(get_current_user)):
@@ -1312,6 +1387,7 @@ def _public_sender(doc: dict) -> dict:
         "is_default": bool(doc.get("is_default")),
         "verified_at": doc.get("verified_at"),
         "last_error": doc.get("last_error"),
+        "needs_reconnect": bool(doc.get("needs_reconnect")),
         "created_at": doc.get("created_at"),
         "daily_limit": doc.get("daily_limit"),
         "limits": _sender_limits(doc),

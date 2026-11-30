@@ -211,7 +211,7 @@ function SendersPanel({ senders, canManage, canConfigurePlatform, platformRemove
   };
   const signedIn = (s) => s.kind === 'google' || s.kind === 'microsoft';
   const icon = (s) => (s.kind === PLATFORM ? <Server className="h-4 w-4" /> : s.kind === 'google' ? <GoogleMark className="h-4 w-4" /> : s.kind === 'microsoft' ? <MicrosoftMark className="h-4 w-4" /> : <AtSign className="h-4 w-4" />);
-  const subtitle = (s) => (s.kind === PLATFORM ? 'Commercial Console email service' : s.kind === 'google' ? 'Connected with Google' : s.kind === 'microsoft' ? 'Connected with Microsoft' : `Connected with password · ${s.smtp_host}`);
+  const subtitle = (s) => (s.kind === PLATFORM ? 'Commercial Console email service' : s.needs_reconnect ? 'Sign-in ended — reconnect to send again' : s.kind === 'google' ? 'Connected with Google' : s.kind === 'microsoft' ? 'Connected with Microsoft' : `Connected with password · ${s.smtp_host}`);
 
   return (
     <div className="space-y-4">
@@ -251,13 +251,16 @@ function SendersPanel({ senders, canManage, canConfigurePlatform, platformRemove
       {!senders.length && <EmptyState title="No sender yet" hint="Add your Google, Microsoft or other email account above to start sending." />}
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {senders.map((s) => (
-          <div key={s.id} className={`rounded-xl border p-4 ${s.is_default ? 'border-teal-400 ring-1 ring-teal-400/40' : 'border-slate-200 dark:border-slate-700'}`}>
+          <div key={s.id} className={`rounded-xl border p-4 ${s.needs_reconnect ? 'border-rose-300 ring-1 ring-rose-300/50 dark:border-rose-500/40' : s.is_default ? 'border-teal-400 ring-1 ring-teal-400/40' : 'border-slate-200 dark:border-slate-700'}`}>
             <div className="flex items-start justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <div className={`rounded-lg p-2 ${s.kind === PLATFORM ? 'bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300' : signedIn(s) ? 'bg-white ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-700' : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'}`}>{icon(s)}</div>
                 <div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{signedIn(s) ? s.from_email : s.label}</p><p className="truncate text-[11px] text-slate-500">{subtitle(s)}</p></div>
               </div>
-              {s.is_default && <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">DEFAULT</span>}
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                {s.is_default && <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">DEFAULT</span>}
+                {s.needs_reconnect && <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">RECONNECT NEEDED</span>}
+              </div>
             </div>
             <dl className="mt-3 space-y-1 text-xs">
               <div className="flex justify-between gap-2"><dt className="shrink-0 text-slate-500">From</dt><dd className="truncate text-right text-slate-700 dark:text-slate-200">{s.from_name} &lt;{s.from_email || 'not configured'}&gt;</dd></div>
@@ -269,7 +272,7 @@ function SendersPanel({ senders, canManage, canConfigurePlatform, platformRemove
             <div className="mt-3 flex flex-wrap gap-1.5">
               <Button size="sm" variant="outline" onClick={() => setTesting(s)}><Send className="h-3.5 w-3.5 mr-1" />Test</Button>
               {canManage && !s.is_default && <Button size="sm" variant="outline" onClick={() => act(() => engagexApi.setDefaultSender(s.id), 'Default sender updated')}><Star className="h-3.5 w-3.5 mr-1" />Make default</Button>}
-              {canManage && signedIn(s) && s.last_error && <Button size="sm" variant="outline" onClick={() => reconnect(s.kind, s.from_email)}><RefreshCw className="h-3.5 w-3.5 mr-1" />Reconnect</Button>}
+              {canManage && signedIn(s) && (s.last_error || s.needs_reconnect) && <Button size="sm" variant={s.needs_reconnect ? 'default' : 'outline'} onClick={() => reconnect(s.kind, s.from_email)}><RefreshCw className="h-3.5 w-3.5 mr-1" />Reconnect</Button>}
               {canManage && <Button size="icon" variant="ghost" className="h-8 w-8" title="Edit" onClick={() => (s.kind === PLATFORM ? setEditingPlatform(s) : signedIn(s) ? setNaming(s) : setEditing(s))}><Pencil className="h-4 w-4" /></Button>}
               {canManage && <Button size="icon" variant="ghost" className="h-8 w-8 text-rose-600" title="Remove" onClick={() => {
                 const question = s.kind === PLATFORM
@@ -988,6 +991,7 @@ export default function EngageXMailMaster() {
   const [builder, setBuilder] = useState(null);
   const [openId, setOpenId] = useState(params.get('campaign'));
   const [refreshKey, setRefreshKey] = useState(0);
+  const [reconnectedFor, setReconnectedFor] = useState(null);
 
   const loadSenders = useCallback(async () => { const d = await engagexApi.senders(); setSenders(d.senders || []); setCanManage(!!d.can_manage); setPlatformRemoved(!!d.platform_removed); setCanConfigurePlatform(!!d.can_configure_platform_service); return d.senders || []; }, []);
   const loadLists = useCallback(async () => { const d = await engagexApi.lists(); setLists(d.items || []); }, []);
@@ -1016,13 +1020,19 @@ export default function EngageXMailMaster() {
     const tabParam = params.get('tab');
     if (!outcome && !tabParam) return;
     if (tabParam) setTab(tabParam);
-    if (outcome === 'connected') {
+    const backToCampaign = params.get('campaign');
+    if (outcome === 'connected' && backToCampaign) {
+      // Reconnected from a paused campaign: stay on it and offer Resume.
+      toast.success(`${params.get('email') || `Your ${providerName} account`} is reconnected`, { description: 'Press Resume to continue the campaign from where it stopped.' });
+      setReconnectedFor(backToCampaign);
+      loadSenders().catch(() => {});
+    } else if (outcome === 'connected') {
       toast.success(`${params.get('email') || `Your ${providerName} account`} is connected`, { description: 'Choose it as the sender when you create a campaign, or make it the default.' });
       setTab('senders');
       loadSenders().catch(() => {});
     } else if (outcome) {
       toast.error(params.get('reason') || `${providerName} sign-in did not complete.`);
-      setTab('senders');
+      if (!backToCampaign) setTab('senders');
     }
     ['google', 'microsoft', 'email', 'reason', 'tab'].forEach((k) => params.delete(k));
     setParams(params, { replace: true });
@@ -1104,6 +1114,7 @@ export default function EngageXMailMaster() {
         channel="email"
         campaignId={openId}
         open={!!openId}
+        reconnected={!!openId && reconnectedFor === openId}
         onOpenChange={closeSheet}
         onChanged={() => { setRefreshKey((k) => k + 1); loadLists().catch(() => {}); }}
         onEditDraft={(doc) => { setOpenId(null); setBuilder(campaignFromDoc(doc, senders)); }}
