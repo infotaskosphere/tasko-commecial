@@ -149,19 +149,9 @@ async def _get_dashboard_stats_impl(current_user: User = Depends(get_current_use
         # roughly 6x as long as they need to. Firing them concurrently with
         # asyncio.gather cuts dashboard load time down to the slowest single query
         # instead of the sum of all of them.
-        if current_user.role == "admin":
-            client_query = {}
-        else:
-            permissions_for_clients = get_user_permissions(current_user)
-            extra_clients = permissions_for_clients.get("assigned_clients", []) or []
-            or_clauses = [
-                {"assigned_to": current_user.id},
-                {"created_by": current_user.id},
-                {"assignments": {"$elemMatch": {"user_id": current_user.id}}},
-            ]
-            if extra_clients:
-                or_clauses.append({"id": {"$in": extra_clients}})
-            client_query = {"$or": or_clauses}
+        # Same rule as the Clients page, so "Total clients" here equals the count shown there.
+        from backend.server_modules.routes.client_management import visible_clients_query
+        client_query = await visible_clients_query(current_user)
 
         due_date_query = {"status": "pending"}
         if current_user.role != "admin" and current_user.departments:

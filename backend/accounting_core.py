@@ -407,11 +407,22 @@ async def _reconcile_all_books(book_ids: List[str]):
     await asyncio.gather(*(_reconcile_one_book(cid) for cid in book_ids))
 
 
+_NIGHTLY_DONE: dict = {}
+
+
 async def nightly_books_reconcile() -> None:
     """Scheduler job (per tenant): full books clean-up for every company, once a night."""
     from backend import invoicing as inv
     from backend import tenant_runtime as tr
+    from backend.commercial_tenant_scope import authenticated_customer_id
+    tonight = datetime.now(timezone.utc).date().isoformat()
     for cid in [c for c in await _all_book_ids() if c]:
+        # The job is started once per licensee company, and each start sees every book of that
+        # licensee: do each book once a night, not once per company.
+        done_key = (authenticated_customer_id() or "", cid)
+        if _NIGHTLY_DONE.get(done_key) == tonight:
+            continue
+        _NIGHTLY_DONE[done_key] = tonight
         token = tr.set_authenticated_company(cid)
         try:
             await inv.run_books_reconcile_now(cid)

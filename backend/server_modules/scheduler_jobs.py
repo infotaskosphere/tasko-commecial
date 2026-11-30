@@ -44,6 +44,13 @@ def _tenant_targets():
     # loop failed every time with "Future attached to a different loop", so no
     # per-licensee job (auto-absent, punch-out, WhatsApp bulk, automations)
     # ever ran. Run the lookup on the main loop, like the jobs themselves do.
+    return _run_on_main_loop(load(), timeout=60)
+
+
+def _run_on_main_loop(coro, timeout=None):
+    """Run a coroutine on the main Uvicorn loop (where the Motor client lives) from a scheduler
+    thread. The caller's context variables (tenant / company) travel with it. Falls back to a
+    private loop only when there is no running app loop (tests, one-off scripts)."""
     from backend import server as _server
 
     main_loop = getattr(_server, "app_event_loop", None)
@@ -53,8 +60,8 @@ def _tenant_targets():
         except RuntimeError:
             running = None
         if running is not main_loop:
-            return asyncio.run_coroutine_threadsafe(load(), main_loop).result(timeout=60)
-    return asyncio.run(load())
+            return asyncio.run_coroutine_threadsafe(coro, main_loop).result(timeout=timeout)
+    return asyncio.run(coro)
 
 
 def _per_tenant(job):
@@ -79,7 +86,9 @@ def _per_tenant(job):
             try:
                 result = job()
                 if inspect.isawaitable(result):
-                    asyncio.run(result)
+                    # A coroutine job must run where the database client lives: asyncio.run() on a
+                    # fresh loop fails with "Future attached to a different loop".
+                    _run_on_main_loop(result, timeout=3600)
             except Exception:
                 logger.exception(
                     "Scheduled job %s failed for customer=%s company=%s",

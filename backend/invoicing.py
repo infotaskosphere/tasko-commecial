@@ -2332,6 +2332,12 @@ async def import_backup(
         except Exception as e:
             result.errors.append(f"Payments bulk insert: {e}")
 
+    if result.invoices_imported or result.payments_imported:
+        # Imported rows are written in bulk, without the per-invoice ledger posting a normal save
+        # does. Post them now (in the background) so P&L, receivables and the dashboards include
+        # them straight away instead of waiting for the nightly clean-up.
+        schedule_books_catch_up(data.company_id)
+
     result.errors = result.errors[:50]
     logger.info(
         f"Import [{data.source}]: {result.invoices_imported} invoices, "
@@ -6910,6 +6916,40 @@ async def _run_reconcile_debounced(cache_key: str, fn, *args):
                 logging.error(f"Background reconciliation failed for {cache_key}: {e}")
 
     asyncio.create_task(run_bg())
+
+
+_catch_up_tasks: dict = {}
+_catch_up_again: set = set()
+
+
+def schedule_books_catch_up(company_id: str, delay: float = 3.0) -> None:
+    """Run the full books clean-up for one company soon, once, in the background. Calls that
+    arrive while it runs (an import sent in several chunks) make it run one more time."""
+    if not company_id:
+        return
+    running = _catch_up_tasks.get(company_id)
+    if running and not running.done():
+        _catch_up_again.add(company_id)
+        return
+
+    async def go():
+        from backend import tenant_runtime as tr
+        await asyncio.sleep(delay)
+        while True:
+            _catch_up_again.discard(company_id)
+            token = tr.set_authenticated_company(company_id)
+            try:
+                await run_books_reconcile_now(company_id)
+                logger.info("Books caught up for %s after an import", company_id)
+            except Exception:
+                logger.exception("Books catch-up failed for %s", company_id)
+            finally:
+                tr.reset_authenticated_company(token)
+            if company_id not in _catch_up_again:
+                break
+            await asyncio.sleep(delay)
+
+    _catch_up_tasks[company_id] = asyncio.create_task(go())
 
 
 async def run_books_reconcile_now(company_id: str) -> None:

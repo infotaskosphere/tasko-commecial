@@ -170,7 +170,9 @@ export default function RecordsDashboard() {
       const requests = {
         dsc:       api.get('/dsc', { params: { limit: 500 }, _silent: true }),
         documents: api.get('/documents', { _silent: true }),
-        clients:   api.get('/clients', { params: { page: 1, page_size: 1 }, _silent: true }),
+        // True totals from the server (the lists themselves are capped / paged).
+        documentsCount: api.get('/documents/count', { _silent: true }),
+        clients:   api.get('/clients/count', { _silent: true }),
         passwords: passwordsCountRequest,
         pending:   api.get('/clients/pending', { _silent: true }),
       };
@@ -196,6 +198,8 @@ export default function RecordsDashboard() {
       setDscList(asArray(payloads.dsc));
       setDocList(asArray(payloads.documents));
       setPendingList(asArray(payloads.pending));
+      if (typeof payloads.documentsCount?.total === 'number') next.documents = payloads.documentsCount.total;
+      delete next.documentsCount;
       setCounts(next);
       setLoading(false);
     })();

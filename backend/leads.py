@@ -335,7 +335,7 @@ async def get_leads(
         query["status"] = status_filter
 
     cursor = db.leads.find(query).sort("updated_at", -1)
-    leads_raw = await cursor.to_list(length=1000)
+    leads_raw = await cursor.to_list(length=20000)  # was 1000: leads past that vanished from lists and the LeadSense counts
     return [normalize_lead_doc(lead) for lead in leads_raw]
 
 

@@ -2462,7 +2462,7 @@ async def list_quotations(
         query["lead_id"] = lead_id
 
     quotations = (
-        await db.quotations.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
+        await db.quotations.find(query, {"_id": 0}).sort("created_at", -1).to_list(20000)
     )
     return quotations
 

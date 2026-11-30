@@ -126,12 +126,23 @@ export default function PeopleMatrixDashboard() {
           next.users = extractCount(data);
           const list = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : Array.isArray(data?.results) ? data.results : Array.isArray(data?.data) ? data.data : [];
           setEmployees(list.slice(0, 5));
-          const upcoming = list.filter((person) => {
-            const raw = person.date_of_birth || person.dob || person.birth_date;
-            if (!raw) return false;
-            const value = String(raw).slice(0, 10);
-            return value.slice(5) >= today.slice(5);
-          }).slice(0, 3);
+          // Nearest birthdays first, wrapping into next year (so January shows in December).
+          const todayMD = today.slice(5);
+          const daysUntil = (md) => {
+            const year = Number(today.slice(0, 4)) + (md < todayMD ? 1 : 0);
+            return Math.round((new Date(`${year}-${md}T00:00:00`) - new Date(`${today}T00:00:00`)) / 86400000);
+          };
+          const upcoming = list
+            .filter((person) => person.is_active !== false)
+            .map((person) => {
+              const raw = person.date_of_birth || person.dob || person.birth_date || person.birthday;
+              const md = raw ? String(raw).slice(5, 10) : '';
+              return /^\d{2}-\d{2}$/.test(md) ? { person, days: daysUntil(md) } : null;
+            })
+            .filter((row) => row && Number.isFinite(row.days) && row.days <= 60)
+            .sort((a, b) => a.days - b.days)
+            .slice(0, 3)
+            .map((row) => row.person);
           setBirthdays(upcoming);
         } else {
           next[key] = extractCount(data);

@@ -49,11 +49,16 @@ async def create_document(
     return document
 
 
+@api_router.get("/documents/count")
+async def count_documents(current_user: User = Depends(check_permission("can_view_documents"))):
+    return {"total": await db.documents.count_documents({})}
+
+
 @api_router.get("/documents", response_model=List[Document])
 async def get_documents(
     current_user: User = Depends(check_permission("can_view_documents")),
 ):
-    documents = await db.documents.find({}, {"_id": 0}).to_list(1000)
+    documents = await db.documents.find({}, {"_id": 0}).to_list(20000)
     for d in documents:
         if isinstance(d["created_at"], str):
             d["created_at"] = datetime.fromisoformat(d["created_at"])

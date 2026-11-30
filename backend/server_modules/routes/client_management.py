@@ -32,6 +32,8 @@ from io import StringIO
 from pydantic import ValidationError
 from typing import Dict
 from typing import List
+from typing import Optional
+import asyncio
 import csv
 import pandas as pd
 import re
@@ -494,12 +496,11 @@ async def list_pending_clients(current_user: User = Depends(get_current_user)):
     query = {"approval_status": "pending"}
     if not is_approver:
         query["created_by"] = current_user.id
-    rows = (
-        await db.clients.find(query, {"_id": 0})
-        .sort("created_at", -1)
-        .to_list(500)
+    rows, total = await asyncio.gather(
+        db.clients.find(query, {"_id": 0}).sort("created_at", -1).to_list(500),
+        db.clients.count_documents(query),
     )
-    return {"items": rows, "total": len(rows), "can_approve": is_approver}
+    return {"items": rows, "total": total, "can_approve": is_approver}
 
 
 @api_router.post("/clients/{client_id}/approve")
@@ -623,12 +624,13 @@ def _normalize_client_dates(client: dict) -> dict:
 async def get_clients(
     current_user: User = Depends(check_module_permission("clients", "view")),
     page: int = Query(1, ge=1),
-    page_size: int = Query(100, ge=1, le=1000),
+    page_size: Optional[int] = Query(None, ge=1, le=1000),
 ):
     """
-    Return clients with pagination so the first page renders fast.
-    Default page_size=100 keeps initial payload small; callers can pass
-    page_size=500 (or loop pages) when they need the full list (e.g. export).
+    Return clients. With page_size the list is paged (the Clients page loads 100 at a time).
+    Without it, every visible client is returned: many screens (invoice client picker,
+    reports, DSC, Passvault, due dates …) call plain GET /clients and used to receive only
+    the first 100 names, so clients after that silently went missing there.
     """
     permissions = get_user_permissions(current_user)
     team_ids = None
@@ -637,16 +639,36 @@ async def get_clients(
 
     query = _build_clients_access_query(current_user, permissions, team_ids)
 
-    skip = (page - 1) * page_size
-    clients = (
-        await db.clients.find(query, {"_id": 0})
-        .sort("company_name", 1)
-        .skip(skip)
-        .limit(page_size)
-        .to_list(page_size)
-    )
+    cursor = db.clients.find(query, {"_id": 0}).sort("company_name", 1)
+    if page_size:
+        clients = await cursor.skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    else:
+        clients = await cursor.to_list(length=None)
 
     return [_normalize_client_dates(c) for c in clients]
+
+
+async def visible_clients_query(current_user) -> dict:
+    """The Clients page's visibility rule, for anything that counts clients (dashboards)."""
+    permissions = get_user_permissions(current_user)
+    team_ids = await get_team_user_ids(current_user.id) if current_user.role == "manager" else None
+    return _build_clients_access_query(current_user, permissions, team_ids)
+
+
+@api_router.get("/clients/count")
+async def count_clients(current_user: User = Depends(check_module_permission("clients", "view"))):
+    """Totals that match the Clients page exactly (same visibility rule)."""
+    query = await visible_clients_query(current_user)
+
+    def _and(extra: dict) -> dict:
+        return {"$and": [query, extra]} if query else extra
+
+    total, inactive, pending = await asyncio.gather(
+        db.clients.count_documents(query),
+        db.clients.count_documents(_and({"status": "inactive"})),
+        db.clients.count_documents(_and({"approval_status": "pending"})),
+    )
+    return {"total": total, "active": total - inactive, "inactive": inactive, "pending_approval": pending}
 
 
 @api_router.get("/clients/search")
