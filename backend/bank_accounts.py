@@ -46,6 +46,7 @@ from backend.dependencies import db, get_current_user
 from backend.modules.finix_ai.banking.models_banking import BankAccountCreate, ManualMatchInput, UnmatchInput, AIAutoMatchInput, IgnoreInput, BankRulePayload, ManualReconcilePayload, BackfillSuspenseInput, _mask_account_number, auto_match_similar_transactions, _log_recon_audit
 
 from backend.models import User
+from backend import bank_statement_parser as _bsp
 from backend.accounting_core import get_default_account_id, try_auto_post
 from backend.platform_owner import is_platform_owner
 from backend.tenant_runtime import (
@@ -296,9 +297,11 @@ async def list_bank_accounts(company_id: Optional[str] = Query(None), current_us
         txns = await db.bank_transactions.find({"bank_account_id": a["id"]}, {"_id": 0, "debit": 1, "credit": 1, "date": 1, "balance_after": 1}).to_list(100000)
         
         # Determine the latest transaction containing a valid balance_after
+        # Last row of the latest date, in the statement's own row order (stmt_seq). Sorting by
+        # created_at/id picked a random row of that day, since a whole upload shares created_at.
         latest_txn = await db.bank_transactions.find_one(
             {"bank_account_id": a["id"], "balance_after": {"$ne": None}},
-            sort=[("date", -1), ("created_at", -1), ("id", -1)]
+            sort=[("date", -1), ("stmt_seq", -1), ("created_at", -1)]
         )
         
         if latest_txn and latest_txn.get("balance_after") is not None:
@@ -366,246 +369,61 @@ async def delete_bank_account(bank_account_id: str, current_user: User = Depends
 
 
 # ── Statement parsing ─────────────────────────────────────────────────────
-_DATE_COL_HINTS = ("date", "txn date", "value date", "transaction date")
-_DESC_COL_HINTS = ("narration", "description", "particulars", "details", "remarks")
-_DEBIT_COL_HINTS = ("debit", "withdrawal", "dr")
-_CREDIT_COL_HINTS = ("credit", "deposit", "cr")
-_BALANCE_COL_HINTS = ("balance", "closing balance", "running balance")
-_REF_COL_HINTS = ("ref", "reference", "chq", "cheque", "utr")
-
-
-def _pick_col(columns: List[str], hints: tuple, exclude: tuple = ()) -> Optional[str]:
-    lower = {c: str(c).strip().lower() for c in columns}
-    for c, low in lower.items():
-        if any(ex in low for ex in exclude):
-            continue
-        if any(h == low for h in hints):
-            return c
-    for c, low in lower.items():
-        if any(ex in low for ex in exclude):
-            continue
-        if any(h in low for h in hints):
-            return c
-    return None
-
-
-def _row_looks_like_stmt_header(cells: List[str]) -> bool:
-    """True if a raw row of lowercased/stripped cell strings looks like the
-    real transaction-table header of a bank statement — i.e. it has both a
-    date-ish cell and a debit/credit/balance-ish cell. Used to skip past
-    banner rows (account details, address, opening balance, etc.) that some
-    bank exports place above the actual header row."""
-    if not cells:
-        return False
-    has_date = any(
-        any(h == c or h in c for h in _DATE_COL_HINTS) for c in cells if c
-    )
-    has_amount = any(
-        any(h == c or h in c for h in (*_DEBIT_COL_HINTS, *_CREDIT_COL_HINTS, *_BALANCE_COL_HINTS))
-        for c in cells if c
-    )
-    return has_date and has_amount
-
-
 def _parse_amount(val) -> float:
-    if val is None:
-        return 0.0
-    if isinstance(val, (int, float)):
-        return float(val)
-    s = str(val).strip()
-    if not s or s.lower() in ("nan", "none", "-"):
-        return 0.0
-    
-    s_lower = s.lower()
-    is_neg_dr = "dr" in s_lower or "dr" in s_lower.replace(" ", "")
-    
-    # Strip everything except digits, dots, hyphens, and parenthesis
-    s_clean = re.sub(r'[^\d\.\-\(\)]', '', s_lower)
-    if not s_clean:
-        return 0.0
-        
-    neg = s_clean.startswith("(") and s_clean.endswith(")")
-    s_clean = s_clean.strip("()")
-    try:
-        v = abs(float(s_clean))
-        return -v if (neg or is_neg_dr) else v
-    except Exception:
-        return 0.0
+    v = _bsp.parse_amount(val)
+    return float(v) if v is not None else 0.0
 
 
 def _clean_balance(val):
-    """Sanitize an AI-extracted running balance (statement's own
-    'balance_after' column). Unlike debit/credit, this value isn't run
-    through _parse_amount() at the call sites below, so a malformed or
-    non-numeric value from the AI extraction (e.g. a stray "NaN" token,
-    an unparsable string) could otherwise reach the DB unchanged and later
-    blow up JSON serialization when a report reads it back as a float.
-    Returns None (no known balance for this row) if val is missing or
-    doesn't resolve to a finite number; otherwise returns a finite float."""
-    if val is None:
-        return None
-    parsed = _parse_amount(val)
-    if not math.isfinite(parsed):
-        return None
-    return parsed
+    """Running balance from an AI-read row: a finite number or None."""
+    v = _bsp.parse_amount(val)
+    return v if v is not None and math.isfinite(v) else None
 
 
-def _parse_stmt_date(val) -> str:
-    if val is None:
-        return ""
-    if hasattr(val, "isoformat"):
-        try:
-            return val.date().isoformat() if hasattr(val, "date") else val.isoformat()
-        except Exception:
-            pass
-    s = str(val).strip()
-    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y", "%d-%m-%y", "%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%d-%b-%Y", "%d-%b-%y"):
-        try:
-            return datetime.strptime(s, fmt).date().isoformat()
-        except Exception:
-            continue
-    return s
+def _statement_warnings(summary: dict) -> List[str]:
+    """Plain-language findings of the running-balance check."""
+    out: List[str] = []
+    chk = summary.get("check") or {}
+    if chk.get("rows") and not chk.get("with_balance"):
+        out.append("This statement has no running balance column, so the rows could not be cross-checked. "
+                   "Compare the totals with the bank's own statement.")
+    if chk.get("breaks"):
+        out.append(f"{chk['breaks']} place(s) where the running balance does not follow from the row before "
+                   "(a row is missing from the file or was misread). Check the period around those dates.")
+    if chk.get("swapped"):
+        out.append(f"{chk['swapped']} row(s) had debit and credit the wrong way round in the file; "
+                   "corrected using the running balance.")
+    if chk.get("closing_matches") is False:
+        out.append(f"The statement's closing balance ({summary.get('stated_closing_balance')}) differs from the "
+                   f"last row's balance ({summary.get('closing_balance')}).")
+    if chk.get("skipped"):
+        out.append(f"{chk['skipped']} row(s) with an amount but no readable date were left out.")
+    return out
 
 
-def _looks_like_real_excel(contents: bytes) -> bool:
-    """XLSX/XLSM files are ZIP archives (start with 'PK'); legacy binary XLS
-    files are OLE2 Compound Documents (start with the D0CF11E0 magic bytes).
-    Several Indian bank portals (SBI among them) label a plain tab-delimited
-    text report with a '.xls' extension — that content matches neither
-    signature, and must be parsed as text instead of handed to
-    `pandas.read_excel`, which would raise 'Excel file format cannot be
-    determined' on it."""
-    return contents[:4] == b"PK\x03\x04" or contents[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+async def _read_pdf_statement(contents: bytes, filename: str, password: Optional[str]) -> dict:
+    """Text PDFs are read from their tables directly (exact, no AI). Only if that fails or the
+    result does not agree with the running balance is the AI reader used; the better of the two
+    (fewest balance breaks, then most rows) is kept."""
+    import asyncio as _asyncio
+    tables, _texts = await _asyncio.to_thread(_bsp.parse_pdf_tables, contents, password)
+    if tables and tables["check"].get("ok"):
+        tables["reader"] = "pdf_tables"
+        return tables
+    ai_rows = await _parse_pdf_statement_via_ai(contents, filename, password)
+    ai = _bsp.finalize(ai_rows) if ai_rows else None
+    if ai:
+        ai["reader"] = "ai"
+    candidates = [c for c in (tables, ai) if c and c["transactions"]]
+    if not candidates:
+        return _bsp.finalize([])
+    best = min(candidates, key=lambda c: (c["check"]["breaks"], -c["check"]["rows"]))
+    if best is tables:
+        best["reader"] = "pdf_tables"
+    return best
 
 
-def _read_tabular(contents: bytes, ext: str, header_row: Optional[int] = None):
-    """Reads CSV, genuine XLS/XLSX, or a text report mislabeled '.xls'/'.xlsx'
-    (tab- or comma-delimited, common from Indian bank statement downloads)
-    into a DataFrame, all dtype=str so amounts/dates are parsed by our own
-    logic rather than pandas' locale-dependent guessing."""
-    import pandas as pd
-    if ext == "csv":
-        return pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False, skiprows=header_row or 0)
-    if _looks_like_real_excel(contents):
-        return pd.read_excel(BytesIO(contents), dtype=str, skiprows=header_row or 0)
-    # Mislabeled plain-text export — sniff the delimiter from the first line.
-    text = contents.decode("utf-8", errors="replace")
-    first_line = text.splitlines()[0] if text.splitlines() else ""
-    sep = "\t" if "\t" in first_line else ("," if "," in first_line else r"\s{2,}")
-    return pd.read_csv(
-        BytesIO(contents), dtype=str, keep_default_na=False,
-        sep=sep, engine="python", skiprows=header_row or 0,
-    )
-
-
-def _parse_tabular_statement(contents: bytes, filename: str) -> List[dict]:
-    """CSV / XLSX / mislabeled-text statements — the overwhelming majority of
-    real-world bank exports. Auto-detects the date / narration / debit /
-    credit / balance columns regardless of exact header wording or bank."""
-    ext = filename.rsplit(".", 1)[-1].lower()
-    is_real_excel = ext != "csv" and _looks_like_real_excel(contents)
-
-    df, date_col, columns = None, None, []
-    try:
-        df = _read_tabular(contents, ext)
-        columns = list(df.columns)
-        date_col = _pick_col(columns, _DATE_COL_HINTS)
-    except Exception:
-        df, date_col = None, None
-
-    if not date_col:
-        # Some bank exports have several banner rows (account details,
-        # address, opening balance, etc. — exactly what SBI's export
-        # includes) before the real transaction-table header, and/or aren't
-        # a genuine binary spreadsheet at all despite the extension. Scan
-        # raw rows for the one that looks like the real header (has both a
-        # date-ish and a debit/credit-ish cell), then re-read from there.
-        header_row_idx = None
-        if is_real_excel:
-            import pandas as pd
-            try:
-                raw = pd.read_excel(BytesIO(contents), header=None, dtype=str)
-                for i in range(min(30, len(raw))):
-                    cells = [str(v).strip().lower() for v in raw.iloc[i].tolist()]
-                    if _row_looks_like_stmt_header(cells):
-                        header_row_idx = i
-                        break
-            except Exception:
-                pass
-        else:
-            # Plain text (real CSV, or a report mislabeled .xls/.xlsx) — scan
-            # raw lines directly rather than trusting pandas with a file that
-            # has ragged row widths (banner rows have far fewer delimited
-            # fields than the transaction table), which is what trips up a
-            # naive pandas.read_csv over the whole file in one pass.
-            text = contents.decode("utf-8", errors="replace")
-            lines = text.splitlines()
-            sep = "\t" if any("\t" in l for l in lines[:5]) else ","
-            for i, line in enumerate(lines[:30]):
-                cells = [c.strip().lower() for c in line.split(sep)]
-                if _row_looks_like_stmt_header(cells):
-                    header_row_idx = i
-                    break
-
-        if header_row_idx is not None:
-            try:
-                df = _read_tabular(contents, ext, header_row=header_row_idx)
-                columns = list(df.columns)
-                date_col = _pick_col(columns, _DATE_COL_HINTS)
-            except Exception as e:
-                raise ValueError(f"Found a header row but could not read the transaction table beneath it: {e}")
-
-    if not date_col or df is None:
-        raise ValueError("Could not find a date column in this statement. Check the file has a header row with a 'Date' column.")
-
-    desc_col = _pick_col(columns, _DESC_COL_HINTS) or ""
-    debit_col = _pick_col(columns, _DEBIT_COL_HINTS, exclude=("cr/dr", "dr/cr", "cr_dr", "dr_cr", "type", "indicator"))
-    credit_col = _pick_col(columns, _CREDIT_COL_HINTS, exclude=("cr/dr", "dr/cr", "cr_dr", "dr_cr", "type", "indicator"))
-    balance_col = _pick_col(columns, _BALANCE_COL_HINTS)
-    ref_col = _pick_col(columns, _REF_COL_HINTS) or ""
-
-    # Fallback for single-column "Amount" bank statement exports (common in HDFC/ICICI/SBI)
-    amount_col = None
-    if not debit_col and not credit_col:
-        amount_col = _pick_col(columns, ("amount", "transaction amount", "amt", "amount (inr)", "amount(inr)", "txn amount"))
-
-    txns = []
-    for _, row in df.iterrows():
-        d = _parse_stmt_date(row.get(date_col))
-        if not d:
-            continue
-        
-        debit = 0.0
-        credit = 0.0
-        
-        if amount_col:
-            val = row.get(amount_col)
-            parsed_val = _parse_amount(val)
-            if parsed_val < 0:
-                debit = abs(parsed_val)
-                credit = 0.0
-            else:
-                debit = 0.0
-                credit = abs(parsed_val)
-        else:
-            debit = _parse_amount(row.get(debit_col)) if debit_col else 0.0
-            credit = _parse_amount(row.get(credit_col)) if credit_col else 0.0
-            
-        if not debit and not credit:
-            continue
-            
-        txns.append({
-            "date": d,
-            "description": str(row.get(desc_col, "")).strip() if desc_col else "",
-            "reference": str(row.get(ref_col, "")).strip() if ref_col else "",
-            "debit": round(abs(debit), 2),
-            "credit": round(abs(credit), 2),
-            "balance_after": _parse_amount(row.get(balance_col)) if balance_col else None,
-        })
-    return txns
-
-
-async def _parse_pdf_statement_via_ai(contents: bytes, filename: str) -> List[dict]:
+async def _parse_pdf_statement_via_ai(contents: bytes, filename: str, password: Optional[str] = None) -> List[dict]:
     """Scanned / exported PDF statements — use Gemini 2.0 Flash text extraction when
     a digital text layer is present; otherwise fall back to the vision pipeline."""
     from backend.ai_document_reader import _groq_vision_multipage, _get_gemini_model
@@ -615,8 +433,8 @@ async def _parse_pdf_statement_via_ai(contents: bytes, filename: str) -> List[di
     # Try extracting digital text layer first for 100% accuracy and speed
     extracted_pages = []
     try:
-        with pdfplumber.open(BytesIO(contents)) as pdf:
-            for i, page in enumerate(pdf.pages[:30]):
+        with pdfplumber.open(BytesIO(contents), password=password or "") as pdf:
+            for i, page in enumerate(pdf.pages[:300]):
                 text = page.extract_text()
                 if text and text.strip():
                     extracted_pages.append((i + 1, text.strip()))
@@ -654,7 +472,7 @@ async def _parse_pdf_statement_via_ai(contents: bytes, filename: str) -> List[di
                         cleaned = m.group(0)
                     rows = _json.loads(cleaned)
                     for r in rows if isinstance(rows, list) else []:
-                        d = _parse_stmt_date(r.get("date"))
+                        d = _bsp.parse_date(r.get("date"))
                         if not d:
                             continue
                         out.append({
@@ -681,8 +499,8 @@ async def _parse_pdf_statement_via_ai(contents: bytes, filename: str) -> List[di
     # cap. We still cap at 50 pages to keep memory bounded.
     page_images = []
     try:
-        with pdfplumber.open(BytesIO(contents)) as pdf:
-            for page in pdf.pages[:50]:
+        with pdfplumber.open(BytesIO(contents), password=password or "") as pdf:
+            for page in pdf.pages[:100]:
                 try:
                     pil_img = page.to_image(resolution=150).original
                     if pil_img.mode not in ("RGB", "L"):
@@ -720,7 +538,7 @@ async def _parse_pdf_statement_via_ai(contents: bytes, filename: str) -> List[di
         return []
     out = []
     for r in rows if isinstance(rows, list) else []:
-        d = _parse_stmt_date(r.get("date"))
+        d = _bsp.parse_date(r.get("date"))
         if not d:
             continue
         out.append({
@@ -906,13 +724,26 @@ async def _match_transaction(company_id: str, txn: dict) -> Optional[dict]:
             return _as_suggestion({"type": "zte_sale", "id": doc["id"], "label": customer, "ar_amount": inr_total}, why)
 
         invoices = await db.invoices.find(
-            {"company_id": company_id, "status": {"$nin": ["paid", "cancelled"]},
+            {"company_id": company_id, "status": {"$ne": "cancelled"},
              "invoice_type": {"$nin": ["proforma", "estimate", "credit_note"]},
              "invoice_date": {"$gte": window_from, "$lte": window_to}},
             {"_id": 0},
-        ).to_list(2000)
+        ).to_list(5000)
+        # An invoice marked "paid" with no real receipt (typical of imported invoices) only has a
+        # receipt the system created to match its status. The real money arrives as this bank line:
+        # it must settle that invoice (replacing the system receipt), not be parked in Suspense,
+        # or the same money is counted in Bank twice.
+        paid_ids = [c["id"] for c in invoices if c.get("status") == "paid" and not c.get("paid_bank_txn_id")]
+        really_paid = set()
+        if paid_ids:
+            really_paid = {p["invoice_id"] for p in await db.payments.find(
+                {"invoice_id": {"$in": paid_ids}, "auto_generated": {"$ne": True}}, {"_id": 0, "invoice_id": 1}).to_list(None)}
+        invoices = [c for c in invoices if c.get("status") != "paid"
+                    or (not c.get("paid_bank_txn_id") and c["id"] not in really_paid)]
 
         def _due(c):
+            if c.get("status") == "paid":  # paid only on paper: the whole amount is what arrives
+                return float(c.get("grand_total") or 0)
             due = c.get("amount_due")
             return float(due) if due is not None else float(c.get("grand_total") or c.get("total_amount") or c.get("total") or 0)
         doc, why = _pick_document(amount, desc, invoices, _due, lambda c: c.get("client_name"), lambda c: c.get("invoice_no"))
@@ -1197,7 +1028,7 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
         current_inv = await db.invoices.find_one(
             {"id": match["id"]}, {"_id": 0, "status": 1, "journal_entry_id": 1, "paid_bank_txn_id": 1}
         )
-        if (current_inv and current_inv.get("status") == "paid" and current_inv.get("journal_entry_id")
+        if (current_inv and current_inv.get("status") == "paid" and current_inv.get("paid_bank_txn_id")
                 and current_inv.get("paid_bank_txn_id") != txn.get("id")):
             import logging
             logging.getLogger("bank_accounts").warning(
@@ -1297,6 +1128,7 @@ async def _already_settled_by_other_txn(matched_type: str, matched_id: str, txn_
 @router.post("/bank-accounts/{bank_account_id}/upload-statement")
 async def upload_statement(
     bank_account_id: str, file: UploadFile = File(...), auto_match: bool = Form(default=True),
+    password: Optional[str] = Form(default=None),
     current_user: User = Depends(get_current_user),
 ):
     if not _perm_view_bank(current_user):
@@ -1313,13 +1145,18 @@ async def upload_statement(
 
     warnings: List[str] = []
     parsed_rows: List[dict] = []
+    summary: Optional[dict] = None
     try:
-        if ext in ("csv", "xlsx", "xls"):
-            parsed_rows = _parse_tabular_statement(contents, filename)
+        if ext in ("csv", "xlsx", "xls", "xlsm", "txt", "tsv", "htm", "html", "xml"):
+            summary = _bsp.parse_file(contents, filename)
         elif ext == "pdf":
-            parsed_rows = await _parse_pdf_statement_via_ai(contents, filename)
+            summary = await _read_pdf_statement(contents, filename, password)
         else:
-            raise HTTPException(415, f"Unsupported file type '.{ext}'. Upload a CSV, XLSX, or PDF bank statement.")
+            raise HTTPException(415, f"Unsupported file type '.{ext}'. Upload a CSV, XLS, XLSX or PDF bank statement.")
+        parsed_rows = summary["transactions"]
+        warnings.extend(_statement_warnings(summary))
+    except _bsp.PasswordRequired as pe:
+        raise HTTPException(422, {"code": "pdf_password_required", "message": str(pe)})
     except HTTPException as he:
         # Structural / provider errors — surface the real reason instead of a generic message.
         if he.status_code in (413, 415):
@@ -1348,57 +1185,58 @@ async def upload_statement(
     now = datetime.now(timezone.utc).isoformat()
     saved, matched_count, posted_count, auto_suspensed_count = [], 0, 0, 0
 
-    # ── COMPREHENSIVE MULTI-SET DEDUPLICATION ENGINE ──
-    db_txns = await db.bank_transactions.find({"bank_account_id": bank_account_id}).to_list(100000)
-    db_counts = {}
-    db_refs = set()
+    # ── Duplicates (re-uploading an overlapping statement) ──
+    # A row is a duplicate only when the same date, amount and direction are already on file
+    # with the same reference (or, without one, the same narration), counted as a multiset so
+    # two genuine identical rows in a statement are both kept. The old rule skipped ANY row whose
+    # reference had ever been seen, which silently dropped real transactions (cheque numbers,
+    # "NEFT", reversal entries reuse references).
+    def _dup_key(t) -> tuple:
+        ref = str(t.get("reference") or "").strip().lower()
+        if ref in ("", "-", ".", "0", "nan", "none", "n/a", "null"):
+            ref = ""
+        desc = re.sub(r"\s+", " ", str(t.get("description") or "").strip().lower())
+        return (t["date"], round(float(t.get("debit") or 0.0), 2), round(float(t.get("credit") or 0.0), 2), ref or desc)
+
+    db_txns = await db.bank_transactions.find(
+        {"bank_account_id": bank_account_id},
+        {"_id": 0, "date": 1, "debit": 1, "credit": 1, "reference": 1, "description": 1, "balance_after": 1, "stmt_seq": 1, "created_at": 1},
+    ).to_list(None)
+    db_counts: dict = {}
     for t in db_txns:
-        ref_val = str(t.get("reference") or "").strip().lower()
-        if ref_val and ref_val not in ("", "-", ".", "0", "nan", "none", "n/a", "null"):
-            db_refs.add(ref_val)
-        
-        key = (
-            t["date"],
-            round(float(t.get("debit") or 0.0), 2),
-            round(float(t.get("credit") or 0.0), 2),
-            str(t.get("description") or "").strip().lower()
-        )
-        db_counts[key] = db_counts.get(key, 0) + 1
+        db_counts[_dup_key(t)] = db_counts.get(_dup_key(t), 0) + 1
+    uploaded_counts: dict = {}
+    duplicates = 0
+    # Row order of this statement (oldest first), so the closing balance is the last row's.
+    import time as _time
+    seq_base = int(_time.time() * 1000) * 100000
 
-    uploaded_counts = {}
+    # Does this statement continue from the last one on file?
+    if summary and summary.get("opening_balance") is not None and summary.get("period_from"):
+        earlier = [t for t in db_txns if t.get("date") and t["date"] < summary["period_from"] and t.get("balance_after") is not None]
+        if earlier:
+            last = max(earlier, key=lambda t: (t["date"], t.get("stmt_seq") or 0, t.get("created_at") or ""))
+            if abs(float(last["balance_after"]) - float(summary["opening_balance"])) > 0.5:
+                warnings.append(
+                    f"This statement opens at {summary['opening_balance']:,.2f}, but the balance on file on "
+                    f"{last['date']} is {float(last['balance_after']):,.2f}: a statement for the days in between "
+                    "may be missing.")
 
-    for row in parsed_rows:
+    for idx, row in enumerate(parsed_rows):
         doc = {
             "id": str(uuid.uuid4()), "bank_account_id": bank_account_id, "company_id": bank_acct.get("company_id", ""),
             "date": row["date"], "description": row.get("description", ""), "reference": row.get("reference", ""),
             "debit": row.get("debit", 0.0), "credit": row.get("credit", 0.0), "balance_after": row.get("balance_after"),
+            "stmt_seq": seq_base + int(row.get("seq", idx)),
             "matched_type": None, "matched_id": None, "matched_label": None, "journal_entry_id": None,
             "source_file": filename, "created_by": current_user.id, "created_at": now,
         }
-
-        # 1. Reference number global check
-        ref = str(doc.get("reference") or "").strip().lower()
-        if ref and ref not in ("", "-", ".", "0", "nan", "none", "n/a", "null"):
-            if ref in db_refs:
-                continue
-
-        # 2. Multi-set exact match check
-        desc_key = str(doc.get("description") or "").strip().lower()
-        key = (
-            doc["date"],
-            round(float(doc.get("debit") or 0.0), 2),
-            round(float(doc.get("credit") or 0.0), 2),
-            desc_key
-        )
-        
-        already_in_db = db_counts.get(key, 0)
-        already_processed = uploaded_counts.get(key, 0)
-        
-        if already_processed < already_in_db:
-            uploaded_counts[key] = already_processed + 1
+        key = _dup_key(doc)
+        if uploaded_counts.get(key, 0) < db_counts.get(key, 0):
+            uploaded_counts[key] = uploaded_counts.get(key, 0) + 1
+            duplicates += 1
             continue
-            
-        uploaded_counts[key] = already_processed + 1
+        uploaded_counts[key] = uploaded_counts.get(key, 0) + 1
 
         if auto_match:
             match = await _match_transaction(bank_acct.get("company_id", ""), doc)
@@ -1458,13 +1296,74 @@ async def upload_statement(
         doc.pop("_id", None)
         saved.append(doc)
 
+    statement = None
+    if summary:
+        statement = {k: summary.get(k) for k in ("opening_balance", "closing_balance", "stated_closing_balance",
+                                                  "period_from", "period_to", "total_debit", "total_credit", "check", "reader")}
+        acct_update = {"last_statement": {**statement, "file": filename, "uploaded_at": now}}
+        # First statement of an account with no opening balance set: take it from the statement.
+        if not db_txns and not float(bank_acct.get("opening_balance") or 0) and summary.get("opening_balance"):
+            acct_update["opening_balance"] = round(float(summary["opening_balance"]), 2)
+            acct_update["opening_balance_date"] = summary.get("period_from")
+            warnings.append(f"Opening balance set to {summary['opening_balance']:,.2f} from this statement.")
+        await db.bank_accounts.update_one({"id": bank_account_id}, {"$set": acct_update})
+    if duplicates:
+        warnings.append(f"{duplicates} row(s) were already imported earlier and were skipped.")
+
     return {
         "success": True,
         "bank_account_id": bank_account_id, "transactions_saved": len(saved),
         "auto_matched": matched_count, "auto_posted": posted_count,
-        "auto_suspensed": auto_suspensed_count, "transactions": saved,
+        "auto_suspensed": auto_suspensed_count, "duplicates_skipped": duplicates,
+        "statement": statement, "transactions": saved,
         "warnings": warnings,
     }
+
+
+@router.post("/bank-accounts/{bank_account_id}/rematch-parked")
+async def rematch_parked_lines(bank_account_id: str, current_user: User = Depends(get_current_user)):
+    """Try again to settle lines that were parked in Suspense on import.
+
+    Lines imported before an invoice existed, or before imported "paid on paper" invoices could be
+    matched, went to Suspense; with a system receipt also on the invoice, the same money sat in Bank
+    twice. A line that now matches one invoice/bill with certainty is moved from Suspense to it
+    (the Suspense entry is reversed, the settlement posted); uncertain ones become suggestions."""
+    require_finix_action(current_user, "can_view_bank", "edit")
+    bank_acct = await db.bank_accounts.find_one({"id": bank_account_id}, {"_id": 0, "company_id": 1})
+    if not bank_acct:
+        raise HTTPException(404, "Bank account not found.")
+    company_id = bank_acct.get("company_id", "")
+    parked = await db.bank_transactions.find(
+        {"bank_account_id": bank_account_id, "matched_type": "suspense", "auto_suspensed": True}, {"_id": 0}
+    ).sort([("date", 1), ("stmt_seq", 1)]).to_list(None)
+    settled = suggested = 0
+    for txn in parked:
+        match = await _match_transaction(company_id, txn)
+        if not match or match.get("type") in ("suspense",):
+            continue
+        if "source" in match:
+            await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {"suggested_match": {
+                "matched_type": match["type"], "matched_id": match["id"], "matched_label": match["label"],
+                "pending_approval": True, "reason": match.get("source")}}})
+            suggested += 1
+            continue
+        if match["type"] == "sale" and await _has_real_receipts(match["id"]):
+            continue  # a receipt entered by hand already holds this money: leave it for a person
+        try:
+            await _revert_match_effects(txn)
+            fresh = {**txn, "matched_type": match["type"], "matched_id": match["id"], "matched_label": match["label"],
+                     "journal_entry_id": None}
+            entry_id = await _auto_post_for_match(company_id, fresh, match, current_user.id)
+        except HTTPException:
+            continue
+        await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {
+            "matched_type": match["type"], "matched_id": match["id"], "matched_label": match["label"],
+            "journal_entry_id": entry_id, "auto_suspensed": False, "prev_match_status": fresh.get("prev_match_status"),
+            "prev_amount_paid": fresh.get("prev_amount_paid"), "suggested_match": None}})
+        await _log_recon_audit(fresh, "rematched_from_suspense", current_user,
+                               previous_match={"type": "suspense", "id": txn.get("matched_id"), "label": txn.get("matched_label")})
+        settled += 1
+    return {"checked": len(parked), "settled": settled, "suggested": suggested}
 
 
 @router.get("/bank-accounts/{bank_account_id}/transactions")

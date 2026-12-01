@@ -381,10 +381,24 @@ function BankReconciliationSection({ isDark, companyId }) {
     if (!file || !selectedBank) return;
     setUploading(true);
     try {
-      const form = new FormData();
-      form.append('file', file);
-      form.append('auto_match', 'true');
-      const { data } = await api.post(`/bank-accounts/${selectedBank}/upload-statement`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const send = (password) => {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('auto_match', 'true');
+        if (password) form.append('password', password);
+        return api.post(`/bank-accounts/${selectedBank}/upload-statement`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+      };
+      let data;
+      try {
+        ({ data } = await send());
+      } catch (first) {
+        const det = first?.response?.data?.detail;
+        if (det?.code !== 'pdf_password_required') throw first;
+        const pw = window.prompt(`${det.message}\n\nPDF password:`);
+        if (!pw) { toast.error(det.message); return; }
+        ({ data } = await send(pw));
+      }
+      if (data?.success !== false) (data?.warnings || []).forEach((w) => toast.warning(w));
       if (data?.success === false) {
         toast.warning('No transactions read', { description: (data.warnings || [])[0] });
       } else {
@@ -394,7 +408,8 @@ function BankReconciliationSection({ isDark, companyId }) {
       }
       loadAll(selectedBank);
     } catch (err) {
-      toast.error(err?.response?.data?.detail || 'Upload failed — please try again.');
+      const det = err?.response?.data?.detail;
+      toast.error((typeof det === 'string' ? det : det?.message) || 'Upload failed — please try again.');
     } finally { setUploading(false); e.target.value = ''; }
   };
 

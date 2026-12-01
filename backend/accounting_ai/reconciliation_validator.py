@@ -206,7 +206,7 @@ async def _bank_reality_check(company_id: str) -> Dict[str, float]:
     for ba in bank_accounts:
         latest_txn = await db.bank_transactions.find_one(
             {"bank_account_id": ba["id"], "balance_after": {"$ne": None}},
-            sort=[("date", -1), ("created_at", -1), ("id", -1)],
+            sort=[("date", -1), ("stmt_seq", -1), ("created_at", -1)],
         )
         if latest_txn and latest_txn.get("balance_after") is not None:
             # Defensive: balance_after can originate from an AI-parsed bank

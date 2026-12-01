@@ -187,6 +187,24 @@ function BankAccountsInner() {
   const [uploading, setUploading] = useState(false);
   const [file, setFile] = useState(null);
   const [showNewAccount, setShowNewAccount] = useState(false);
+  const [lastStatement, setLastStatement] = useState(null);
+  const [rematching, setRematching] = useState(false);
+  const rematchParked = async () => {
+    if (!selected) return;
+    setRematching(true);
+    try {
+      const { data } = await api.post(`/bank-accounts/${selected.id}/rematch-parked`);
+      toast.success(data.settled || data.suggested
+        ? `${data.settled} parked line(s) settled against invoices/bills · ${data.suggested} suggestion(s) to review`
+        : `Checked ${data.checked} parked line(s): none match an invoice or bill with certainty yet.`);
+      await fetchAccounts();
+      await fetchTransactions(selected.id);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || 'Could not re-match parked lines');
+    } finally {
+      setRematching(false);
+    }
+  };
   const [form, setForm] = useState({ bank_name: '', account_holder: '', account_number: '', ifsc: '', branch: '', account_type: 'current', opening_balance: 0, upi_id: '', company_id: '' });
   const [savingAccount, setSavingAccount] = useState(false);
   const [companyDetailsLoading, setCompanyDetailsLoading] = useState(false);
@@ -501,17 +519,18 @@ function BankAccountsInner() {
     const dropped = e.dataTransfer?.files?.[0];
     if (!dropped) return;
     const ext = (dropped.name.split('.').pop() || '').toLowerCase();
-    if (!['csv', 'xlsx', 'xls', 'pdf'].includes(ext)) {
-      toast.error('Unsupported file type — upload a CSV, XLSX, or PDF statement.');
+    if (!['csv', 'xlsx', 'xls', 'xlsm', 'txt', 'tsv', 'htm', 'html', 'xml', 'pdf'].includes(ext)) {
+      toast.error('Unsupported file type — upload a CSV, XLS, XLSX or PDF statement.');
       return;
     }
     setFile(dropped);
   };
 
-  const handleUpload = async () => {
+  const handleUpload = async (pdfPassword) => {
     if (!file || !selected) { toast.error('Choose a statement file first'); return; }
     const fd = new FormData();
     fd.append('file', file);
+    if (typeof pdfPassword === 'string' && pdfPassword) fd.append('password', pdfPassword);
     setUploading(true);
     const stop = runProgress();
     try {
@@ -527,14 +546,22 @@ function BankAccountsInner() {
       } else {
         toast.success(`${data.transactions_saved} transactions read · ${data.auto_matched} matched · ${data.auto_posted} posted to ledger`);
         warnings.forEach(w => toast.warning ? toast.warning(w) : toast(w));
+        setLastStatement(data.statement ? { ...data.statement, saved: data.transactions_saved, duplicates: data.duplicates_skipped || 0, warnings } : null);
         setFile(null);
         if (fileRef.current) fileRef.current.value = '';
         await fetchAccounts();
         await fetchTransactions(selected.id);
       }
     } catch (err) {
+      const det = err?.response?.data?.detail;
+      if (det && typeof det === 'object' && det.code === 'pdf_password_required') {
+        const pw = window.prompt(`${det.message}\n\nPDF password:`);
+        if (pw) { setTimeout(() => handleUpload(pw), 950); return; }
+        toast.error(det.message);
+        return;
+      }
       // Prefer the real backend message; only fall back to a generic label.
-      const detail = err?.response?.data?.detail
+      const detail = (typeof det === 'string' ? det : det?.message)
         || err?.response?.data?.warnings?.[0]
         || err?.message
         || 'Could not read this statement';
@@ -1148,7 +1175,7 @@ function BankAccountsInner() {
                         : (isDark ? 'border-slate-700 bg-slate-900/60' : 'border-blue-100 bg-blue-50/60')
                     }`}
                   >
-                    <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls,.pdf" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
+                    <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls,.xlsm,.txt,.tsv,.htm,.html,.xml,.pdf" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
                     {!file ? (
                       <>
                         <UploadCloud className="h-9 w-9 mx-auto mb-3" style={{ color: COLORS.mediumBlue }} />
@@ -1177,7 +1204,28 @@ function BankAccountsInner() {
                       <Button onClick={handleUpload} disabled={uploading || !file} className="rounded-xl text-white" style={{ background: COLORS.deepBlue }}>
                         {uploading ? <MiniLoader height={18} /> : 'Read & Match'}
                       </Button>
+                      <Button type="button" variant="outline" onClick={rematchParked} disabled={rematching} className="rounded-xl"
+                        title="Settle lines parked in Suspense against invoices / bills that now match (fixes money counted twice)">
+                        {rematching ? <MiniLoader height={18} /> : 'Re-match parked lines'}
+                      </Button>
                     </div>
+                    {lastStatement && (
+                      <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-700 p-3 text-left text-[11px]">
+                        <p className="font-bold text-slate-700 dark:text-slate-200 mb-1">
+                          {lastStatement.check?.ok ? '✓ Statement checked against its running balance' : '⚠ Statement read — please review'}
+                          {lastStatement.reader === 'ai' ? ' (read by AI)' : ''}
+                        </p>
+                        <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-slate-600 dark:text-slate-300">
+                          <span>Period</span><span className="text-right">{lastStatement.period_from || '—'} to {lastStatement.period_to || '—'}</span>
+                          <span>Opening balance</span><span className="text-right font-mono">{lastStatement.opening_balance == null ? '—' : fmtC(lastStatement.opening_balance)}</span>
+                          <span>Withdrawals</span><span className="text-right font-mono">{fmtC(lastStatement.total_debit || 0)}</span>
+                          <span>Deposits</span><span className="text-right font-mono">{fmtC(lastStatement.total_credit || 0)}</span>
+                          <span>Closing balance</span><span className="text-right font-mono font-bold">{lastStatement.closing_balance == null ? '—' : fmtC(lastStatement.closing_balance)}</span>
+                          <span>Rows read · new · already imported</span><span className="text-right">{lastStatement.check?.rows ?? 0} · {lastStatement.saved} · {lastStatement.duplicates}</span>
+                        </div>
+                        {(lastStatement.warnings || []).map((w, i) => <p key={i} className="mt-1 text-amber-700 dark:text-amber-300">• {w}</p>)}
+                      </div>
+                    )}
                     {progress && (
                       <div className="mt-4 text-left">
                         <div className="flex justify-between text-[11px] font-bold text-slate-500 mb-1">
