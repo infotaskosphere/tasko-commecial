@@ -79,7 +79,23 @@ async def _invoice_totals(company_id: str) -> Dict[str, float]:
     export_sales = sum(_round2(i.get("grand_total")) for i in invs if _bucket(i) == "export")
     exempt_sales = sum(_round2(i.get("grand_total")) for i in invs if _bucket(i) == "exempt")
 
+    # What the invoice sync actually posts to Sales (4000): every non-cancelled invoice except
+    # proforma/estimate, at total minus GST, credit notes deducted. The old check compared the
+    # Sales ledger with invoice totals INCLUDING GST, so it reported a mismatch for any GST invoice.
+    posted = await db.invoices.find(
+        {**({"company_id": company_id} if company_id else {}), "status": {"$ne": "cancelled"},
+         "invoice_type": {"$nin": ["proforma", "estimate"]}},
+        {"_id": 0, "grand_total": 1, "total_gst": 1, "invoice_type": 1, "status": 1},
+    ).to_list(200000)
+    taxable = 0.0
+    for i in posted:
+        if _round2(i.get("grand_total")) <= 0:
+            continue
+        sign = -1 if (i.get("invoice_type") == "credit_note" or i.get("status") == "credit_note") else 1
+        taxable += sign * (_round2(i.get("grand_total")) - _round2(i.get("total_gst")))
+
     return {
+        "sales_taxable": _round2(taxable),
         "revenue": _round2(revenue),
         "collections": _round2(collections),
         "outstanding": _round2(outstanding),
@@ -366,11 +382,11 @@ async def run_validation_engine(company_id: str = "", auto_fix: bool = True) -> 
                 "expected": tb["accounts_receivable"], "actual": cust_total, "diff": diff,
             })
 
-        diff = _round2(tb["sales_ledger"] - inv["revenue"])
+        diff = _round2(tb["sales_ledger"] - inv["sales_taxable"])
         if abs(diff) > TOLERANCE:
             mismatches.append({
                 "rule": "Sales Ledger = Invoice Revenue",
-                "expected": inv["revenue"], "actual": tb["sales_ledger"], "diff": diff,
+                "expected": inv["sales_taxable"], "actual": tb["sales_ledger"], "diff": diff,
             })
 
         gst_total = inv["gst_sales"] + inv["non_gst_sales"] + inv["export_sales"] + inv["exempt_sales"]

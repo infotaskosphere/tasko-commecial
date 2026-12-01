@@ -27,6 +27,7 @@ import { useAuth } from '@/contexts/AuthContext.jsx';
 import { isCommercialTenant, isPlatformOwner, canPerformFinixAction } from '@/lib/commercialPermissionMatrix';
 import FinixAICommandCenter from '@/components/finix/FinixAICommandCenter.jsx';
 import FinixLearningPanel from '@/components/finix/FinixLearningPanel.jsx';
+import BooksVsInvoices from '@/components/finix/BooksVsInvoices.jsx';
 
 const fmtC = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -1533,7 +1534,7 @@ function FinixDashboardInner() {
               </div>
               <h2 className="text-xl font-extrabold font-mono tracking-tight break-all">{fmtC(revenue)}</h2>
               <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1">
-                <span className="font-semibold text-emerald-500">Matched with Sales ledgers</span>
+                <span className="font-semibold text-emerald-500" title="From the books: this financial year (1 April to today), before GST, credit notes deducted. The Sales page shows totals including GST for every date and all your companies.">This FY · before GST</span>
                 <span className="font-mono text-slate-400">Net Profit: {fmtC(netProfit)}</span>
               </div>
             </div>
@@ -1593,6 +1594,16 @@ function FinixDashboardInner() {
             </div>
 
           </div>
+
+          {companyId && companyId !== ALL_COMPANIES_ID && (
+            <BooksVsInvoices
+              companyId={companyId}
+              dateFrom={currentFinancialYearRange(new Date()).from}
+              dateTo={currentFinancialYearRange(new Date()).to}
+              isDark={isDark}
+              onFixed={() => fetchMetrics(companyId, { force: true })}
+            />
+          )}
 
           {/* ── Financial Health Score & Statutory Compliance Cockpit ── */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">

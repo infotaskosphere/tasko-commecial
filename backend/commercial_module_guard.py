@@ -152,6 +152,7 @@ MODULE_PREFIXES = {
         "/reports/parties",
         "/reports/party-ledger",
         "/reports/validation-engine",
+        "/reports/books-vs-invoices",
         "/reports/ledger-by-code",
         "/reports/finix-dashboard",
         "/v2/exports/ledger",
@@ -323,7 +324,7 @@ FEATURE_PREFIXES = {
         # the frontend still controls which page is visible in navigation.
         "can_read_finix_report_data": (
             "/reports/profit-loss", "/reports/balance-sheet", "/reports/trial-balance",
-            "/reports/validation-engine", "/reports/finix-dashboard", "/reports/mis-compliance",
+            "/reports/validation-engine", "/reports/books-vs-invoices", "/reports/finix-dashboard", "/reports/mis-compliance",
             "/reports/parties", "/reports/party-ledger", "/reports/ledger-by-code",
             "/reports/journal-register",
             # Finix Dashboard AI widgets (health score, statutory summary,

@@ -4786,7 +4786,7 @@ async def invoice_stats(year: Optional[int] = None, month: Optional[int] = None,
     scope = await _all_visible_companies_filter(current_user)
     if scope: q["company_id"] = scope
     every_inv = await db.invoices.find(q, {"_id": 0, "grand_total": 1, "amount_paid": 1,
-        "amount_due": 1, "status": 1, "invoice_date": 1, "client_name": 1, "total_gst": 1}).to_list(5000)
+        "amount_due": 1, "status": 1, "invoice_date": 1, "client_name": 1, "total_gst": 1}).to_list(None)
     # Revenue/outstanding/trend figures now include draft invoices as well —
     # per business rule, a draft (renamed "Invoiced" in the UI) is recognised
     # revenue immediately. sync_invoice_journal_entry() also posts drafts so
@@ -4838,8 +4838,9 @@ async def invoice_stats(year: Optional[int] = None, month: Optional[int] = None,
     mon_inv = [i for i in all_inv if _in_month(i.get("invoice_date", ""), cur_year, cur_mon)]
     trend = []
     for offset in range(11, -1, -1):
-        dt = (date(today.year, today.month, 1) - timedelta(days=offset * 28))
-        y_, m_ = dt.year, dt.month
+        # Step back whole calendar months (28-day steps repeated or skipped months).
+        idx = today.year * 12 + (today.month - 1) - offset
+        y_, m_ = idx // 12, idx % 12 + 1
         mi = [i for i in all_inv if _in_month(i.get("invoice_date", ""), y_, m_)]
         trend.append({"year": y_, "month": m_, "label": date(y_, m_, 1).strftime("%b %y"),
                       "revenue": sum(i.get("grand_total", 0) for i in mi),
