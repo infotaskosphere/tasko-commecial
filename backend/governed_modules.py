@@ -170,4 +170,7 @@ _commercial_master_data_module._company_context = _resilient_commercial_company_
 # compatibility route after replacing the company context so the Master Data
 # page reads exactly the same shared user master used by Roles/People Matrix.
 
-ALL_GOVERNED_ROUTERS: List[APIRouter] = [leave_router, payroll_router, hr_router, performance_router, client_discussion_router, master_data_router, roles_router, backup_restore_router, commercial_master_data_router]
+from backend.performance_reviews import router as performance_reviews_router  # noqa: E402
+
+# Performance uses the real reviews API (backend/performance_reviews.py) instead of the generic stub.
+ALL_GOVERNED_ROUTERS: List[APIRouter] = [leave_router, payroll_router, hr_router, performance_reviews_router, client_discussion_router, master_data_router, roles_router, backup_restore_router, commercial_master_data_router]

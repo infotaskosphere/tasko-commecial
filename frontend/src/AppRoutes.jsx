@@ -71,6 +71,7 @@ const Leave = lazy(() => import('./pages/governed/Leave.jsx'));
 const Payroll = lazy(() => import('./pages/governed/Payroll.jsx'));
 const HR = lazy(() => import('./pages/governed/HR.jsx'));
 const Recruitment = lazy(() => import('./pages/governed/Recruitment.jsx'));
+const Performance = lazy(() => import('./pages/governed/Performance.jsx'));
 const ClientDiscussion = lazy(() => import('./pages/governed/ClientDiscussion.jsx'));
 const MasterData = lazy(() => import('./pages/governed/MasterData.jsx'));
 const Roles = lazy(() => import('./pages/governed/Roles.jsx'));
@@ -334,6 +335,7 @@ export default function AppRoutes() {
           <Route path="/payroll" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_payroll"><PeopleMatrixPageFrame page="payroll"><Payroll /></PeopleMatrixPageFrame></PageGuard></ModuleGate>} />
           <Route path="/hr" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_hr"><PeopleMatrixPageFrame page="hr"><HR /></PeopleMatrixPageFrame></PageGuard></ModuleGate>} />
           <Route path="/recruitment" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_recruitment"><Recruitment /></PageGuard></ModuleGate>} />
+          <Route path="/performance" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_performance"><Performance /></PageGuard></ModuleGate>} />
           <Route path="/client-discussion" element={<ModuleGate module="proposals"><PageGuard module="proposals" page="can_view_client_discussion"><ClientDiscussion /></PageGuard></ModuleGate>} />
 
           <Route path="/engagex" element={<EngageXGate><EngageXDashboard /></EngageXGate>} />

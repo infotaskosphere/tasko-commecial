@@ -68,7 +68,7 @@ TENANT_COLLECTIONS = {
     "vendor_profiles", "vendor_rule_overrides", "vendor_learning_history",
     # HR, Attendance & Payroll
     "attendance", "identix_attendance", "salary_slips", "salary_employees", "departments", "designations",
-    "salary_manual_companies", "interview_candidates", "leaves", "holidays", "staff_activity",
+    "salary_manual_companies", "interview_candidates", "leaves", "holidays", "staff_activity", "performance_reviews",
     # MIS & Analytics
     "mis_manual", "mis_transactions", "mis_uploads", "analytics_data", "kpi_history",
     # AI & Workflow

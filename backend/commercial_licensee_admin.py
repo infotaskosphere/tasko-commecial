@@ -406,8 +406,8 @@ def license_capped_admin_permissions(license_doc: Optional[Dict[str, Any]] = Non
             permissions["can_manage_payroll"] = bool(module_allowed and "can_view_payroll" in selected)
             permissions["can_manage_hr"] = bool(module_allowed and "can_view_hr" in selected)
             permissions["can_manage_recruitment"] = bool(module_allowed and "can_view_recruitment" in selected)
-            permissions["can_view_performance"] = False
-            permissions["can_manage_performance"] = False
+            permissions["can_view_performance"] = bool(module_allowed and "can_view_performance" in selected)
+            permissions["can_manage_performance"] = bool(module_allowed and "can_view_performance" in selected)
 
     return permissions
 

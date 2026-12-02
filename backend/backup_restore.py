@@ -102,7 +102,7 @@ MODULE_COLLECTION_MAP = {
         "invoices", "payments", "purchase_invoices", "purchase_payments", "purchases",
         "bank_accounts", "bank_transactions", "chart_of_accounts", "journal_entries", "journal_lines",
     },
-    "people_matrix": {"attendance", "leave_requests", "payroll_records", "hr_records", "performance_records", "recruitment"},
+    "people_matrix": {"attendance", "leave_requests", "payroll_records", "hr_records", "performance_records", "performance_reviews", "recruitment"},
     "compliance": {"compliance", "gst_reconciliation", "roc_records", "salary_slips", "due_dates"},
     "automation": {"workflow_definitions", "workflow_instances", "workflow_history", "approval_requests", "approval_history", "automation_rules", "business_events", "workflow_audit"},
     "analytics": {"analytics_data", "kpi_history", "recommendation_history", "learning_audit"},
