@@ -361,7 +361,11 @@ async def create_license_record(input_data: Dict[str, Any], created_by: str) -> 
                     logger.exception("Could not roll back incomplete customer shell %s", customer.get("id"))
             raise HTTPException(
                 status_code=503,
-                detail="License issuance stopped because the isolated tenant database could not be provisioned. Verify the MongoDB application user has read/write privileges on taskosphere_tenant_* databases.",
+                detail=(
+                    "License issuance stopped because the customer's database could not be created "
+                    f"({str(getattr(exc, 'details', None) and exc.details.get('errmsg') or exc)[:200]}). "
+                    "Nothing was saved; you can try again once this is fixed."
+                ),
             ) from exc
 
     email_normalized = str(customer.get("email") or "").strip().lower()

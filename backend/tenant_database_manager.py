@@ -13,7 +13,12 @@ from typing import Any
 
 from fastapi import HTTPException
 
-TENANT_DB_PREFIX = "taskosphere_tenant_"
+# MongoDB Atlas shared/free/Flex clusters allow database names of at most 38 bytes, so the
+# per-customer database is "tnt_" + 32 hex characters (36). Customers provisioned before
+# this change keep their original "taskosphere_tenant_<32 hex>" database.
+TENANT_DB_PREFIX = "tnt_"
+LEGACY_TENANT_DB_PREFIX = "taskosphere_tenant_"
+MAX_DATABASE_NAME_BYTES = 38
 TENANT_DB_STATUS_READY = "ready"
 TENANT_DB_STATUS_MIGRATION_REQUIRED = "migration_required"
 
@@ -31,18 +36,34 @@ def tenant_database_name(customer_id: Any) -> str:
     value = str(customer_id or "").strip()
     if not value:
         raise ValueError("customer_id is required to derive a tenant database")
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:32]
-    return f"{TENANT_DB_PREFIX}{digest}"
+    return f"{TENANT_DB_PREFIX}{_digest(value)}"
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:32]
+
+
+def legacy_tenant_database_name(customer_id: Any) -> str:
+    """The name used before the 38-byte limit was respected (existing customers only)."""
+    value = str(customer_id or "").strip()
+    if not value:
+        raise ValueError("customer_id is required to derive a tenant database")
+    return f"{LEGACY_TENANT_DB_PREFIX}{_digest(value)}"
 
 
 def validate_tenant_database_name(customer_id: Any, database_name: Any) -> bool:
-    """Only accept the deterministic database name for the authenticated tenant."""
+    """Only accept the deterministic database name for the authenticated tenant (current
+    short form, or the legacy long form for customers provisioned before the change)."""
     try:
-        expected = tenant_database_name(customer_id)
+        expected = {tenant_database_name(customer_id), legacy_tenant_database_name(customer_id)}
     except (TypeError, ValueError):
         return False
     value = str(database_name or "").strip()
-    return bool(value and re.fullmatch(r"taskosphere_tenant_[a-f0-9]{32}", value) and value == expected)
+    return bool(
+        value
+        and re.fullmatch(r"(?:tnt_|taskosphere_tenant_)[a-f0-9]{32}", value)
+        and value in expected
+    )
 
 
 async def provision_tenant_database(mongo_client: Any, customer_id: Any) -> dict[str, str]:
