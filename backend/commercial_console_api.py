@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 import os
+import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -22,6 +23,7 @@ from backend.models import User
 from backend.platform_owner import is_platform_owner
 from backend.commercial_onboarding_approval import router as commercial_onboarding_approval_router
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/commercial-console", tags=["commercial-console"])
 router.include_router(commercial_onboarding_approval_router)
 
@@ -85,7 +87,14 @@ async def get_system_health(user: User = Depends(require_commercial_admin)):
     db_latency_ms = 0.0
     try:
         t0 = time.perf_counter()
-        await db.command("ping")
+        # Ping through the raw client: the tenant-aware `db` facade treats attribute
+        # access as a collection name, so db.command(...) is not a database command.
+        from backend import dependencies as _deps
+        _client = getattr(_deps, "client", None)
+        if _client is not None:
+            await _client.admin.command("ping")
+        else:
+            await getattr(_deps, "_raw_db", db).command("ping")
         db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     except Exception as e:
         db_status = "Degraded"
@@ -121,10 +130,12 @@ async def get_system_health(user: User = Depends(require_commercial_admin)):
     aiweave_healthy = True
     aiweave_accounts_count = 0
     try:
-        from backend.ai.omni.registry import MODEL_CATALOG
-        from backend.ai.omni.accounts import ACCOUNT_HEALTH_MANAGER
-        aiweave_accounts_count = len(ACCOUNT_HEALTH_MANAGER._accounts)
+        from backend.ai.omni.registry import MODEL_CATALOG  # noqa: F401  (engine importable)
+        from backend.ai.omni.accounts import ACCOUNT_HEALTH_MANAGER  # noqa: F401
+        from backend import dependencies as _deps
+        aiweave_accounts_count = await getattr(_deps, "_raw_db", db).aiweave_provider_accounts.count_documents({})
     except Exception:
+        logger.exception("AIWeave health check failed")
         aiweave_healthy = False
 
     services.append({

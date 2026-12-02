@@ -637,6 +637,16 @@ def _scope_update(update: Any, query: Any = None) -> Any:
         )
         if _is_commercial_control_context() and has_company_update:
             return update
+        query_company_value = query.get(COMPANY_FIELD) if isinstance(query, dict) else None
+        if (
+            isinstance(query_company_value, str)
+            and query_company_value.strip()
+            and not has_company_update
+            and _is_commercial_control_context()
+        ):
+            # Trusted commercial code (e.g. the licence invoice's ledger sync) updating rows of
+            # one named company without moving them: the query already pins the company.
+            return update
         requested_update_company = set_values.get(COMPANY_FIELD)
         if requested_update_company is None:
             requested_update_company = result.get(COMPANY_FIELD)
