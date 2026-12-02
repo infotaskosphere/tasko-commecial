@@ -45,6 +45,7 @@ import EmailTemplatesTab from "@/components/commercial/EmailTemplatesTab.jsx";
 import EmailDeliveryLogsTab from "@/components/commercial/EmailDeliveryLogsTab.jsx";
 import AccountRecoveryTab from "@/components/commercial/AccountRecoveryTab.jsx";
 import LicenseeEmailModal from "@/components/commercial/LicenseeEmailModal.jsx";
+import LicenseShareActions from "@/components/commercial/LicenseShareActions.jsx";
 
 const MODULE_LABELS = Object.freeze({
   taskosphere: "Taskosphere",
@@ -815,6 +816,7 @@ export default function MasterConsole() {
               </div>
             </div>
           </div>
+          <LicenseShareActions license={created} moduleLabels={MODULE_LABELS} />
         </div>
       )}
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ArrowRight, BarChart3, Bot, CalendarDays, CheckCircle2, CheckSquare2, Eye, EyeOff, FileText, FolderOpen, Globe2, KeyRound, LockKeyhole, Receipt, ShieldCheck, Sparkles, Building2, UserPlus, UsersRound } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/contexts/AuthContext";
 import AccountChooser from "@/components/AccountChooser";
@@ -79,6 +79,14 @@ export default function Login() {
   const [adminPassword, setAdminPassword] = useState("");
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [lookupBusy, setLookupBusy] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Activation link shared from the Commercial Console: /login?activate=1&company=…&license=…
+  useEffect(() => {
+    if (searchParams.get("activate") !== "1") return;
+    setMode("license");
+    if (searchParams.get("company")) setCompanyName(searchParams.get("company"));
+    if (searchParams.get("license")) setLicenseKey(String(searchParams.get("license")).toUpperCase());
+  }, [searchParams]);
   useEffect(() => { getPublicWebsiteConfig().then(setConfig).catch(() => setConfig(null)); }, []);
   useEffect(() => {
     if (!serverWaking) return;
@@ -172,10 +180,26 @@ export default function Login() {
     setLookupBusy(true);
     try {
       const result = await createLicensedAdmin({ company_name: licensedCustomer.customer.company_name, license_key: licenseKey.trim().toUpperCase(), full_name: adminName, email: adminEmail, password: adminPassword });
-      login(result, true);
-      try { window.postMessage({ type: "SET_TOKEN", token: result.access_token }, window.location.origin); } catch {}
-      toast.success("Admin account created. Your workspace is ready.");
+      // Admin created: go to the sign-in form with the new login email filled in.
+      setEmail(result?.user?.email || adminEmail);
+      setPassword("");
+      setAdminPassword("");
+      setLicensedCustomer(null);
+      setLicenseKey("");
+      setCompanyName("");
+      setMode("signin");
+      if (searchParams.get("activate")) setSearchParams({}, { replace: true });
+      toast.success("Admin login created. Sign in with your new email and password.");
     } catch (error) {
+      if (error?.response?.status === 409) {
+        // The administrator already exists (e.g. a second click): take them to sign in.
+        setEmail(adminEmail);
+        setAdminPassword("");
+        setLicensedCustomer(null);
+        setMode("signin");
+        toast.info("This company's admin login already exists. Please sign in.");
+        return;
+      }
       toast.error(error?.response?.data?.detail || "Unable to create the admin account.");
     } finally { setLookupBusy(false); }
   };
