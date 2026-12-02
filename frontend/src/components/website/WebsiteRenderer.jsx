@@ -202,7 +202,7 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage }) {
         <div className="flex min-w-0 flex-1 items-center gap-3">
           {h.logo !== false && (
             <div
-              className={`relative ${editor ? "group cursor-pointer" : ""}`}
+              className={`relative shrink-0 ${editor ? "group cursor-pointer" : ""}`}
               onClick={(e) => {
                 if (editor && onEditImage) {
                   e.stopPropagation();
@@ -277,6 +277,14 @@ export const HERO_MODULES = [
     description: "AI that reads your documents and does the busywork: extraction, drafting and smart assistance." },
 ];
 
+export const SHOW_SLIDE_EVENT = "website:show-slide";
+
+/** The slides a hero shows: its own list when edited, otherwise the default apps. */
+export function heroSlides(data) {
+  const list = Array.isArray(data?.modules) && data.modules.length ? data.modules : HERO_MODULES;
+  return list.filter((m) => m && m.visible !== false);
+}
+
 function useReducedMotion() {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
@@ -290,7 +298,7 @@ function useReducedMotion() {
   return reduced;
 }
 
-function ModuleSlider({ modules, index, onChange, dark, paused, onPause }) {
+function ModuleSlider({ modules, index, onChange, dark, paused, onPause, editor, onEditSlide }) {
   const go = (step) => onChange((index + step + modules.length) % modules.length);
   return (
     <div
@@ -311,8 +319,22 @@ function ModuleSlider({ modules, index, onChange, dark, paused, onPause }) {
               i === index ? "opacity-100 translate-x-0" : i < index ? "pointer-events-none opacity-0 -translate-x-8" : "pointer-events-none opacity-0 translate-x-8"
             }`}
           >
-            <img src={m.logo} alt={m.name} className="max-h-[150px] max-w-[85%] object-contain mix-blend-multiply" loading={i === 0 ? "eager" : "lazy"} />
+            {m.logo ? (
+              <img src={m.logo} alt={m.name} className={`max-h-[150px] max-w-[85%] object-contain mix-blend-multiply ${editor ? "cursor-pointer" : ""}`}
+                loading={i === 0 ? "eager" : "lazy"}
+                onClick={editor && onEditSlide ? (e) => { e.stopPropagation(); onEditSlide(i, "logo"); } : undefined} />
+            ) : (
+              <button type="button" onClick={editor && onEditSlide ? (e) => { e.stopPropagation(); onEditSlide(i, "logo"); } : undefined}
+                className="flex h-32 w-56 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 text-xs font-semibold text-slate-400">
+                <ImageIcon size={22} />{editor ? "Click to add this app's logo" : m.name}
+              </button>
+            )}
             <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-bold uppercase tracking-[.16em] text-slate-500">{m.name}</span>
+            {editor && (
+              <span className="absolute right-3 top-3 hidden items-center gap-1 rounded-lg bg-blue-600/90 px-2.5 py-1 text-xs font-semibold text-white shadow group-hover:inline-flex">
+                <ImageIcon size={12} /> Click the logo to replace
+              </span>
+            )}
           </div>
         ))}
       </div>
@@ -345,22 +367,37 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
   const dark = d.theme !== "light";
   const bg = d.backgroundColor || (dark ? `linear-gradient(135deg, ${design.primary || "#0D3B66"} 0%, #102A43 58%, #061827 100%)` : "#f8fafc");
   const align = d.contentAlign || "left";
-  // On the public page the hero image is a slider of the suite's apps (turn off with
-  // data.moduleSlider = false). In the website editor the single editable image is kept.
-  const slider = !editor && d.moduleSlider !== false;
-  const modules = Array.isArray(d.modules) && d.modules.length ? d.modules : HERO_MODULES;
+  // The hero image is a slider of the suite's apps (Website Studio → Hero → App slider; off
+  // with data.moduleSlider = false). The description and the main button follow the slide.
+  // In the editor it does not auto-advance, so the owner can edit the slide on screen.
+  const modules = heroSlides(d);
+  const slider = d.moduleSlider !== false && modules.length > 0;
   const [slide, setSlide] = useState(0);
   const [paused, setPaused] = useState(false);
   const reducedMotion = useReducedMotion();
+  const intervalMs = Math.min(Math.max(Number(d.slideInterval) || 4.5, 2), 20) * 1000;
   useEffect(() => {
-    if (!slider || paused || reducedMotion) return undefined;
-    const id = window.setTimeout(() => setSlide((i) => (i + 1) % modules.length), 4500);
+    if (!slider || editor || paused || reducedMotion || modules.length < 2) return undefined;
+    const id = window.setTimeout(() => setSlide((i) => (i + 1) % modules.length), intervalMs);
     return () => window.clearTimeout(id);
-  }, [slider, paused, reducedMotion, slide, modules.length]);
+  }, [slider, editor, paused, reducedMotion, slide, modules.length, intervalMs]);
+  useEffect(() => {
+    if (!editor) return undefined;
+    const show = (e) => {
+      if (e.detail?.sectionId !== section.id) return;
+      const visibleIndex = modules.findIndex((m) => m.key === e.detail.key);
+      if (visibleIndex >= 0) setSlide(visibleIndex);
+    };
+    window.addEventListener(SHOW_SLIDE_EVENT, show);
+    return () => window.removeEventListener(SHOW_SLIDE_EVENT, show);
+  }, [editor, section.id, modules]);
   const current = slider ? modules[slide % modules.length] : null;
-  const subtitle = current ? current.description : d.subtitle;
-  const primaryText = current ? `Explore ${current.name}` : d.primaryText;
+  const subtitle = current ? (current.description || d.subtitle) : d.subtitle;
+  const primaryText = current ? (current.buttonText || `Explore ${current.name}`) : d.primaryText;
   const primaryHref = current ? (current.route || d.primaryHref) : d.primaryHref;
+  const editSlide = (i, field) => onEditImage && field === "logo"
+    ? onEditImage(section.id, `slide:${modules[i].key}:logo`, modules[i].logo)
+    : onEditText && onEditText(section.id, `slide:${modules[i].key}:${field}`, modules[i][field] || "");
 
   return (
     <section id={`section-${section.id}`} style={{ ...sectionStyle(section, design), background: bg, color: dark ? "#fff" : design.text }}>
@@ -377,7 +414,9 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
           {subtitle && (
             <p aria-live="polite" className={`mt-6 min-h-[3.5rem] max-w-2xl text-base leading-7 sm:text-lg ${dark ? "text-white/75" : "text-slate-600"} ${align === "center" ? "mx-auto" : ""}`}>
               {current ? (
-                <span key={current.key} className="inline-block animate-[heroFade_.5s_ease-out]">{subtitle}</span>
+                <span key={current.key}
+                  onClick={editor ? (e) => { e.stopPropagation(); editSlide(slide % modules.length, "description"); } : undefined}
+                  className={`inline-block animate-[heroFade_.5s_ease-out] ${editor ? "cursor-text rounded px-1 hover:outline-dashed hover:outline-2 hover:outline-blue-400" : ""}`}>{subtitle}</span>
               ) : (
                 <DirectEditableText tag="span" text={d.subtitle} fieldKey="subtitle" sectionId={section.id} editor={editor} onEditText={onEditText} />
               )}
@@ -388,7 +427,7 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
             {primaryText && (
               <SmartLink
                 href={primaryHref || "#"}
-                onClick={editor && onEditButton ? () => onEditButton(section.id, "primary") : undefined}
+                onClick={editor && onEditButton ? () => (current ? editSlide(slide % modules.length, "buttonText") : onEditButton(section.id, "primary")) : undefined}
                 className="rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:scale-[1.02]"
                 style={{ background: design.accent || "#1FAF5A" }}
               >
@@ -409,7 +448,8 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
         </div>
         <div className={`relative flex min-h-[300px] items-center justify-center ${d.imagePosition === "left" ? "order-first lg:order-first" : ""}`}>
           {slider ? (
-            <ModuleSlider modules={modules} index={slide % modules.length} onChange={setSlide} dark={dark} paused={paused || reducedMotion} onPause={setPaused} />
+            <ModuleSlider modules={modules} index={slide % modules.length} onChange={setSlide} dark={dark}
+              paused={paused || reducedMotion || !!editor} onPause={setPaused} editor={editor} onEditSlide={editSlide} />
           ) : (
           <div
             className={`group relative flex w-full min-h-[300px] items-center justify-center overflow-hidden rounded-3xl border p-5 shadow-2xl ${

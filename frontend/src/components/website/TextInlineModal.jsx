@@ -29,12 +29,16 @@ export default function TextInlineModal({
     onSave(sectionId, fieldKey, text);
     onClose();
   };
+  const FIELD_NAMES = { title: "Heading", heading: "Heading", subtitle: "Description", body: "Text", text: "Text",
+    badge: "Badge", description: "Description", buttonText: "Button text", name: "Name", button: "Button text" };
+  const slide = /^slide:([^:]+):(.+)$/.exec(fieldKey || "");
+  const fieldName = slide ? `${FIELD_NAMES[slide[2]] || slide[2]} of the "${slide[1]}" slide` : (FIELD_NAMES[fieldKey] || fieldKey);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-sm">
       <div className="w-full max-w-lg rounded-3xl bg-white shadow-2xl overflow-hidden border border-slate-100">
         {/* Header */}
-        <PopupHeader icon={Type} eyebrow="Website Studio" title="Direct Text Editor" subtitle={<>Editing field: {fieldKey}</>} onClose={onClose} />
+        <PopupHeader icon={Type} eyebrow="Website Studio" title="Direct Text Editor" subtitle={<>Editing: {fieldName} · Ctrl+Enter to apply, Esc to cancel</>} onClose={onClose} />
 
         {/* Text Input area */}
         <div className="p-6 space-y-4">
@@ -43,6 +47,7 @@ export default function TextInlineModal({
               rows={4}
               value={text}
               onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); handleApply(); } }}
               className="w-full rounded-2xl border border-slate-200 p-4 text-sm font-medium leading-relaxed text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               autoFocus
             />

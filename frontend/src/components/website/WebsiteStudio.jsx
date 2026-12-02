@@ -9,7 +9,7 @@ import {
   downloadWebsiteHTML
 } from "@/lib/websiteApi";
 
-import WebsiteRenderer, { DEFAULT_BUILDER } from "./WebsiteRenderer";
+import WebsiteRenderer, { DEFAULT_BUILDER, HERO_MODULES } from "./WebsiteRenderer";
 import StudioTopBar from "./StudioTopBar";
 import PageNavigator from "./PageNavigator";
 import SectionPropertiesDrawer from "./SectionPropertiesDrawer";
@@ -75,9 +75,15 @@ export default function WebsiteStudio() {
   const historyRef = useRef([]);
   const futureRef = useRef([]);
 
-  const pushHistory = useCallback((currentConfig) => {
-    historyRef.current.push(JSON.parse(JSON.stringify(currentConfig)));
-    if (historyRef.current.length > 30) historyRef.current.shift();
+  const lastPushRef = useRef(0);
+  const pushHistory = useCallback((currentConfig, { coalesce = false } = {}) => {
+    // Typing in a field makes one undo step per pause, not one per keystroke.
+    const now = Date.now();
+    if (!(coalesce && now - lastPushRef.current < 900 && historyRef.current.length)) {
+      historyRef.current.push(JSON.parse(JSON.stringify(currentConfig)));
+      if (historyRef.current.length > 50) historyRef.current.shift();
+    }
+    lastPushRef.current = now;
     futureRef.current = [];
     setSaveStatus("unsaved");
   }, []);
@@ -116,6 +122,48 @@ export default function WebsiteStudio() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [config]);
 
+  // Unsaved work: warn before leaving, keep a local draft, Ctrl+S saves.
+  const saveRef = useRef(null);
+  useEffect(() => {
+    const warn = (e) => {
+      if (saveStatus === "unsaved") { e.preventDefault(); e.returnValue = ""; }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [saveStatus]);
+  useEffect(() => {
+    if (loading || saveStatus !== "unsaved") return undefined;
+    const id = window.setTimeout(() => {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ at: Date.now(), config, identity })); } catch {}
+    }, 800);
+    return () => window.clearTimeout(id);
+  }, [config, identity, saveStatus, loading]);
+  // Escape closes the top-most open dialog (then the side panel).
+  const escRef = useRef(null);
+  escRef.current = () => {
+    const closers = [
+      [textTarget, () => setTextTarget(null)], [buttonTarget, () => setButtonTarget(null)],
+      [mediaTarget, () => setMediaTarget(null)], [showSectionLibrary, () => setShowSectionLibrary(false)],
+      [showThemeCustomizer, () => setShowThemeCustomizer(false)], [showAiAssistant, () => setShowAiAssistant(false)],
+      [showOnboarding, () => setShowOnboarding(false)], [showPublishModal, () => setShowPublishModal(false)],
+      [drawerType, () => setDrawerType(null)],
+    ];
+    const hit = closers.find(([open]) => open);
+    if (hit) { hit[1](); return true; }
+    return false;
+  };
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape" && escRef.current?.()) { e.preventDefault(); return; }
+      if ((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "S")) {
+        e.preventDefault();
+        saveRef.current?.().catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // Load existing website config on mount
   useEffect(() => {
     let alive = true;
@@ -140,7 +188,21 @@ export default function WebsiteStudio() {
       } catch (err) {
         console.warn("Could not load remote config, using defaults:", err);
       } finally {
-        if (alive) setLoading(false);
+        if (alive) {
+          setLoading(false);
+          try {
+            const draft = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+            if (draft?.config?.pages?.length) {
+              const when = new Date(draft.at).toLocaleString();
+              toast("Unsaved changes found", {
+                description: `From ${when}. Restore them?`,
+                duration: 20000,
+                action: { label: "Restore", onClick: () => { setConfig(draft.config); if (draft.identity) setIdentity(draft.identity); setSaveStatus("unsaved"); } },
+                cancel: { label: "Discard", onClick: () => { try { localStorage.removeItem(STORAGE_KEY); } catch {} } },
+              });
+            }
+          } catch {}
+        }
       }
     };
     load();
@@ -361,8 +423,8 @@ export default function WebsiteStudio() {
   };
 
   // Section Patch Helpers
-  const patchSectionData = (sectionId, patch) => {
-    pushHistory(config);
+  const patchSectionData = (sectionId, patch, opts) => {
+    pushHistory(config, opts);
     setConfig((prev) => ({
       ...prev,
       pages: prev.pages.map((p) =>
@@ -378,8 +440,8 @@ export default function WebsiteStudio() {
     }));
   };
 
-  const patchSectionStyle = (sectionId, patch) => {
-    pushHistory(config);
+  const patchSectionStyle = (sectionId, patch, opts) => {
+    pushHistory(config, opts);
     setConfig((prev) => ({
       ...prev,
       pages: prev.pages.map((p) =>
@@ -395,13 +457,30 @@ export default function WebsiteStudio() {
     }));
   };
 
+  // Hero app slides: the section keeps its own copy once edited (defaults until then).
+  const slidesOf = (sectionId) => {
+    const sec = activePage?.sections?.find((x) => x.id === sectionId);
+    const list = sec?.data?.modules;
+    return Array.isArray(list) && list.length ? list : JSON.parse(JSON.stringify(HERO_MODULES));
+  };
+  const patchSlide = (sectionId, key, patch, opts) => {
+    const next = slidesOf(sectionId).map((m) => (m.key === key ? { ...m, ...patch } : m));
+    patchSectionData(sectionId, { modules: next }, opts);
+  };
+  const parseSlideKey = (fieldKey) => {
+    const m = /^slide:([^:]+):(.+)$/.exec(fieldKey || "");
+    return m ? { key: m[1], field: m[2] } : null;
+  };
+
   // Direct In-Canvas Editing Handlers
   const handleEditText = (sectionId, fieldKey, initialText) => {
     setTextTarget({ sectionId, fieldKey, initialText });
   };
 
   const handleSaveEditText = (sectionId, fieldKey, newText) => {
-    patchSectionData(sectionId, { [fieldKey]: newText });
+    const slideRef = parseSlideKey(fieldKey);
+    if (slideRef) patchSlide(sectionId, slideRef.key, { [slideRef.field]: newText });
+    else patchSectionData(sectionId, { [fieldKey]: newText });
     setTextTarget(null);
   };
 
@@ -420,6 +499,9 @@ export default function WebsiteStudio() {
           identity: { ...(prev.global?.identity || {}), logoUrl: selectedUrl },
         },
       }));
+    } else if (parseSlideKey(mediaTarget.fieldKey)) {
+      const ref = parseSlideKey(mediaTarget.fieldKey);
+      patchSlide(mediaTarget.sectionId, ref.key, { [ref.field]: selectedUrl });
     } else if (mediaTarget.fieldKey.startsWith("gallery_")) {
       const idx = Number(mediaTarget.fieldKey.split("_")[1]);
       const currentItems = activePage.sections.find((s) => s.id === mediaTarget.sectionId)?.data?.items || [];
@@ -433,6 +515,9 @@ export default function WebsiteStudio() {
   };
 
   const handleEditButton = (sectionId, buttonKey) => {
+    // The button editor reads the selected section: select the one whose button was clicked.
+    setSelectedSectionId(sectionId);
+    setDrawerType("section");
     setButtonTarget({ sectionId, buttonKey });
   };
 
@@ -472,6 +557,7 @@ export default function WebsiteStudio() {
   };
 
   const handlePatchIdentity = (identityPatch) => {
+    setSaveStatus("unsaved");
     setIdentity((prev) => ({ ...prev, ...identityPatch }));
     setConfig((prev) => ({
       ...prev,
@@ -523,6 +609,7 @@ export default function WebsiteStudio() {
         builder: config,
       };
       await saveWebsiteConfig(payload);
+      try { localStorage.removeItem(STORAGE_KEY); } catch {}
       setSaveStatus("saved");
       toast.success("Website saved successfully!");
       return true;
@@ -532,6 +619,8 @@ export default function WebsiteStudio() {
       throw err;
     }
   };
+
+  saveRef.current = handleSave;
 
   // Publish Website to Public
   const handlePublish = async () => {
@@ -620,13 +709,16 @@ export default function WebsiteStudio() {
 
         {/* RIGHT PANEL: Visual Editing Drawer (Context-sensitive, hidden in preview) */}
         {!isPreviewMode && drawerType && (
-          <aside className="w-80 min-w-0 shrink-0 border-l border-slate-200 bg-white shadow-xl flex flex-col z-30 animate-in slide-in-from-right duration-200">
+          <aside className="w-[380px] min-w-0 shrink-0 border-l border-slate-200 bg-white shadow-xl flex flex-col z-30 animate-in slide-in-from-right duration-200">
             {drawerType === "section" && selectedSection && (
               <SectionPropertiesDrawer
                 section={selectedSection}
                 globalDesign={config.global?.design}
-                onPatchSectionData={patchSectionData}
-                onPatchSectionStyle={patchSectionStyle}
+                onPatchSectionData={(id, patch) => patchSectionData(id, patch, { coalesce: true })}
+                onPatchSectionStyle={(id, patch) => patchSectionStyle(id, patch, { coalesce: true })}
+                slides={selectedSection.type === "hero" ? slidesOf(selectedSection.id) : null}
+                onPatchSlides={(id, modules) => patchSectionData(id, { modules }, { coalesce: true })}
+                onPickSlideLogo={(id, key, url) => handleEditImage(id, `slide:${key}:logo`, url)}
                 onOpenMediaLibrary={(secId, field) =>
                   handleEditImage(secId, field, selectedSection.data?.[field])
                 }

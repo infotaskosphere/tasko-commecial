@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ChevronUp
 } from "lucide-react";
+import { HeroSlidesEditor, ItemsEditor } from "./DrawerEditors";
 
 export default function SectionPropertiesDrawer({
   section,
@@ -26,6 +27,9 @@ export default function SectionPropertiesDrawer({
   onOpenMediaLibrary,
   onOpenButtonEditor,
   onClose,
+  slides = null,
+  onPatchSlides,
+  onPickSlideLogo,
 }) {
   const [activeTab, setActiveTab] = useState("content"); // 'content' | 'appearance' | 'spacing'
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -33,6 +37,9 @@ export default function SectionPropertiesDrawer({
   if (!section) return null;
   const d = section.data || {};
   const s = section.style || {};
+  const sliderOn = section.type === "hero" && slides && d.moduleSlider !== false;
+  const itemsHeading = { features: "Module cards", pricing: "Plans", testimonials: "Testimonials", faq: "Questions",
+    stats: "Figures", team: "People", services: "Services" }[section.type] || "Items";
 
   return (
     <div className="flex h-full flex-col bg-white">
@@ -113,10 +120,17 @@ export default function SectionPropertiesDrawer({
               </div>
             )}
 
+            {section.type === "hero" && slides && onPatchSlides && (
+              <HeroSlidesEditor section={section} slides={slides} onPatchData={onPatchSectionData}
+                onPatchSlides={onPatchSlides} onPickLogo={onPickSlideLogo} />
+            )}
+
             {/* Subtitle / Description / Body */}
             {(d.subtitle !== undefined || d.body !== undefined || d.text !== undefined) && (
               <div>
-                <label className="block text-xs font-bold text-slate-700">Description / Text</label>
+                <label className="block text-xs font-bold text-slate-700">
+                  Description / Text{sliderOn && <span className="font-normal text-slate-400"> (used when the slider is off)</span>}
+                </label>
                 <textarea
                   rows={4}
                   value={d.subtitle || d.body || d.text || ""}
@@ -133,7 +147,9 @@ export default function SectionPropertiesDrawer({
             {/* Section Image */}
             {d.image !== undefined && (
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-700">Section Image</label>
+                <label className="block text-xs font-bold text-slate-700">
+                  Section Image{sliderOn && <span className="font-normal text-slate-400"> (used when the slider is off)</span>}
+                </label>
                 <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
                   <div className="flex h-14 w-20 items-center justify-center rounded-xl bg-white overflow-hidden shadow-sm">
                     {d.image ? (
@@ -170,6 +186,9 @@ export default function SectionPropertiesDrawer({
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                   Call to Action Buttons
                 </span>
+                {sliderOn && (
+                  <p className="text-[11px] text-slate-500">The main button follows the app slider (set its text and link per slide above). The settings below apply when the slider is off.</p>
+                )}
                 <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
                     <div>
@@ -213,6 +232,8 @@ export default function SectionPropertiesDrawer({
                 )}
               </div>
             )}
+
+            <ItemsEditor section={section} onPatchData={onPatchSectionData} heading={itemsHeading} />
 
             {/* Text Alignment */}
             <div>
