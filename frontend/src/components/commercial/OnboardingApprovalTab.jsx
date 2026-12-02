@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { PopupHeader } from "@/components/ui/popup-header";
 import { getOnboardingApplications, reviewOnboardingApplication } from "@/lib/commercialConsoleApi";
 import { getLicenseState } from "@/lib/licenseApi";
+import OnboardingLinkShare from "./OnboardingLinkShare";
 
 const STATUSES = [
   { value: "pending", label: "Pending" },
@@ -255,7 +256,7 @@ export default function OnboardingApprovalTab({ modules = [], invoiceCompanies =
           <div className="min-w-0">
             <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-blue-700">Commercial Licensing</p>
             <h2 className="mt-1 text-xl font-bold text-slate-900">Onboarding Approval</h2>
-            <p className="mt-1 text-sm text-slate-500">Review Google Form applications and approve using the existing commercial license flow.</p>
+            <p className="mt-1 text-sm text-slate-500">Review applications from your onboarding link (or Google Form) and approve them with the commercial license flow.</p>
           </div>
         </div>
         <button onClick={() => load(true)} disabled={refreshing} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-60">
@@ -288,8 +289,10 @@ export default function OnboardingApprovalTab({ modules = [], invoiceCompanies =
       </div>
     </div>
 
+    <OnboardingLinkShare />
+
     {loading ? <div className="flex items-center justify-center gap-2 py-14 text-sm text-slate-500"><Loader2 className="animate-spin" size={18}/> Loading applications…</div>
-      : visibleItems.length === 0 ? <div className={card + " p-10 text-center"}><Building2 className="mx-auto mb-3 text-slate-300" size={34}/><p className="font-semibold text-slate-800">No applications found</p><p className="mt-1 text-sm text-slate-500">Google Form submissions appear after the Apps Script bridge is configured.</p></div>
+      : visibleItems.length === 0 ? <div className={card + " p-10 text-center"}><Building2 className="mx-auto mb-3 text-slate-300" size={34}/><p className="font-semibold text-slate-800">No applications found</p><p className="mt-1 text-sm text-slate-500">Share the onboarding link above; each application a client submits appears here.</p></div>
       : <div className={card + " overflow-hidden"}><div className="overflow-x-auto"><table className="w-full min-w-[980px] text-sm"><colgroup><col className="w-[160px]"/><col className="w-[180px]"/><col className="w-[150px]"/><col className="w-[200px]"/><col className="w-[110px]"/><col className="w-[170px]"/><col className="w-[100px]"/></colgroup>
         <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500"><tr>{["Application ID","Applicant","Contact","License request","Submitted","Status","Action"].map((h) => <th key={h} className="px-4 py-3 text-left font-bold">{h}</th>)}</tr></thead>
         <tbody>{visibleItems.map((item) => <tr key={item.application_id} className="border-t border-slate-100">

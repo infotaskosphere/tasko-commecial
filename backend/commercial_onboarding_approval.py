@@ -89,6 +89,8 @@ class OnboardingSubmission(BaseModel):
     implementation_notes: Optional[str] = Field(default=None, max_length=3000)
     notes: Optional[str] = Field(default=None, max_length=3000)
     declaration: bool
+    # Hidden field on the public form: people never fill it, form-filling bots do.
+    company_fax: Optional[str] = Field(default=None, max_length=200)
 
     @field_validator("pan")
     @classmethod
@@ -180,6 +182,7 @@ async def _persist_application(body: OnboardingSubmission) -> dict:
     application_id = "ONX-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + secrets.token_hex(4).upper()
     doc = body.model_dump()
     doc.pop("declaration", None)
+    doc.pop("company_fax", None)
     doc.update({
         "application_id": application_id, "email": email, "email_normalized": email,
         "mobile_normalized": re.sub(r"\D", "", body.mobile),
@@ -207,8 +210,17 @@ async def create_google_form_submission(
 
 
 @router.post("/submissions", status_code=201)
-async def create_submission(body: OnboardingSubmission):
-    """Public intake. It creates a pending application only and never provisions."""
+async def create_submission(body: OnboardingSubmission, request: Request):
+    """Public intake (the shareable onboarding link). It creates a pending application only
+    and never provisions. Throttled per device; bot submissions are dropped quietly."""
+    from backend.server_modules.routes.auth_routes import _enforce_auth_rate_limit
+
+    await _enforce_auth_rate_limit(request, "onboarding-application", limit_per_minute=3)
+    if (body.company_fax or "").strip():
+        logger.info("Onboarding form: dropped a submission that filled the hidden field")
+        return {"success": True, "application_id": None, "status": "pending",
+                "message": "Application received. License activation is subject to platform-owner approval."}
+    body.company_fax = None
     body.source = "onenexa_public_web_form" if body.source == "web_form" else body.source
     return await _persist_application(body)
 
