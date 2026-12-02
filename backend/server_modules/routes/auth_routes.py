@@ -129,20 +129,25 @@ async def _sync_saas_bootstrap_password() -> None:
             return
         password_hash, password_salt = _make_saas_password_record(bootstrap_password)
         now = datetime.now(timezone.utc)
-        await db.users.insert_one({
-            "id": str(uuid.uuid4()),
-            "email": bootstrap_email,
-            "full_name": os.getenv("SAAS_BOOTSTRAP_ADMIN_NAME", "").strip() or "Administrator",
-            "role": "admin",
-            "status": "active",
-            "is_active": True,
-            "password_hash": password_hash,
-            "password_salt": password_salt,
-            "bootstrap_managed": True,
-            "permissions": dict(DEFAULT_ROLE_PERMISSIONS.get("admin", {})),
-            "created_at": now,
-            "updated_at": now,
-        })
+        # The configured admin is usually the reserved Platform Owner email, which the
+        # tenant layer refuses to write from a request. This is a trusted server-side
+        # step driven only by the server's own settings, so it runs as a system job.
+        from backend.tenant_runtime import system_context
+        with system_context():
+            await db.users.insert_one({
+                "id": str(uuid.uuid4()),
+                "email": bootstrap_email,
+                "full_name": os.getenv("SAAS_BOOTSTRAP_ADMIN_NAME", "").strip() or "Administrator",
+                "role": "admin",
+                "status": "active",
+                "is_active": True,
+                "password_hash": password_hash,
+                "password_salt": password_salt,
+                "bootstrap_managed": True,
+                "permissions": dict(DEFAULT_ROLE_PERMISSIONS.get("admin", {})),
+                "created_at": now,
+                "updated_at": now,
+            })
         logger.warning("Empty database: created the bootstrap admin %s from SAAS_BOOTSTRAP_ADMIN_EMAIL.", bootstrap_email)
         return
 
