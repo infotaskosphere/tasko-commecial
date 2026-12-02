@@ -10,6 +10,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useDepartments } from "@/lib/departments";
 import { useDark } from "@/hooks/useDark";
 import { useAuth } from "@/contexts/AuthContext";
 import api from "@/lib/api";
@@ -94,16 +95,7 @@ const URGENCY_COLORS = {
   low:    { bg: "#F0FDF4", dark: "rgba(31,175,90,0.12)", text: COLORS.emeraldGreen, border: "#BBF7D0" },
 };
 
-const DEPARTMENTS = [
-  { value: "gst",          label: "GST" },
-  { value: "income_tax",   label: "INCOME TAX" },
-  { value: "accounts",     label: "ACCOUNTS" },
-  { value: "tds",          label: "TDS" },
-  { value: "roc",          label: "ROC" },
-  { value: "trademark",    label: "TRADEMARK" },
-  { value: "dsc",          label: "DSC" },
-  { value: "other",        label: "OTHER" },
-];
+// Departments come from Admin → Departments (lib/departments).
 
 const EMPTY_TASK_FORM = {
   title: "", description: "", assigned_to: "unassigned", sub_assignees: [],
@@ -184,6 +176,7 @@ function StatCard({ icon: Icon, label, value, unit, color, trend, isDark }) {
 
 // ─── AddTaskModal ──────────────────────────────────────────────────────────────
 function AddTaskModal({ event, isDark, onClose, canAssignTasks, users, clients, onTaskCreated }) {
+  const departments = useDepartments();
   const D = isDark ? D_DARK : {};
   const [form, setForm] = useState({
     ...EMPTY_TASK_FORM,
@@ -430,7 +423,7 @@ function AddTaskModal({ event, isDark, onClose, canAssignTasks, users, clients, 
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-semibold" style={{ color: isDark ? D_DARK.muted : "#64748b" }}>Department</label>
                   <div className="flex flex-wrap gap-1.5">
-                    {DEPARTMENTS.map(dept => (
+                    {departments.taskOptionsWith(form.category).map(dept => (
                       <button key={dept.value} type="button"
                         onClick={() => setForm(p => ({ ...p, category: dept.value }))}
                         className="h-7 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wide transition-all border"

@@ -15,6 +15,7 @@ import {
 import { Card, CardContent } from '@/components/ui/card';
 import api from '@/lib/api';
 import { toast } from 'sonner';
+import { currentDepartments, useDepartments } from '@/lib/departments';
 import {
   Plus, Search, Upload, X, Loader2, Pencil, Trash2, UserCheck,
   Briefcase, GraduationCap, IndianRupee, Clock, Building2, Mail, Phone,
@@ -135,23 +136,7 @@ const STATUS_CFG = {
   },
 };
 
-const DEPARTMENTS = [
-  { value: 'GST', label: 'GST', color: '#1E3A8A', bg: '#EFF6FF' },
-  { value: 'IT', label: 'IT', color: '#374151', bg: '#F9FAFB' },
-  { value: 'ACC', label: 'ACC', color: '#065F46', bg: '#ECFDF5' },
-  { value: 'Legal', label: 'Legal', color: '#7C2D12', bg: '#FFF7ED' },
-  { value: 'TDS', label: 'TDS', color: '#1F2937', bg: '#F9FAFB' },
-  { value: 'ROC', label: 'ROC', color: '#92400E', bg: '#FFFBEB' },
-  { value: 'TM', label: 'TM', color: '#0F766E', bg: '#F0FDFA' },
-  { value: 'MSME', label: 'MSME', color: '#334155', bg: '#F8FAFC' },
-  { value: 'FEMA', label: 'FEMA', color: '#475569', bg: '#F8FAFC' },
-  { value: 'DSC', label: 'DSC', color: '#3F3F46', bg: '#FAFAFA' },
-  { value: 'HR', label: 'HR', color: '#BE185D', bg: '#FDF2F8' },
-  { value: 'Sales', label: 'Sales', color: '#0369A1', bg: '#F0F9FF' },
-  { value: 'Marketing', label: 'Marketing', color: '#7C3AED', bg: '#F5F3FF' },
-  { value: 'Operations', label: 'Operations', color: '#059669', bg: '#ECFDF5' },
-  { value: 'Other', label: 'Other', color: '#475569', bg: '#F8FAFC' },
-];
+// Departments come from Admin → Departments (lib/departments).
 
 const DEPARTMENT_ALIASES = {
   accounts: 'ACC', accounting: 'ACC', finance: 'ACC',
@@ -163,9 +148,11 @@ function normalizeDepartment(value) {
   if (!value) return '';
   const trimmed = String(value).trim();
   if (!trimmed) return '';
-  const exact = DEPARTMENTS.find(d => d.value.toLowerCase() === trimmed.toLowerCase());
-  if (exact) return exact.value;
-  return DEPARTMENT_ALIASES[trimmed.toLowerCase()] || trimmed;
+  const depts = currentDepartments();
+  const exact = depts.find(trimmed);
+  if (exact) return exact.code;
+  const alias = DEPARTMENT_ALIASES[trimmed.toLowerCase()];
+  return (alias && depts.find(alias)?.code) || alias || trimmed;
 }
 
 const EMPTY_CANDIDATE = {
@@ -221,6 +208,7 @@ if (typeof document !== 'undefined' && !document.getElementById('recruitment-sli
 }
 
 export default function Recruitment() {
+  const departments = useDepartments();
   const { dark } = useDark();
   const { user } = useAuth();
   const [candidates, setCandidates] = useState([]);
@@ -419,7 +407,7 @@ export default function Recruitment() {
     }
   };
 
-  const getDeptConfig = (dept) => DEPARTMENTS.find(d => d.value === dept) || { color: '#475569', bg: '#F8FAFC' };
+  const getDeptConfig = (dept) => { const d = departments.find(dept); return d ? { value: d.code, label: d.name, color: d.color, bg: d.bg } : { value: dept, label: dept, color: '#475569', bg: '#F8FAFC' }; };
 
   return (
     <div className={`min-h-full space-y-5 ${dark ? 'bg-slate-950' : 'bg-slate-50'}`}>
@@ -605,7 +593,7 @@ export default function Recruitment() {
                   {c.department && (
                     <div className="flex items-center gap-1.5">
                       <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                      <span className={dark ? 'text-slate-300' : 'text-slate-600'}>{c.department}</span>
+                      <span className={dark ? 'text-slate-300' : 'text-slate-600'}>{departments.fullLabel(c.department)}</span>
                     </div>
                   )}
                   {c.experience_years != null && (
@@ -970,8 +958,8 @@ export default function Recruitment() {
                         <SelectValue placeholder="Select department" />
                       </SelectTrigger>
                       <SelectContent>
-                        {DEPARTMENTS.map(d => (
-                          <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>
+                        {departments.staffOptionsWith(form.department).map(d => (
+                          <SelectItem key={d.value} value={d.value}>{d.full}{d.archived ? ' (archived)' : ''}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
@@ -1225,8 +1213,8 @@ export default function Recruitment() {
                       <SelectValue placeholder="Select department" />
                     </SelectTrigger>
                     <SelectContent>
-                      {DEPARTMENTS.map(d => (
-                        <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>
+                      {departments.staffOptionsWith(convertForm.departments || []).map(d => (
+                        <SelectItem key={d.value} value={d.value}>{d.full}{d.archived ? ' (archived)' : ''}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>

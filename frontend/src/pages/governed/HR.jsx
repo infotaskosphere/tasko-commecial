@@ -31,6 +31,7 @@ import {
   Users, UserCheck, UserX, CalendarOff, ChevronLeft, ChevronRight,
   Loader2, Search, TrendingUp, Building2,
 } from 'lucide-react';
+import { currentDepartments } from '@/lib/departments';
 
 const COLORS = {
   deepBlue: '#0D3B66', mediumBlue: '#1F6FB2', emeraldGreen: '#1FAF5A',
@@ -122,7 +123,7 @@ export default function HR() {
           id: uid,
           name: u.full_name || u.email || 'Unnamed',
           email: u.email || '',
-          department: (u.departments || [])[0] || '—',
+          department: (u.departments || [])[0] ? currentDepartments().fullLabel(u.departments[0]) : '—',
           role: u.role || 'staff',
           joiningDate: u.joining_date || '',
           daysPresent: stat?.days_present ?? 0,

@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Badge } from '@/components/ui/badge';
 import api from '@/lib/api';
 import { toast } from 'sonner';
+import { currentDepartments, useDepartments } from '@/lib/departments';
 import {
   Plus, Edit, Trash2, Search, Calendar, Building2, User,
   CheckCircle, Filter, Upload, Sparkles, FileText,
@@ -78,7 +79,7 @@ const slimScroll = {
 };
 
 const CATEGORIES  = ['GST','Income Tax','TDS','ROC','Audit','Trademark','RERA','FEMA','Other'];
-const DEPARTMENTS = ['GST','IT','ACC','TDS','ROC','TM','MSME','FEMA','DSC','OTHER'];
+// Departments come from Admin → Departments (lib/departments).
 
 const STATUS_STYLES = {
   pending:   { bg:'bg-amber-50 dark:bg-amber-900/20',   text:'text-amber-700 dark:text-amber-400',   border:'border-amber-200 dark:border-amber-800',   dot:'bg-amber-400',   label:'Pending'   },
@@ -178,7 +179,7 @@ function DueDateRow({ dd, ds, dLeft, isOwnOrAdmin, onEdit, onDelete, onCalendar,
             </span>
             {dd.department && (
               <span className={`text-[10px] font-semibold flex items-center gap-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                <Tag className="h-2.5 w-2.5" />{dd.department}
+                <Tag className="h-2.5 w-2.5" />{currentDepartments().label(dd.department)}
               </span>
             )}
           </div>
@@ -320,7 +321,7 @@ function DueDateBoardCard({ dd, ds, dLeft, isOwnOrAdmin, onEdit, onDelete, onCal
             </span>
             {dd.department && (
               <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-0.5 ${isDark ? 'bg-slate-700 text-slate-400' : 'bg-slate-100 text-slate-500'}`}>
-                {dd.department}
+                {currentDepartments().label(dd.department)}
               </span>
             )}
           </div>
@@ -615,6 +616,7 @@ function SmartImportModal({ open, onClose, clients, users, user, onImportDone })
 // MAIN PAGE
 // ─────────────────────────────────────────────
 export default function DueDates() {
+  const departments = useDepartments();
   const DD_SECTIONS = ['banner', 'metrics', 'filters', 'table'];
   const DD_LABELS = {
     banner:  { name: 'Page Header',   icon: '🏷️', desc: 'Welcome banner and quick actions' },
@@ -857,7 +859,7 @@ export default function DueDates() {
                             <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Department *</Label>
                             <Select value={formData.department} onValueChange={v=>setFormData({...formData,department:v})}>
                               <SelectTrigger className="rounded-xl"><SelectValue placeholder="Select department" /></SelectTrigger>
-                              <SelectContent>{DEPARTMENTS.map(d=><SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
+                              <SelectContent>{departments.staffOptionsWith(formData.department).map(d=><SelectItem key={d.value} value={d.value}>{d.label}{d.full!==d.label?` · ${d.full}`:''}{d.archived?' (archived)':''}</SelectItem>)}</SelectContent>
                             </Select>
                           </div>
                           <div className="grid grid-cols-2 gap-4">

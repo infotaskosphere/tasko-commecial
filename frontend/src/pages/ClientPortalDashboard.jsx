@@ -16,10 +16,12 @@ import { POPUP_GRADIENT } from "@/components/ui/popup-header";
 // directory) — kept here as a small label lookup so the codes shown on the
 // client portal (task assignee's department, Contact Us tab) read as
 // friendly names instead of raw codes like "TM" or "ACC".
+// The firm's own names (Admin → Departments, incl. custom ones) are loaded from
+// /client-portal/departments when the portal opens and merged over these defaults.
 const DEPT_LABELS = {
   GST: 'GST', IT: 'Income Tax', ACC: 'Accounts', TDS: 'TDS',
-  ROC: 'ROC / Company Law', TM: 'Trademark & IP', MSME: 'MSME',
-  FEMA: 'FEMA', DSC: 'DSC', OTHER: 'General / Other',
+  ROC: 'ROC', TM: 'Trademark', MSME: 'MSME Smadhan',
+  FEMA: 'FEMA', DSC: 'DSC', OTHER: 'Other',
 };
 const deptLabel = (code) => DEPT_LABELS[code] || code;
 
@@ -1118,6 +1120,15 @@ export default function ClientPortalDashboard() {
   useEffect(() => {
     if (activeTab !== "drive") fetchTab(activeTab);
   }, [activeTab, fetchTab]);
+
+  // Department names as configured by the firm (Admin → Departments).
+  const [, setDeptLabelsVersion] = useState(0);
+  useEffect(() => {
+    if (!user) return;
+    portalApi().get("/client-portal/departments")
+      .then((res) => { Object.assign(DEPT_LABELS, res?.data?.labels || {}); setDeptLabelsVersion((v) => v + 1); })
+      .catch(() => {});
+  }, [user]);
 
   const logout = () => {
     sessionStorage.removeItem("client_portal_token");

@@ -21,6 +21,7 @@ import {
   backfillPassvaultFromClient,
 } from '@/lib/clientPassvaultSync';
 import { toast } from 'sonner';
+import { currentDepartments, useDepartments } from '@/lib/departments';
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   Plus, Edit, Trash2, Mail, Cake, X,
@@ -57,18 +58,7 @@ import { buildClientMessage, getWASettings } from '@/hooks/useWhatsApp';
 import { getXLSX, getJsPDF, getAutoTable } from '@/lib/lazyLibs';
 import { saveAs } from 'file-saver';
 
-const CLIENT_TASK_DEPARTMENTS = [
-  { value: 'gst',          label: 'GST' },
-  { value: 'income_tax',   label: 'INCOME TAX' },
-  { value: 'accounts',     label: 'ACCOUNTS' },
-  { value: 'tds',          label: 'TDS' },
-  { value: 'roc',          label: 'ROC' },
-  { value: 'trademark',    label: 'TRADEMARK' },
-  { value: 'msme_smadhan', label: 'MSME SMADHAN' },
-  { value: 'fema',         label: 'FEMA' },
-  { value: 'dsc',          label: 'DSC' },
-  { value: 'other',        label: 'OTHER' },
-];
+// Departments come from Admin → Departments (lib/departments).
 const CLIENT_TASK_RECURRENCE = [
   { value: 'daily',   label: 'Daily' },
   { value: 'weekly',  label: 'Weekly' },
@@ -1735,7 +1725,7 @@ const BulkAssignModal = React.memo(({ open, onClose, filteredClients, users, isD
                             {u.full_name || u.name || u.email}
                           </p>
                           {u.departments?.length > 0 && (
-                            <p className="text-[10px] text-slate-400 truncate">{u.departments.join(', ')}</p>
+                            <p className="text-[10px] text-slate-400 truncate">{u.departments.map(currentDepartments().label).join(', ')}</p>
                           )}
                         </div>
                         {isSelected && <CheckCircle2 className="h-4 w-4 text-blue-600 flex-shrink-0" />}
@@ -4471,7 +4461,7 @@ const ClientDetailPopup = React.memo(({ selectedClient, detailDialogOpen, setDet
                 <div className="space-y-1.5">
                   <Label className={`text-xs font-semibold uppercase tracking-wide ${isDark ? 'text-slate-300' : 'text-slate-500'}`}>Department</Label>
                   <div className="flex flex-wrap gap-1.5">
-                    {CLIENT_TASK_DEPARTMENTS.map(dept => (
+                    {currentDepartments().taskOptionsWith(taskForm.category).map(dept => (
                       <button key={dept.value} type="button"
                         onClick={() => setTaskForm(p => ({ ...p, category: dept.value }))}
                         className={`h-7 px-3 rounded-lg text-xs font-semibold transition-all ${taskForm.category === dept.value ? 'text-white shadow-sm' : (isDark ? 'bg-slate-600 text-slate-300 hover:bg-slate-500' : 'bg-slate-100 text-slate-600 hover:bg-slate-200')}`}
@@ -4836,6 +4826,7 @@ const PaginationBar = React.memo(({ safePg, totalPgs, pageStart, pageSize, total
 // MAIN COMPONENT
 // ═══════════════════════════════════════════════════════════════════════════
 export default function Clients() {
+  useDepartments(); // subscribe so department pickers follow Admin → Departments
   const { user, hasPermission } = useAuth();
   const isDark = useDark();
   const isAdmin           = user?.role === 'admin';
@@ -7286,13 +7277,13 @@ export default function Clients() {
                                   const otherIds = (formData.assignments || []).filter((_, i) => i !== idx).map(a => a.user_id).filter(Boolean);
                                   if (otherIds.includes(u.id)) return false;
                                   const S2D = { GST: 'GST', 'Income Tax': 'IT', Accounting: 'ACC', TDS: 'TDS', ROC: 'ROC', Trademark: 'TM', Audit: 'ACC', Compliance: 'ROC', 'Company Registration': 'ROC', 'Tax Planning': 'IT', Payroll: 'ACC' };
-                                  const depts = [...new Set((formData.services || []).map(s => S2D[s]).filter(Boolean))];
+                                  const depts = [...new Set((formData.services || []).map(s => S2D[s] || currentDepartments().find(s)?.code).filter(Boolean))];
                                   if (depts.length === 0) return true;
                                   return (u.departments || []).some(d => depts.includes(d));
                                 }).map(u => (
                                   <SelectItem key={u.id} value={u.id}>
                                     {u.full_name || u.name || u.email}
-                                    {u.departments?.length > 0 && <span className="text-xs text-slate-400 ml-1">· {u.departments.join(', ')}</span>}
+                                    {u.departments?.length > 0 && <span className="text-xs text-slate-400 ml-1">· {u.departments.map(currentDepartments().label).join(', ')}</span>}
                                   </SelectItem>
                                 ))}
                               </SelectContent>

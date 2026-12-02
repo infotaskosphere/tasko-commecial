@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Switch } from '@/components/ui/switch';
 import api from '@/lib/api';
 import { toast } from 'sonner';
+import { useDepartments } from '@/lib/departments';
 import {
   Plus, Edit, Trash2, Search, Building2, User, Phone, Mail, Calendar,
   List, LayoutGrid, Check, TrendingUp, AlertTriangle, Clock, Zap,
@@ -109,18 +110,7 @@ const CLIENT_TYPES = [
   { value: 'other',       label: 'Other'           },
 ];
 
-const TASK_CATEGORIES = [
-  { value: 'gst',          label: 'GST'           },
-  { value: 'income_tax',   label: 'Income Tax'    },
-  { value: 'accounts',     label: 'Accounts'      },
-  { value: 'tds',          label: 'TDS'           },
-  { value: 'roc',          label: 'ROC'           },
-  { value: 'trademark',    label: 'Trademark'     },
-  { value: 'msme_smadhan', label: 'MSME Smadhan'  },
-  { value: 'fema',         label: 'FEMA'          },
-  { value: 'dsc',          label: 'DSC'           },
-  { value: 'other',        label: 'Other'         },
-];
+// Task departments come from Admin → Departments (lib/departments).
 
 // Stage-based quick task suggestions
 const STAGE_TASK_SUGGESTIONS = {
@@ -316,6 +306,7 @@ const ServiceSelector = ({ selected = [], onChange, extra = [] }) => {
    and appears in the Tasks section automatically.
 ═══════════════════════════════════════════════════════════════════════════ */
 function LeadTaskDialog({ lead, open, onClose, allUsers, currentUser }) {
+  const departments = useDepartments();
   const [submitting, setSubmitting] = useState(false);
   const suggestions = STAGE_TASK_SUGGESTIONS[lead?.status] || STAGE_TASK_SUGGESTIONS['new'];
 
@@ -532,8 +523,8 @@ function LeadTaskDialog({ lead, open, onClose, allUsers, currentUser }) {
               <Select value={taskForm.category} onValueChange={v => setField('category', v)}>
                 <SelectTrigger className={inputCls}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {TASK_CATEGORIES.map(c => (
-                    <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                  {departments.taskOptionsWith(taskForm.category).map(c => (
+                    <SelectItem key={c.value} value={c.value}>{c.full}{c.archived ? ' (archived)' : ''}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>

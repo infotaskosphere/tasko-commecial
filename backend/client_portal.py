@@ -964,6 +964,17 @@ TASK_CATEGORY_TO_HELPDESK_CODE = {
 }
 
 
+@router.get("/departments")
+async def portal_departments(portal_user=Depends(get_current_portal_client)):
+    """Friendly department names (code → name) for the client's firm, as set in Admin → Departments."""
+    from backend.department_master import load_departments
+    try:
+        rows = await load_departments()
+    except Exception:
+        return {"labels": {}}
+    return {"labels": {d["code"]: d.get("full_name") or d.get("name") or d["code"] for d in rows}}
+
+
 @router.get("/tasks")
 async def portal_tasks(portal_user=Depends(get_current_portal_client)):
     if not portal_user.get("can_view_tasks"):
@@ -993,6 +1004,12 @@ async def portal_tasks(portal_user=Depends(get_current_portal_client)):
         ).to_list(500)
         user_map = {u["id"]: u.get("full_name", "") for u in users}
         dept_map = {u["id"]: (u.get("departments") or []) for u in users}
+    # Custom departments (Admin → Departments) map their task key to their code the same way.
+    try:
+        from backend.department_master import load_departments
+        key_to_code = {d["task_key"]: d["code"] for d in await load_departments()}
+    except Exception:
+        key_to_code = {}
     for t in tasks:
         assignee_id = t.get("assigned_to", "")
         t["assigned_to_name"] = user_map.get(assignee_id, "")
@@ -1004,7 +1021,7 @@ async def portal_tasks(portal_user=Depends(get_current_portal_client)):
         # department tags (already in the right code set) only if the
         # task itself has no category set.
         task_cats = t.pop("categories", None) or []
-        mapped = [TASK_CATEGORY_TO_HELPDESK_CODE.get(c, c) for c in task_cats]
+        mapped = [key_to_code.get(c, TASK_CATEGORY_TO_HELPDESK_CODE.get(c, c)) for c in task_cats]
         t["assigned_to_departments"] = mapped or dept_map.get(assignee_id, [])
 
     return tasks

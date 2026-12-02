@@ -59,6 +59,7 @@ const PAGE_INSIGHTS = {
   "/permission-matrix": ["TIP", "Review permissions by role before making broad access changes."],
   "/master-data": ["TIP", "Master data is the foundation for consistent downstream records."],
   "/roles": ["TIP", "Keep role definitions simple enough for an administrator to understand quickly."],
+  "/departments": ["TIP", "Departments you add or archive here update every department list in the app."],
   "/contact-details": ["TIP", "Keep official contact details current so communications reach the right destination."],
   "/master-console": ["TIP", "Use the commercial console to manage platform-wide configuration from one place."],
   "/settings": ["TIP", "Review settings after major workflow or integration changes."],

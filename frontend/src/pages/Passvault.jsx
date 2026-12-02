@@ -5,6 +5,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
+import { currentDepartments, useDepartments } from '@/lib/departments';
 import { format } from 'date-fns';
 import api from '@/lib/api';
 import {
@@ -54,7 +55,7 @@ const PM = {
 };
 
 const PORTAL_TYPES = Object.keys(PM);
-const DEPTS = ['GST', 'IT', 'ACC', 'TDS', 'ROC', 'TM', 'MSME', 'FEMA', 'DSC', 'OTHER'];
+// Departments come from Admin → Departments (lib/departments).
 const HOLDER_TYPES = ['COMPANY', 'DIRECTOR', 'INDIVIDUAL', 'PARTNER', 'TRUSTEE', 'OTHER'];
 const HM = {
   COMPANY: { label: 'Company', icon: '🏢', color: '#1E3A8A' },
@@ -122,7 +123,7 @@ function PortalBadge({ type }) {
 function DeptBadge({ dept }) {
   return (
     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-600">
-      {dept}
+      {dept ? currentDepartments().label(dept) : dept}
     </span>
   );
 }
@@ -461,7 +462,7 @@ function EditModal({ open, onClose, entry, isDark, onSuccess }) {
             <F label="Department *">
               <Select value={form.department || 'OTHER'} onValueChange={v => set('department', v)}>
                 <SelectTrigger className={sc}><SelectValue /></SelectTrigger>
-                <SelectContent>{DEPTS.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
+                <SelectContent>{currentDepartments().staffOptionsWith(form.department || 'OTHER').map(d => <SelectItem key={d.value} value={d.value}>{d.label}{d.archived ? ' (archived)' : ''}</SelectItem>)}</SelectContent>
               </Select>
             </F>
             <F label="Portal URL">
@@ -1393,6 +1394,7 @@ function Row({ entry, no, canEdit, isAdmin, onEdit, onDel, onShare, onDetail, is
 }
 
 export default function PasswordRepository() {
+  const departments = useDepartments();
   const isDark = useDark();
   const { user } = useAuth();
   const qc = useQueryClient();
@@ -1658,7 +1660,7 @@ export default function PasswordRepository() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="ALL">All Depts</SelectItem>
-              {DEPTS.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+              {departments.staffOptions.map(d => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={fType} onValueChange={v => { setFType(v); setPage(1); }}>

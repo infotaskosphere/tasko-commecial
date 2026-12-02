@@ -21,6 +21,7 @@ import DriveIntegrations from "@/components/DriveIntegrations";
 import OrganisationEmail from "@/components/OrganisationEmail";
 import SignInEmails from "@/components/SignInEmails";
 import AssignedClientsPanel from "@/components/AssignedClientsPanel";
+import { currentDepartments } from '@/lib/departments';
 
 const COLORS = {
   deepBlue:     "#0D3B66",
@@ -313,7 +314,7 @@ export default function GeneralSettings() {
                     <Settings className="h-3 w-3" />Depts
                   </span>
                   <span className={`font-semibold text-right leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                    {user.departments.join(', ')}
+                    {user.departments.map(currentDepartments().label).join(', ')}
                   </span>
                 </div>
               )}

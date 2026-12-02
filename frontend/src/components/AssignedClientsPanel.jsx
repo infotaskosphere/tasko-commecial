@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
+import { currentDepartments } from '@/lib/departments';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const SERVICES = [
@@ -423,7 +424,7 @@ function BulkAssignModal({ open, allClients, users, isDark, onClose, onComplete 
                             {u.full_name || u.name || u.email}
                           </p>
                           {u.departments?.length > 0 && (
-                            <p className="text-[10px] text-slate-400 truncate">{u.departments.join(", ")}</p>
+                            <p className="text-[10px] text-slate-400 truncate">{u.departments.map(currentDepartments().label).join(", ")}</p>
                           )}
                         </div>
                         {isSel && <CheckCircle2 className="h-4 w-4 text-blue-600 flex-shrink-0" />}

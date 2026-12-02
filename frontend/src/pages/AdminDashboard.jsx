@@ -1,6 +1,6 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Users, ShieldCheck, Activity, Settings, Database, Fingerprint, ScrollText, Phone, Building2, PackageCheck, UserCheck, FileClock, BarChart3, MessageCircle, Cake } from 'lucide-react';
+import { Users, ShieldCheck, Activity, Settings, Database, Fingerprint, ScrollText, Phone, Building2, PackageCheck, UserCheck, FileClock, BarChart3, MessageCircle, Cake, Layers } from 'lucide-react';
 import useDark from '@/hooks/useDark';
 import api from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext.jsx';
@@ -73,6 +73,7 @@ export default function AdminDashboard() {
     { path: '/admin/backup-restore', icon: Database, label: 'Backup & Restore', description: 'System database state snapshots and restore utilities.', color: '#6366F1' },
     { path: '/master-data', icon: Database, label: 'Master Data', description: 'Manage company profiles, clients and staff master records.', color: '#7C3AED' },
     { path: '/roles', icon: Fingerprint, label: 'Roles', description: 'Define roles and their default permission templates.', color: '#DB2777' },
+    { path: '/departments', icon: Layers, label: 'Departments', description: 'Add, rename, archive or restore the departments used across every module.', color: '#0F766E' },
     { path: '/contact-details', icon: Phone, label: 'Contact Details', description: 'Manage company and department contact information.', color: '#0EA5E9' },
     { path: '/settings/general', icon: Settings, label: 'Settings', description: 'Manage organisation-level configuration.', color: HUB_COLORS.deepBlue },
     { path: '/users', icon: Users, label: 'Users', description: 'Manage users for this tenant. Shared user directory for administrators.', color: HUB_COLORS.mediumBlue },

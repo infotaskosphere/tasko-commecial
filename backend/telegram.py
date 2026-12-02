@@ -2467,8 +2467,9 @@ async def telegram_webhook(request: Request):  # noqa: C901  (complex but intent
             if step == "description":
                 data["description"] = None if text.lower() == "skip" else text
                 await db.telegram_conversations.update_one({"telegram_id": chat_id}, {"$set": {"step": "department", "data": data}})
+                from backend.department_master import active_task_departments
                 await send_message(chat_id, "📂 Select Department:", inline_keyboard([
-                    {"text": d["label"], "callback": f"dept_{d['value']}"} for d in DEPARTMENTS
+                    {"text": d["label"], "callback": f"dept_{d['value']}"} for d in (await active_task_departments() or DEPARTMENTS)
                 ]))
                 return {"status": "description_saved"}
             if step == "due_date":

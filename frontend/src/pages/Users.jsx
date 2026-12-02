@@ -14,6 +14,7 @@ import { Switch } from '@/components/ui/switch';
 import api from '@/lib/api';
 import { normalizeCompanies } from "@/lib/companies";
 import { toast } from 'sonner';
+import { currentDepartments, useDepartments } from '@/lib/departments';
 import {
   Plus, Edit, Trash2, Shield, User as UserIcon, Settings, Eye,
   CheckCircle, XCircle, Search, Users as UsersIcon, Crown, Briefcase,
@@ -103,18 +104,7 @@ const slideIn = {
 };
 
 // ── Department Config ─────────────────────────────────────────────────────────
-const DEPARTMENTS = [
-  { value: 'GST',   label: 'GST',   color: '#1E3A8A', bg: '#EFF6FF' },
-  { value: 'IT',    label: 'IT',    color: '#374151', bg: '#F9FAFB' },
-  { value: 'ACC',   label: 'ACC',   color: '#065F46', bg: '#ECFDF5' },
-  { value: 'TDS',   label: 'TDS',   color: '#1F2937', bg: '#F9FAFB' },
-  { value: 'ROC',   label: 'ROC',   color: '#7C2D12', bg: '#FFF7ED' },
-  { value: 'TM',    label: 'TM',    color: '#0F766E', bg: '#F0FDFA' },
-  { value: 'MSME',  label: 'MSME',  color: '#92400E', bg: '#FFFBEB' },
-  { value: 'FEMA',  label: 'FEMA',  color: '#334155', bg: '#F8FAFC' },
-  { value: 'DSC',   label: 'DSC',   color: '#3F3F46', bg: '#FAFAFA' },
-  { value: 'OTHER', label: 'OTHER', color: '#475569', bg: '#F8FAFC' },
-];
+// Departments come from Admin → Departments (lib/departments).
 
 const ROLE_CONFIG = {
   admin:   { gradient: 'from-violet-600 to-indigo-600', hex: '#7C3AED', icon: Crown,     label: 'Admin'   },
@@ -212,8 +202,9 @@ function DialogGradHeader({ gradient, icon: Icon, eyebrow, title, subtitle, onCl
 }
 
 const DeptPill = ({ dept }) => {
-  const info = DEPARTMENTS.find(d => d.value === dept);
-  if (!info) return null;
+  const found = currentDepartments().find(dept);
+  if (!dept) return null;
+  const info = found ? { label: found.name, color: found.color, bg: found.bg } : { label: String(dept), color: '#475569', bg: '#F8FAFC' };
   return (
     <span className="inline-flex items-center font-bold rounded-xl px-2.5 py-1 text-[11px] tracking-wide"
       style={{ background: info.bg, color: info.color, border: `1px solid ${info.color}30` }}>
@@ -498,7 +489,7 @@ const MODULE_TREE = [
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Vault Department Scope</p>
             <p className="text-xs text-slate-400 dark:text-slate-500 mb-3">Leave empty to allow access to all departments. Select specific departments to restrict.</p>
             <div className="flex flex-wrap gap-2">
-              {DEPARTMENTS.map(dept => {
+              {currentDepartments().staffOptionsWith(permissions.view_password_departments || []).map(dept => {
                 const isSelected = (permissions.view_password_departments || []).includes(dept.value);
                 return (
                   <button key={dept.value} type="button"
@@ -1461,7 +1452,7 @@ function IdentixEnrollmentTab() {
                 </td>
                 <td style={{ padding: '10px 14px' }}>
                   <div style={{ textTransform: 'capitalize', color: '#374151' }}>{u.role}</div>
-                  <div style={{ fontSize: 11, color: '#94a3b8' }}>{u.departments?.join(', ') || '—'}</div>
+                  <div style={{ fontSize: 11, color: '#94a3b8' }}>{(u.departments || []).map(currentDepartments().label).join(', ') || '—'}</div>
                 </td>
                 <td style={{ padding: '10px 14px', color: COLORS.slate, fontFamily: 'monospace' }}>
                   {u.identix_uid ?? <span style={{ color: '#94a3b8' }}>Not assigned</span>}
@@ -2522,6 +2513,7 @@ function ClientsPermTab({ permissions, clients, isDark, setPermissions, clientSe
 // MAIN COMPONENT
 // ════════════════════════════════════════════════════════════════════════════════
 export default function Users() {
+  useDepartments(); // subscribe: department changes re-render pills and pickers
   const { user, refreshUser, isPlatformOwner } = useAuth();
   const isDark = useDark();
   const isAdmin              = user?.role === 'admin';
@@ -4036,7 +4028,7 @@ export default function Users() {
                 <div className="space-y-2.5">
                   <Label className="text-[11px] font-semibold tracking-widest text-slate-500 uppercase">Assigned Departments</Label>
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-                    {DEPARTMENTS.map(dept => {
+                    {currentDepartments().staffOptionsWith(formData.departments).map(dept => {
                       const active = formData.departments.includes(dept.value);
                       return (
                         <button key={dept.value} type="button" onClick={() => toggleDept(dept.value)}

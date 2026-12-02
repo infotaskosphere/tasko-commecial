@@ -27,6 +27,7 @@ import AIDuplicateDialog from '@/components/ui/AIDuplicateDialog';
 import { detectComplianceDuplicates } from '@/lib/aiDuplicateEngine';
 import StandaloneGovtFeeDialog from '@/components/StandaloneGovtFeeDialog';
 import { getXLSX, getJsPDF, getAutoTable } from '@/lib/lazyLibs';
+import { currentDepartments } from '@/lib/departments';
 
 const D = {
   bg:'#0f172a',card:'#1e293b',raised:'#263348',border:'#334155',
@@ -1064,7 +1065,7 @@ function ImportExcelModal({complianceId,complianceName,onClose,onImported,isDark
                   style={{backgroundColor:isDark?D.raised:'#fff',borderColor:isDark?D.border:'#d1d5db',color:isDark?D.text:'#1e293b'}}>
                   <option value="">— Unassigned —</option>
                   {allUsers.map(u=>(
-                    <option key={u.id} value={u.id}>{`${u.full_name}${(u.departments||[]).length?' ('+u.departments.join(', ')+')':''}`}</option>
+                    <option key={u.id} value={u.id}>{`${u.full_name}${(u.departments||[]).length?' ('+u.departments.map(currentDepartments().label).join(', ')+')':''}`}</option>
                   ))}
                 </select>
               </div>
@@ -1240,7 +1241,7 @@ function AssignClientsModal({compliance,onClose,onAssigned,isDark,allUsers=[]}){
                 style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#d1d5db',color:isDark?D.text:'#1e293b'}}>
                 <option value="">— Unassigned —</option>
                 {allUsers.map(u=>(
-                  <option key={u.id} value={u.id}>{`${u.full_name}${(u.departments||[]).length?' ('+u.departments.join(', ')+')':''}`}</option>
+                  <option key={u.id} value={u.id}>{`${u.full_name}${(u.departments||[]).length?' ('+u.departments.map(currentDepartments().label).join(', ')+')':''}`}</option>
                 ))}
               </select>
             </div>

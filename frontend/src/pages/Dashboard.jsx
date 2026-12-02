@@ -62,6 +62,7 @@ import {
   Power,
   TrendingDown,
 } from 'lucide-react';
+import { currentDepartments } from '@/lib/departments';
 
 const API_BASE = api.defaults.baseURL;
 const getAuthHeader = () => {
@@ -376,7 +377,7 @@ const TaskDetailModal = memo(function TaskDetailModal({ task, onClose, onUpdateS
         <Chip label={task.status?.replace('_', ' ') || 'Pending'}
           color={isCompleted ? COLORS.emeraldGreen : isInProgress ? COLORS.mediumBlue : '#94A3B8'} />
         {task.priority && <Chip label={task.priority} color={pColor} />}
-        {task.category && <Chip label={task.category} color={COLORS.amber} />}
+        {task.category && <Chip label={currentDepartments().fullLabel(task.category)} color={COLORS.amber} />}
       </div>
       <NoteBlock isDark={isDark} label="Description" text={task.description} />
       <div className="space-y-3">
@@ -2940,7 +2941,7 @@ export default function Dashboard() {
                 </p>
                 {!isAdmin && deptMembers.departments?.length > 0 && (
                   <p className="text-[9px] text-slate-400 truncate mt-0.5">
-                    {deptMembers.departments.join(', ')}
+                    {deptMembers.departments.map(currentDepartments().label).join(', ')}
                   </p>
                 )}
               </div>

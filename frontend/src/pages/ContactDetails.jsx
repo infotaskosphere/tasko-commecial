@@ -20,6 +20,7 @@ import { useNavigate } from 'react-router-dom';
 import api from '@/lib/api';
 import { fetchCompanies } from '@/lib/companies';
 import { toast } from 'sonner';
+import { useDepartments } from '@/lib/departments';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner } from '@/components/SectionHub.jsx';
 import { Button } from '@/components/ui/button';
@@ -34,18 +35,7 @@ import {
 // FEMA, DSC, OTHER). Picking from this list here (instead of free text)
 // keeps the helpline directory keyed the same way, so a task's assignee
 // can be matched to their department's contact number reliably.
-const DEPARTMENTS = [
-  { value: 'GST',   label: 'GST' },
-  { value: 'IT',    label: 'Income Tax' },
-  { value: 'ACC',   label: 'Accounts' },
-  { value: 'TDS',   label: 'TDS' },
-  { value: 'ROC',   label: 'ROC / Company Law' },
-  { value: 'TM',    label: 'Trademark & IP' },
-  { value: 'MSME',  label: 'MSME' },
-  { value: 'FEMA',  label: 'FEMA' },
-  { value: 'DSC',   label: 'DSC' },
-  { value: 'OTHER', label: 'General / Other' },
-];
+// Department codes come from Admin → Departments (lib/departments).
 
 const COLORS = {
   deepBlue:     '#0D3B66',
@@ -57,6 +47,7 @@ const emptyRow = () => ({ department: '', phone: '', email: '', hours: '' });
 const emptyPersonRow = () => ({ name: '', position: '', phone: '', email: '' });
 
 export default function ContactDetails() {
+  const departments = useDepartments();
   const isDark = useDark();
   const navigate = useNavigate();
 
@@ -255,8 +246,8 @@ export default function ContactDetails() {
                     className={`text-sm rounded-lg border px-3 py-2 ${isDark ? 'bg-slate-800 border-slate-600 text-slate-100' : 'bg-white border-slate-200 text-slate-800'} ${usedElsewhere ? 'ring-1 ring-amber-400' : ''}`}
                   >
                     <option value="">Select department…</option>
-                    {DEPARTMENTS.map(d => (
-                      <option key={d.value} value={d.value}>{d.label}</option>
+                    {departments.staffOptionsWith(row.department).map(d => (
+                      <option key={d.value} value={d.value}>{d.full}{d.archived ? ' (archived)' : ''}</option>
                     ))}
                   </select>
                   <Input value={row.phone || ''} onChange={(e) => updateRow(idx, 'phone', e.target.value)}

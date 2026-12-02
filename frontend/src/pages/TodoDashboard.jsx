@@ -5,6 +5,7 @@ import GifLoader, { MiniLoader } from '@/components/ui/GifLoader.jsx';
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from 'sonner';
+import { useDepartments } from '@/lib/departments';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -52,18 +53,7 @@ const COLORS = {
 };
 
 // ── Departments (mirrors Tasks.jsx) ──────────────────────────────────────────
-const DEPARTMENTS = [
-  { value: 'gst',          label: 'GST' },
-  { value: 'income_tax',   label: 'INCOME TAX' },
-  { value: 'accounts',     label: 'ACCOUNTS' },
-  { value: 'tds',          label: 'TDS' },
-  { value: 'roc',          label: 'ROC' },
-  { value: 'trademark',    label: 'TRADEMARK' },
-  { value: 'msme_smadhan', label: 'MSME SMADHAN' },
-  { value: 'fema',         label: 'FEMA' },
-  { value: 'dsc',          label: 'DSC' },
-  { value: 'other',        label: 'OTHER' },
-];
+// Departments come from Admin → Departments (lib/departments).
 
 // ── Spring Physics ─────────────────────────────────────────────────────────────
 const springPhysics = {
@@ -232,6 +222,7 @@ function MetricCard({ icon: Icon, label, value, sub, accent, progress, onClick }
 
 // ── PROMOTE TO TASK MODAL ─────────────────────────────────────────────────────
 function PromoteToTaskModal({ todo, isDark, onClose, onConfirm, isLoading, allUsers, allClients }) {
+  const departments = useDepartments();
   const [form, setForm] = useState({
     title:               todo?.title || '',
     description:         todo?.description || '',
@@ -461,7 +452,7 @@ function PromoteToTaskModal({ todo, isDark, onClose, onConfirm, isLoading, allUs
               Department
             </Label>
             <div className="flex flex-wrap gap-1.5">
-              {DEPARTMENTS.map(dept => (
+              {departments.taskOptionsWith(form.category).map(dept => (
                 <button
                   key={dept.value}
                   type="button"
