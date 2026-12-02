@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -9,6 +9,8 @@ import {
   Copy,
   ChevronUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Trash2,
   Eye,
   EyeOff,
@@ -254,12 +256,111 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage }) {
   );
 }
 
+// The apps of the suite, shown one by one in the hero. The hero's description and its
+// "Explore …" button follow the app on screen.
+export const HERO_MODULES = [
+  { key: "taskosphere", name: "Task Management", logo: "/logo-transparent.png", route: "/dashboard",
+    description: "Assign, track and finish work on time: projects, tasks, reminders, attendance and team visibility in one place." },
+  { key: "finix", name: "Finix", logo: "/finix-logo.png", route: "/finix-dashboard",
+    description: "AI-powered accounting for India: invoicing, purchases, banking, GST and TDS, with books that post themselves." },
+  { key: "compligenie", name: "CompliGenie", logo: "/compligenie-logo.png", route: "/compliance-dashboard",
+    description: "Never miss a due date: GST, ROC, income tax and trademark compliance tracked for every client." },
+  { key: "clientsync", name: "ClientSync", logo: "/clientsync-logo-light.png", route: "/records-dashboard",
+    description: "Every client record in one place: KYC, documents, DSC register, passwords and approvals." },
+  { key: "leadsense", name: "LeadSense", logo: "/leadsense-logo.png", route: "/client-proposals-dashboard",
+    description: "Turn enquiries into clients: lead pipeline, follow-ups, quotations and proposals." },
+  { key: "engagex", name: "EngageX", logo: "/engagex/engagex-logo-light.png", route: "/engagex",
+    description: "Reach clients at scale: email and WhatsApp campaigns with safe sending, tracking and replies." },
+  { key: "people", name: "People Matrix", logo: "/people-matrix-logo.png", route: "/people-matrix",
+    description: "Your team, organised: attendance, leave, payroll, recruitment and performance." },
+  { key: "aiweave", name: "AIWeave", logo: "/aiweave-logo-lite.png", route: "/aiweave",
+    description: "AI that reads your documents and does the busywork: extraction, drafting and smart assistance." },
+];
+
+function useReducedMotion() {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    const mq = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    if (!mq) return undefined;
+    setReduced(mq.matches);
+    const on = (e) => setReduced(e.matches);
+    mq.addEventListener?.("change", on);
+    return () => mq.removeEventListener?.("change", on);
+  }, []);
+  return reduced;
+}
+
+function ModuleSlider({ modules, index, onChange, dark, paused, onPause }) {
+  const go = (step) => onChange((index + step + modules.length) % modules.length);
+  return (
+    <div
+      className={`group relative w-full overflow-hidden rounded-3xl border bg-white shadow-2xl ${dark ? "border-white/10" : "border-slate-200"}`}
+      onMouseEnter={() => onPause(true)}
+      onMouseLeave={() => onPause(false)}
+      onFocus={() => onPause(true)}
+      onBlur={() => onPause(false)}
+      aria-roledescription="carousel"
+      aria-label="Apps in the suite"
+    >
+      <div className="relative h-[320px] sm:h-[360px]">
+        {modules.map((m, i) => (
+          <div
+            key={m.key}
+            aria-hidden={i !== index}
+            className={`absolute inset-0 flex flex-col items-center justify-center gap-5 px-10 transition-all duration-700 ease-out ${
+              i === index ? "opacity-100 translate-x-0" : i < index ? "pointer-events-none opacity-0 -translate-x-8" : "pointer-events-none opacity-0 translate-x-8"
+            }`}
+          >
+            <img src={m.logo} alt={m.name} className="max-h-[150px] max-w-[85%] object-contain mix-blend-multiply" loading={i === 0 ? "eager" : "lazy"} />
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-bold uppercase tracking-[.16em] text-slate-500">{m.name}</span>
+          </div>
+        ))}
+      </div>
+      <button type="button" aria-label="Previous app" onClick={() => go(-1)}
+        className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full border border-slate-200 bg-white/90 p-2 text-slate-600 opacity-0 shadow transition hover:text-slate-900 focus:opacity-100 group-hover:opacity-100">
+        <ChevronLeft size={18} />
+      </button>
+      <button type="button" aria-label="Next app" onClick={() => go(1)}
+        className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full border border-slate-200 bg-white/90 p-2 text-slate-600 opacity-0 shadow transition hover:text-slate-900 focus:opacity-100 group-hover:opacity-100">
+        <ChevronRight size={18} />
+      </button>
+      <div className="absolute inset-x-0 bottom-4 flex items-center justify-center gap-2">
+        {modules.map((m, i) => (
+          <button key={m.key} type="button" aria-label={`Show ${m.name}`} aria-current={i === index}
+            onClick={() => onChange(i)}
+            className={`h-2 rounded-full transition-all ${i === index ? "w-7 bg-slate-800" : "w-2 bg-slate-300 hover:bg-slate-400"}`} />
+        ))}
+      </div>
+      {!paused && (
+        <div key={index} className="absolute inset-x-0 top-0 h-0.5 origin-left bg-slate-800/70" style={{ animation: "heroSlideTimer 4.5s linear forwards" }} />
+      )}
+      <style>{"@keyframes heroSlideTimer{from{transform:scaleX(0)}to{transform:scaleX(1)}}"}</style>
+    </div>
+  );
+}
+
 function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }) {
   const d = section.data || {};
   const design = global.design || {};
   const dark = d.theme !== "light";
   const bg = d.backgroundColor || (dark ? `linear-gradient(135deg, ${design.primary || "#0D3B66"} 0%, #102A43 58%, #061827 100%)` : "#f8fafc");
   const align = d.contentAlign || "left";
+  // On the public page the hero image is a slider of the suite's apps (turn off with
+  // data.moduleSlider = false). In the website editor the single editable image is kept.
+  const slider = !editor && d.moduleSlider !== false;
+  const modules = Array.isArray(d.modules) && d.modules.length ? d.modules : HERO_MODULES;
+  const [slide, setSlide] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const reducedMotion = useReducedMotion();
+  useEffect(() => {
+    if (!slider || paused || reducedMotion) return undefined;
+    const id = window.setTimeout(() => setSlide((i) => (i + 1) % modules.length), 4500);
+    return () => window.clearTimeout(id);
+  }, [slider, paused, reducedMotion, slide, modules.length]);
+  const current = slider ? modules[slide % modules.length] : null;
+  const subtitle = current ? current.description : d.subtitle;
+  const primaryText = current ? `Explore ${current.name}` : d.primaryText;
+  const primaryHref = current ? (current.route || d.primaryHref) : d.primaryHref;
 
   return (
     <section id={`section-${section.id}`} style={{ ...sectionStyle(section, design), background: bg, color: dark ? "#fff" : design.text }}>
@@ -273,20 +374,25 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
           <h1 className="break-words text-4xl font-black leading-[1.03] tracking-[-.045em] sm:text-5xl lg:text-6xl xl:text-7xl">
             <DirectEditableText tag="span" text={d.title || "Your headline"} fieldKey="title" sectionId={section.id} editor={editor} onEditText={onEditText} />
           </h1>
-          {d.subtitle && (
-            <p className={`mt-6 max-w-2xl text-base leading-7 sm:text-lg ${dark ? "text-white/75" : "text-slate-600"} ${align === "center" ? "mx-auto" : ""}`}>
-              <DirectEditableText tag="span" text={d.subtitle} fieldKey="subtitle" sectionId={section.id} editor={editor} onEditText={onEditText} />
+          {subtitle && (
+            <p aria-live="polite" className={`mt-6 min-h-[3.5rem] max-w-2xl text-base leading-7 sm:text-lg ${dark ? "text-white/75" : "text-slate-600"} ${align === "center" ? "mx-auto" : ""}`}>
+              {current ? (
+                <span key={current.key} className="inline-block animate-[heroFade_.5s_ease-out]">{subtitle}</span>
+              ) : (
+                <DirectEditableText tag="span" text={d.subtitle} fieldKey="subtitle" sectionId={section.id} editor={editor} onEditText={onEditText} />
+              )}
+              <style>{"@keyframes heroFade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}"}</style>
             </p>
           )}
           <div className={`mt-8 flex flex-wrap gap-3 ${align === "center" ? "justify-center" : "justify-start"}`}>
-            {d.primaryText && (
+            {primaryText && (
               <SmartLink
-                href={d.primaryHref || "#"}
+                href={primaryHref || "#"}
                 onClick={editor && onEditButton ? () => onEditButton(section.id, "primary") : undefined}
                 className="rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg transition hover:scale-[1.02]"
                 style={{ background: design.accent || "#1FAF5A" }}
               >
-                {d.primaryText}
+                {primaryText}
                 <ArrowRight size={16} className="ml-2 inline" />
               </SmartLink>
             )}
@@ -302,6 +408,9 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
           </div>
         </div>
         <div className={`relative flex min-h-[300px] items-center justify-center ${d.imagePosition === "left" ? "order-first lg:order-first" : ""}`}>
+          {slider ? (
+            <ModuleSlider modules={modules} index={slide % modules.length} onChange={setSlide} dark={dark} paused={paused || reducedMotion} onPause={setPaused} />
+          ) : (
           <div
             className={`group relative flex w-full min-h-[300px] items-center justify-center overflow-hidden rounded-3xl border p-5 shadow-2xl ${
               dark ? "border-white/10 bg-white/10" : "border-slate-200 bg-white"
@@ -327,6 +436,7 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
               </span>
             )}
           </div>
+          )}
         </div>
       </Container>
     </section>
