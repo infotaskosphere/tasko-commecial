@@ -36,6 +36,29 @@ const TONES = {
   violet: "bg-fuchsia-50 text-fuchsia-600 border-fuchsia-100",
 };
 
+// Tell a wrong password apart from a server or database that cannot be reached.
+async function describeLoginFailure(error) {
+  const res = error?.response;
+  const detail = res?.data?.detail;
+  if (res?.status === 503 || res?.data?.code === "database_unreachable") {
+    return (typeof detail === "string" && detail) || "The server cannot reach its database right now. Your password is fine; please try again in a few minutes.";
+  }
+  if (!res) {
+    // No answer at all (timeout / network): ask the server whether its database is up.
+    try {
+      const { data } = await api.get("/health", { timeout: 8000, _silent: true });
+      if (data?.database === "unreachable") {
+        return "The server is running but cannot reach its database, so sign-in is not possible right now. Your password is fine; please try again in a few minutes.";
+      }
+      return "The server took too long to answer. Please try again.";
+    } catch {
+      return "The server cannot be reached right now. Check your internet connection and try again in a minute.";
+    }
+  }
+  if (res.status >= 500) return "The server had a problem signing you in. Please try again in a minute.";
+  return (typeof detail === "string" && detail) || detail?.message || "Unable to sign in. Please check your email and password.";
+}
+
 export default function Login() {
   const { login, refreshUser } = useAuth();
   const [accountChoice, setAccountChoice] = useState(null); // { token, accounts } when one email has several accounts
@@ -75,7 +98,12 @@ export default function Login() {
           password,
         });
       }
-      catch (error) { lastError = error; if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1200)); }
+      catch (error) {
+        lastError = error;
+        // A wrong password or an unreachable database will not change on a retry.
+        if (error?.response && error.response.status !== 502 && error.response.status !== 504) break;
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
     }
     throw lastError;
   };
@@ -98,7 +126,7 @@ export default function Login() {
       await finishLogin(response.data);
     } catch (error) {
       clearTimeout(wakingTimer); setServerWaking(false);
-      toast.error(error?.response?.data?.detail || "Unable to sign in. Please check your credentials.");
+      toast.error(await describeLoginFailure(error));
     } finally { setLoading(false); }
   };
 

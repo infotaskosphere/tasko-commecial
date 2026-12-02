@@ -581,9 +581,33 @@ async def auto_daily_reminder(request: Request, call_next):
     return response
 
 
+def _is_database_unreachable(exc: BaseException) -> bool:
+    try:
+        from pymongo.errors import ConnectionFailure
+    except Exception:  # pragma: no cover
+        return False
+    seen = 0
+    while exc is not None and seen < 5:
+        if isinstance(exc, ConnectionFailure):
+            return True
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return False
+
+
+DATABASE_UNREACHABLE_MESSAGE = (
+    "The server cannot reach its database right now, so nothing can be loaded or saved. "
+    "This is not a password problem. Please try again in a few minutes."
+)
+
+
 async def universal_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Critical Error on {request.url.path}: {str(exc)}")
-    logger.error(traceback.format_exc())
+    db_down = _is_database_unreachable(exc)
+    if db_down:
+        logger.error("Database unreachable on %s: %s", request.url.path, str(exc)[:300])
+    else:
+        logger.error(f"Critical Error on {request.url.path}: {str(exc)}")
+        logger.error(traceback.format_exc())
     # Echo back the request origin when it's a known safe origin. Reuse the
     # same allow-list/regex the CORSMiddleware itself uses (CORS_ALLOWED_ORIGINS,
     # CORS_ORIGIN_REGEX) rather than a separate hardcoded list — otherwise a
@@ -610,6 +634,15 @@ async def universal_exception_handler(request: Request, exc: Exception):
         "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, X-Requested-With, Cache-Control",
     })
+    if db_down:
+        headers["Retry-After"] = "60"
+        return JSONResponse(
+            status_code=503,
+            content={"error": "DatabaseUnavailable", "code": "database_unreachable",
+                     "detail": DATABASE_UNREACHABLE_MESSAGE, "message": DATABASE_UNREACHABLE_MESSAGE,
+                     "path": request.url.path},
+            headers=headers,
+        )
     return JSONResponse(
         status_code=500,
         content={
@@ -628,6 +661,26 @@ async def universal_exception_handler(request: Request, exc: Exception):
 # there). Register it explicitly here so uncaught exceptions anywhere in the
 # app get the CORS-safe JSON response above instead of a raw/opaque 500.
 app.add_exception_handler(Exception, universal_exception_handler)
+
+
+@app.get("/api/health", include_in_schema=False)
+async def api_health():
+    """Is the server up, and can it reach its database? Always 200 (the server itself is up);
+    "database" says whether data can be read. Used by the login page to explain failures."""
+    import asyncio as _asyncio
+    import time as _time
+    from backend import dependencies as _deps
+
+    client = getattr(_deps, "client", None)
+    started = _time.perf_counter()
+    try:
+        await _asyncio.wait_for(client.admin.command("ping"), timeout=4)
+        state = "connected"
+    except Exception:
+        state = "unreachable"
+    out = {"status": "ok" if state == "connected" else "degraded", "database": state}
+    out["ms"] = round((_time.perf_counter() - started) * 1000)
+    return out
 
 
 # Api Router

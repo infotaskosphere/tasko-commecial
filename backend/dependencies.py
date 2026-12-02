@@ -123,7 +123,10 @@ if not MONGO_URL:
         raise RuntimeError("MONGO_URL/MONGODB_URI environment variable is not set. Refusing to start in production without a valid database connection.")
     print("[AI Studio] MONGO_URL/MONGODB_URI not provided. Using fallback in-memory MongoDB client.");client=MockMongoClient();db=client[DB_NAME]
 else:
-    try:client=AsyncIOMotorClient(MONGO_URL);db=client[DB_NAME]
+    # Give up on an unreachable database after 10 s (driver default 30 s): requests then fail
+    # fast with a clear "database unreachable" answer instead of hanging until the browser
+    # times out and the login page blames the password.
+    try:client=AsyncIOMotorClient(MONGO_URL,serverSelectionTimeoutMS=int(os.getenv("MONGO_SERVER_SELECTION_TIMEOUT_MS","10000")));db=client[DB_NAME]
     except Exception as e:
         if not _in_memory_db_allowed() or os.getenv("ENV_MODE") == "production":
             raise RuntimeError(f"Failed to connect to MongoDB in production: {e}")

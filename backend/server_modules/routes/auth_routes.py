@@ -122,6 +122,28 @@ async def _sync_saas_bootstrap_password() -> None:
         except Exception:
             existing = await db.users.find_one({"email": bootstrap_email})
     if not existing:
+        # A brand-new (empty) database has nobody who could sign in and create
+        # the first account. Only then, create the configured bootstrap admin.
+        # Never when any user already exists.
+        if await db.users.count_documents({}, limit=1):
+            return
+        password_hash, password_salt = _make_saas_password_record(bootstrap_password)
+        now = datetime.now(timezone.utc)
+        await db.users.insert_one({
+            "id": str(uuid.uuid4()),
+            "email": bootstrap_email,
+            "full_name": os.getenv("SAAS_BOOTSTRAP_ADMIN_NAME", "").strip() or "Administrator",
+            "role": "admin",
+            "status": "active",
+            "is_active": True,
+            "password_hash": password_hash,
+            "password_salt": password_salt,
+            "bootstrap_managed": True,
+            "permissions": dict(DEFAULT_ROLE_PERMISSIONS.get("admin", {})),
+            "created_at": now,
+            "updated_at": now,
+        })
+        logger.warning("Empty database: created the bootstrap admin %s from SAAS_BOOTSTRAP_ADMIN_EMAIL.", bootstrap_email)
         return
 
     # Only accounts explicitly managed as bootstrap admins may be changed by
