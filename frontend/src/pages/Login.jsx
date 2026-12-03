@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ArrowRight, BarChart3, Bot, CalendarDays, CheckCircle2, CheckSquare2, Eye, EyeOff, FileText, FolderOpen, Globe2, KeyRound, LockKeyhole, Receipt, ShieldCheck, Sparkles, Building2, UserPlus, UsersRound } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/contexts/AuthContext";
 import AccountChooser from "@/components/AccountChooser";
@@ -60,6 +60,7 @@ async function describeLoginFailure(error) {
 }
 
 export default function Login() {
+  const navigate = useNavigate();
   const { login, refreshUser } = useAuth();
   const [accountChoice, setAccountChoice] = useState(null); // { token, accounts } when one email has several accounts
   const [config, setConfig] = useState(null);
@@ -263,6 +264,7 @@ export default function Login() {
               <div className="mb-8 flex border-b border-slate-200">
                 <button type="button" onClick={() => setMode("signin")} className={`relative flex-1 pb-3 text-sm font-bold ${mode === "signin" ? "text-[#102f62]" : "text-slate-400"}`}>Sign in{mode === "signin" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#1769ff]" />}</button>
                 <button type="button" onClick={() => setMode("license")} className={`relative flex-1 pb-3 text-sm font-bold ${mode === "license" ? "text-[#102f62]" : "text-slate-400"}`}>I have a license{mode === "license" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#1769ff]" />}</button>
+                <button type="button" onClick={() => navigate("/onboard")} className="relative flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-[#102f62]" title="New customer? Apply for your workspace">Onboarding</button>
               </div>
               {mode === "signin" ? <>
                 <form onSubmit={handleSubmit} className="space-y-5">

@@ -753,7 +753,7 @@ function Pricing({ section, global, editor, onEditText }) {
               <div className="mt-5 text-4xl font-black"><T text={item.price} fieldKey={`items:${i}:price`} editor={editor} onEditText={onEditText} /></div>
               <div className="mt-1 text-sm text-slate-500"><T text={item.period} fieldKey={`items:${i}:period`} editor={editor} onEditText={onEditText} /></div>
               <p className="mt-5 text-sm leading-6 text-slate-600"><T text={item.description} fieldKey={`items:${i}:description`} editor={editor} onEditText={onEditText} multiline /></p>
-              <SmartLink href={item.href || "/login"} inert={!!editor} className="mt-7 block rounded-xl px-4 py-3 text-center text-sm font-bold text-white shadow-sm transition hover:opacity-95" style={{ background: design.primary || "#0D3B66" }}>
+              <SmartLink href={item.href || `/onboard?plan=${encodeURIComponent(item.name || "")}`} inert={!!editor} className="mt-7 block rounded-xl px-4 py-3 text-center text-sm font-bold text-white shadow-sm transition hover:opacity-95" style={{ background: design.primary || "#0D3B66" }}>
                 <T text={item.buttonText ?? "Get started"} fieldKey={`items:${i}:buttonText`} editor={editor} onEditText={onEditText} />
               </SmartLink>
             </div>

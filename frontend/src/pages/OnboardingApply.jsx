@@ -85,6 +85,7 @@ export default function OnboardingApply() {
     contact_name: params.get("name") || "",
     email: params.get("email") || "",
     mobile: params.get("mobile") || "",
+    plan: params.get("plan") || "",
   }));
   const [step, setStep] = useState(0);
   const [errors, setErrors] = useState({});
@@ -132,7 +133,8 @@ export default function OnboardingApply() {
         mobile: form.mobile.trim(),
         email: form.email.trim().toLowerCase(),
         trade_name: form.trade_name || null, website: form.website || null, alternate_contact: form.alternate_contact || null,
-        client_count: form.client_count || null, go_live_date: form.go_live_date || null, notes: form.notes || null,
+        client_count: form.client_count || null, go_live_date: form.go_live_date || null,
+        notes: [form.plan ? `Plan of interest: ${form.plan}` : null, form.notes].filter(Boolean).join("\n") || null,
         country: "India",
       };
       const { data } = await api.post("/commercial-console/onboarding/submissions", payload, { _silent: true });
@@ -176,6 +178,12 @@ export default function OnboardingApply() {
             <p className="text-[11px] font-bold uppercase tracking-[.22em] text-[#1769ff]">Workspace application</p>
             <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">Get started with {brand.name}</h1>
             <p className="mt-2 text-sm text-slate-600">Takes about 3 minutes. We review every application and set up your workspace after approval.</p>
+            {form.plan && (
+              <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-800">
+                Selected plan: {form.plan}
+                <button type="button" title="Remove" onClick={() => setForm((f) => ({ ...f, plan: "" }))} className="text-blue-500 hover:text-blue-800">×</button>
+              </div>
+            )}
 
             <div className="mt-6 flex items-center gap-2">
               {STEPS.map((s, i) => {
