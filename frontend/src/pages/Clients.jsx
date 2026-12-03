@@ -8163,7 +8163,7 @@ export default function Clients() {
             toast.success('Client deleted');
           } catch { toast.error('Failed to delete client'); }
         }}
-        onView={(c) => { setSelectedClient(c); setClientDetailOpen(true); setShowDupDialog(false); }}
+        onView={(c) => { setSelectedClient(c); setDetailDialogOpen(true); setShowDupDialog(false); }}
         canMerge={canEditClients}
         onMerge={(group) => {
           setShowDupDialog(false);
