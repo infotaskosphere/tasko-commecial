@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Receipt, Plus, X, Loader2, Trash2, Building2, Users as UsersIcon, Download,
@@ -1398,6 +1399,7 @@ export default function SalarySlips() {
                 >
                   <Upload className="h-4 w-4" /> Import from Excel
                 </button>
+                <ModuleDataTransfer module="salary_employees" label="Payroll Employees" onImported={() => { fetchEmployees(companyKey); fetchSummary(); }} />
                 <button
                   onClick={() => { setEditingEmployee(null); setShowEmployeeModal(true); }}
                   className="rounded-xl px-3 py-2 text-sm font-semibold text-white flex items-center gap-1.5"

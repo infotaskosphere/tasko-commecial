@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import GifLoader, { MiniLoader } from "@/components/ui/GifLoader.jsx";
 import { useDark } from '@/hooks/useDark';
@@ -2129,6 +2130,7 @@ export default function DSCRegister() {
                 ? <><Loader2 className="h-3.5 w-3.5 animate-spin" />Scanning…</>
                 : <><Sparkles className="h-3.5 w-3.5" />AI Duplicates</>}
             </Button>
+            <ModuleDataTransfer module="dsc_register" label="DSC Register" onImported={() => fetchDSC()} />
             {/* "Add DSC" opens the SAME unified popup as USB token detection
                 (with device=null for manual entry). The legacy Dialog below is
                 only used for editing existing DSCs. */}

@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { FixedSizeList as List } from "react-window";
@@ -1512,6 +1513,9 @@ export default function VisitsPage() {
                 style={{ color: COLORS.deepBlue }}>
                 <Plus className="h-4 w-4 flex-shrink-0" />Schedule
               </motion.button>
+              <div className="col-span-3 flex flex-wrap justify-end gap-2">
+                <ModuleDataTransfer module="visits" label="Client Visits" onImported={() => qc.invalidateQueries({ queryKey: ["visits"] })} />
+              </div>
             </div>
           </div>
         </div>

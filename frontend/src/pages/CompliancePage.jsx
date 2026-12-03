@@ -1,6 +1,7 @@
 // CompliancePage.jsx — Universal Compliance Tracker v2
 // Full-page detail view · Row numbers · Dynamic FY years · Recurring due dates
 
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import { useDark } from '@/hooks/useDark';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -3918,6 +3919,7 @@ export default function CompliancePage(){
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap self-start md:self-auto">
+                    {canManage&&<ModuleDataTransfer module="compliance_masters" label="Compliance" onImported={()=>fetchAll()} />}
                     {canManage&&(
                       <button onClick={()=>setShowAddModal(true)}
                         className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white border border-white/30 hover:bg-white/15 transition-all">

@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import Papa from 'papaparse/papaparse.js';
 import { motion } from 'framer-motion';
 import { useDark } from '@/hooks/useDark';
@@ -7407,6 +7408,7 @@ export default function Clients() {
             className={`h-9 px-3 flex items-center justify-center gap-1.5 rounded-xl border transition-colors flex-shrink-0 ${isDark ? 'bg-slate-700 border-slate-600 text-slate-300 hover:text-white hover:bg-slate-600' : 'bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}>
             <FileText className="h-4 w-4" /><span className="hidden xl:inline text-[11px] font-semibold">CSV</span>
           </button>
+          <ModuleDataTransfer module="clients" label="Clients" compact ids={sortedClients.map(c => c.id)} onImported={() => fetchClients()} />
           <div className={`flex items-center border rounded-xl p-0.5 gap-0.5 flex-shrink-0 ${isDark ? 'bg-slate-700 border-slate-600' : 'bg-slate-50 border-slate-200'}`}>
             <button onClick={() => setViewMode('board')} className={`w-8 h-8 flex items-center justify-center rounded-lg transition-all ${viewMode === 'board' ? (isDark ? 'bg-slate-500 shadow-sm text-white' : 'bg-white shadow-sm text-slate-700') : 'text-slate-400 hover:text-slate-600'}`} title="Board view"><LayoutGrid className="h-4 w-4" /></button>
             <button onClick={() => setViewMode('list')}  className={`w-8 h-8 flex items-center justify-center rounded-lg transition-all ${viewMode === 'list'  ? (isDark ? 'bg-slate-500 shadow-sm text-white' : 'bg-white shadow-sm text-slate-700') : 'text-slate-400 hover:text-slate-600'}`} title="List view"><List className="h-4 w-4" /></button>

@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDark } from '@/hooks/useDark';
@@ -1734,6 +1735,7 @@ export default function Quotations() {
               className="h-9 px-4 text-sm bg-white/10 border-white/25 text-white hover:bg-white/20 rounded-xl gap-2 backdrop-blur-sm">
               <RefreshCw className="h-4 w-4" /> Refresh
             </Button>
+            <ModuleDataTransfer module="quotations" label="Quotations" onImported={() => fetchQuotations()} />
             <Button onClick={() => { setEditingQuotation(null); setIsManagerOpen(true); }}
               className="h-9 px-5 text-sm rounded-xl bg-white text-slate-800 hover:bg-blue-50 shadow-sm gap-2 font-semibold border-0">
               <Plus className="h-4 w-4" /> New Quotation

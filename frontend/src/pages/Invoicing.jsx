@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import Papa from 'papaparse/papaparse.js';
 import { getJsPDF, getHtml2Canvas, getXLSX } from '@/lib/lazyLibs';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -5698,6 +5699,7 @@ const ProductModal = ({ open, onClose, isDark, onSaved, invoices = [] }) => {
             <Button size="sm" variant="outline" onClick={handleExportCSV} className={`h-8 px-3 text-xs rounded-xl gap-1.5 ${isDark ? 'border-slate-600 text-slate-300 hover:bg-slate-700' : ''}`}>
               <FileDown className="h-3.5 w-3.5" /> Export
             </Button>
+            <ModuleDataTransfer module="products" label="Products & Services" compact onImported={() => { fetchProducts(); onSaved?.(); }} />
             <button onClick={onClose} className={`w-8 h-8 flex items-center justify-center rounded-xl transition-colors ${isDark ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-700' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}><X className="h-4 w-4" /></button>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -1389,6 +1390,7 @@ export default function LeadsPage() {
                 ))}
               </div>
 
+              <ModuleDataTransfer module="leads" label="Leads" onImported={() => fetchLeads()} />
               <button
                 onClick={() => openAddDialog()}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold transition-all active:scale-95 hover:shadow-lg"

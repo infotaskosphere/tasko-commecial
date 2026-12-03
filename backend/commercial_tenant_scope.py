@@ -635,6 +635,11 @@ _LICENSEE_COMPANY_CACHE: dict[tuple, tuple[float, frozenset[str]]] = {}
 _LICENSEE_COMPANY_TTL_SECONDS = 60.0
 
 
+def invalidate_licensee_company_cache() -> None:
+    """Forget cached company lists, e.g. after a restore added companies."""
+    _LICENSEE_COMPANY_CACHE.clear()
+
+
 async def _licensee_company_ids(user: Any, resolved_company_id: str) -> frozenset[str]:
     """Legal companies of the authenticated licensee, exactly as Master Data lists them."""
     import time

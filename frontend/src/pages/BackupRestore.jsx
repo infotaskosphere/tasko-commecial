@@ -463,7 +463,16 @@ export default function BackupRestore() {
         detail: 'Backup restored successfully.',
       });
 
-      toast.success('Restore completed: ' + (data.restored_documents || 0) + ' documents restored.');
+      const companies = (data.restored_company_ids || []).length;
+      toast.success('Restore completed: ' + (data.restored_documents || 0) + ' documents restored'
+        + (companies > 1 ? ' across ' + companies + ' companies' : '') + '.');
+      if (data.secrets_unreadable) {
+        const where = Object.entries(data.secrets_unreadable_where || {})
+          .map(([k, n]) => ({ 'passwords.password_encrypted': 'vault passwords', 'client_portal_users.password_encrypted': 'client portal passwords', 'email_connections.app_password_enc': 'mailbox app passwords' }[k] || k) + ' (' + n + ')')
+          .join(', ');
+        toast.warning(data.secrets_unreadable + ' saved password(s) were encrypted by another installation and cannot be read here: '
+          + where + '. Re-enter them, or create a new backup from the source app and restore that.', { duration: 15000 });
+      }
       setRestoreFile(null);
       setRestorePassword('');
       setRestoreConfirm('');

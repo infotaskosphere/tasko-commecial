@@ -1,3 +1,4 @@
+import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect } from 'react';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -831,6 +832,7 @@ export default function DueDates() {
                         ? <><Loader2 className="h-4 w-4 animate-spin" />Scanning…</>
                         : <><Sparkles className="h-4 w-4" />AI Duplicates</>}
                     </motion.button>
+                    <ModuleDataTransfer module="due_dates" label="Due Dates" onImported={() => fetchDueDates()} />
                     <Dialog open={dialogOpen} onOpenChange={o=>{setDialogOpen(o);if(!o)resetForm();}}>
                       <DialogTrigger asChild>
                         <motion.button

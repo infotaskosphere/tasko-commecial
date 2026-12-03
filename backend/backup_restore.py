@@ -22,7 +22,9 @@ import os
 import secrets
 import tempfile
 import time
+import uuid
 import zipfile
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
@@ -39,6 +41,7 @@ from starlette.background import BackgroundTask
 from backend.dependencies import DB_NAME, MONGO_URL, client, db, get_current_user, get_user_permissions
 from backend.models import User
 from backend.tenant_runtime import TENANT_COLLECTIONS
+from backend import portable_secrets
 from backend.permission_governance import GOVERNED_MODULES
 from backend.platform_owner import is_platform_owner
 
@@ -225,12 +228,17 @@ def _record_key_query(doc: dict) -> dict | None:
     return None
 
 
-async def _belongs_to_other_company(collection, doc: dict, target_company_id: str) -> bool:
+async def _belongs_to_other_company(collection, doc: dict, target_company_ids) -> bool:
+    allowed = {target_company_ids} if isinstance(target_company_ids, str) else set(target_company_ids)
     query = _record_key_query(doc)
     if not query:
         return False
     existing = await collection.find_one(query, {"company_id": 1})
-    return bool(existing) and _s(existing.get("company_id")) != target_company_id
+    return bool(existing) and _s(existing.get("company_id")) not in allowed
+
+
+# Companies a restore created (so a failed restore can remove them again).
+_RESTORE_CREATED_COMPANIES: ContextVar[list | None] = ContextVar("restore_created_companies", default=None)
 
 
 def _central_db():
@@ -508,6 +516,29 @@ def _company_query(company_id: str) -> dict:
     if ObjectId.is_valid(company_id):
         values.append(ObjectId(company_id))
     return {"$or": [{"company_id": value} for value in values]}
+
+
+async def _tenant_company_ids(user: User, company_id: str) -> list[str]:
+    """The login company first, then every other legal company of this licensee
+    exactly as Master Data lists them. A backup that only took the login company
+    silently dropped the other companies and all of their invoices/clients."""
+    ids = [company_id] if company_id else []
+    if is_platform_owner(user):
+        return ids
+    try:
+        from backend.quotations import _tenant_visible_companies
+
+        rows = await _tenant_visible_companies(user, {"_id": 0, "id": 1, "is_platform_owner_workspace": 1})
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("Could not list the licensee's other companies for backup", exc_info=True)
+        rows = []
+    for row in rows or []:
+        cid = _s(row.get("id"))
+        if cid and cid not in ids and row.get("is_platform_owner_workspace") is not True:
+            ids.append(cid)
+    return ids
 
 
 async def _tenant_context(user: User):
@@ -954,10 +985,32 @@ async def _read_archive(zip_path: str):
 
 
 
-async def _legacy_source_context(zip_path: str, collections: list[tuple[str, str]]):
+async def _legacy_source_context(zip_path: str, collections: list[tuple[str, str]], source_owner_id: str = ""):
     source_company = {}
     source_company_id = ""
     company_entry = next((entry for name, entry in collections if name == "companies"), None)
+    users_entry = next((entry for name, entry in collections if name == "users"), None)
+    # Final-Taskosphere-3 keeps several billing companies in one application.
+    # The one the source administrator belongs to becomes the licensee's own
+    # company; the others are restored as its additional companies.
+    owner_company = ""
+    if source_owner_id and users_entry:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            with archive.open(users_entry, "r") as member:
+                for raw_line in member:
+                    if raw_line.strip():
+                        user_doc = _load(raw_line.decode("utf-8"))
+                        if _s(user_doc.get("id")) == source_owner_id:
+                            owner_company = _s(user_doc.get("company_id"))
+                            break
+    if company_entry and owner_company:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            with archive.open(company_entry, "r") as member:
+                for raw_line in member:
+                    if raw_line.strip():
+                        doc = _load(raw_line.decode("utf-8"))
+                        if _s(doc.get("id")) == owner_company:
+                            return owner_company, doc
     if company_entry:
         with zipfile.ZipFile(zip_path, "r") as archive:
             with archive.open(company_entry, "r") as member:
@@ -1067,6 +1120,7 @@ def _restore_snapshot_collection_name(restore_id: str, collection_name: str) -> 
 async def _snapshot_restore_targets(current_user: User, selected_names: list[str], restore_id: str):
     """Persist the exact target records that the existing restore may replace/delete."""
     target_company_id, target_company, target_user_ids, target_identities = await _tenant_context(current_user)
+    company_ids = await _tenant_company_ids(current_user, target_company_id)
     raw = _raw_db()
     snapshot_map: dict[str, str] = {}
 
@@ -1077,17 +1131,13 @@ async def _snapshot_restore_targets(current_user: User, selected_names: list[str
         snapshot = raw[snapshot_name]
 
         if name == "companies":
-            docs = []
-            if target_company:
+            docs = await _central_db().companies.find({"id": {"$in": company_ids}}).to_list(1000)
+            if not docs and target_company:
                 docs = [dict(target_company)]
-            elif target_company_id:
-                found = await _central_db().companies.find_one({"id": target_company_id})
-                if found:
-                    docs = [dict(found)]
         elif name == "users":
-            docs = await _central_db().users.find({"company_id": target_company_id}).to_list(100000)
+            docs = await _central_db().users.find({"company_id": {"$in": company_ids}}).to_list(100000)
         elif name in TENANT_COLLECTIONS:
-            docs = await _collection(raw, name).find({"company_id": target_company_id}).to_list(100000)
+            docs = await _collection(raw, name).find({"company_id": {"$in": company_ids}}).to_list(100000)
         else:
             cursor = _collection(raw, name).find(
                 {"$or": [{"company_id": {"$exists": True}}, {"user_id": {"$exists": True}}]}
@@ -1103,12 +1153,14 @@ async def _snapshot_restore_targets(current_user: User, selected_names: list[str
                 await snapshot.insert_many(staged[index:index + 500], ordered=False)
         snapshot_map[name] = snapshot_name
 
-    return target_company_id, snapshot_map
+    return target_company_id, snapshot_map, company_ids
 
 
-async def _rollback_restore_targets(current_user: User, snapshot: tuple[str, dict[str, str]]):
+async def _rollback_restore_targets(current_user: User, snapshot: tuple, created_company_ids: list | None = None):
     """Restore the exact pre-restore target records from the snapshot collections."""
-    target_company_id, snapshot_map = snapshot
+    target_company_id, snapshot_map, company_ids = snapshot
+    created = [cid for cid in (created_company_ids or []) if cid and cid not in company_ids]
+    all_ids = list(company_ids) + created
     raw = _raw_db()
     target_identities = {field: {_s(getattr(current_user, field, None))} for field in IDENTITY_FIELDS}
     for field in IDENTITY_FIELDS:
@@ -1120,19 +1172,19 @@ async def _rollback_restore_targets(current_user: User, snapshot: tuple[str, dic
         docs = [item.get("doc") for item in staged if isinstance(item.get("doc"), dict)]
 
         if name == "companies":
-            await _central_db().companies.delete_one({"id": target_company_id})
-            if docs:
-                await _central_db().companies.replace_one({"id": target_company_id}, docs[0], upsert=True)
+            await _central_db().companies.delete_many({"id": {"$in": all_ids}})
+            for doc in docs:
+                await _central_db().companies.replace_one({"id": doc.get("id")}, doc, upsert=True)
             continue
 
         if name == "users":
-            await _central_db().users.delete_many({"company_id": target_company_id, "id": {"$ne": str(current_user.id)}})
+            await _central_db().users.delete_many({"company_id": {"$in": all_ids}, "id": {"$ne": str(current_user.id)}})
             live_snapshot = next((doc for doc in docs if _s(doc.get("id")) == _s(current_user.id)), None)
             if live_snapshot:
                 await _central_db().users.replace_one({"id": str(current_user.id)}, live_snapshot, upsert=True)
             other_docs = [doc for doc in docs if _s(doc.get("id")) != _s(current_user.id)]
         elif name in TENANT_COLLECTIONS:
-            await _collection(raw, name).delete_many({"company_id": target_company_id})
+            await _collection(raw, name).delete_many({"company_id": {"$in": all_ids}})
             other_docs = docs
         else:
             cursor = _collection(raw, name).find(
@@ -1151,10 +1203,10 @@ async def _rollback_restore_targets(current_user: User, snapshot: tuple[str, dic
                 await _collection(raw, name).insert_many(other_docs[index:index + 500], ordered=False)
 
 
-async def _cleanup_restore_snapshot(snapshot: tuple[str, dict[str, str]] | None):
+async def _cleanup_restore_snapshot(snapshot: tuple | None):
     if not snapshot:
         return
-    _, snapshot_map = snapshot
+    snapshot_map = snapshot[1]
     raw = _raw_db()
     for snapshot_name in snapshot_map.values():
         try:
@@ -1163,17 +1215,76 @@ async def _cleanup_restore_snapshot(snapshot: tuple[str, dict[str, str]] | None)
             logger.warning("Could not remove restore snapshot collection %s", snapshot_name)
 
 
+async def _plan_extra_companies(
+    zip_path: str,
+    collections: list[tuple[str, str]],
+    source_company: str,
+    target_company_id: str,
+    target_customer: str,
+) -> dict[str, str]:
+    """old company id -> id it gets here, for every company in the file other
+    than the source's own one. Ids are kept unless another licensee owns them."""
+    entry = next((entry for name, entry in collections if name == "companies"), None)
+    if not entry:
+        return {}
+    plan: dict[str, str] = {}
+    first_seen = False
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        with archive.open(entry, "r") as member:
+            for raw_line in member:
+                if not raw_line.strip():
+                    continue
+                doc = _load(raw_line.decode("utf-8"))
+                if not isinstance(doc, dict):
+                    continue
+                old_id = _s(doc.get("id"))
+                if not old_id:
+                    continue
+                is_main = old_id == source_company if source_company else not first_seen
+                first_seen = True
+                if is_main or old_id == target_company_id or old_id in plan:
+                    continue
+                existing = await _central_db().companies.find_one(
+                    {"id": old_id}, {"_id": 0, "id": 1, "commercial_customer_id": 1}
+                )
+                owned_here = existing and target_customer and _s(existing.get("commercial_customer_id")) == target_customer
+                plan[old_id] = old_id if (not existing or owned_here) else str(uuid.uuid4())
+    return plan
+
+
+async def _restore_extra_company(doc: dict, new_id: str, target_license: str, target_customer: str) -> None:
+    """Upsert one additional legal company of the restoring licensee."""
+    for field in PROTECTED_COMPANY_FIELDS:
+        doc.pop(field, None)
+    doc.pop("is_platform_owner_workspace", None)
+    doc["id"] = new_id
+    if target_license:
+        doc["license_id"] = target_license
+    if target_customer:
+        doc["commercial_customer_id"] = target_customer
+    existing = await _central_db().companies.find_one({"id": new_id}, {"_id": 1})
+    doc.pop("_id", None)
+    if existing and existing.get("_id") is not None:
+        doc["_id"] = existing["_id"]
+    else:
+        created = _RESTORE_CREATED_COMPANIES.get()
+        if created is not None:
+            created.append(new_id)
+    await _central_db().companies.replace_one({"id": new_id}, doc, upsert=True)
+
+
 def _restore_rollback_guard(func):
     """Add application-level rollback around the existing destructive restore implementation."""
     async def wrapped(manifest, collections, current_user, zip_path, legacy_migration=False):
         restore_id = secrets.token_urlsafe(18)
         selected_names = [name for name, _ in collections]
         snapshot = None
+        created_companies: list = []
+        track_token = _RESTORE_CREATED_COMPANIES.set(created_companies)
         try:
-            target_company_id, snapshot_map = await _snapshot_restore_targets(
+            snapshot = await _snapshot_restore_targets(
                 current_user, selected_names, restore_id
             )
-            snapshot = (target_company_id, snapshot_map)
             result = await func(manifest, collections, current_user, zip_path, legacy_migration=legacy_migration)
             await _cleanup_restore_snapshot(snapshot)
             return result
@@ -1181,7 +1292,7 @@ def _restore_rollback_guard(func):
             rollback_error = None
             if snapshot:
                 try:
-                    await _rollback_restore_targets(current_user, snapshot)
+                    await _rollback_restore_targets(current_user, snapshot, created_companies)
                 except Exception as restore_exc:
                     rollback_error = restore_exc
                     logger.critical(
@@ -1198,6 +1309,8 @@ def _restore_rollback_guard(func):
                     detail="Restore failed and the automatic rollback could not be verified. Contact support before retrying.",
                 ) from rollback_error
             raise exc
+        finally:
+            _RESTORE_CREATED_COMPANIES.reset(track_token)
 
     return wrapped
 
@@ -1212,7 +1325,7 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
     if legacy_migration:
         if not source_owner:
             raise HTTPException(status_code=400, detail="Legacy backup is missing the source administrator identity.")
-        source_company, source_company_doc = await _legacy_source_context(zip_path, collections)
+        source_company, source_company_doc = await _legacy_source_context(zip_path, collections, source_owner)
         replacements = await _legacy_user_replacements(
             zip_path, collections, current_user, _raw_db(), target_company_id, source_owner
         )
@@ -1231,6 +1344,18 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
     if source_company:
         replacements[source_company] = target_company_id
 
+    # Every other company in the file stays a separate legal company of this
+    # licensee (its invoices keep their own GSTIN, bank and letterhead).
+    extra_companies = await _plan_extra_companies(
+        zip_path, collections, source_company, target_company_id, target_customer
+    )
+    for old_id, new_id in extra_companies.items():
+        if old_id != new_id:
+            replacements[old_id] = new_id
+    target_ids = [target_company_id] + [cid for cid in extra_companies.values() if cid != target_company_id]
+    target_id_set = set(target_ids)
+    secret_stats: dict = {}
+
     selected_names = [name for name, _ in collections]
     raw = _raw_db()
 
@@ -1242,7 +1367,7 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
         if name == "users":
             result = await _central_db().users.delete_many({"company_id": target_company_id, "id": {"$ne": current_user.id}})
         elif name in TENANT_COLLECTIONS or legacy_migration:
-            result = await _collection(raw, name).delete_many({"company_id": target_company_id})
+            result = await _collection(raw, name).delete_many({"company_id": {"$in": target_ids}})
         else:
             result = type("DeleteResult", (), {"deleted_count": 0})()
             cursor = _collection(raw, name).find({})
@@ -1273,16 +1398,31 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
             with member:
                 if name == "companies":
                     first_doc = None
+                    main_seen = False
                     for raw_line in member:
                         if not raw_line.strip():
                             continue
-                        first_doc = _replace(_load(raw_line.decode("utf-8")), replacements)
-                        break
+                        loaded = _load(raw_line.decode("utf-8"))
+                        if not isinstance(loaded, dict):
+                            continue
+                        old_id = _s(loaded.get("id"))
+                        if old_id in extra_companies:
+                            await _restore_extra_company(
+                                _replace(loaded, replacements), extra_companies[old_id],
+                                target_license, target_customer,
+                            )
+                            restored += 1
+                            continue
+                        if main_seen:
+                            continue
+                        if source_company and old_id and old_id != source_company and first_doc is None:
+                            # Not the source's own company and not planned: skip safely.
+                            continue
+                        first_doc = _replace(loaded, replacements)
+                        main_seen = True
                     if first_doc is None:
                         continue
                     doc = first_doc
-                    if not isinstance(doc, dict):
-                        continue
                     # Server-controlled registry fields always keep their live value.
                     for field in PROTECTED_COMPANY_FIELDS:
                         doc.pop(field, None)
@@ -1315,6 +1455,7 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
                     doc = _replace(_load(raw_line.decode("utf-8")), replacements)
                     if not isinstance(doc, dict):
                         continue
+                    doc = portable_secrets.import_doc(name, doc, secret_stats)
 
                     is_restorer = False
                     if name == "users":
@@ -1340,12 +1481,13 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
                                 restorer_is_owner=restorer_is_owner,
                                 target_identities=target_identities,
                             )
-                    else:
-                        # Every restored business record belongs to the target company.
+                    elif _s(doc.get("company_id")) not in target_id_set:
+                        # Every restored business record belongs to this licensee:
+                        # its own company unless it names one of the restored companies.
                         doc["company_id"] = target_company_id
 
                     # Never overwrite (or re-key onto) another company's record.
-                    if not is_restorer and await _belongs_to_other_company(collection, doc, target_company_id):
+                    if not is_restorer and await _belongs_to_other_company(collection, doc, target_id_set):
                         if name == "users":
                             skipped_users += 1
                             continue
@@ -1357,9 +1499,9 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
                     # and reserved Platform Owner emails were refused above.
 
                     if doc.get("_id") is not None:
-                        query = {"_id": doc["_id"], "company_id": target_company_id}
+                        query = {"_id": doc["_id"], "company_id": doc.get("company_id", target_company_id)}
                     elif doc.get("id") not in (None, ""):
-                        query = {"id": doc["id"], "company_id": target_company_id}
+                        query = {"id": doc["id"], "company_id": doc.get("company_id", target_company_id)}
                     else:
                         await collection.insert_one(doc)
                         restored += 1
@@ -1373,6 +1515,10 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
         "target_company_id": target_company_id,
         "skipped_conflicting_users": skipped_users,
         "rekeyed_conflicting_records": conflicts_rekeyed,
+        "restored_company_ids": target_ids,
+        "secrets_reencrypted": secret_stats.get("secrets_reencrypted", 0),
+        "secrets_unreadable": secret_stats.get("secrets_unreadable", 0),
+        "secrets_unreadable_where": secret_stats.get("secrets_unreadable_where", {}),
     }
 
 @router.post("/restore")
@@ -1431,6 +1577,11 @@ async def restore_backup(backup: UploadFile = File(...), password: str = Form(..
             zip_path,
             legacy_migration=legacy_migration,
         )
+        try:
+            from backend.commercial_tenant_scope import invalidate_licensee_company_cache
+            invalidate_licensee_company_cache()  # restored companies visible immediately
+        except Exception:
+            logger.warning("Could not refresh the licensee company cache after restore", exc_info=True)
         return {
             "success": True,
             "message": "Application backup restored successfully.",
@@ -1547,13 +1698,14 @@ async def backup_create_progress(progress_id: str, current_user: User = Depends(
     return await _resolve_backup_progress(progress_id)
 
 
-async def _count_commercial_backup_documents(raw, name, company_id, company, user_ids, identities):
+async def _count_commercial_backup_documents(raw, name, company_id, company, user_ids, identities, company_ids=None):
     if name in EXCLUDED_COLLECTIONS:
         return 0
+    ids = list(company_ids or [company_id])
     try:
         collection = _collection(raw, name)
         if name == "companies":
-            q = {"$or": [{"id": company_id}]}
+            q = {"$or": [{"id": {"$in": ids}}]}
             if company and company.get("_id") is not None:
                 q["$or"].append({"_id": company["_id"]})
             try:
@@ -1562,7 +1714,7 @@ async def _count_commercial_backup_documents(raw, name, company_id, company, use
                 pass
         elif name == "users" or name in TENANT_COLLECTIONS:
             try:
-                return int(await asyncio.wait_for(collection.count_documents({"company_id": company_id}), timeout=1.0))
+                return int(await asyncio.wait_for(collection.count_documents({"company_id": {"$in": ids}}), timeout=1.0))
             except Exception:
                 pass
 
@@ -1588,6 +1740,8 @@ async def _build_archive(
     progress_id: str | None = None,
 ):
     company_id, company, user_ids, identities, selected = await _resolve_collections(user, requested)
+    company_ids = await _tenant_company_ids(user, company_id)
+    company_id_set = set(company_ids)
     raw = _raw_db()
     started_at = time.monotonic()
 
@@ -1605,7 +1759,7 @@ async def _build_archive(
     total_documents = 0
     for name in selected:
         total_documents += await _count_commercial_backup_documents(
-            raw, name, company_id, company, user_ids, identities
+            raw, name, company_id, company, user_ids, identities, company_ids
         )
 
     _set_backup_progress(
@@ -1626,6 +1780,9 @@ async def _build_archive(
         "database": DB_NAME,
         "scope": "single_customer_tenant",
         "source_company_id": company_id,
+        # Every legal company in this backup (login company first).
+        "source_company_ids": company_ids,
+        portable_secrets.MANIFEST_FLAG: True,
         "source_license_id": next(iter(identities["license_id"]), None),
         "source_commercial_customer_id": next(iter(identities["commercial_customer_id"]), None),
         "owner_user_id": _s(user.id),
@@ -1667,7 +1824,7 @@ async def _build_archive(
                         include_doc = False
                         if name == "companies":
                             include_doc = (
-                                _s(doc.get("id")) == company_id
+                                _s(doc.get("id")) in company_id_set
                                 or (
                                     company
                                     and company.get("_id") is not None
@@ -1675,14 +1832,14 @@ async def _build_archive(
                                 )
                             )
                         elif name == "users" or name in TENANT_COLLECTIONS:
-                            include_doc = _s(doc.get("company_id")) == company_id
+                            include_doc = _s(doc.get("company_id")) in company_id_set
                         else:
                             include_doc = _linked(doc, user_ids, identities)
 
                         if not include_doc:
                             continue
 
-                        pending_lines.append(doc)
+                        pending_lines.append(portable_secrets.export_doc(name, doc))
                         document_count += 1
                         processed_documents += 1
                         if len(pending_lines) >= 150:
