@@ -1,0 +1,816 @@
+"""Zero-prep ingestion for GSTR-9 / GSTR-9C.
+
+Every file is recognised from its content (not its name) and turned into
+normalised records:
+
+    GSTR1_JSON        portal GSTR-1 / GSTR-1A / IFF JSON (any month, or several)
+    GSTR3B_JSON       portal GSTR-3B JSON (monthly / quarterly)
+    GSTR2B_JSON       portal GSTR-2B JSON
+    GSTR2B_EXCEL      portal GSTR-2B Excel download
+    SALES_REGISTER    books sales register / sales day book (Tally, Zoho, SAP exports, any layout)
+    PURCHASE_REGISTER books purchase register (expense ledger, HSN, payment dates optional)
+    TRIAL_BALANCE     trial balance / ledger summary (ledger, group, debit, credit)
+    FIXED_ASSET_REGISTER
+    AUDITED_FINANCIALS_PDF  audited financial statements (revenue lines extracted)
+    SYS_GSTR9_JSON    system-computed GSTR-9 JSON from the portal
+    ZIP               any mix of the above
+
+A record (dict) has: src, period (MMYYYY), doc (INV/CN/DN), cat, gstin, name,
+inv_no, inv_key, num_key, date (YYYY-MM-DD), pos, rcm, txval, iamt, camt,
+samt, csamt, rate, hsn, desc, qty, uqc, ledger, itc_avl, itc_type,
+payment_date, amended.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+import zipfile
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+DOC_TYPES = [
+    "GSTR1_JSON", "GSTR3B_JSON", "GSTR2B_JSON", "GSTR2B_EXCEL", "SALES_REGISTER", "PURCHASE_REGISTER",
+    "TRIAL_BALANCE", "FIXED_ASSET_REGISTER", "AUDITED_FINANCIALS_PDF", "SYS_GSTR9_JSON", "UNKNOWN",
+]
+DOC_LABELS = {
+    "GSTR1_JSON": "GSTR-1 (portal JSON)", "GSTR3B_JSON": "GSTR-3B (portal JSON)", "GSTR2B_JSON": "GSTR-2B (portal JSON)",
+    "GSTR2B_EXCEL": "GSTR-2B (portal Excel)", "SALES_REGISTER": "Sales register (books)",
+    "PURCHASE_REGISTER": "Purchase register (books)", "TRIAL_BALANCE": "Trial balance",
+    "FIXED_ASSET_REGISTER": "Fixed asset register", "AUDITED_FINANCIALS_PDF": "Audited financial statements",
+    "SYS_GSTR9_JSON": "System-computed GSTR-9", "UNKNOWN": "Not recognised",
+}
+
+STATE_CODES = {
+    "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand",
+    "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim",
+    "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura", "17": "Meghalaya",
+    "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh",
+    "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka",
+    "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
+    "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory",
+}
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]Z[0-9A-Z]$")
+
+# ── basic helpers ────────────────────────────────────────────────────────────
+
+
+def num(v: Any) -> float:
+    if v is None or v == "":
+        return 0.0
+    if isinstance(v, bool):
+        return float(v)
+    if isinstance(v, (int, float)):
+        return 0.0 if v != v else float(v)  # NaN -> 0
+    s = str(v).strip().replace(",", "").replace("₹", "").replace("Rs.", "").replace("Rs", "")
+    neg = s.startswith("(") and s.endswith(")")
+    s = s.strip("()").strip()
+    if s.lower().endswith("cr"):
+        s = s[:-2].strip()
+        neg = True
+    elif s.lower().endswith("dr"):
+        s = s[:-2].strip()
+    try:
+        out = float(s)
+    except ValueError:
+        return 0.0
+    return -out if neg else out
+
+
+def r2(v: float) -> float:
+    return round(float(v or 0) + 0.0, 2)
+
+
+def gstin_ok(g: str) -> bool:
+    return bool(GSTIN_RE.match((g or "").strip().upper()))
+
+
+def clean_gstin(v: Any) -> str:
+    return re.sub(r"[^0-9A-Z]", "", str(v or "").upper())[:15]
+
+
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def parse_date(v: Any) -> str:
+    """Any common date form -> YYYY-MM-DD ('' when unknown)."""
+    if v is None or v == "":
+        return ""
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, (int, float)) and 20000 < float(v) < 80000:  # Excel serial
+        return (date(1899, 12, 30) + timedelta(days=int(v))).isoformat()
+    s = str(v).strip()
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", s)
+    if m:
+        y, mo, d = map(int, m.groups())
+    else:
+        m = re.match(r"^(\d{1,2})[-/. ](\d{1,2}|[A-Za-z]{3,9})[-/. ,]*(\d{2,4})", s)
+        if not m:
+            return ""
+        d, mo_s, y = m.groups()
+        d, y = int(d), int(y)
+        mo = int(mo_s) if mo_s.isdigit() else _MONTHS.get(mo_s[:3].lower(), 0)
+        if y < 100:
+            y += 2000
+    try:
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return ""
+
+
+def period_from(v: Any) -> str:
+    """'042025', '2025-04', 'Apr-25' ... -> 'MMYYYY'."""
+    s = str(v or "").strip()
+    if re.fullmatch(r"\d{6}", s):
+        return s
+    m = re.match(r"^(\d{4})-(\d{2})", s)
+    if m:
+        return f"{m.group(2)}{m.group(1)}"
+    m = re.match(r"^(\d{1,2})[-/ ](\d{4})$", s)
+    if m:
+        return f"{int(m.group(1)):02d}{m.group(2)}"
+    m = re.match(r"^([A-Za-z]{3})[a-z]*[-' ]*(\d{2,4})$", s)
+    if m:
+        mo = _MONTHS.get(m.group(1).lower())
+        y = int(m.group(2))
+        y = y + 2000 if y < 100 else y
+        if mo:
+            return f"{mo:02d}{y}"
+    return ""
+
+
+def fy_bounds(fy: str) -> Tuple[date, date]:
+    """'2025-26' -> (2025-04-01, 2026-03-31)."""
+    m = re.match(r"^(\d{4})", str(fy or ""))
+    start = int(m.group(1)) if m else date.today().year
+    return date(start, 4, 1), date(start + 1, 3, 31)
+
+
+def period_date(p: str) -> Optional[date]:
+    if not re.fullmatch(r"\d{6}", p or ""):
+        return None
+    return date(int(p[2:]), int(p[:2]), 1)
+
+
+_FY_TOKEN = re.compile(r"(?<![0-9])(?:20)?(\d{2})\s*[-/]\s*(?:20)?(\d{2})(?![0-9])")
+
+
+def norm_invoice(raw: Any) -> Tuple[str, str]:
+    """Fuzzy invoice keys: ('INV/25-26/0042' -> ('INV42', '42')).
+
+    Drops financial-year tags (25-26, 2025-26, 2025/26), separators and the
+    leading zeros of every number. The second key is the last numeric run only,
+    used as a last-resort match together with an amount check."""
+    s = str(raw or "").upper().strip()
+    if not s:
+        return "", ""
+
+    def _fy(m: re.Match) -> str:
+        a, b = int(m.group(1)), int(m.group(2))
+        return " " if (b == (a + 1) % 100) else m.group(0)
+
+    s = _FY_TOKEN.sub(_fy, s)
+    tokens = re.findall(r"[A-Z]+|\d+", s)
+    key = "".join(t.lstrip("0") or "0" if t.isdigit() else t for t in tokens)
+    nums = [t.lstrip("0") or "0" for t in tokens if t.isdigit()]
+    return key, (nums[-1] if nums else "")
+
+
+def _rec(src: str, **kw) -> Dict[str, Any]:
+    rec = {
+        "src": src, "period": "", "doc": "INV", "cat": "B2B", "gstin": "", "name": "", "inv_no": "",
+        "date": "", "pos": "", "rcm": False, "txval": 0.0, "iamt": 0.0, "camt": 0.0, "samt": 0.0, "csamt": 0.0,
+        "rate": None, "hsn": "", "desc": "", "qty": 0.0, "uqc": "", "ledger": "", "itc_avl": True,
+        "itc_type": "", "payment_date": "", "amended": False, "orig_date": "",
+    }
+    rec.update(kw)
+    rec["inv_key"], rec["num_key"] = norm_invoice(rec.get("inv_no"))
+    for k in ("txval", "iamt", "camt", "samt", "csamt", "qty"):
+        rec[k] = r2(num(rec.get(k)))
+    return rec
+
+
+def _sum_items(items: Iterable[dict], det_key: Optional[str] = None) -> Dict[str, float]:
+    out = {"txval": 0.0, "iamt": 0.0, "camt": 0.0, "samt": 0.0, "csamt": 0.0, "rate": None}
+    for it in items or []:
+        d = (it.get(det_key) if det_key else it) or {}
+        out["txval"] += num(d.get("txval"))
+        out["iamt"] += num(d.get("iamt", d.get("igst")))
+        out["camt"] += num(d.get("camt", d.get("cgst")))
+        out["samt"] += num(d.get("samt", d.get("sgst")))
+        out["csamt"] += num(d.get("csamt", d.get("cess")))
+        if d.get("rt") is not None and out["rate"] is None:
+            out["rate"] = num(d.get("rt"))
+    return out
+
+
+def _find_key(obj: Any, keys: Iterable[str], depth: int = 0) -> Optional[dict]:
+    """First dict (searching nested 'data' wrappers) that has any of `keys`."""
+    if depth > 4 or not isinstance(obj, dict):
+        return None
+    if any(k in obj for k in keys):
+        return obj
+    for v in obj.values():
+        if isinstance(v, dict):
+            hit = _find_key(v, keys, depth + 1)
+            if hit is not None:
+                return hit
+    return None
+
+
+# ── GSTN JSON ────────────────────────────────────────────────────────────────
+
+GSTR1_KEYS = ("b2b", "b2cl", "b2cs", "exp", "cdnr", "cdnur", "nil", "hsn", "at", "txpd", "b2ba", "supeco", "doc_issue")
+GSTR3B_KEYS = ("sup_details", "itc_elg", "inward_sup")
+GSTR2B_KEYS = ("docdata",)
+
+
+def detect_json(obj: Any) -> str:
+    if isinstance(obj, list):
+        return detect_json(obj[0]) if obj else "UNKNOWN"
+    if not isinstance(obj, dict):
+        return "UNKNOWN"
+    if _find_key(obj, GSTR2B_KEYS):
+        return "GSTR2B_JSON"
+    if _find_key(obj, GSTR3B_KEYS):
+        return "GSTR3B_JSON"
+    if _find_key(obj, ("table4", "table5", "table6")) and _find_key(obj, ("table8", "table9")):
+        return "SYS_GSTR9_JSON"
+    if _find_key(obj, GSTR1_KEYS):
+        return "GSTR1_JSON"
+    return "UNKNOWN"
+
+
+def parse_gstr1(obj: dict) -> Dict[str, Any]:
+    """Invoice-level records + HSN summary + nil/exempt/non-GST + advances, for one or many periods."""
+    bodies = obj if isinstance(obj, list) else [obj]
+    records: List[dict] = []
+    hsn: List[dict] = []
+    summary: Dict[str, Any] = {"periods": [], "nil": {"exempt": 0.0, "nil": 0.0, "nongst": 0.0},
+                               "advances": {"txval": 0.0, "iamt": 0.0, "camt": 0.0, "samt": 0.0, "csamt": 0.0},
+                               "advances_adjusted": {"txval": 0.0, "iamt": 0.0, "camt": 0.0, "samt": 0.0, "csamt": 0.0}}
+    for raw in bodies:
+        body = _find_key(raw, GSTR1_KEYS) or {}
+        period = period_from(body.get("fp") or raw.get("fp") or body.get("ret_period") or raw.get("ret_period"))
+        if period:
+            summary["periods"].append(period)
+
+        def add(**kw):
+            records.append(_rec("gstr1", period=period, **kw))
+
+        for party in body.get("b2b", []) or []:
+            for inv in party.get("inv", []) or []:
+                t = _sum_items(inv.get("itms"), "itm_det")
+                typ = str(inv.get("inv_typ") or "R").upper()
+                cat = {"SEWP": "SEZWP", "SEWOP": "SEZWOP", "DE": "DE"}.get(typ, "B2B")
+                rcm = str(inv.get("rchrg") or "N").upper() == "Y"
+                add(cat="RCM_OUT" if rcm and cat == "B2B" else cat, gstin=clean_gstin(party.get("ctin")),
+                    inv_no=inv.get("inum"), date=parse_date(inv.get("idt")), pos=str(inv.get("pos") or ""), rcm=rcm, **t)
+        for party in body.get("b2ba", []) or []:
+            for inv in party.get("inv", []) or []:
+                t = _sum_items(inv.get("itms"), "itm_det")
+                add(cat="B2B", gstin=clean_gstin(party.get("ctin")), inv_no=inv.get("inum"), date=parse_date(inv.get("idt")),
+                    orig_date=parse_date(inv.get("oidt")), amended=True, pos=str(inv.get("pos") or ""), **t)
+        for grp in body.get("b2cl", []) or []:
+            for inv in grp.get("inv", []) or []:
+                t = _sum_items(inv.get("itms"), "itm_det")
+                add(cat="B2CL", inv_no=inv.get("inum"), date=parse_date(inv.get("idt")), pos=str(grp.get("pos") or ""), **t)
+        for n_row, row in enumerate(body.get("b2cs", []) or []):
+            add(cat="B2CS", inv_no=f"B2CS-{period}-{row.get('pos','')}-{row.get('rt','')}-{n_row}", pos=str(row.get("pos") or ""),
+                txval=row.get("txval"), iamt=row.get("iamt"), camt=row.get("camt"), samt=row.get("samt"),
+                csamt=row.get("csamt"), rate=num(row.get("rt")) if row.get("rt") is not None else None)
+        for grp in body.get("exp", []) or []:
+            cat = "EXPWP" if str(grp.get("exp_typ") or "").upper() == "WPAY" else "EXPWOP"
+            for inv in grp.get("inv", []) or []:
+                t = _sum_items(inv.get("itms"))
+                add(cat=cat, inv_no=inv.get("inum"), date=parse_date(inv.get("idt")), **t)
+        for party in body.get("cdnr", []) or []:
+            for nt in party.get("nt", []) or []:
+                t = _sum_items(nt.get("itms"), "itm_det")
+                typ = str(nt.get("inv_typ") or "R").upper()
+                cat = {"SEWP": "SEZWP", "SEWOP": "SEZWOP", "DE": "DE"}.get(typ, "B2B")
+                add(doc="CN" if str(nt.get("ntty") or "C").upper() == "C" else "DN", cat=cat,
+                    gstin=clean_gstin(party.get("ctin")), inv_no=nt.get("nt_num"), date=parse_date(nt.get("nt_dt")),
+                    rcm=str(nt.get("rchrg") or "N").upper() == "Y", **t)
+        for nt in body.get("cdnur", []) or []:
+            t = _sum_items(nt.get("itms"), "itm_det")
+            typ = str(nt.get("typ") or "B2CL").upper()
+            cat = {"EXPWP": "EXPWP", "EXPWOP": "EXPWOP"}.get(typ, "B2CL")
+            add(doc="CN" if str(nt.get("ntty") or "C").upper() == "C" else "DN", cat=cat, inv_no=nt.get("nt_num"),
+                date=parse_date(nt.get("nt_dt")), **t)
+        nil = body.get("nil") or {}
+        for row in (nil.get("inv") if isinstance(nil, dict) else nil) or []:
+            summary["nil"]["exempt"] += num(row.get("expt_amt"))
+            summary["nil"]["nil"] += num(row.get("nil_amt"))
+            summary["nil"]["nongst"] += num(row.get("ngsup_amt"))
+        for key, bucket in (("at", "advances"), ("txpd", "advances_adjusted")):
+            for row in body.get(key, []) or []:
+                items = row.get("itms") or [row]
+                for it in items:
+                    summary[bucket]["txval"] += num(it.get("ad_amt", it.get("txval")))
+                    for k in ("iamt", "camt", "samt", "csamt"):
+                        summary[bucket][k] += num(it.get(k))
+        hsn_block = body.get("hsn") or {}
+        hsn_rows = hsn_block.get("data") if isinstance(hsn_block, dict) else hsn_block
+        hsn_rows = list(hsn_rows or [])
+        for key in ("hsn_b2b", "hsn_b2c"):
+            hsn_rows.extend((hsn_block.get(key) if isinstance(hsn_block, dict) else None) or [])
+        for row in hsn_rows:
+            hsn.append({"hsn": str(row.get("hsn_sc") or "").strip(), "desc": row.get("desc") or "",
+                        "uqc": row.get("uqc") or "", "qty": num(row.get("qty")), "txval": num(row.get("txval")),
+                        "rate": num(row.get("rt")) if row.get("rt") is not None else None,
+                        "iamt": num(row.get("iamt")), "camt": num(row.get("camt")), "samt": num(row.get("samt")),
+                        "csamt": num(row.get("csamt")), "period": period})
+        for row in body.get("supeco", {}).get("clttx", []) if isinstance(body.get("supeco"), dict) else []:
+            add(cat="ECO", inv_no=f"ECO-{period}-{row.get('etin','')}", gstin=clean_gstin(row.get("etin")),
+                txval=row.get("suppval"), iamt=row.get("igst"), camt=row.get("cgst"), samt=row.get("sgst"), csamt=row.get("cess"))
+    for k in ("nil", "advances", "advances_adjusted"):
+        summary[k] = {kk: r2(vv) for kk, vv in summary[k].items()}
+    summary["periods"] = sorted(set(summary["periods"]))
+    return {"records": records, "hsn": hsn, "summary": summary}
+
+
+_ZERO = {"txval": 0.0, "iamt": 0.0, "camt": 0.0, "samt": 0.0, "csamt": 0.0}
+
+
+def _amt(d: Optional[dict]) -> Dict[str, float]:
+    d = d or {}
+    return {"txval": r2(num(d.get("txval"))), "iamt": r2(num(d.get("iamt"))), "camt": r2(num(d.get("camt"))),
+            "samt": r2(num(d.get("samt"))), "csamt": r2(num(d.get("csamt")))}
+
+
+def parse_gstr3b(obj: Any) -> Dict[str, Any]:
+    """One summary per return period (3.1, 4, 5 and tax payment where present)."""
+    bodies = obj if isinstance(obj, list) else [obj]
+    periods = []
+    for raw in bodies:
+        body = _find_key(raw, GSTR3B_KEYS) or {}
+        period = period_from(body.get("ret_period") or raw.get("ret_period") or body.get("fp") or raw.get("fp"))
+        sup = body.get("sup_details") or {}
+        itc = body.get("itc_elg") or {}
+        avl = {str(x.get("ty") or "").upper(): _amt(x) for x in itc.get("itc_avl", []) or []}
+        rev = {str(x.get("ty") or "").upper(): _amt(x) for x in itc.get("itc_rev", []) or []}
+        inelg = {str(x.get("ty") or "").upper(): _amt(x) for x in itc.get("itc_inelg", []) or []}
+        inward = {}
+        for x in (body.get("inward_sup") or {}).get("isup_details", []) or []:
+            inward[str(x.get("ty") or "").upper()] = {"inter": r2(num(x.get("inter"))), "intra": r2(num(x.get("intra")))}
+        pay = body.get("tx_pmt") or body.get("taxpayble") or {}
+        paid = {"cash": dict(_ZERO), "itc": dict(_ZERO), "interest": 0.0, "late_fee": 0.0}
+        for row in pay.get("pdcash", []) or []:
+            for src, dst in (("ipd", "iamt"), ("cpd", "camt"), ("spd", "samt"), ("cspd", "csamt")):
+                paid["cash"][dst] += num(row.get(src))
+            paid["interest"] += num(row.get("i_intrpd")) + num(row.get("c_intrpd")) + num(row.get("s_intrpd")) + num(row.get("cs_intrpd"))
+            paid["late_fee"] += num(row.get("c_lfeepd")) + num(row.get("s_lfeepd"))
+        pditc = pay.get("pditc") or {}
+        paid["itc_detail"] = {k: r2(num(pditc.get(k))) for k in
+                              ("i_pdi", "i_pdc", "i_pds", "c_pdi", "c_pdc", "s_pdi", "s_pds", "cs_pdcs")}
+        if pditc:
+            paid["itc"]["iamt"] += num(pditc.get("i_pdi")) + num(pditc.get("i_pdc")) + num(pditc.get("i_pds"))
+            paid["itc"]["camt"] += num(pditc.get("c_pdi")) + num(pditc.get("c_pdc"))
+            paid["itc"]["samt"] += num(pditc.get("s_pdi")) + num(pditc.get("s_pds"))
+            paid["itc"]["csamt"] += num(pditc.get("cs_pdcs"))
+        intr = body.get("intr_ltfee") or {}
+        periods.append({
+            "period": period,
+            "osup_det": _amt(sup.get("osup_det")), "osup_zero": _amt(sup.get("osup_zero")),
+            "osup_nil_exmp": _amt(sup.get("osup_nil_exmp")), "isup_rev": _amt(sup.get("isup_rev")),
+            "osup_nongst": _amt(sup.get("osup_nongst")),
+            "eco": _amt((body.get("eco_dtls") or {}).get("eco_sup")),
+            "itc_avl": avl, "itc_rev": rev, "itc_inelg": inelg, "itc_net": _amt(itc.get("itc_net")),
+            "inward": inward, "paid": paid, "has_payment": bool(pay),
+            "interest_declared": _amt((intr.get("intr_details") or {})),
+        })
+    periods.sort(key=lambda p: (p["period"][2:], p["period"][:2]) if p["period"] else ("", ""))
+    return {"periods": periods}
+
+
+def parse_gstr2b(obj: Any) -> Dict[str, Any]:
+    bodies = obj if isinstance(obj, list) else [obj]
+    records: List[dict] = []
+    periods = []
+    for raw in bodies:
+        body = _find_key(raw, ("docdata",)) or {}
+        period = period_from(body.get("rtnprd") or raw.get("rtnprd")
+                             or ((raw.get("data") or {}).get("rtnprd") if isinstance(raw.get("data"), dict) else ""))
+        if period:
+            periods.append(period)
+        dd = body.get("docdata") or {}
+
+        def add(**kw):
+            records.append(_rec("gstr2b", period=period, **kw))
+
+        def tot(inv: dict) -> dict:
+            if inv.get("items"):
+                t = _sum_items(inv.get("items"))
+            else:
+                t = {"txval": num(inv.get("txval")), "iamt": num(inv.get("igst")), "camt": num(inv.get("cgst")),
+                     "samt": num(inv.get("sgst")), "csamt": num(inv.get("cess")), "rate": None}
+            return t
+
+        for key, cat in (("b2b", "B2B"), ("b2ba", "B2B")):
+            for party in dd.get(key, []) or []:
+                for inv in party.get("inv", []) or []:
+                    add(cat=cat, gstin=clean_gstin(party.get("ctin")), name=party.get("trdnm") or "",
+                        inv_no=inv.get("inum"), date=parse_date(inv.get("dt")), pos=str(inv.get("pos") or ""),
+                        rcm=str(inv.get("rev") or "N").upper() == "Y", itc_avl=str(inv.get("itcavl") or "Y").upper() != "N",
+                        amended=key.endswith("a"), **tot(inv))
+        for key in ("cdnr", "cdnra"):
+            for party in dd.get(key, []) or []:
+                for nt in party.get("nt", []) or []:
+                    add(doc="CN" if str(nt.get("typ") or "C").upper() == "C" else "DN", cat="B2B",
+                        gstin=clean_gstin(party.get("ctin")), name=party.get("trdnm") or "", inv_no=nt.get("ntnum"),
+                        date=parse_date(nt.get("dt")), rcm=str(nt.get("rev") or "N").upper() == "Y",
+                        itc_avl=str(nt.get("itcavl") or "Y").upper() != "N", amended=key.endswith("a"), **tot(nt))
+        for party in dd.get("isd", []) or []:
+            for doc in party.get("doclist", []) or []:
+                add(cat="ISD", doc="CN" if str(doc.get("doctyp") or "I").upper() == "C" else "INV",
+                    gstin=clean_gstin(party.get("ctin")), name=party.get("trdnm") or "", inv_no=doc.get("docnum"),
+                    date=parse_date(doc.get("docdt")), itc_avl=str(doc.get("itcelg") or "Y").upper() != "N",
+                    txval=0, iamt=doc.get("igst"), camt=doc.get("cgst"), samt=doc.get("sgst"), csamt=doc.get("cess"))
+        for key, cat in (("impg", "IMPG"), ("impgsez", "IMPG")):
+            for doc in dd.get(key, []) or []:
+                add(cat=cat, gstin=clean_gstin(doc.get("ctin")), inv_no=f"BOE-{doc.get('portcd','')}-{doc.get('boenum','')}",
+                    date=parse_date(doc.get("boedt")), txval=doc.get("txval"), iamt=doc.get("igst"), csamt=doc.get("cess"))
+    return {"records": records, "periods": sorted(set(periods))}
+
+
+# ── spreadsheets ─────────────────────────────────────────────────────────────
+
+ALIASES: Dict[str, List[str]] = {
+    "gstin": ["gstin of supplier", "gstin of recipient", "gstin/uin of recipient", "supplier gstin", "customer gstin",
+              "party gstin", "gstin/uin", "gstin no", "gst no", "gstin"],
+    "name": ["trade/legal name", "supplier name", "customer name", "vendor name", "party name", "name of supplier",
+             "receiver name", "buyer name", "party", "particulars"],
+    "inv_no": ["invoice number", "invoice no", "inv no", "bill no", "bill number", "document number", "document no",
+               "note number", "note no", "voucher no", "vch no", "doc no", "supplier invoice no"],
+    "date": ["invoice date", "inv date", "bill date", "document date", "note date", "voucher date", "date"],
+    "value": ["invoice value", "total invoice value", "bill amount", "gross amount", "total amount", "note value", "total value"],
+    "txval": ["taxable value", "taxable amount", "assessable value", "taxable"],
+    "iamt": ["integrated tax", "igst amount", "igst"],
+    "camt": ["central tax", "cgst amount", "cgst"],
+    "samt": ["state/ut tax", "state tax", "sgst amount", "sgst", "utgst"],
+    "csamt": ["cess amount", "cess"],
+    "rate": ["gst rate", "tax rate", "rate (%)", "rate of tax", "rate"],
+    "hsn": ["hsn/sac", "hsn code", "sac code", "hsn", "sac"],
+    "desc": ["item description", "description of goods", "description", "item name", "product", "goods/services", "item", "narration"],
+    "ledger": ["expense ledger", "purchase ledger", "sales ledger", "expense head", "account head", "ledger name", "ledger",
+               "account name", "account"],
+    "pos": ["place of supply", "pos"],
+    "rcm": ["reverse charge", "rcm"],
+    "doc_type": ["document type", "note type", "type of note", "voucher type", "doc type", "vch type", "voucher"],
+    "supply_type": ["supply type", "type of supply", "nature of supply", "invoice type", "gst type", "taxability", "category", "type"],
+    "qty": ["quantity", "qty"],
+    "uqc": ["uqc", "unit of measure", "unit"],
+    "itc_type": ["itc availability", "eligibility for itc", "nature of itc", "itc type", "itc category"],
+    "itc_eligible": ["itc eligible", "itc available", "eligible itc"],
+    "payment_date": ["payment date", "date of payment", "paid on", "paid date"],
+    "outstanding": ["outstanding amount", "balance due", "amount outstanding", "unpaid amount", "outstanding"],
+    "period": ["return period", "tax period", "period"],
+}
+SALES_HINTS = ("gstin of recipient", "customer", "buyer", "receiver", "sales", "recipient")
+PURCHASE_HINTS = ("gstin of supplier", "supplier", "vendor", "purchase", "itc", "expense")
+
+
+def _norm_h(h: Any) -> str:
+    return re.sub(r"\s+", " ", str(h or "").replace("\n", " ").strip().lower())
+
+
+def map_columns(headers: List[Any]) -> Dict[str, int]:
+    """field -> column index; each column is used once, most specific alias first."""
+    hs = [_norm_h(h) for h in headers]
+    used: set = set()
+    out: Dict[str, int] = {}
+    pairs = sorted(((len(a), f, a) for f, al in ALIASES.items() for a in al), reverse=True)
+    for _, field, alias in pairs:
+        if field in out:
+            continue
+        for i, h in enumerate(hs):
+            if i in used or not h:
+                continue
+            if h == alias or (len(alias) > 3 and alias in h) or (len(alias) <= 3 and re.search(rf"\b{re.escape(alias)}\b", h)):
+                if field == "date" and ("payment" in h or "paid" in h or "due" in h):
+                    continue
+                out[field] = i
+                used.add(i)
+                break
+    return out
+
+
+def _sheets(content: bytes, filename: str) -> List[Tuple[str, List[List[Any]]]]:
+    name = filename.lower()
+    if name.endswith(".csv") or name.endswith(".txt"):
+        text = content.decode("utf-8-sig", errors="replace")
+        return [("CSV", [row for row in csv.reader(io.StringIO(text))])]
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        return [(ws.title, [list(r) for r in ws.iter_rows(values_only=True)]) for ws in wb.worksheets]
+    except Exception:
+        import pandas as pd  # .xls
+        book = pd.read_excel(io.BytesIO(content), sheet_name=None, header=None, dtype=object)
+        return [(n, df.where(df.notna(), None).values.tolist()) for n, df in book.items()]
+
+
+def _header_row(rows: List[List[Any]]) -> Tuple[int, Dict[str, int]]:
+    best = (-1, {})
+    for i, row in enumerate(rows[:25]):
+        cols = map_columns(row)
+        score = len(cols)
+        if score > len(best[1]):
+            best = (i, cols)
+    return best
+
+
+def _classify_sheet(sheet_name: str, rows: List[List[Any]], hi: int, cols: Dict[str, int]) -> str:
+    header = " ".join(_norm_h(h) for h in rows[hi]) if hi >= 0 else ""
+    top = " ".join(_norm_h(c) for r in rows[:max(hi, 0)] for c in r if c)
+    blob = f"{sheet_name.lower()} {top} {header}"
+    if ("debit" in header and "credit" in header and "inv_no" not in cols) or "trial balance" in blob:
+        return "TRIAL_BALANCE"
+    if "asset" in blob and ("put to use" in blob or "date of purchase" in blob or "depreciation" in blob or "block" in blob):
+        return "FIXED_ASSET_REGISTER"
+    if "itc availability" in header or ("gstr-2b" in blob or "gstr 2b" in blob) and "gstin of supplier" in header:
+        return "GSTR2B_EXCEL"
+    if "inv_no" in cols or "txval" in cols:
+        s = sum(h in blob for h in SALES_HINTS)
+        p = sum(h in blob for h in PURCHASE_HINTS)
+        return "PURCHASE_REGISTER" if p > s else "SALES_REGISTER"
+    return "UNKNOWN"
+
+
+_TYPE_WORDS = [
+    ("CN", ("credit note", "credit", "cn", "c")), ("DN", ("debit note", "debit", "dn", "d")),
+]
+
+
+def _doc_and_cat(value: Any, rcm: bool, gstin: str, txval: float, tax: float) -> Tuple[str, str]:
+    v = _norm_h(value).strip()
+    doc = "INV"
+    if re.match(r"^(c|cn|crn)\b", v) or "credit note" in v or v.startswith("credit"):
+        doc = "CN"
+    elif re.match(r"^(d|dn|drn)\b", v) or "debit note" in v or v.startswith("debit"):
+        doc = "DN"
+    if "export" in v and ("without" in v or "wopay" in v or "lut" in v):
+        cat = "EXPWOP"
+    elif "export" in v:
+        cat = "EXPWP"
+    elif "sez" in v and ("without" in v or "wop" in v or "lut" in v):
+        cat = "SEZWOP"
+    elif "sez" in v:
+        cat = "SEZWP"
+    elif "deemed" in v:
+        cat = "DE"
+    elif "non-gst" in v or "non gst" in v or "no supply" in v:
+        cat = "NONGST"
+    elif "nil" in v:
+        cat = "NIL"
+    elif "exempt" in v:
+        cat = "EXEMPT"
+    elif "import" in v and "service" in v:
+        cat = "IMPS"
+    elif "import" in v:
+        cat = "IMPG"
+    elif gstin:
+        cat = "B2B"
+    else:
+        cat = "B2C"
+    if cat in ("B2B", "B2C") and rcm:
+        cat = "RCM"
+    if cat in ("B2B", "B2C") and txval and not tax and not rcm and "taxable" not in v:
+        cat = cat  # zero-tax lines stay where they are; classified later by rate
+    return doc, cat
+
+
+def parse_register(rows: List[List[Any]], hi: int, cols: Dict[str, int], kind: str) -> List[dict]:
+    src = "books_sales" if kind == "SALES_REGISTER" else "books_purchase"
+    out: List[dict] = []
+    get = lambda r, f: (r[cols[f]] if f in cols and cols[f] < len(r) else None)  # noqa: E731
+    for r in rows[hi + 1:]:
+        if not r or all(c in (None, "") for c in r):
+            continue
+        inv_no = get(r, "inv_no")
+        txval = num(get(r, "txval"))
+        name = str(get(r, "name") or "").strip()
+        first = " ".join(str(c) for c in r[:3] if c).lower()
+        if "total" in first and not inv_no:
+            continue
+        if not inv_no and not txval:
+            continue
+        gstin = clean_gstin(get(r, "gstin"))
+        rcm_v = _norm_h(get(r, "rcm"))
+        rcm = rcm_v in ("y", "yes", "true", "1", "rcm", "reverse charge")
+        iamt, camt, samt, csamt = (num(get(r, f)) for f in ("iamt", "camt", "samt", "csamt"))
+        # a mistyped GSTIN is still a registered party: keep it B2B and let the review flag the format
+        doc, cat = _doc_and_cat(f"{get(r, 'doc_type') or ''} {get(r, 'supply_type') or ''}", rcm, gstin if len(gstin) >= 10 else "",
+                                txval, iamt + camt + samt)
+        if not txval and get(r, "value") is not None:
+            txval = num(get(r, "value")) - (iamt + camt + samt + csamt)
+        if doc == "CN":  # registers often keep credit notes as negative numbers
+            txval, iamt, camt, samt, csamt = (abs(x) for x in (txval, iamt, camt, samt, csamt))
+        elif txval < 0 and doc == "INV":
+            doc = "CN"
+            txval, iamt, camt, samt, csamt = (abs(x) for x in (txval, iamt, camt, samt, csamt))
+        rate_v = get(r, "rate")
+        rate = num(str(rate_v).replace("%", "")) if rate_v not in (None, "") else None
+        if rate is not None and 0 < rate < 1:
+            rate = rate * 100
+        itc_flag = _norm_h(get(r, "itc_eligible"))
+        rec = _rec(
+            src, doc=doc, cat=cat, gstin=gstin, name=name, inv_no=inv_no, date=parse_date(get(r, "date")),
+            pos=str(get(r, "pos") or ""), rcm=rcm, txval=txval, iamt=iamt, camt=camt, samt=samt, csamt=csamt,
+            rate=rate, hsn=re.sub(r"\D", "", str(get(r, "hsn") or "")), desc=str(get(r, "desc") or "").strip(),
+            qty=num(get(r, "qty")), uqc=str(get(r, "uqc") or "").strip().upper(), ledger=str(get(r, "ledger") or "").strip(),
+            itc_type=str(get(r, "itc_type") or "").strip(), payment_date=parse_date(get(r, "payment_date")),
+            itc_avl=not (itc_flag in ("n", "no", "false", "0", "ineligible", "blocked")),
+            period=period_from(get(r, "period")),
+        )
+        rec["outstanding"] = r2(num(get(r, "outstanding")))
+        rec["gstin_invalid"] = bool(gstin) and not gstin_ok(gstin)
+        out.append(rec)
+    return out
+
+
+def parse_trial_balance(rows: List[List[Any]], hi: int) -> List[dict]:
+    hs = [_norm_h(h) for h in rows[hi]] if hi >= 0 else []
+    find = lambda *keys: next((i for i, h in enumerate(hs) if any(k in h for k in keys)), None)  # noqa: E731
+    ci_led = find("ledger", "particular", "account", "name")
+    ci_grp = find("group", "under", "head", "schedule")
+    ci_dr, ci_cr = find("debit", "dr"), find("credit", "cr")
+    ci_amt = find("closing", "balance", "amount")
+    out = []
+    for r in rows[hi + 1:]:
+        if not r or ci_led is None or ci_led >= len(r) or not r[ci_led]:
+            continue
+        name = str(r[ci_led]).strip()
+        if name.lower().startswith(("total", "grand total")):
+            continue
+        dr = num(r[ci_dr]) if ci_dr is not None and ci_dr < len(r) else 0.0
+        cr = num(r[ci_cr]) if ci_cr is not None and ci_cr < len(r) else 0.0
+        if ci_dr is None and ci_cr is None and ci_amt is not None and ci_amt < len(r):
+            raw = r[ci_amt]
+            val = num(raw)
+            if str(raw).strip().lower().endswith("cr"):
+                cr = abs(val)
+            else:
+                dr = val
+        out.append({"ledger": name, "group": str(r[ci_grp]).strip() if ci_grp is not None and ci_grp < len(r) and r[ci_grp] else "",
+                    "debit": r2(dr), "credit": r2(cr), "net": r2(dr - cr)})
+    return out
+
+
+def parse_fixed_assets(rows: List[List[Any]], hi: int) -> List[dict]:
+    hs = [_norm_h(h) for h in rows[hi]] if hi >= 0 else []
+    find = lambda *keys: next((i for i, h in enumerate(hs) if any(k in h for k in keys)), None)  # noqa: E731
+    ci = {"name": find("asset", "description", "particular"), "inv": find("invoice", "bill"), "date": find("date"),
+          "cost": find("cost", "amount", "value"), "supplier": find("supplier", "vendor")}
+    out = []
+    for r in rows[hi + 1:]:
+        g = lambda k: r[ci[k]] if ci[k] is not None and ci[k] < len(r) else None  # noqa: E731
+        if not r or not g("name"):
+            continue
+        out.append({"asset": str(g("name")).strip(), "inv_no": str(g("inv") or "").strip(),
+                    "inv_key": norm_invoice(g("inv"))[0], "date": parse_date(g("date")), "cost": r2(num(g("cost"))),
+                    "supplier": str(g("supplier") or "").strip()})
+    return out
+
+
+# ── PDFs ─────────────────────────────────────────────────────────────────────
+
+_FS_LINES = {
+    "revenue_from_operations": r"revenue\s+from\s+operations",
+    "other_income": r"other\s+income",
+    "unbilled_revenue": r"unbilled\s+revenue",
+    "advance_from_customers": r"advances?\s+(?:received\s+)?from\s+customers",
+    "total_income": r"total\s+(?:revenue|income)",
+}
+
+
+def _fs_multiplier(text: str) -> float:
+    t = text.lower()
+    cur = r"(?:in\s+)?(?:rs\.?|inr|₹|rupees)?\s*(?:in\s+)?"
+    if re.search(r"(?:amounts?|figures?|rs\.?|inr|₹|rupees)\s*" + cur + r"crores?|in\s+crores?", t):
+        return 1e7
+    if re.search(r"(?:amounts?|figures?|rs\.?|inr|₹|rupees)\s*" + cur + r"(?:lakhs?|lacs?)|in\s+(?:lakhs?|lacs?)", t):
+        return 1e5
+    if re.search(r"(?:amounts?|figures?|rs\.?|inr|₹|rupees)\s*" + cur + r"thousands?|in\s+thousands?|['’]000", t):
+        return 1e3
+    return 1.0
+
+
+def parse_financials_pdf(content: bytes) -> Dict[str, Any]:
+    """Revenue lines from audited statements (first figure after each caption = current year)."""
+    import pdfplumber
+    text_parts = []
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        for page in pdf.pages[:40]:
+            text_parts.append(page.extract_text() or "")
+    text = "\n".join(text_parts)
+    mult = _fs_multiplier(text)
+    found: Dict[str, float] = {}
+    for key, pat in _FS_LINES.items():
+        m = re.search(pat + r"([^\n]*)", text, re.I)
+        if not m:
+            continue
+        tokens = re.findall(r"\(?-?[\d,]+(?:\.\d+)?\)?", m.group(1))
+        # "Revenue from operations  18  1,234.56  1,100.00": the small integer is the note number
+        while len(tokens) >= 2 and re.fullmatch(r"\d{1,2}", tokens[0]):
+            tokens.pop(0)
+        if tokens:
+            found[key] = r2(num(tokens[0]) * mult)
+    return {"figures": found, "multiplier": mult, "text": text[:60000], "pages": len(text_parts)}
+
+
+def detect_pdf(content: bytes) -> str:
+    try:
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(content)) as pdf:
+            head = " ".join((p.extract_text() or "") for p in pdf.pages[:3]).lower()
+    except Exception:
+        return "UNKNOWN"
+    if "gstr-9" in head and ("system computed" in head or "annual return" in head) and "balance sheet" not in head:
+        return "SYS_GSTR9_PDF"
+    if any(w in head for w in ("balance sheet", "profit and loss", "statement of profit", "auditor", "financial statements")):
+        return "AUDITED_FINANCIALS_PDF"
+    return "UNKNOWN"
+
+
+# ── entry point ──────────────────────────────────────────────────────────────
+
+
+def checksum(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> List[Dict[str, Any]]:
+    """One or more parsed documents (a ZIP yields one per entry)."""
+    name = (filename or "file").strip()
+    low = name.lower()
+    if low.endswith(".zip") or content[:4] == b"PK\x03\x04" and not low.endswith((".xlsx", ".xlsm", ".xls")):
+        try:
+            out = []
+            with zipfile.ZipFile(io.BytesIO(content)) as z:
+                for info in z.infolist():
+                    if info.is_dir() or info.file_size > 60 * 1024 * 1024 or info.filename.startswith("__MACOSX"):
+                        continue
+                    out.extend(parse_file(info.filename.split("/")[-1], z.read(info), None))
+            return out
+        except zipfile.BadZipFile:
+            pass
+    doc: Dict[str, Any] = {"filename": name, "checksum": checksum(content), "size": len(content), "doc_type": "UNKNOWN",
+                           "records": [], "meta": {}, "warnings": []}
+    try:
+        if low.endswith(".json") or content.lstrip()[:1] in (b"{", b"["):
+            obj = json.loads(content.decode("utf-8-sig"))
+            kind = hint or detect_json(obj)
+            doc["doc_type"] = kind
+            if kind == "GSTR1_JSON":
+                p = parse_gstr1(obj)
+                doc["records"], doc["meta"] = p["records"], {"hsn": p["hsn"], **p["summary"]}
+            elif kind == "GSTR3B_JSON":
+                doc["meta"] = parse_gstr3b(obj)
+            elif kind == "GSTR2B_JSON":
+                p = parse_gstr2b(obj)
+                doc["records"], doc["meta"] = p["records"], {"periods": p["periods"]}
+            elif kind == "SYS_GSTR9_JSON":
+                doc["meta"] = {"gstr9": _find_key(obj, ("table4",)) or obj}
+        elif low.endswith(".pdf") or content[:4] == b"%PDF":
+            kind = hint or detect_pdf(content)
+            doc["doc_type"] = kind if kind != "SYS_GSTR9_PDF" else "UNKNOWN"
+            if kind == "AUDITED_FINANCIALS_PDF":
+                doc["meta"] = parse_financials_pdf(content)
+            elif kind == "SYS_GSTR9_PDF":
+                doc["warnings"].append("System-computed GSTR-9 PDFs are kept for reference; upload the GSTR-9 JSON from the portal for figures.")
+        else:
+            best: Optional[Tuple[str, str, List[List[Any]], int, Dict[str, int]]] = None
+            for sheet, rows in _sheets(content, name):
+                hi, cols = _header_row(rows)
+                kind = hint or _classify_sheet(sheet, rows, hi, cols)
+                if kind == "UNKNOWN":
+                    continue
+                if kind in ("SALES_REGISTER", "PURCHASE_REGISTER", "GSTR2B_EXCEL"):
+                    kind_for_rows = "PURCHASE_REGISTER" if kind == "GSTR2B_EXCEL" else kind
+                    recs = parse_register(rows, hi, cols, kind_for_rows)
+                    if kind == "GSTR2B_EXCEL":
+                        for rec in recs:
+                            rec["src"] = "gstr2b"
+                    doc["records"].extend(recs)
+                    doc["doc_type"] = kind
+                    doc["meta"].setdefault("columns", {}).update({f: str(rows[hi][i]) for f, i in cols.items()})
+                elif kind == "TRIAL_BALANCE":
+                    doc["doc_type"] = kind
+                    doc["meta"]["ledgers"] = parse_trial_balance(rows, hi)
+                elif kind == "FIXED_ASSET_REGISTER":
+                    doc["doc_type"] = kind
+                    doc["meta"]["assets"] = parse_fixed_assets(rows, hi)
+                best = best or (sheet, kind, rows, hi, cols)
+            if doc["doc_type"] == "UNKNOWN":
+                doc["warnings"].append("Could not recognise the columns. Choose the document type and upload again.")
+    except Exception as exc:  # a bad file never stops the others
+        doc["warnings"].append(f"Could not read this file: {exc}")
+    doc["label"] = DOC_LABELS.get(doc["doc_type"], doc["doc_type"])
+    return [doc]

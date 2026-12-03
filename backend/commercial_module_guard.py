@@ -179,6 +179,7 @@ MODULE_PREFIXES = {
         "/compliance-dashboard",
         "/compliance",
         "/gst-reconciliation",
+        "/gst-annual",
         "/trademark-sphere",
         "/mis-report",
         "/salary-slips",
@@ -353,7 +354,7 @@ FEATURE_PREFIXES = {
         "can_view_compliance_dashboard": ("/compliance-dashboard",),
         "can_view_compliance": ("/compliance",),
         "can_manage_compliance": ("/compliance/manage",),
-        "can_view_gst_reconciliation": ("/gst-reconciliation", "/gst-sphere"),
+        "can_view_gst_reconciliation": ("/gst-reconciliation", "/gst-sphere", "/gst-annual"),
         "can_view_trademark_sphere": (
             "/trademark-sphere", "/trademark-qc",
             # root-level Trademark Sphere actions (router mounted without a prefix)

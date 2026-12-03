@@ -690,6 +690,8 @@ from backend.invoice_full_excel import router as invoice_full_excel_router  # no
 api_router.include_router(invoice_full_excel_router)
 from backend.module_data_excel import router as module_data_excel_router  # noqa: E402
 api_router.include_router(module_data_excel_router)  # Full module Excel export/import (clients, tasks, ...)
+from backend.gst_annual.router import router as gst_annual_router  # noqa: E402
+api_router.include_router(gst_annual_router)  # GST Sphere: GSTR-9 / GSTR-9C
 api_router.include_router(invoicing_router)
 api_router.include_router(accounting_router)
 api_router.include_router(party_ledgers_router)   # Customer/Vendor sub-ledgers under AR/AP control accounts

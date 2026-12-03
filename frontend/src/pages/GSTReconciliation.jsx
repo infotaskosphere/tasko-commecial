@@ -15,6 +15,8 @@ import {
 import { toast } from 'sonner';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
 import { lookupGSTIN, decodeGSTIN } from '@/lib/gstApi';
+// GSTR-9 / GSTR-9C workspaces load only when one of those views is opened.
+const GSTAnnualReturns = React.lazy(() => import('./GSTAnnualReturns.jsx'));
 
 /* ═══════════════════════════════════════════════════════════════════════════
    PARSING UTILITIES
@@ -6060,7 +6062,10 @@ const EMPTY_COMPANY = {
 };
 
 export default function GSTReconciliation() {
-  const [pageView,        setPageView]        = useState('new');   // 'new' | 'history' | 'clients' | 'session'
+  const [pageView,        setPageView]        = useState(() => {   // 'new' | 'history' | 'clients' | 'session' | 'gstr9' | 'gstr9c'
+    const v = new URLSearchParams(window.location.search).get('view');
+    return v === 'gstr9' || v === 'gstr9c' ? v : 'new';
+  });
   const [clientDetail,    setClientDetail]    = useState(null);   // null | {client_id,client_name,client_gstin,...}
   const [sessions,        setSessions]        = useState([]);     // list of saved sessions for "New Session" tab
   const [portalFile,      setPortalFile]       = useState(null);
@@ -6890,7 +6895,9 @@ export default function GSTReconciliation() {
                     Live Portal Sync &amp; Free API Hub →
                   </Link>
                 </div>
-                <p className="text-white/65 text-xs mt-0.5">Reconcile GSTR-2B (GST Portal) with Purchase Register (Books) &amp; Electronic Ledgers</p>
+                <p className="text-white/65 text-xs mt-0.5">{pageView === 'gstr9' || pageView === 'gstr9c'
+                  ? 'Prepare GSTR-9 annual return and GSTR-9C reconciliation statement from portal returns, books and audited financials'
+                  : <>Reconcile GSTR-2B (GST Portal) with Purchase Register (Books) &amp; Electronic Ledgers</>}</p>
               </div>
             </div>
             {/* Metric tiles — shown once results are loaded */}
@@ -6971,6 +6978,8 @@ export default function GSTReconciliation() {
               { id: 'new',     label: 'New Reconciliation', icon: ArrowLeftRight },
               { id: 'clients', label: 'Clients',            icon: Building2 },
               { id: 'history', label: 'History',            icon: History },
+              { id: 'gstr9',   label: 'GSTR-9 Annual Return', icon: FileText },
+              { id: 'gstr9c',  label: 'GSTR-9C Reconciliation', icon: FileSpreadsheet },
             ].map(v => (
               <button
                 key={v.id}
@@ -6986,6 +6995,13 @@ export default function GSTReconciliation() {
               </button>
             ))}
           </div>
+        )}
+
+        {/* ── GSTR-9 / GSTR-9C ── */}
+        {(pageView === 'gstr9' || pageView === 'gstr9c') && !results && (
+          <React.Suspense fallback={<div className="flex justify-center p-16"><Loader2 className="h-6 w-6 animate-spin text-indigo-500" /></div>}>
+            <GSTAnnualReturns key={pageView} focus={pageView} clients={clients} />
+          </React.Suspense>
         )}
 
         {/* ── Clients View ── */}
