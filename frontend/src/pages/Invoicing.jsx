@@ -2039,22 +2039,53 @@ const ImportModal = ({ open, onClose, isDark, companies, onImportComplete }) => 
     try {
       if (importMode === 'excel') {
         XLSX = await getXLSX();
-        // Auto-detect SaleReport vs template
-        const firstCell = await new Promise(res => {
+        // Auto-detect: full invoice export (Invoices + Items sheets) vs SaleReport vs template
+        const { firstCell, sheetNames } = await new Promise(res => {
           const sniffReader = new FileReader();
           sniffReader.onload = (ev) => {
             try {
-              const wb = XLSX.read(ev.target.result, { type: 'array' });
-              const ws = wb.Sheets[wb.SheetNames[0]];
-              const rows = XLSX.utils.sheet_to_json(ws, { defval: '', header: 1 });
-              res(String(rows[0]?.[0] || ''));
-            } catch { res(''); }
+              const wb = XLSX.read(ev.target.result, { type: 'array', bookSheets: true });
+              const names = wb.SheetNames.map(n => n.toLowerCase());
+              let cell = '';
+              try {
+                const full = XLSX.read(ev.target.result, { type: 'array', sheetRows: 2 });
+                const rows = XLSX.utils.sheet_to_json(full.Sheets[full.SheetNames[0]], { defval: '', header: 1 });
+                cell = String(rows[0]?.[0] || '');
+              } catch { /* sheet names are enough */ }
+              res({ firstCell: cell, sheetNames: names });
+            } catch { res({ firstCell: '', sheetNames: [] }); }
           };
           sniffReader.readAsArrayBuffer(file);
         });
+        const isFullExport = sheetNames.includes('invoices') && sheetNames.includes('items');
         const isSaleReport = firstCell.toLowerCase().includes('generated on');
         let invoices;
-        if (isSaleReport) {
+        if (isFullExport) {
+          // Exported from Taskosphere (this app or Final-Taskosphere-3): read on the server
+          // with every field, line item (HSN / qty / price / GST) and payment preserved.
+          const formData = new FormData();
+          formData.append('file', file);
+          let data;
+          try {
+            const resp = await api.post('/invoices/import-full/preview', formData,
+              { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 300_000 });
+            data = resp.data;
+          } catch (err) {
+            throw new Error(err.response?.data?.detail || 'Could not read the exported invoice file');
+          }
+          if (!data.invoices?.length) throw new Error('No invoices found in the export file.');
+          const labels = [...new Set(data.invoices.map(i => String(i.company_name || '').trim()).filter(Boolean))];
+          const map = {};
+          labels.forEach(l => {
+            const sample = data.invoices.find(i => String(i.company_name || '').trim() === l) || {};
+            const gst = String(sample.company_gstin || '').trim().toUpperCase();
+            const byId = (companies || []).find(c => c.id === (sample.exported_company_ref || sample.company_id));
+            const byGst = gst ? (companies || []).find(c => String(c.gstin || c.gst_number || '').trim().toUpperCase() === gst) : null;
+            map[l] = byId?.id || byGst?.id || matchCompany(l, companies);
+          });
+          setCompanyMap(map);
+          setParsed({ ...data, mode: 'full', company_labels: labels, excel_warnings: data.warnings || [] });
+        } else if (isSaleReport) {
           invoices = await parseSaleReportExcel(file);
           if (!invoices.length) throw new Error('No valid sale rows found in SaleReport format.');
           setParsed({ invoices, firms: [], clients: [], items: [], mode: 'excel', source_label: 'SaleReport (Auto-detected)' });
@@ -2091,6 +2122,49 @@ const handleImport = async () => {
   const companyId = selectedCompanyId === '__none__' ? '' : selectedCompanyId;
   const source    = parsed.source || parsed.mode || 'unknown';
   const CHUNK     = 150; // invoices per request — keeps each call well under 30 s
+
+  // ── Full invoice export: re-create each invoice through the same pipeline as
+  //    "New Invoice" (totals, ledger, payments, status), into its mapped company.
+  if (parsed.mode === 'full') {
+    const FULL_CHUNK = 40;
+    const map = {};
+    for (const l of parsed.company_labels || []) if (companyMap[l]) map[l] = companyMap[l];
+    const list = [...(parsed.invoices || [])].sort((a, b) =>
+      (['credit_note', 'debit_note'].includes(a.invoice_type) ? 1 : 0) -
+      (['credit_note', 'debit_note'].includes(b.invoice_type) ? 1 : 0));
+    const t = { imported: 0, clients: 0, clients_updated: 0, skipped: 0, payments: 0, errors: [], warnings: [] };
+    try {
+      for (let i = 0; i < list.length; i += FULL_CHUNK) {
+        const resp = await api.post('/invoices/import-full', {
+          invoices: list.slice(i, i + FULL_CHUNK),
+          company_id: (parsed.company_labels || []).length ? '' : companyId, // one company for unlabelled files
+          company_map: { ...map, ...(companyId ? { '': companyId } : {}) },
+          skip_duplicates: true,
+        }, { timeout: 300_000 });
+        const d = resp.data;
+        t.imported += d.invoices_imported || 0;
+        t.clients  += d.clients_imported  || 0;
+        t.skipped  += d.invoices_skipped  || 0;
+        t.payments += d.payments_imported || 0;
+        if (d.errors?.length)   t.errors.push(...d.errors);
+        if (d.warnings?.length) t.warnings.push(...d.warnings);
+        setProgress(Math.round(5 + Math.min(1, (i + FULL_CHUNK) / list.length) * 90));
+      }
+      setProgress(100);
+      setResults({ ...t, errors: t.errors.slice(0, 50), warnings: t.warnings.slice(0, 50) });
+      setStep('done');
+      onImportComplete?.();
+      toast.success(`Imported ${t.imported} invoice${t.imported !== 1 ? 's' : ''}` +
+        (t.payments ? ` with ${t.payments} payment${t.payments !== 1 ? 's' : ''}` : '') +
+        (t.skipped ? ` · ${t.skipped} already existed` : ''));
+    } catch (err) {
+      const detail = err.response?.data?.detail || err.message || 'Import failed';
+      setResults({ ...t, errors: [String(detail), ...t.errors].slice(0, 50) });
+      setStep('done');
+      toast.error(`Import failed: ${detail}`);
+    }
+    return;
+  }
 
   // Filter invoices by selected firm (for VYP multi-firm backups)
   const allInvToImport = (parsed.mode === 'excel'
@@ -2358,7 +2432,7 @@ const handleImport = async () => {
       </div>
     )}
 
-    {parsed.mode === 'excel' && (parsed.company_labels?.length || 0) > 0 && (
+    {['excel', 'full'].includes(parsed.mode) && (parsed.company_labels?.length || 0) > 0 && (
       <div className={`rounded-xl border p-3 space-y-2 ${isDark ? 'border-slate-600' : 'border-slate-200'}`}>
         <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
           Companies in this file — each invoice goes to its own company
@@ -2368,7 +2442,7 @@ const handleImport = async () => {
             <div className="flex-1 min-w-0">
               <p className={`text-xs font-semibold truncate ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>{label}</p>
               <p className="text-[10px] text-slate-400">
-                {parsed.invoices.filter(i => i.company_label === label).length} invoices
+                {parsed.invoices.filter(i => (i.company_label ?? String(i.company_name || '').trim()) === label).length} invoices
               </p>
             </div>
             <div className="w-56 flex-shrink-0">
@@ -2389,7 +2463,7 @@ const handleImport = async () => {
       </div>
     )}
 
-    {parsed.mode === 'excel' && ((parsed.excel_skipped?.length || 0) + (parsed.excel_warnings?.length || 0)) > 0 && (
+    {['excel', 'full'].includes(parsed.mode) && ((parsed.excel_skipped?.length || 0) + (parsed.excel_warnings?.length || 0)) > 0 && (
       <div className={`rounded-xl border p-3 max-h-28 overflow-y-auto text-[11px] ${isDark ? 'border-amber-700 bg-amber-900/20 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
         {(parsed.excel_skipped || []).map(x => <p key={`s${x.row}`}>Row {x.row} not imported: {x.reason}</p>)}
         {(parsed.excel_warnings || []).map((w, i) => <p key={`w${i}`}>{w}</p>)}
@@ -2398,7 +2472,7 @@ const handleImport = async () => {
 
     <div>
       <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">
-        {parsed.mode === 'excel' && (parsed.company_labels?.length || 0) > 0 ? 'Company for rows without a company' : 'Import Into Company Profile'}
+        {['excel', 'full'].includes(parsed.mode) && (parsed.company_labels?.length || 0) > 0 ? 'Company for rows without a company' : 'Import Into Company Profile'}
       </label>
       <Select value={selectedCompanyId} onValueChange={setSelectedCompanyId}>
         <SelectTrigger className={inputCls}>
@@ -2464,14 +2538,14 @@ const handleImport = async () => {
 
     <Button
       onClick={handleImport}
-      disabled={parsed.mode === 'excel' && (parsed.company_labels || []).some(l => !companyMap[l])}
+      disabled={['excel', 'full'].includes(parsed.mode) && (parsed.company_labels || []).some(l => !companyMap[l])}
       className="w-full h-11 rounded-xl text-white font-semibold"
       style={{ background: 'linear-gradient(135deg, #065f46, #059669)' }}
     >
       <CheckSquare className="h-4 w-4 mr-2" />
 
       Import {
-        parsed.mode === 'excel' || selectedFirm === '__none__'
+        ['excel', 'full'].includes(parsed.mode) || selectedFirm === '__none__'
           ? parsed.invoices?.length || 0
           : (parsed.invoices || []).filter(
               i => String(i.company_id) === selectedFirm
@@ -2508,6 +2582,7 @@ const handleImport = async () => {
                   { label: 'Invoices Imported', val: results.imported, color: '#1FAF5A' },
                   { label: 'Clients Added/Updated', val: results.clients, color: '#1F6FB2' },
                   { label: 'Inv Skipped (Dup)', val: results.skipped, color: '#F59E0B' },
+                  ...(results.payments !== undefined ? [{ label: 'Payments Imported', val: results.payments, color: '#0E9F8A' }] : []),
                   { label: 'Errors', val: results.errors?.length || 0, color: results.errors?.length ? '#EF4444' : '#94A3B8' },
                 ].map(s => (
                   <div key={s.label} className={`rounded-xl border p-4 text-center ${isDark ? 'bg-slate-700/50 border-slate-600' : 'bg-slate-50 border-slate-200'}`}>
@@ -2520,6 +2595,12 @@ const handleImport = async () => {
                 <div className={`rounded-xl border p-3 max-h-32 overflow-y-auto ${isDark ? 'bg-red-900/20 border-red-800' : 'bg-red-50 border-red-200'}`}>
                   <p className="text-[10px] font-bold uppercase tracking-widest text-red-500 mb-2">Errors ({results.errors.length})</p>
                   {results.errors.slice(0, 10).map((err, i) => <p key={i} className="text-xs text-red-600 dark:text-red-400">{err}</p>)}
+                </div>
+              )}
+              {(results.warnings?.length || 0) > 0 && (
+                <div className={`rounded-xl border p-3 max-h-32 overflow-y-auto ${isDark ? 'bg-amber-900/20 border-amber-800' : 'bg-amber-50 border-amber-200'}`}>
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-amber-600 mb-2">Notes ({results.warnings.length})</p>
+                  {results.warnings.slice(0, 10).map((w, i) => <p key={i} className="text-xs text-amber-700 dark:text-amber-300">{w}</p>)}
                 </div>
               )}
               <div className="flex gap-3">
@@ -6755,15 +6836,29 @@ const fetchAll = useCallback(async () => {
     setWaDialogOpen(true);
   }, []);
 
+  // Full-fidelity export: Invoices + Items (HSN, qty, price, GST split) + Payments
+  // sheets, built server-side so the same file re-imports into an identical invoice
+  // list (backend/invoice_full_excel.py — same format as the Final-Taskosphere-3 app).
   const handleExport = useCallback(async () => {
     if (!(enrichedFiltered?.length)) { toast.error('No invoices to export'); return; }
-    const rows = [['Invoice No','Type','Client','Date','Due Date','Taxable','GST','Total','Paid','Balance','Status'],
-      ...enrichedFiltered.map(inv => [inv.invoice_no, INV_TYPES.find(t => t.value === inv.invoice_type)?.label || inv.invoice_type, inv.client_name, inv.invoice_date, inv.due_date, inv.total_taxable, inv.total_gst, inv.grand_total, inv.amount_paid, inv.amount_due, inv.status])];
-    XLSX = await getXLSX();
-    const ws = XLSX.utils.aoa_to_sheet(rows); const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Invoices');
-    XLSX.writeFile(wb, `invoices_${format(new Date(), 'dd-MMM-yyyy')}.xlsx`);
-    toast.success(`Exported ${enrichedFiltered.length} invoices`);
+    const tid = toast.loading(`Exporting ${enrichedFiltered.length} invoices…`);
+    try {
+      const resp = await api.post('/invoices/export-full',
+        { invoice_ids: enrichedFiltered.map(inv => inv.id).filter(Boolean) },
+        { responseType: 'blob', timeout: 300_000 });
+      const url = URL.createObjectURL(new Blob([resp.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Invoices_Full_Export_${format(new Date(), 'dd-MMM-yyyy')}.xlsx`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast.success(`Exported ${enrichedFiltered.length} invoices with items & payments`, { id: tid });
+    } catch (err) {
+      let msg = err.message || 'Export failed';
+      try { const t = await err.response?.data?.text?.(); if (t) msg = JSON.parse(t).detail || msg; } catch { /* keep msg */ }
+      toast.error(`Export failed: ${msg}`, { id: tid });
+    }
   }, [enrichedFiltered]);
 
   // ── H. ALL useEffect ──────────────────────────────────────────────────────
