@@ -2,3 +2,5 @@
 # (This file previously pinned FastAPI 0.110 / Starlette 0.37 and conflicted
 # with the root file; build.sh installed both and the root pins won.)
 -r ../requirements.txt
+# Backup compression (.onx backups)
+zstandard>=0.23.0

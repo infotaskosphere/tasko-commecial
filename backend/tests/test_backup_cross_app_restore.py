@@ -91,12 +91,13 @@ def _restore(client, dep, admin, path, password):
     return r.json()
 
 
-def test_final_taskosphere3_backup_restores_unchanged(env):
+@pytest.mark.parametrize("fixture", [FIXTURE, FIXTURE.replace(".onenexa", ".onx")], ids=["onenexa", "onx"])
+def test_final_taskosphere3_backup_restores_unchanged(env, fixture):
     app, raw, dep = env
     T = "co-tenant"
     _licensee(raw, T)
     client = TestClient(app, raise_server_exceptions=False)
-    result = _restore(client, dep, f"{T}-admin", FIXTURE, "Backup#Pass1")
+    result = _restore(client, dep, f"{T}-admin", fixture, "Backup#Pass1")
 
     assert set(result["restored_company_ids"]) == {T, seed.CO_B}
     assert result["secrets_reencrypted"] == 2 and result["secrets_unreadable"] == 0
@@ -153,6 +154,16 @@ def test_commercial_backup_keeps_every_company(env, tmp_path):
     run(raw.passwords.insert_one({"id": "s-pw", "portal_name": "MCA", "company_id": extra,
                                   "password_encrypted": pw._encrypt("Mca#2026")}))
 
+    # staff + attendance: the source licensee keeps them, so ids collide on restore
+    run(raw.users.insert_one({"id": "src-staff", "email": "staff@src.test", "full_name": "Src Staff", "role": "staff",
+                              "company_id": src, "license_id": f"lic-{src}", "commercial_customer_id": src}))
+    run(raw.attendance.create_index([("user_id", 1), ("date", 1)], unique=True))
+    run(raw.attendance.insert_one({"id": "s-att", "user_id": "src-staff", "date": "2026-11-02", "status": "present", "company_id": src}))
+    run(raw.tasks.insert_one({"id": "s-task", "title": "File return", "assigned_to": "src-staff", "client_id": "s-cl", "company_id": src}))
+    run(raw.clients.insert_one({"id": "s-cl", "company_name": "Src Client", "company_id": src}))
+    dst_email = run(raw.users.find_one({"id": f"{dst}-admin"}))["email"]
+    run(raw.journal_entries.create_index([("idempotency_key", 1)], unique=True, sparse=True))
+    run(raw.journal_entries.insert_one({"id": "s-ob", "idempotency_key": f"ob_{src}_2026-27", "source": "opening_balance", "company_id": src}))
     user_doc = run(raw.users.find_one({"id": f"{src}-admin"}, {"_id": 0}))
     admin = User(**{k: v for k, v in user_doc.items() if k in User.model_fields})
     out, manifest = run(br._build_archive(admin, "Pass#123", None, None))
@@ -172,6 +183,18 @@ def test_commercial_backup_keeps_every_company(env, tmp_path):
     assert copied["S/001"]["company_id"] == dst
     assert copied["S2/001"]["company_id"] == second_id
     assert copied["S2/001"]["items"][0]["hsn_sac"] == "998222"
+    # Staff come across as the destination's own users; links stay consistent.
+    dst_users = {u["id"] for u in run(raw.users.find({"company_id": dst}).to_list(50))}
+    att = run(raw.attendance.find_one({"company_id": dst, "date": "2026-11-02"}))
+    task = run(raw.tasks.find_one({"company_id": dst, "title": "File return"}))
+    client_ = run(raw.clients.find_one({"company_id": dst, "company_name": "Src Client"}))
+    assert att["user_id"] in dst_users and att["user_id"] != "src-staff"
+    assert task["assigned_to"] == att["user_id"] and task["client_id"] == client_["id"]
+    # Ids inside posting keys follow the record (no clash, and no double posting later).
+    assert run(raw.journal_entries.find_one({"company_id": dst, "source": "opening_balance"}))["idempotency_key"] == f"ob_{dst}_2026-27"
+    assert result.get("skipped_duplicate_records") == {}
+    # The restoring administrator keeps the email they sign in with.
+    assert run(raw.users.find_one({"id": f"{dst}-admin"}))["email"] == dst_email
     # The source licensee's own records are untouched.
     assert run(raw.invoices.find_one({"id": "s-inv-2", "company_id": extra})) is not None
     assert run(raw.companies.find_one({"id": extra}))["commercial_customer_id"] == src

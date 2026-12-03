@@ -42,6 +42,7 @@ from backend.dependencies import DB_NAME, MONGO_URL, client, db, get_current_use
 from backend.models import User
 from backend.tenant_runtime import TENANT_COLLECTIONS
 from backend import portable_secrets
+from backend import onx_format
 from backend.permission_governance import GOVERNED_MODULES
 from backend.platform_owner import is_platform_owner
 
@@ -62,8 +63,8 @@ FORMAT_VERSION = 1
 PBKDF2_ITERATIONS = 390_000
 CHUNK_SIZE = 1024 * 1024
 MAX_BACKUP_UPLOAD_BYTES = 100 * 1024 * 1024
-NEW_BACKUP_EXTENSION = ".onenexa"
-LEGACY_BACKUP_EXTENSIONS = {".taskosphere"}
+NEW_BACKUP_EXTENSION = onx_format.ONX_EXTENSION  # compressed + encrypted, Taskosphere-only
+LEGACY_BACKUP_EXTENSIONS = {".onenexa", ".taskosphere"}
 SUPPORTED_BACKUP_EXTENSIONS = {NEW_BACKUP_EXTENSION, *LEGACY_BACKUP_EXTENSIONS}
 LEGACY_SOURCE_APPLICATION = "Final-Taskosphere-3"
 
@@ -88,6 +89,9 @@ AUTH_FIELDS_TO_PRESERVE = {
     "google_id", "google_sub", "mfa_secret", "two_factor_secret",
     "reset_token", "reset_token_expires", "verification_token",
     "token_version", "session_version", "security_stamp",
+    # The restoring administrator keeps the email(s) they sign in with; a
+    # backup from another installation must not change their login.
+    "email", "email_normalized", "login_emails", "status",
 }
 
 USER_LINKED_FIELDS = {
@@ -271,6 +275,32 @@ def _collection(raw, name: str):
 def _backup_gridfs(raw):
     return AsyncIOMotorGridFSBucket(raw, bucket_name=BACKUP_GRIDFS_BUCKET, chunk_size_bytes=CHUNK_SIZE)
 
+# Older backups are removed automatically so History never fills the database
+# (the hosted cluster has a small storage quota). BACKUP_HISTORY_KEEP=0 keeps all.
+BACKUP_HISTORY_KEEP = int(os.getenv("BACKUP_HISTORY_KEEP", "5") or 5)
+
+
+async def _prune_backup_history(raw, query: dict) -> int:
+    if BACKUP_HISTORY_KEEP <= 0:
+        return 0
+    rows = await raw[BACKUP_HISTORY_COLLECTION].find(
+        query, {"_id": 1, "artifact_file_id": 1}
+    ).sort("created_at", -1).to_list(1000)
+    removed = 0
+    for row in rows[BACKUP_HISTORY_KEEP:]:
+        artifact_id = row.get("artifact_file_id")
+        if artifact_id is not None and not isinstance(artifact_id, ObjectId):
+            artifact_id = ObjectId(artifact_id) if ObjectId.is_valid(str(artifact_id)) else None
+        if artifact_id is not None:
+            try:
+                await _backup_gridfs(raw).delete(artifact_id)
+            except Exception:
+                logger.warning("Old backup artifact %s could not be removed", artifact_id, exc_info=True)
+        await raw[BACKUP_HISTORY_COLLECTION].delete_one({"_id": row["_id"]})
+        removed += 1
+    return removed
+
+
 
 async def _ensure_backup_history_indexes(raw):
     await raw[BACKUP_HISTORY_COLLECTION].create_index([("company_id", 1), ("created_at", -1)])
@@ -384,6 +414,10 @@ async def _persist_backup_artifact(output: str, filename: str, manifest: dict, c
             "format_version": FORMAT_VERSION,
         }
         await raw[BACKUP_HISTORY_COLLECTION].insert_one(history)
+        try:
+            await _prune_backup_history(raw, {"company_id": history["company_id"]})
+        except Exception:
+            logger.warning("Backup history pruning failed", exc_info=True)
         _set_backup_progress(
             progress_id,
             phase="ready",
@@ -440,6 +474,48 @@ def _read_header(handle):
 
 
 def _decrypt(source_path: str, password: str) -> str:
+    if onx_format.is_onx(source_path):
+        try:
+            return onx_format.read_onx(source_path, password)
+        except onx_format.OnxError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _decrypt_legacy(source_path, password)
+
+
+def _write_onx_with_progress(
+    zip_path: str,
+    output_path: str,
+    password: str,
+    progress_id: str | None = None,
+    progress_start: float = 90.0,
+    progress_end: float = 100.0,
+    started_at: float | None = None,
+) -> None:
+    """Compress (zstd) + encrypt the finished backup into a .onx file."""
+    last = [0.0]
+
+    def report(done: int, total: int) -> None:
+        now = time.monotonic()
+        if now - last[0] < 0.5 and done < total:
+            return
+        last[0] = now
+        _set_backup_progress(
+            progress_id,
+            phase="encrypting",
+            percent=round(progress_start + (progress_end - progress_start) * done / max(1, total) * 0.99, 2),
+            processed_bytes=done,
+            total_bytes=total,
+            current_collection="Compressing and encrypting…",
+            elapsed_seconds=round(now - (started_at or now), 1),
+        )
+
+    try:
+        onx_format.write_onx(zip_path, output_path, password, progress=report)
+    except onx_format.OnxError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _decrypt_legacy(source_path: str, password: str) -> str:
     # Stream GCM decryption to disk. Holding the complete encrypted payload and
     # complete plaintext ZIP in RAM at once can restart a small hosted instance
     # during restores of otherwise reasonable backup files.
@@ -899,7 +975,7 @@ async def download_created_backup(progress_id: str, request: Request, current_us
 
     item = _BACKUP_OUTPUTS.get(progress_id)
     if item and item.get("owner_user_id") == _s(current_user.id) and os.path.exists(item.get("path", "")):
-        return FileResponse(item["path"], media_type="application/octet-stream", filename=item.get("filename") or "onenexa-backup.onenexa")
+        return FileResponse(item["path"], media_type="application/octet-stream", filename=item.get("filename") or "onenexa-backup.onx")
     raise HTTPException(status_code=409, detail="Backup is complete but no downloadable artifact is currently available.")
 
 
@@ -1101,6 +1177,19 @@ async def _legacy_user_replacements(
 
 
 
+# Keys that embed record / company ids (e.g. "ob_<company>_<fy>", "dep_<asset>_<period>").
+EMBEDDED_ID_KEYS = {"idempotency_key"}
+
+
+def _replace_embedded_ids(doc: Any, replacements: dict[str, str]) -> Any:
+    if isinstance(doc, dict) and replacements:
+        for field in EMBEDDED_ID_KEYS:
+            value = doc.get(field)
+            if isinstance(value, str) and "_" in value:
+                doc[field] = "_".join(replacements.get(part, part) for part in value.split("_"))
+    return doc
+
+
 def _replace(value: Any, replacements: dict[str, str]) -> Any:
     if isinstance(value, str):
         return replacements.get(value, value)
@@ -1213,6 +1302,102 @@ async def _cleanup_restore_snapshot(snapshot: tuple | None):
             await raw[snapshot_name].drop()
         except Exception:
             logger.warning("Could not remove restore snapshot collection %s", snapshot_name)
+
+
+RESTORE_BATCH_SIZE = 500
+
+
+async def _write_restore_batch(collection, docs: list[dict], target_ids: set, target_company_id: str,
+                               skipped: dict | None = None) -> tuple[int, int]:
+    """Same rules as the single-record path, with one lookup + one bulk write per batch:
+    a record whose _id/id another company holds is written as a new record."""
+    from pymongo import InsertOne, ReplaceOne
+
+    object_ids = [d["_id"] for d in docs if d.get("_id") is not None]
+    plain_ids = [d["id"] for d in docs if d.get("_id") is None and d.get("id") not in (None, "")]
+    owner_by_oid, owner_by_id = {}, {}
+    if object_ids:
+        async for row in collection.find({"_id": {"$in": object_ids}}, {"_id": 1, "company_id": 1}):
+            owner_by_oid[row["_id"]] = _s(row.get("company_id"))
+    if plain_ids:
+        async for row in collection.find({"id": {"$in": plain_ids}}, {"_id": 0, "id": 1, "company_id": 1}):
+            owner_by_id.setdefault(_s(row.get("id")), set()).add(_s(row.get("company_id")))
+    ops, rekeyed = [], 0
+    for doc in docs:
+        if doc.get("_id") is not None:
+            owner = owner_by_oid.get(doc["_id"])
+            conflict = owner is not None and owner not in target_ids
+        else:
+            owners = owner_by_id.get(_s(doc.get("id")), set())
+            conflict = bool(owners) and not (owners & target_ids)
+        if conflict:
+            doc.pop("_id", None)
+            rekeyed += 1
+        company = doc.get("company_id", target_company_id)
+        if doc.get("_id") is not None:
+            ops.append(ReplaceOne({"_id": doc["_id"], "company_id": company}, doc, upsert=True))
+        elif doc.get("id") not in (None, ""):
+            ops.append(ReplaceOne({"id": doc["id"], "company_id": company}, doc, upsert=True))
+        else:
+            ops.append(InsertOne(doc))
+    from pymongo.errors import BulkWriteError, DuplicateKeyError
+
+    def _skip(count: int, detail: Any) -> None:
+        if skipped is not None and count:
+            entry = skipped.setdefault(collection.name, {"count": 0, "example": None})
+            entry["count"] += count
+            entry["example"] = entry["example"] or str(detail)[:200]
+
+    failed = 0
+    if ops:
+        try:
+            await collection.bulk_write(ops, ordered=False)
+        except BulkWriteError as exc:
+            # A record that breaks a database-wide unique rule (e.g. a vendor GSTIN
+            # another licensee already registered) is skipped and reported; any
+            # other write error still fails (and rolls back) the restore.
+            errors = exc.details.get("writeErrors") or []
+            if any(err.get("code") != 11000 for err in errors):
+                raise
+            failed = len(errors)
+            _skip(failed, (errors[0] or {}).get("keyValue") if errors else "")
+        except TypeError:
+            # Test doubles (mongomock) do not accept current pymongo bulk ops.
+            for op in ops:
+                try:
+                    if isinstance(op, InsertOne):
+                        await collection.insert_one(op._doc)
+                    else:
+                        await collection.replace_one(op._filter, op._doc, upsert=True)
+                except DuplicateKeyError as exc:
+                    failed += 1
+                    _skip(1, getattr(exc, "details", None) or exc)
+    return len(ops) - failed, rekeyed
+
+
+async def _plan_conflicting_record_ids(zip_path: str, collections: list[tuple[str, str]], target_ids: set) -> dict[str, str]:
+    """old record id -> new id, for business records whose id is held by another company."""
+    plan: dict[str, str] = {}
+    raw = _raw_db()
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        for name, entry in collections:
+            if name in EXCLUDED_COLLECTIONS or name in {"users", "companies"}:
+                continue
+            ids: list[str] = []
+            with archive.open(entry, "r") as member:
+                for raw_line in member:
+                    if raw_line.strip():
+                        doc = _load(raw_line.decode("utf-8"))
+                        rid = _s(doc.get("id")) if isinstance(doc, dict) else ""
+                        if rid:
+                            ids.append(rid)
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                async for existing in _collection(raw, name).find({"id": {"$in": batch}}, {"_id": 0, "id": 1, "company_id": 1}):
+                    rid = _s(existing.get("id"))
+                    if rid and _s(existing.get("company_id")) not in target_ids and rid not in plan:
+                        plan[rid] = str(uuid.uuid4())
+    return plan
 
 
 async def _plan_extra_companies(
@@ -1332,7 +1517,14 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
     else:
         if not source_company or not source_owner:
             raise HTTPException(status_code=400, detail="Backup is missing tenant ownership metadata.")
-        replacements = {source_company: target_company_id, source_owner: _s(current_user.id)}
+        # Staff of the source are matched by email in this licensee; an id that
+        # belongs to another licensee gets a fresh one, so restored records never
+        # point at (or collide with) another licensee's people.
+        replacements = await _legacy_user_replacements(
+            zip_path, collections, current_user, _raw_db(), target_company_id, source_owner
+        )
+        replacements[source_company] = target_company_id
+        replacements[source_owner] = _s(current_user.id)
     source_license = _s(manifest.get("source_license_id"))
     source_customer = _s(manifest.get("source_commercial_customer_id"))
     target_license = next(iter(target_identities["license_id"]), "")
@@ -1355,6 +1547,12 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
     target_ids = [target_company_id] + [cid for cid in extra_companies.values() if cid != target_company_id]
     target_id_set = set(target_ids)
     secret_stats: dict = {}
+    skipped_duplicates: dict = {}
+    # Record ids another licensee already uses get new ids up front; every
+    # reference to them in the backup is re-pointed by the same replacement.
+    rekeyed_ids = await _plan_conflicting_record_ids(zip_path, collections, target_id_set)
+    for old_id, new_id in rekeyed_ids.items():
+        replacements.setdefault(old_id, new_id)
 
     selected_names = [name for name, _ in collections]
     raw = _raw_db()
@@ -1371,11 +1569,14 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
         else:
             result = type("DeleteResult", (), {"deleted_count": 0})()
             cursor = _collection(raw, name).find({})
+            doomed = []
             async for existing in cursor:
                 if _linked(existing, {_s(current_user.id)}, target_identities) and existing.get("_id") is not None:
-                    result.deleted_count += (
-                        await _collection(raw, name).delete_one({"_id": existing["_id"]})
-                    ).deleted_count
+                    doomed.append(existing["_id"])
+            for start in range(0, len(doomed), 1000):
+                result.deleted_count += (
+                    await _collection(raw, name).delete_many({"_id": {"$in": doomed[start:start + 1000]}})
+                ).deleted_count
         removed += getattr(result, "deleted_count", 0)
 
     restored = 0
@@ -1449,12 +1650,14 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
                     continue
 
                 collection = _collection(raw, name)
+                batch: list[dict] = []
                 for raw_line in member:
                     if not raw_line.strip():
                         continue
                     doc = _replace(_load(raw_line.decode("utf-8")), replacements)
                     if not isinstance(doc, dict):
                         continue
+                    doc = _replace_embedded_ids(doc, replacements)
                     doc = portable_secrets.import_doc(name, doc, secret_stats)
 
                     is_restorer = False
@@ -1486,12 +1689,24 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
                         # its own company unless it names one of the restored companies.
                         doc["company_id"] = target_company_id
 
+                    if name != "users":
+                        # Business records are written in batches (one round trip
+                        # per 500 records instead of two per record).
+                        batch.append(doc)
+                        if len(batch) >= RESTORE_BATCH_SIZE:
+                            written, rekeyed = await _write_restore_batch(collection, batch, target_id_set, target_company_id, skipped_duplicates)
+                            restored += written
+                            conflicts_rekeyed += rekeyed
+                            batch = []
+                        continue
+
                     # Never overwrite (or re-key onto) another company's record.
                     if not is_restorer and await _belongs_to_other_company(collection, doc, target_id_set):
-                        if name == "users":
+                        doc.pop("_id", None)
+                        if name == "users" and await _belongs_to_other_company(collection, doc, target_id_set):
+                            # the login id itself is another licensee's: never take it over
                             skipped_users += 1
                             continue
-                        doc.pop("_id", None)
                         conflicts_rekeyed += 1
 
                     # Shared login emails are allowed (backend/login_accounts.py):
@@ -1508,6 +1723,10 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
                         continue
                     await collection.replace_one(query, doc, upsert=True)
                     restored += 1
+                if batch:
+                    written, rekeyed = await _write_restore_batch(collection, batch, target_id_set, target_company_id, skipped_duplicates)
+                    restored += written
+                    conflicts_rekeyed += rekeyed
 
     return {
         "restored_documents": restored,
@@ -1516,6 +1735,7 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
         "skipped_conflicting_users": skipped_users,
         "rekeyed_conflicting_records": conflicts_rekeyed,
         "restored_company_ids": target_ids,
+        "skipped_duplicate_records": skipped_duplicates,
         "secrets_reencrypted": secret_stats.get("secrets_reencrypted", 0),
         "secrets_unreadable": secret_stats.get("secrets_unreadable", 0),
         "secrets_unreadable_where": secret_stats.get("secrets_unreadable_where", {}),
@@ -1528,7 +1748,7 @@ async def restore_backup(backup: UploadFile = File(...), password: str = Form(..
         raise HTTPException(status_code=400, detail="Type RESTORE exactly to confirm the operation.")
     backup_extension = os.path.splitext(backup.filename or "")[1].lower()
     if backup_extension not in SUPPORTED_BACKUP_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Upload a .onenexa backup file. Legacy .taskosphere backups are also supported for migration.")
+        raise HTTPException(status_code=400, detail="Upload a .onx backup file. Older .onenexa and .taskosphere backups are also supported.")
     fd, source_path = tempfile.mkstemp(prefix="onenexa-upload-", suffix=backup_extension)
     os.close(fd)
     zip_path = None
@@ -1924,7 +2144,7 @@ async def _build_archive(
         )
 
         await asyncio.to_thread(
-            _encrypt_with_progress,
+            _write_onx_with_progress,
             zip_path,
             output,
             password,

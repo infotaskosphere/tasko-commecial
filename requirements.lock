@@ -434,3 +434,5 @@ xlsxwriter==3.3.0
     # via python-pptx
 yarl==1.25.1
     # via aiohttp
+zstandard==0.25.0
+    # via -r requirements.txt

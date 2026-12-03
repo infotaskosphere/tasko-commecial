@@ -173,3 +173,5 @@ pdf2image==1.17.0
 
 # Security override: pdfplumber's PDF parser dependency must stay on a fixed release.
 pdfminer.six==20260107
+# Backup compression (.onx backups)
+zstandard>=0.23.0

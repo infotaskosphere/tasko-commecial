@@ -129,7 +129,12 @@ async def test_restore_never_overwrites_another_companys_records(mongo, tmp_path
     assert still["password"] == "victim-hash" and still["company_id"] == OTHER
     shared = await mongo.users.find_one({"id": "dup-email"})
     assert shared["company_id"] == TARGET  # shared login email allowed, own company only
-    assert result["skipped_conflicting_users"] == 1
+    # The colliding account is copied into the restoring licensee under a new
+    # id (like the shared-email account above); the victim's account is untouched.
+    assert result["skipped_conflicting_users"] == 0
+    copies = await mongo.users.find({"email": "boss@victim.example", "company_id": TARGET}).to_list(10)
+    assert len(copies) == 2 and all(c["id"] != "victim-user" for c in copies)
+    assert all(c.get("_id") != victim_user["_id"] for c in copies)
 
     victim_rows = await mongo.invoices.find({"company_id": OTHER}).to_list(10)
     assert [row["total"] for row in victim_rows] == [100]

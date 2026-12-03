@@ -423,7 +423,7 @@ export function BackupProvider({ children }) {
       );
 
       const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-      const filename = 'onenexa-backup-' + timestamp + '.onenexa';
+      const filename = 'onenexa-backup-' + timestamp + '.onx';
       downloadBlob(backupBlob, filename);
 
       setTransfer((curr) => ({
