@@ -1,0 +1,63 @@
+"""Per-user UI preferences (currently: the order and visibility of the module tabs in the
+top bar). Stored on the user record so the layout follows the user across devices."""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from backend.dependencies import db, get_current_user
+from backend.models import User
+
+_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+def _clean_ids(values: Optional[List[str]]) -> Optional[List[str]]:
+    if values is None:
+        return None
+    out: List[str] = []
+    for v in values[:40]:
+        s = str(v or "").strip().lower()
+        if _ID.match(s) and s not in out:
+            out.append(s)
+    return out
+
+
+class UiPreferencesIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    module_tab_order: Optional[List[str]] = Field(None, max_length=40)
+    module_tab_hidden: Optional[List[str]] = Field(None, max_length=40)
+
+    @field_validator("module_tab_order", "module_tab_hidden")
+    @classmethod
+    def _ids(cls, v):
+        return _clean_ids(v)
+
+
+router = APIRouter(prefix="/api/ui-preferences", tags=["UI preferences"])
+
+
+async def _read(user: User) -> dict:
+    doc = await db.users.find_one({"id": user.id}, {"_id": 0, "ui_preferences": 1}) or {}
+    prefs = doc.get("ui_preferences") or {}
+    return {
+        "module_tab_order": _clean_ids(prefs.get("module_tab_order")) or [],
+        "module_tab_hidden": _clean_ids(prefs.get("module_tab_hidden")) or [],
+    }
+
+
+@router.get("")
+async def get_ui_preferences(current_user: User = Depends(get_current_user)):
+    return await _read(current_user)
+
+
+@router.put("")
+async def save_ui_preferences(payload: UiPreferencesIn, current_user: User = Depends(get_current_user)):
+    updates = {f"ui_preferences.{k}": v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if updates:
+        updates["ui_preferences.updated_at"] = datetime.now(timezone.utc).isoformat()
+        await db.users.update_one({"id": current_user.id}, {"$set": updates})
+    return await _read(current_user)

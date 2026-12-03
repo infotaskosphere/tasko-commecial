@@ -698,6 +698,8 @@ from backend.books_check import router as books_check_router  # noqa: E402
 app.include_router(books_check_router)           # Books vs invoices check (/api/reports/books-vs-invoices)
 from backend.department_master import router as department_master_router  # noqa: E402
 app.include_router(department_master_router)     # Admin › Departments master (/api/departments)
+from backend.ui_preferences import router as ui_preferences_router  # noqa: E402
+app.include_router(ui_preferences_router)          # Per-user UI preferences (/api/ui-preferences)
 api_router.include_router(bank_accounts_router)
 api_router.include_router(permission_governance_router)
 api_router.include_router(roles_admin_router)   # Admin › Roles: role definitions, per-role permissions, user role assignment
