@@ -209,6 +209,24 @@ function DirectEditableText({
   );
 }
 
+/**
+ * An image that never shows the browser's broken-image icon: if the address fails it
+ * tries `fallback`, and if that fails too it renders `placeholder` (or nothing).
+ */
+export function SafeImg({ src, fallback, placeholder = null, ...rest }) {
+  const [stage, setStage] = useState(0); // 0 = src, 1 = fallback, 2 = gave up
+  useEffect(() => { setStage(0); }, [src]);
+  const current = stage === 0 ? src : stage === 1 ? fallback : null;
+  if (!current) return placeholder;
+  return (
+    <img
+      {...rest}
+      src={current}
+      onError={() => setStage((s) => (s === 0 && fallback && fallback !== src ? 1 : 2))}
+    />
+  );
+}
+
 /** Short alias used for list items and other small texts. */
 const T = (props) => <DirectEditableText tag="span" {...props} />;
 
@@ -252,10 +270,12 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
                 }
               }}
             >
-              <img
+              <SafeImg
                 src={logoUrl}
+                fallback="/onenexa-logo.png"
                 alt={siteName}
                 className="h-11 w-auto max-w-[190px] object-contain transition group-hover:opacity-80"
+                placeholder={<span className="text-lg font-extrabold tracking-tight text-slate-900">{siteName}</span>}
               />
               {editor && (
                 <span className="absolute -bottom-1 -right-1 hidden rounded-full bg-blue-600 p-1 text-white shadow group-hover:block">
@@ -365,7 +385,7 @@ function ModuleSlider({ modules, index, onChange, dark, paused, onPause, editor,
             }`}
           >
             {m.logo ? (
-              <img src={m.logo} alt={m.name} className={`max-h-[150px] max-w-[85%] object-contain mix-blend-multiply ${editor ? "cursor-pointer" : ""}`}
+              <SafeImg src={m.logo} alt={m.name} placeholder={<span className="text-2xl font-black text-slate-700">{m.name}</span>} className={`max-h-[150px] max-w-[85%] object-contain mix-blend-multiply ${editor ? "cursor-pointer" : ""}`}
                 loading={i === 0 ? "eager" : "lazy"}
                 onClick={editor && onEditSlide ? (e) => { e.stopPropagation(); onEditSlide(i, "logo"); } : undefined} />
             ) : (
@@ -510,7 +530,7 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
             }}
           >
             {d.image ? (
-              <img src={d.image} alt="" className="max-h-[340px] max-w-full object-contain transition group-hover:scale-105" />
+              <SafeImg src={d.image} alt="" placeholder={<ImageIcon size={28} className="opacity-50" />} className="max-h-[340px] max-w-full object-contain transition group-hover:scale-105" />
             ) : (
               <div className="flex flex-col items-center gap-2 text-sm opacity-60">
                 <ImageIcon size={24} />
@@ -549,7 +569,7 @@ function ModuleLogoScroller({ d = {}, editor, onEditText }) {
         {modules.map((module) => (
           <div key={module.name} className="flex min-h-[80px] items-center gap-3.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
             <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded-lg border border-slate-100 bg-slate-50 px-2">
-              <img src={module.logo} alt={module.name} className="max-h-9 max-w-[70px] object-contain" loading="lazy" />
+              <SafeImg src={module.logo} alt={module.name} className="max-h-9 max-w-[70px] object-contain" loading="lazy" />
             </div>
             <div className="min-w-0">
               <div className="truncate text-xs font-extrabold text-slate-900">{module.name}</div>
@@ -698,7 +718,7 @@ function ImageText({ section, global, editor, onEditText, onEditImage }) {
               }}
             >
               {d.image ? (
-                <img src={d.image} alt="" className="w-full object-cover transition group-hover:scale-105" />
+                <SafeImg src={d.image} alt="" placeholder={<div className="flex h-64 items-center justify-center bg-slate-100 text-slate-400"><ImageIcon size={32} /></div>} className="w-full object-cover transition group-hover:scale-105" />
               ) : (
                 <div className="flex h-64 items-center justify-center bg-slate-100 text-slate-400">
                   <ImageIcon size={32} />
@@ -741,7 +761,7 @@ function ImageSection({ section, global, editor, onEditImage }) {
           }}
         >
           {d.image ? (
-            <img src={d.image} alt={d.alt || ""} className="max-h-[720px] w-full object-cover" />
+            <SafeImg src={d.image} alt={d.alt || ""} placeholder={<div className="flex h-64 items-center justify-center bg-slate-100 text-slate-400"><ImageIcon size={32} /></div>} className="max-h-[720px] w-full object-cover" />
           ) : (
             <div className="flex h-64 items-center justify-center bg-slate-100 text-slate-400">
               <ImageIcon size={32} />
@@ -780,7 +800,7 @@ function Gallery({ section, global, editor, onEditImage }) {
                 }}
               >
                 {url ? (
-                  <img src={url} alt="" className="h-full w-full object-cover transition group-hover:scale-105" />
+                  <SafeImg src={url} alt="" placeholder={<div className="flex h-full items-center justify-center text-slate-400"><ImageIcon size={24} /></div>} className="h-full w-full object-cover transition group-hover:scale-105" />
                 ) : (
                   <div className="flex h-full items-center justify-center text-slate-400">
                     <ImageIcon size={24} />

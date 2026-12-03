@@ -24,7 +24,9 @@ import PublishModal from "./PublishModal";
 import TextInlineModal from "./TextInlineModal";
 import ButtonEditorModal from "./ButtonEditorModal";
 
-const STORAGE_KEY = "taskosphere_saved_website_config";
+// The studio's unsaved draft. (Kept apart from "taskosphere_saved_website_config", which
+// is the public site's cache of the last saved website.)
+const STORAGE_KEY = "taskosphere_website_studio_draft";
 
 export default function WebsiteStudio() {
   // Main Builder Configuration State
@@ -879,6 +881,11 @@ export default function WebsiteStudio() {
                 onPatchHeader={handlePatchHeader}
                 onPatchIdentity={handlePatchIdentity}
                 onOpenMediaLibrary={(key) => handleEditImage("header", "logo", identity.logo_url)}
+                onUploadLogo={(url) => {
+                  setSaveStatus("unsaved");
+                  setIdentity((prev) => ({ ...prev, logo_url: url }));
+                  setConfig((prev) => ({ ...prev, global: { ...prev.global, identity: { ...(prev.global?.identity || {}), logoUrl: url } } }));
+                }}
                 onClose={() => setDrawerType(null)}
               />
             )}

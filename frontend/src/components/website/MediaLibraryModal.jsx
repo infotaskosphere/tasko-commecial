@@ -12,6 +12,7 @@ import {
 import { toast } from "sonner";
 import { STOCK_LIBRARY_MEDIA } from "./studioTemplates";
 import { PopupHeader } from "@/components/ui/popup-header";
+import { imageFileToDataUrl } from "./imageUpload";
 
 export default function MediaLibraryModal({
   currentValue = "",
@@ -37,36 +38,32 @@ export default function MediaLibraryModal({
     return true;
   });
 
-  const handleFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      toast.error("Please choose a valid image file (PNG, JPG, SVG, WebP).");
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error("Image file is too large (maximum 5MB).");
-      return;
-    }
+  const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUri = String(reader.result);
+  const uploadFile = async (file) => {
+    if (!file || busy) return;
+    setBusy(true);
+    try {
+      const dataUri = await imageFileToDataUrl(file);
       const newMedia = {
         id: `med_${Date.now()}`,
-        title: file.name.replace(/\.[^/.]+$/, ""),
+        title: (file.name || "Upload").replace(/\.[^/.]+$/, ""),
         category: "Uploads",
         url: dataUri,
       };
-      if (onAddCustomMedia) {
-        onAddCustomMedia(newMedia);
-      }
+      if (onAddCustomMedia) onAddCustomMedia(newMedia);
       onSelectImage(dataUri);
-      toast.success("Image uploaded and selected!");
+      toast.success("Image uploaded. Save the website to keep it.");
       onClose();
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      toast.error(err?.message || "Could not use that image.");
+    } finally {
+      setBusy(false);
+    }
   };
+  const handleFileUpload = (e) => { uploadFile(e.target.files?.[0]); e.target.value = ""; };
+  const onDrop = (e) => { e.preventDefault(); setDragging(false); uploadFile(e.dataTransfer?.files?.[0]); };
 
   const handleApplyUrl = () => {
     if (!directUrl.trim()) {
@@ -78,8 +75,21 @@ export default function MediaLibraryModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-sm">
-      <div className="flex h-[88vh] max-h-[700px] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-sm">
+      <div
+        className="relative flex h-[88vh] max-h-[700px] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl"
+        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+        onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+        onDrop={onDrop}
+      >
+        {dragging && (
+          <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center rounded-2xl border-4 border-dashed border-blue-500 bg-blue-50/90 text-blue-700">
+            <Upload size={36} /><p className="mt-2 text-sm font-bold">Drop the image to upload it</p>
+          </div>
+        )}
+        {busy && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/70 text-sm font-bold text-slate-700">Preparing image…</div>
+        )}
         {/* Header */}
         <PopupHeader icon={ImageIcon} eyebrow="Website Studio" title="Choose or Upload an Image" subtitle="Pick from brand logos, professional royalty-free photos, or upload your own." onClose={onClose} />
 
@@ -153,6 +163,12 @@ export default function MediaLibraryModal({
 
             <div className="flex-1 overflow-y-auto p-5">
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+                <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50/60 p-4 text-center text-blue-700 transition hover:border-blue-500 hover:bg-blue-50">
+                  <Upload size={26} />
+                  <span className="text-xs font-extrabold">Upload from computer / phone</span>
+                  <span className="text-[10px] text-blue-600/80">or drag &amp; drop an image here</span>
+                  <input type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
+                </label>
                 {filteredMedia.map((item) => {
                   const isSelected = currentValue === item.url;
                   return (
@@ -172,7 +188,9 @@ export default function MediaLibraryModal({
                           alt={item.title}
                           className="h-full w-full object-contain transition group-hover:scale-105"
                           loading="lazy"
+                          onError={(e) => { e.currentTarget.style.display = "none"; e.currentTarget.parentElement.classList.add("media-thumb-failed"); }}
                         />
+                        <ImageIcon size={22} className="hidden text-slate-300 [.media-thumb-failed_&]:block" />
                       </div>
                       <div className="mt-2 flex items-center justify-between px-1">
                         <span className="truncate text-xs font-bold text-slate-800">{item.title}</span>
@@ -193,7 +211,7 @@ export default function MediaLibraryModal({
             </div>
             <h3 className="mt-4 text-base font-bold text-slate-900">Upload an image file</h3>
             <p className="mt-1 max-w-sm text-xs text-slate-500">
-              Supports PNG, JPG, JPEG, SVG or WebP formats up to 5MB.
+              PNG, JPG, SVG, WebP or GIF up to 15 MB. Large photos are resized automatically so your website stays fast. You can also drag &amp; drop a file anywhere in this window.
             </p>
             <label className="mt-6 inline-flex cursor-pointer items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-xs font-bold text-white shadow-md transition hover:bg-blue-700">
               <Upload size={15} />

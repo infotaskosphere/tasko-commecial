@@ -7,8 +7,12 @@ import {
   MoveDown,
   Image as ImageIcon,
   Check,
+  Upload,
   X
 } from "lucide-react";
+import { toast } from "sonner";
+import { SafeImg } from "./WebsiteRenderer";
+import { imageFileToDataUrl } from "./imageUpload";
 
 export default function HeaderEditorDrawer({
   builder,
@@ -16,12 +20,14 @@ export default function HeaderEditorDrawer({
   onPatchHeader,
   onPatchIdentity,
   onOpenMediaLibrary,
+  onUploadLogo,
   onClose,
 }) {
   const h = builder.global?.header || {};
   const d = builder.global?.design || {};
   const pages = builder.pages || [];
 
+  const [logoBusy, setLogoBusy] = useState(false);
   const [sticky, setSticky] = useState(h.sticky !== false);
   const [showLogin, setShowLogin] = useState(h.showLogin !== false);
   const [buttonText, setButtonText] = useState(h.buttonText || h.loginText || "Sign in");
@@ -102,19 +108,39 @@ export default function HeaderEditorDrawer({
 
           <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
             <div className="flex h-12 w-20 items-center justify-center rounded-xl bg-white p-1 shadow-sm">
-              <img
+              <SafeImg
                 src={identity?.logo_url || "/onenexa-logo.png"}
+                fallback="/onenexa-logo.png"
                 alt=""
                 className="max-h-9 max-w-full object-contain"
+                placeholder={<span className="text-[10px] font-bold text-red-500">Broken</span>}
               />
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenMediaLibrary("header_logo")}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
-            >
-              Change Logo
-            </button>
+            <div className="flex flex-wrap gap-1.5">
+              <label className={`inline-flex cursor-pointer items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 ${logoBusy ? "opacity-60" : ""}`}>
+                <Upload size={13} /> {logoBusy ? "Uploading…" : "Upload from computer"}
+                <input type="file" accept="image/*" className="hidden" disabled={logoBusy} onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  setLogoBusy(true);
+                  try { onUploadLogo?.(await imageFileToDataUrl(file, { maxSide: 800 })); toast.success("Logo uploaded. Save the website to keep it."); }
+                  catch (err) { toast.error(err?.message || "Could not use that image."); }
+                  finally { setLogoBusy(false); }
+                }} />
+              </label>
+              <button
+                type="button"
+                onClick={() => onOpenMediaLibrary("header_logo")}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Choose from library
+              </button>
+              {identity?.logo_url && identity.logo_url !== "/onenexa-logo.png" && (
+                <button type="button" onClick={() => onUploadLogo?.("/onenexa-logo.png")}
+                  className="rounded-xl px-2 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800">Reset to default</button>
+              )}
+            </div>
           </div>
 
           <div>
