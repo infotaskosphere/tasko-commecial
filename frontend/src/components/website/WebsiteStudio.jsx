@@ -9,7 +9,7 @@ import {
   downloadWebsiteHTML
 } from "@/lib/websiteApi";
 
-import WebsiteRenderer, { DEFAULT_BUILDER, HERO_MODULES } from "./WebsiteRenderer";
+import WebsiteRenderer, { DEFAULT_BUILDER, DEFAULT_ECOSYSTEM, HERO_MODULES } from "./WebsiteRenderer";
 import StudioTopBar from "./StudioTopBar";
 import PageNavigator from "./PageNavigator";
 import SectionPropertiesDrawer from "./SectionPropertiesDrawer";
@@ -479,6 +479,18 @@ export default function WebsiteStudio() {
   // hero slides ("slide:finix:description"), the header ("header" → siteName, tagline,
   // nav:N, button) and the footer ("footer" → company, text, copyright, …). Formatting
   // lives next to it in textStyles[fieldKey] (section, header or footer).
+  // A section's list; the ecosystem strip starts from its default tiles until edited.
+  const listOf = (data, list) => {
+    if (Array.isArray(data?.[list])) return data[list];
+    return list === "ecosystem" ? JSON.parse(JSON.stringify(DEFAULT_ECOSYSTEM)) : [];
+  };
+  const NEW_ITEM = {
+    features: { title: "New feature", description: "Describe what this does for your customers.", route: "" },
+    pricing: { name: "New plan", price: "₹0", period: "/ month", description: "What is included.", featured: false },
+    testimonials: { quote: "Write what your customer said.", name: "Customer name", role: "Role, Company" },
+    faq: { question: "New question?", answer: "Write the answer here." },
+    ecosystem: { name: "New module", description: "Short description", logo: "" },
+  };
   const IDENTITY_KEYS = { siteName: "site_name", tagline: "site_tagline" };
   const FOOTER_IDENTITY = { company: "footer_company", text: "footer_text", copyright: "footer_copyright" };
 
@@ -539,14 +551,14 @@ export default function WebsiteStudio() {
           let data = { ...(sec.data || {}) };
           if (text !== undefined) {
             const slideRef = parseSlideKey(fieldKey);
-            const item = /^items:(\d+):(.+)$/.exec(fieldKey);
+            const item = /^(items|ecosystem):(\d+):(.+)$/.exec(fieldKey);
             if (slideRef) {
               const list = Array.isArray(data.modules) && data.modules.length ? data.modules : JSON.parse(JSON.stringify(HERO_MODULES));
               data.modules = list.map((m) => (m.key === slideRef.key ? { ...m, [slideRef.field]: text } : m));
             } else if (item) {
-              const items = Array.isArray(data.items) ? data.items.map((x) => (x && typeof x === "object" ? { ...x } : x)) : [];
-              if (items[+item[1]] && typeof items[+item[1]] === "object") items[+item[1]][item[2]] = text;
-              data.items = items;
+              const items = listOf(data, item[1]).map((x) => (x && typeof x === "object" ? { ...x } : x));
+              if (items[+item[2]] && typeof items[+item[2]] === "object") items[+item[2]][item[3]] = text;
+              data[item[1]] = items;
             } else {
               data[fieldKey] = text;
             }
@@ -601,10 +613,26 @@ export default function WebsiteStudio() {
       toast.success("Text deleted. Click the faded spot to add new text, or undo with Ctrl+Z.");
       return;
     }
+    if (action === "toggleEcosystem") {
+      const sec = activePage?.sections?.find((x) => x.id === sectionId);
+      const showing = sec?.data?.showEcosystem !== false;
+      patchSectionData(sectionId, { showEcosystem: !showing });
+      toast.success(showing ? "Ecosystem strip hidden on the website." : "Ecosystem strip shown again.");
+      return;
+    }
+    if (action === "addItem") {
+      const sec = activePage?.sections?.find((x) => x.id === sectionId);
+      const list = fieldKey === "ecosystem" ? "ecosystem" : "items";
+      const template = list === "ecosystem" ? NEW_ITEM.ecosystem : NEW_ITEM[sec?.type] || { title: "New item", description: "" };
+      patchSectionData(sectionId, { [list]: [...listOf(sec?.data || {}, list), { ...template }] });
+      toast.success("Added. Click its texts to edit them.");
+      return;
+    }
     if (action === "removeItem") {
-      const m = /^items:(\d+):/.exec(fieldKey);
+      const m = /^(items|ecosystem):(\d+):/.exec(fieldKey);
       if (!m) return;
-      const index = +m[1];
+      const list = m[1];
+      const index = +m[2];
       pushHistory(config);
       setConfig((prev) => ({
         ...prev,
@@ -612,17 +640,17 @@ export default function WebsiteStudio() {
           ...pg,
           sections: (pg.sections || []).map((sec) => {
             if (sec.id !== sectionId) return sec;
-            const items = (sec.data?.items || []).filter((_, i) => i !== index);
+            const items = listOf(sec.data || {}, list).filter((_, i) => i !== index);
             // Keep each remaining item's formatting with it.
             const styles = {};
             Object.entries(sec.textStyles || {}).forEach(([k, v]) => {
-              const im = /^items:(\d+):(.+)$/.exec(k);
-              if (!im) { styles[k] = v; return; }
-              const at = +im[1];
+              const im = /^(items|ecosystem):(\d+):(.+)$/.exec(k);
+              if (!im || im[1] !== list) { styles[k] = v; return; }
+              const at = +im[2];
               if (at === index) return;
-              styles[`items:${at > index ? at - 1 : at}:${im[2]}`] = v;
+              styles[`${list}:${at > index ? at - 1 : at}:${im[3]}`] = v;
             });
-            return { ...sec, data: { ...sec.data, items }, textStyles: styles };
+            return { ...sec, data: { ...sec.data, [list]: items }, textStyles: styles };
           }),
         })),
       }));
@@ -648,6 +676,12 @@ export default function WebsiteStudio() {
     } else if (parseSlideKey(mediaTarget.fieldKey)) {
       const ref = parseSlideKey(mediaTarget.fieldKey);
       patchSlide(mediaTarget.sectionId, ref.key, { [ref.field]: selectedUrl });
+    } else if (/^(items|ecosystem):\d+:/.test(mediaTarget.fieldKey)) {
+      const [, list, idx, field] = /^(items|ecosystem):(\d+):(.+)$/.exec(mediaTarget.fieldKey);
+      const sec = activePage.sections.find((s) => s.id === mediaTarget.sectionId);
+      const items = listOf(sec?.data || {}, list).map((x) => ({ ...x }));
+      if (items[+idx]) items[+idx][field] = selectedUrl;
+      patchSectionData(mediaTarget.sectionId, { [list]: items });
     } else if (mediaTarget.fieldKey.startsWith("gallery_")) {
       const idx = Number(mediaTarget.fieldKey.split("_")[1]);
       const currentItems = activePage.sections.find((s) => s.id === mediaTarget.sectionId)?.data?.items || [];

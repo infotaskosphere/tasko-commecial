@@ -235,15 +235,26 @@ export default function HeaderEditorDrawer({
                     }}
                     className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs outline-none"
                   >
+                    <optgroup label="Pages">
+                      {pages.map((p) => (
+                        <option key={p.id} value={p.id === "home" ? "/" : `#${p.id}`}>
+                          {p.name} page
+                        </option>
+                      ))}
+                    </optgroup>
                     {pages.map((p) => (
-                      <option key={p.id} value={p.id === "home" ? "/" : `#${p.id}`}>
-                        {p.name} Page
-                      </option>
+                      <optgroup key={`s-${p.id}`} label={`Sections on ${p.name}`}>
+                        {(p.sections || []).filter((x) => x.type !== "divider").map((x) => (
+                          <option key={x.id} value={`#${x.id}`}>{x.title || x.type}</option>
+                        ))}
+                      </optgroup>
                     ))}
-                    <option value="#features">Platform Features Section</option>
-                    <option value="#pricing">Pricing Section</option>
-                    <option value="#contact">Contact Form Section</option>
-                    <option value="/login">Sign In Page</option>
+                    <optgroup label="Other">
+                      <option value="/login">Sign In page</option>
+                      {!["/", "/login"].includes(item.destination) && !pages.some((p) => `#${p.id}` === item.destination || (p.sections || []).some((x) => `#${x.id}` === item.destination)) && (
+                        <option value={item.destination}>{item.destination} (current)</option>
+                      )}
+                    </optgroup>
                   </select>
                 </div>
               </div>

@@ -16,6 +16,7 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
+  Plus,
   X
 } from "lucide-react";
 
@@ -125,8 +126,17 @@ export const Container = ({ children, width = "wide", className = "" }) => (
 );
 
 export function SmartLink({ href = "#", children, className = "", style, onClick, inert = false }) {
+  const nav = useContext(NavContext);
   // In the studio, cards/buttons that hold editable texts render as plain blocks.
   if (inert) return <div className={className} style={style}>{children}</div>;
+  if (!onClick && nav && (href === "/" || String(href || "").startsWith("#"))) {
+    return (
+      <a href={href} className={className} style={style}
+        onClick={(e) => { if (nav.navigate(href)) e.preventDefault(); }}>
+        {children}
+      </a>
+    );
+  }
   if (onClick) {
     return (
       <button type="button" onClick={onClick} className={className} style={style}>
@@ -138,6 +148,38 @@ export function SmartLink({ href = "#", children, className = "", style, onClick
     return <Link to={href} className={className} style={style}>{children}</Link>;
   }
   return <a href={href || "#"} className={className} style={style}>{children}</a>;
+}
+
+// ── In-page navigation for menu links ─────────────────────────────────────────
+// Menu destinations look like "/", "#<page id>", "#page-<id>", "#<section id>" or a
+// friendly name ("#features", "#pricing", "#contact", "#about"). The renderer resolves
+// them to a page and section, switches page if needed and scrolls there.
+const NavContext = createContext(null);
+const SECTION_ALIASES = {
+  home: ["hero"], top: ["hero"], about: ["text", "imageText"], services: ["features"], features: ["features"],
+  modules: ["features"], pricing: ["pricing"], plans: ["pricing"], contact: ["form", "cta"], faq: ["faq"],
+  testimonials: ["testimonials"], reviews: ["testimonials"], gallery: ["gallery"], video: ["video"],
+};
+
+export function resolveNavTarget(pages = [], currentPageId, dest) {
+  const raw = String(dest || "").trim();
+  if (raw === "/" || raw === "#" || raw === "") return { pageId: pages[0]?.id, sectionId: null };
+  if (!raw.startsWith("#")) return null;
+  const key = raw.slice(1).replace(/^page-/, "");
+  const page = pages.find((pg) => pg.id === key || (pg.slug && pg.slug.replace(/^\//, "") === key));
+  if (page) return { pageId: page.id, sectionId: null };
+  const id = key.replace(/^section-/, "");
+  const ordered = [...pages.filter((pg) => pg.id === currentPageId), ...pages.filter((pg) => pg.id !== currentPageId)];
+  for (const pg of ordered) {
+    const byId = (pg.sections || []).find((x) => x.id === id && x.visible !== false);
+    if (byId) return { pageId: pg.id, sectionId: byId.id };
+  }
+  const types = SECTION_ALIASES[id.toLowerCase()] || [id];
+  for (const pg of ordered) {
+    const byType = (pg.sections || []).find((x) => types.includes(x.type) && x.visible !== false);
+    if (byType) return { pageId: pg.id, sectionId: byType.id };
+  }
+  return { pageId: currentPageId, sectionId: null };
 }
 
 // Per-section text formatting (section.textStyles[fieldKey]) and editor callbacks.
@@ -180,7 +222,7 @@ function DirectEditableText({
   }
 
   const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
-  const itemRef = /^items:(\d+):/.exec(fieldKey || "");
+  const itemRef = /^(items|ecosystem):(\d+):/.exec(fieldKey || "");
   const act = (action) => (e) => { stop(e); onTextAction?.(sid, fieldKey, action); };
   return (
     <Tag
@@ -550,39 +592,82 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
   );
 }
 
-function ModuleLogoScroller({ d = {}, editor, onEditText }) {
-  const modules = [
-    { name: "Taskosphere", logo: "/logo-transparent.png", description: "Work & task management" },
-    { name: "Finix", logo: "/finix-logo.png", description: "Finance & accounting" },
-    { name: "People Matrix", logo: "/people-matrix-logo.png", description: "People & HRMS" },
-    { name: "CompliGenie", logo: "/compligenie-logo.png", description: "Compliance & GST" },
-    { name: "LeadSense", logo: "/leadsense-logo.png", description: "Leads & growth" },
-    { name: "ONENEXA", logo: "/onenexa-logo.png", description: "Connected business platform" },
-  ];
+export const DEFAULT_ECOSYSTEM = [
+  { name: "Taskosphere", logo: "/logo-transparent.png", description: "Work & task management" },
+  { name: "Finix", logo: "/finix-logo.png", description: "Finance & accounting" },
+  { name: "People Matrix", logo: "/people-matrix-logo.png", description: "People & HRMS" },
+  { name: "CompliGenie", logo: "/compligenie-logo.png", description: "Compliance & GST" },
+  { name: "LeadSense", logo: "/leadsense-logo.png", description: "Leads & growth" },
+  { name: "ONENEXA", logo: "/onenexa-logo.png", description: "Connected business platform" },
+];
+
+// The "Integrated Platform Ecosystem" strip in the features section. Its tiles live in
+// section.data.ecosystem (defaults above until edited): name, description and logo are
+// editable on the page, tiles can be added/removed, and the whole strip can be hidden.
+function ModuleLogoScroller({ section, d = {}, editor, onEditText, onEditImage }) {
+  const { onTextAction } = useContext(EditorActionsContext);
+  const modules = Array.isArray(d.ecosystem) ? d.ecosystem : DEFAULT_ECOSYSTEM;
   return (
-    <div className="my-8 rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
+    <div className="relative my-8 rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
+      {editor && onTextAction && (
+        <button type="button" onClick={(e) => { e.stopPropagation(); onTextAction(section.id, "showEcosystem", "toggleEcosystem"); }}
+          className="absolute right-3 top-3 z-10 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 shadow-sm hover:bg-slate-50">
+          <EyeOff size={12} /> Hide strip
+        </button>
+      )}
       <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-[10px] font-bold uppercase tracking-[.18em] text-slate-400"><T text={d.ecosystemTitle ?? "Integrated Platform Ecosystem"} fieldKey="ecosystemTitle" editor={editor} onEditText={onEditText} /></p>
-        <p className="text-xs text-slate-500"><T text={d.ecosystemText ?? "Connected modules for operations, finance, people and compliance."} fieldKey="ecosystemText" editor={editor} onEditText={onEditText} /></p>
+        <p className={`text-xs text-slate-500 ${editor ? "sm:mr-24" : ""}`}><T text={d.ecosystemText ?? "Connected modules for operations, finance, people and compliance."} fieldKey="ecosystemText" editor={editor} onEditText={onEditText} /></p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {modules.map((module) => (
-          <div key={module.name} className="flex min-h-[80px] items-center gap-3.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
-            <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded-lg border border-slate-100 bg-slate-50 px-2">
-              <SafeImg src={module.logo} alt={module.name} className="max-h-9 max-w-[70px] object-contain" loading="lazy" />
+        {modules.map((module, i) => (
+          <div key={i} className="flex min-h-[80px] items-center gap-3.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
+            <div
+              className={`group/logo relative flex h-12 w-20 shrink-0 items-center justify-center rounded-lg border border-slate-100 bg-slate-50 px-2 ${editor ? "cursor-pointer hover:border-blue-400" : ""}`}
+              title={editor ? "Click to change this logo" : undefined}
+              onClick={editor && onEditImage ? (e) => { e.stopPropagation(); onEditImage(section.id, `ecosystem:${i}:logo`, module.logo); } : undefined}
+            >
+              <SafeImg src={module.logo} alt={module.name} className="max-h-9 max-w-[70px] object-contain" loading="lazy"
+                placeholder={<ImageIcon size={18} className="text-slate-300" />} />
+              {editor && <span className="absolute -bottom-1 -right-1 hidden rounded-full bg-blue-600 p-1 text-white shadow group-hover/logo:block"><ImageIcon size={9} /></span>}
             </div>
             <div className="min-w-0">
-              <div className="truncate text-xs font-extrabold text-slate-900">{module.name}</div>
-              <div className="truncate text-[11px] text-slate-500">{module.description}</div>
+              <div className="text-xs font-extrabold text-slate-900"><T text={module.name} fieldKey={`ecosystem:${i}:name`} editor={editor} onEditText={onEditText} /></div>
+              <div className="text-[11px] text-slate-500"><T text={module.description} fieldKey={`ecosystem:${i}:description`} editor={editor} onEditText={onEditText} /></div>
             </div>
           </div>
         ))}
+        {editor && <AddItemButton sectionId={section.id} list="ecosystem" label="Add tile" small />}
       </div>
     </div>
   );
 }
 
-function Features({ section, global, editor, onEditText }) {
+function EcosystemHiddenBar({ sectionId }) {
+  const { onTextAction } = useContext(EditorActionsContext);
+  if (!onTextAction) return null;
+  return (
+    <div className="my-6 flex items-center justify-between rounded-xl border border-dashed border-slate-300 px-4 py-2 text-xs text-slate-500">
+      <span>The “Integrated Platform Ecosystem” strip is hidden on the website.</span>
+      <button type="button" onClick={(e) => { e.stopPropagation(); onTextAction(sectionId, "showEcosystem", "toggleEcosystem"); }}
+        className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 font-semibold text-slate-700 shadow-sm hover:bg-slate-50"><Eye size={12} /> Show strip</button>
+    </div>
+  );
+}
+
+/** "+ Add …" tile shown in the studio at the end of every list. */
+function AddItemButton({ sectionId, list, label = "Add item", small = false }) {
+  const { onTextAction } = useContext(EditorActionsContext);
+  if (!onTextAction) return null;
+  return (
+    <button type="button" onClick={(e) => { e.stopPropagation(); onTextAction(sectionId, list, "addItem"); }}
+      className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50/40 text-xs font-bold text-blue-700 transition hover:border-blue-500 hover:bg-blue-50 ${small ? "min-h-[80px] rounded-xl" : "min-h-[160px]"}`}>
+      <Plus size={15} /> {label}
+    </button>
+  );
+}
+
+function Features({ section, global, editor, onEditText, onEditImage }) {
   const d = section.data || {};
   const design = global.design || {};
   return (
@@ -598,7 +683,11 @@ function Features({ section, global, editor, onEditText }) {
             </p>
           )}
         </div>
-        {d.showEcosystem !== false && <ModuleLogoScroller d={d} editor={editor} onEditText={onEditText} />}
+        {d.showEcosystem !== false ? (
+          <ModuleLogoScroller section={section} d={d} editor={editor} onEditText={onEditText} onEditImage={onEditImage} />
+        ) : editor ? (
+          <EcosystemHiddenBar sectionId={section.id} />
+        ) : null}
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {(d.items || []).map((item, i) => (
             <SmartLink key={i} href={item.route || "#"} inert={!!editor} className="group rounded-2xl border border-slate-200 bg-white p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg">
@@ -614,6 +703,7 @@ function Features({ section, global, editor, onEditText }) {
               )}
             </SmartLink>
           ))}
+          {editor && <AddItemButton sectionId={section.id} list="items" label="Add feature card" />}
         </div>
       </Container>
     </section>
@@ -668,6 +758,7 @@ function Pricing({ section, global, editor, onEditText }) {
               </SmartLink>
             </div>
           ))}
+          {editor && <AddItemButton sectionId={section.id} list="items" label="Add plan" />}
         </div>
       </Container>
     </section>
@@ -863,6 +954,7 @@ function Testimonials({ section, global, editor, onEditText }) {
               <div className="text-xs text-slate-500"><T text={x.role} fieldKey={`items:${i}:role`} editor={editor} onEditText={onEditText} /></div>
             </div>
           ))}
+          {editor && <AddItemButton sectionId={section.id} list="items" label="Add testimonial" />}
         </div>
       </Container>
     </section>
@@ -888,6 +980,7 @@ function Faq({ section, global, editor, onEditText }) {
             </details>
           ))}
         </div>
+        {editor && <div className="mt-3"><AddItemButton sectionId={section.id} list="items" label="Add question" small /></div>}
       </Container>
     </section>
   );
@@ -966,7 +1059,41 @@ export default function WebsiteRenderer({
 }) {
   const source = builder && Array.isArray(builder.pages) ? builder : DEFAULT_BUILDER;
   const global = source.global || DEFAULT_BUILDER.global;
-  const page = source.pages.find((p) => p.id === source.activePageId) || source.pages[0];
+  // The studio decides the page while editing; visitors (and Preview) move between pages
+  // with the menu.
+  const [viewPageId, setViewPageId] = useState(null);
+  const [pendingSection, setPendingSection] = useState(null);
+  useEffect(() => { setViewPageId(null); }, [source.activePageId, editor]);
+  const pageId = (!editor && viewPageId) || source.activePageId;
+  const page = source.pages.find((p) => p.id === pageId && p.visible !== false) || source.pages.find((p) => p.id === source.activePageId) || source.pages[0];
+  const scrollToSection = (sectionId) => {
+    const el = sectionId ? document.getElementById(`section-${sectionId}`) : null;
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    else (document.getElementById("website-top") || document.body).scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  useEffect(() => {
+    if (!pendingSection) return;
+    const id = window.setTimeout(() => { scrollToSection(pendingSection.sectionId); setPendingSection(null); }, 60);
+    return () => window.clearTimeout(id);
+  }, [pendingSection, page?.id]);
+  const nav = useMemo(() => ({
+    navigate: (dest) => {
+      const target = resolveNavTarget(source.pages, page?.id, dest);
+      if (!target) return false;
+      if (target.pageId && target.pageId !== page?.id) setViewPageId(target.pageId);
+      setPendingSection({ sectionId: target.sectionId, at: Date.now() });
+      if (!editor && typeof window !== "undefined" && window.history?.replaceState) {
+        try { window.history.replaceState(window.history.state, "", dest === "/" ? window.location.pathname : dest); } catch { /* ignore */ }
+      }
+      return true;
+    },
+  }), [source.pages, page?.id, editor]);
+  // Opening the public site at /#pricing (or #<page>) goes straight there.
+  useEffect(() => {
+    if (editor || typeof window === "undefined" || !window.location.hash) return;
+    nav.navigate(window.location.hash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const fontKey = useMemo(() => fontsUsedBy(source).join("|"), [source]);
   useEffect(() => { if (fontKey) ensureFonts(fontKey.split("|")); }, [fontKey]);
   const actions = useMemo(() => ({ onTextAction: editor ? onTextAction : undefined }), [editor, onTextAction]);
@@ -974,8 +1101,10 @@ export default function WebsiteRenderer({
   if (!page) return null;
 
   return (
+    <NavContext.Provider value={nav}>
     <EditorActionsContext.Provider value={actions}>
     <div
+      id="website-top"
       className="min-h-full bg-white"
       style={{
         color: global.design?.text || "#0F172A",
@@ -983,6 +1112,7 @@ export default function WebsiteRenderer({
       }}
       onClick={() => editor && onSelectSection?.(null)}
     >
+      <style>{'#website-top section[id^="section-"]{scroll-margin-top:84px}'}</style>
       <Header
         builder={source}
         identity={identity}
@@ -1122,5 +1252,6 @@ export default function WebsiteRenderer({
       )}
     </div>
     </EditorActionsContext.Provider>
+    </NavContext.Provider>
   );
 }
