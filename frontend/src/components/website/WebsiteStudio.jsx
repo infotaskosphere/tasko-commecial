@@ -472,16 +472,160 @@ export default function WebsiteStudio() {
     return m ? { key: m[1], field: m[2] } : null;
   };
 
-  // Direct In-Canvas Editing Handlers
-  const handleEditText = (sectionId, fieldKey, initialText) => {
-    setTextTarget({ sectionId, fieldKey, initialText });
+  // ── Direct in-canvas text editing ────────────────────────────────────────────
+  // Any text on the page: section fields ("title"), list items ("items:2:title"),
+  // hero slides ("slide:finix:description"), the header ("header" → siteName, tagline,
+  // nav:N, button) and the footer ("footer" → company, text, copyright, …). Formatting
+  // lives next to it in textStyles[fieldKey] (section, header or footer).
+  const IDENTITY_KEYS = { siteName: "site_name", tagline: "site_tagline" };
+  const FOOTER_IDENTITY = { company: "footer_company", text: "footer_text", copyright: "footer_copyright" };
+
+  const textStyleOf = (sectionId, fieldKey) => {
+    if (sectionId === "header") return config.global?.header?.textStyles?.[fieldKey] || null;
+    if (sectionId === "footer") return config.global?.footer?.textStyles?.[fieldKey] || null;
+    const sec = activePage?.sections?.find((x) => x.id === sectionId);
+    return sec?.textStyles?.[fieldKey] || null;
   };
 
-  const handleSaveEditText = (sectionId, fieldKey, newText) => {
-    const slideRef = parseSlideKey(fieldKey);
-    if (slideRef) patchSlide(sectionId, slideRef.key, { [slideRef.field]: newText });
-    else patchSectionData(sectionId, { [fieldKey]: newText });
+  const headerItemsOf = (cfg) => {
+    const items = cfg.global?.header?.items;
+    if (Array.isArray(items) && items.length) return items.map((x) => ({ ...x }));
+    return (cfg.pages || []).filter((pg) => pg.visible !== false)
+      .map((pg) => ({ label: pg.name, destination: pg.id === "home" ? "/" : `#page-${pg.id}` }));
+  };
+
+  const cleanStyle = (style) => {
+    if (!style) return null;
+    const out = Object.fromEntries(Object.entries(style).filter(([, v]) => v !== undefined && v !== null && v !== "" && v !== false));
+    return Object.keys(out).length ? out : null;
+  };
+  const withStyle = (styles, key, style) => {
+    const next = { ...(styles || {}) };
+    const cleaned = cleanStyle(style);
+    if (cleaned) next[key] = cleaned; else delete next[key];
+    return next;
+  };
+
+  // Pure update of the builder config for one text (text and/or style).
+  const applyTextToConfig = (cfg, sectionId, fieldKey, { text, style } = {}) => {
+    const g = cfg.global || {};
+    if (sectionId === "header") {
+      const header = { ...(g.header || {}) };
+      if (text !== undefined) {
+        const nav = /^nav:(\d+)$/.exec(fieldKey);
+        if (nav) { const items = headerItemsOf(cfg); if (items[+nav[1]]) items[+nav[1]].label = text; header.items = items; }
+        else if (fieldKey === "button") { header.buttonText = text; header.loginText = text; }
+      }
+      if (style !== undefined) header.textStyles = withStyle(header.textStyles, fieldKey, style);
+      let identityG = g.identity;
+      if (text !== undefined && fieldKey === "siteName") identityG = { ...(g.identity || {}), siteName: text };
+      if (text !== undefined && fieldKey === "tagline") identityG = { ...(g.identity || {}), tagline: text };
+      return { ...cfg, global: { ...g, header, identity: identityG } };
+    }
+    if (sectionId === "footer") {
+      const footer = { ...(g.footer || {}) };
+      if (text !== undefined) footer[fieldKey] = text;
+      if (style !== undefined) footer.textStyles = withStyle(footer.textStyles, fieldKey, style);
+      return { ...cfg, global: { ...g, footer } };
+    }
+    return {
+      ...cfg,
+      pages: cfg.pages.map((pg) => (pg.id !== activePage.id ? pg : {
+        ...pg,
+        sections: (pg.sections || []).map((sec) => {
+          if (sec.id !== sectionId) return sec;
+          let data = { ...(sec.data || {}) };
+          if (text !== undefined) {
+            const slideRef = parseSlideKey(fieldKey);
+            const item = /^items:(\d+):(.+)$/.exec(fieldKey);
+            if (slideRef) {
+              const list = Array.isArray(data.modules) && data.modules.length ? data.modules : JSON.parse(JSON.stringify(HERO_MODULES));
+              data.modules = list.map((m) => (m.key === slideRef.key ? { ...m, [slideRef.field]: text } : m));
+            } else if (item) {
+              const items = Array.isArray(data.items) ? data.items.map((x) => (x && typeof x === "object" ? { ...x } : x)) : [];
+              if (items[+item[1]] && typeof items[+item[1]] === "object") items[+item[1]][item[2]] = text;
+              data.items = items;
+            } else {
+              data[fieldKey] = text;
+            }
+          }
+          const next = { ...sec, data };
+          if (style !== undefined) next.textStyles = withStyle(sec.textStyles, fieldKey, style);
+          return next;
+        }),
+      })),
+    };
+  };
+
+  const syncIdentityForText = (sectionId, fieldKey, text) => {
+    if (text === undefined) return;
+    const idKey = sectionId === "header" ? IDENTITY_KEYS[fieldKey] : sectionId === "footer" ? FOOTER_IDENTITY[fieldKey] : null;
+    if (idKey) setIdentity((prev) => ({ ...prev, [idKey]: text }));
+  };
+
+  const updateText = (sectionId, fieldKey, change) => {
+    pushHistory(config);
+    setConfig((prev) => applyTextToConfig(prev, sectionId, fieldKey, change));
+    syncIdentityForText(sectionId, fieldKey, change.text);
+  };
+
+  const handleEditText = (sectionId, fieldKey, initialText) => {
+    setTextTarget({ sectionId, fieldKey, initialText, initialStyle: textStyleOf(sectionId, fieldKey) });
+  };
+
+  const handleSaveEditText = (sectionId, fieldKey, newText, style) => {
+    updateText(sectionId, fieldKey, { text: newText, style: style === undefined ? undefined : style });
     setTextTarget(null);
+  };
+
+  // Hover toolbar on the canvas: hide / show / delete a text, or remove a list item.
+  const handleTextAction = (sectionId, fieldKey, action) => {
+    const current = textStyleOf(sectionId, fieldKey) || {};
+    if (action === "hide" || action === "show") {
+      updateText(sectionId, fieldKey, { style: { ...current, hidden: action === "hide" } });
+      toast.success(action === "hide" ? "Text hidden on the website (it stays here, faded, so you can show it again)." : "Text shown again.");
+      return;
+    }
+    if (action === "delete") {
+      const nav = sectionId === "header" && /^nav:(\d+)$/.exec(fieldKey);
+      if (nav) {
+        pushHistory(config);
+        setConfig((prev) => ({ ...prev, global: { ...prev.global, header: { ...(prev.global?.header || {}),
+          items: headerItemsOf(prev).filter((_, i) => i !== +nav[1]) } } }));
+        toast.success("Menu item deleted. Undo with Ctrl+Z.");
+        return;
+      }
+      updateText(sectionId, fieldKey, { text: "", style: { ...current, hidden: true } });
+      toast.success("Text deleted. Click the faded spot to add new text, or undo with Ctrl+Z.");
+      return;
+    }
+    if (action === "removeItem") {
+      const m = /^items:(\d+):/.exec(fieldKey);
+      if (!m) return;
+      const index = +m[1];
+      pushHistory(config);
+      setConfig((prev) => ({
+        ...prev,
+        pages: prev.pages.map((pg) => (pg.id !== activePage.id ? pg : {
+          ...pg,
+          sections: (pg.sections || []).map((sec) => {
+            if (sec.id !== sectionId) return sec;
+            const items = (sec.data?.items || []).filter((_, i) => i !== index);
+            // Keep each remaining item's formatting with it.
+            const styles = {};
+            Object.entries(sec.textStyles || {}).forEach(([k, v]) => {
+              const im = /^items:(\d+):(.+)$/.exec(k);
+              if (!im) { styles[k] = v; return; }
+              const at = +im[1];
+              if (at === index) return;
+              styles[`items:${at > index ? at - 1 : at}:${im[2]}`] = v;
+            });
+            return { ...sec, data: { ...sec.data, items }, textStyles: styles };
+          }),
+        })),
+      }));
+      toast.success("Item removed. Undo with Ctrl+Z.");
+    }
   };
 
   const handleEditImage = (sectionId, fieldKey, currentUrl) => {
@@ -697,6 +841,7 @@ export default function WebsiteStudio() {
               onSelectHeader={() => setDrawerType("header")}
               onSelectFooter={() => setDrawerType("footer")}
               onEditText={handleEditText}
+              onTextAction={handleTextAction}
               onEditImage={handleEditImage}
               onEditButton={handleEditButton}
               onMoveSection={handleMoveSection}
@@ -774,6 +919,8 @@ export default function WebsiteStudio() {
           sectionId={textTarget.sectionId}
           fieldKey={textTarget.fieldKey}
           initialText={textTarget.initialText}
+          initialStyle={textTarget.initialStyle}
+          siteFont={config.global?.design?.font}
           onSave={handleSaveEditText}
           onClose={() => setTextTarget(null)}
         />

@@ -11,6 +11,7 @@ import {
   X
 } from "lucide-react";
 import { THEME_PRESETS, SAFE_FONTS } from "./studioTemplates";
+import { ensureFonts, fontStack, OFFICE_FONTS, WEB_FONTS } from "./fonts";
 import { PopupHeader } from "@/components/ui/popup-header";
 
 export default function ThemeCustomizerModal({
@@ -184,13 +185,29 @@ export default function ThemeCustomizerModal({
                       className={`rounded-xl border p-3 text-left transition ${
                         customFont === f.name ? "border-2 border-indigo-600 bg-indigo-50/30" : "border-slate-200 hover:border-slate-300"
                       }`}
-                      style={{ fontFamily: f.name }}
+                      style={{ fontFamily: fontStack(f.name) }}
                     >
                       <div className="text-xs font-bold text-slate-900">{f.name}</div>
                       <div className="text-[10px] text-slate-400">{f.category}</div>
                     </button>
                   ))}
                 </div>
+                <label className="mt-4 block text-[11px] font-bold text-slate-700">Or any font, including Microsoft Office fonts</label>
+                <select
+                  value={customFont}
+                  onFocus={() => ensureFonts([...OFFICE_FONTS, ...WEB_FONTS].map((f) => f.name))}
+                  onChange={(e) => { ensureFonts([e.target.value]); setCustomFont(e.target.value); }}
+                  className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm"
+                  style={{ fontFamily: fontStack(customFont) }}
+                >
+                  <optgroup label="Microsoft Office fonts">
+                    {OFFICE_FONTS.map((f) => <option key={f.name} value={f.name} style={{ fontFamily: f.stack }}>{f.name}</option>)}
+                  </optgroup>
+                  <optgroup label="Web fonts">
+                    {WEB_FONTS.map((f) => <option key={f.name} value={f.name} style={{ fontFamily: f.stack }}>{f.name}</option>)}
+                  </optgroup>
+                </select>
+                <p className="mt-1.5 text-[10px] text-slate-400">Every text can also get its own font: click it on the page.</p>
               </div>
 
               {/* Corner Rounding */}

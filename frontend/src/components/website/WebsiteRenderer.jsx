@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { ensureFonts, fontStack, fontsUsedBy, textStyleCss } from "./fonts";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -14,7 +15,8 @@ import {
   Trash2,
   Eye,
   EyeOff,
-  Image as ImageIcon
+  Image as ImageIcon,
+  X
 } from "lucide-react";
 
 export const DEFAULT_BUILDER = {
@@ -122,7 +124,9 @@ export const Container = ({ children, width = "wide", className = "" }) => (
   </div>
 );
 
-export function SmartLink({ href = "#", children, className = "", style, onClick }) {
+export function SmartLink({ href = "#", children, className = "", style, onClick, inert = false }) {
+  // In the studio, cards/buttons that hold editable texts render as plain blocks.
+  if (inert) return <div className={className} style={style}>{children}</div>;
   if (onClick) {
     return (
       <button type="button" onClick={onClick} className={className} style={style}>
@@ -136,8 +140,17 @@ export function SmartLink({ href = "#", children, className = "", style, onClick
   return <a href={href || "#"} className={className} style={style}>{children}</a>;
 }
 
+// Per-section text formatting (section.textStyles[fieldKey]) and editor callbacks.
+const SectionTextContext = createContext({ styles: {} });
+const EditorActionsContext = createContext({});
+
+/** True when a text was hidden or deleted (so its wrapper can be left out on the live site). */
+export const isTextHidden = (section, key) => !!section?.textStyles?.[key]?.hidden;
+
 /**
- * Clickable inline text field with direct edit trigger for studio canvas
+ * Any text on the page. On the live site it renders with its saved formatting (font,
+ * size, colour…) or not at all when hidden/deleted. In the studio it is clickable, and
+ * hovering shows Edit · Hide/Show · Delete (and Remove item for list items).
  */
 function DirectEditableText({
   tag: Tag = "span",
@@ -149,29 +162,57 @@ function DirectEditableText({
   style = {},
   editor = false,
   onEditText,
-  children
+  children,
+  multiline = false,
 }) {
+  const { styles = {}, sectionId: ctxSection } = useContext(SectionTextContext);
+  const { onTextAction } = useContext(EditorActionsContext);
+  const sid = sectionId || ctxSection;
+  const saved = styles[fieldKey] || null;
+  useEffect(() => { if (saved?.font) ensureFonts([saved.font]); }, [saved?.font]);
+  const css = { ...style, ...textStyleCss(saved), ...(multiline ? { whiteSpace: "pre-wrap" } : {}) };
+  const hidden = !!saved?.hidden;
   const content = children || text;
+
   if (!editor || !onEditText) {
-    return <Tag className={className} style={style}>{content || placeholder}</Tag>;
+    if (hidden) return null;
+    return <Tag className={className} style={css}>{content || null}</Tag>;
   }
 
+  const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+  const itemRef = /^items:(\d+):/.exec(fieldKey || "");
+  const act = (action) => (e) => { stop(e); onTextAction?.(sid, fieldKey, action); };
   return (
     <Tag
-      className={`${className} cursor-text transition hover:outline-dashed hover:outline-2 hover:outline-blue-400 rounded px-1`}
-      style={style}
-      title="Click to edit this text directly"
-      onClick={(e) => {
-        e.stopPropagation();
-        onEditText(sectionId, fieldKey, text ?? "");
-      }}
+      className={`${className} group/txt relative cursor-text rounded px-1 transition hover:outline-dashed hover:outline-2 hover:outline-blue-400 ${hidden ? "opacity-40 outline-dashed outline-1 outline-slate-400" : ""}`}
+      style={css}
+      title={hidden ? "Hidden on the website — click to edit or show it again" : "Click to edit this text"}
+      onClick={(e) => { stop(e); onEditText(sid, fieldKey, text ?? ""); }}
     >
+      {hidden && <span className="mr-1 rounded bg-slate-700 px-1 py-px align-middle text-[9px] font-bold uppercase tracking-wider text-white not-italic" style={{ fontFamily: "Inter, sans-serif", fontSize: 9, textDecoration: "none" }}>Hidden</span>}
       {content || <span className="opacity-40 italic">{placeholder}</span>}
+      {onTextAction && (
+        // The transparent bottom padding bridges the gap so the toolbar stays open on the way up.
+        <span className="absolute bottom-full left-0 z-40 hidden pb-1 group-hover/txt:block" onClick={stop}>
+        <span
+          className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white p-0.5 text-slate-600 shadow-lg"
+          style={{ fontFamily: "Inter, sans-serif", fontSize: 11, fontWeight: 600, fontStyle: "normal", textDecoration: "none", textTransform: "none", letterSpacing: 0, lineHeight: 1.2, color: "#475569", textAlign: "left" }}
+        >
+          <button type="button" title="Edit text & formatting" onClick={(e) => { stop(e); onEditText(sid, fieldKey, text ?? ""); }} className="rounded-md p-1 hover:bg-blue-50 hover:text-blue-700"><Pencil size={12} /></button>
+          <button type="button" title={hidden ? "Show on website" : "Hide on website"} onClick={act(hidden ? "show" : "hide")} className="rounded-md p-1 hover:bg-slate-100">{hidden ? <Eye size={12} /> : <EyeOff size={12} />}</button>
+          <button type="button" title="Delete this text" onClick={act("delete")} className="rounded-md p-1 hover:bg-red-50 hover:text-red-600"><Trash2 size={12} /></button>
+          {itemRef && <button type="button" title="Remove this whole item" onClick={act("removeItem")} className="rounded-md p-1 hover:bg-red-50 hover:text-red-600"><X size={12} /></button>}
+        </span>
+        </span>
+      )}
     </Tag>
   );
 }
 
-function Header({ builder, identity, editor, onSelectHeader, onEditImage }) {
+/** Short alias used for list items and other small texts. */
+const T = (props) => <DirectEditableText tag="span" {...props} />;
+
+function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEditText }) {
   const d = builder.global?.design || {};
   const h = builder.global?.header || {};
   const logoUrl = identity?.logo_url || builder.global?.identity?.logoUrl || "/onenexa-logo.png";
@@ -187,6 +228,7 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage }) {
       }));
 
   return (
+    <SectionTextContext.Provider value={{ styles: h.textStyles || {}, sectionId: "header" }}>
     <header
       className={`${h.sticky ? "sticky top-0" : ""} z-40 border-b border-slate-200/80 bg-white/95 shadow-[0_1px_18px_rgba(15,23,42,.04)] backdrop-blur-xl ${
         editor ? "cursor-pointer transition hover:border-blue-400" : ""
@@ -223,8 +265,8 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage }) {
             </div>
           )}
           <div className="min-w-0">
-            <div className="truncate text-lg font-extrabold tracking-tight text-slate-900">{siteName}</div>
-            <div className="hidden truncate text-xs text-slate-500 sm:block">{tagline}</div>
+            <div className="truncate text-lg font-extrabold tracking-tight text-slate-900"><T text={siteName} fieldKey="siteName" sectionId="header" editor={editor} onEditText={onEditText} /></div>
+            <div className="hidden truncate text-xs text-slate-500 sm:block"><T text={tagline} fieldKey="tagline" sectionId="header" editor={editor} onEditText={onEditText} /></div>
           </div>
         </div>
 
@@ -233,10 +275,11 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage }) {
             {menuItems.slice(0, 7).map((item, idx) => (
               <SmartLink
                 key={idx}
+                inert={!!editor}
                 href={item.destination || "#"}
                 className="max-w-[150px] truncate whitespace-nowrap rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-950"
               >
-                {item.label}
+                <T text={item.label} fieldKey={`nav:${idx}`} sectionId="header" editor={editor} onEditText={onEditText} />
               </SmartLink>
             ))}
           </div>
@@ -245,14 +288,16 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage }) {
         {h.showLogin !== false && (
           <SmartLink
             href={h.buttonHref || "/login"}
+            inert={!!editor}
             className="shrink-0 rounded-xl px-5 py-3 text-sm font-bold text-white shadow-[0_10px_24px_rgba(16,42,86,.2)] transition hover:-translate-y-0.5"
             style={{ background: d.primary || "#102A56" }}
           >
-            {h.buttonText || h.loginText || "Sign in"}
+            <T text={h.buttonText || h.loginText || "Sign in"} fieldKey="button" sectionId="header" editor={editor} onEditText={onEditText} />
           </SmartLink>
         )}
       </Container>
     </header>
+    </SectionTextContext.Provider>
   );
 }
 
@@ -298,7 +343,7 @@ function useReducedMotion() {
   return reduced;
 }
 
-function ModuleSlider({ modules, index, onChange, dark, paused, onPause, editor, onEditSlide }) {
+function ModuleSlider({ modules, index, onChange, dark, paused, onPause, editor, onEditSlide, onEditTextForSlides }) {
   const go = (step) => onChange((index + step + modules.length) % modules.length);
   return (
     <div
@@ -329,7 +374,9 @@ function ModuleSlider({ modules, index, onChange, dark, paused, onPause, editor,
                 <ImageIcon size={22} />{editor ? "Click to add this app's logo" : m.name}
               </button>
             )}
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-bold uppercase tracking-[.16em] text-slate-500">{m.name}</span>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-bold uppercase tracking-[.16em] text-slate-500">
+              <T text={m.name} fieldKey={`slide:${m.key}:name`} editor={editor} onEditText={onEditSlide ? onEditTextForSlides : undefined} />
+            </span>
             {editor && (
               <span className="absolute right-3 top-3 hidden items-center gap-1 rounded-lg bg-blue-600/90 px-2.5 py-1 text-xs font-semibold text-white shadow group-hover:inline-flex">
                 <ImageIcon size={12} /> Click the logo to replace
@@ -403,7 +450,7 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
     <section id={`section-${section.id}`} style={{ ...sectionStyle(section, design), background: bg, color: dark ? "#fff" : design.text }}>
       <Container width={design.width || "wide"} className="grid min-h-[520px] items-center gap-12 py-16 lg:grid-cols-[1.05fr_.95fr] lg:py-24">
         <div className={`${align === "center" ? "text-center" : "text-left"} min-w-0`}>
-          {d.badge && (
+          {d.badge && (editor || !isTextHidden(section, "badge")) && (
             <div className={`mb-6 inline-flex max-w-full items-center rounded-full border px-3.5 py-1.5 text-[11px] font-bold uppercase tracking-[.14em] ${dark ? "border-white/15 bg-white/10 text-white/90" : "border-slate-200 bg-white text-slate-600"}`}>
               <DirectEditableText tag="span" text={d.badge} fieldKey="badge" sectionId={section.id} editor={editor} onEditText={onEditText} />
             </div>
@@ -414,9 +461,9 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
           {subtitle && (
             <p aria-live="polite" className={`mt-6 min-h-[3.5rem] max-w-2xl text-base leading-7 sm:text-lg ${dark ? "text-white/75" : "text-slate-600"} ${align === "center" ? "mx-auto" : ""}`}>
               {current ? (
-                <span key={current.key}
-                  onClick={editor ? (e) => { e.stopPropagation(); editSlide(slide % modules.length, "description"); } : undefined}
-                  className={`inline-block animate-[heroFade_.5s_ease-out] ${editor ? "cursor-text rounded px-1 hover:outline-dashed hover:outline-2 hover:outline-blue-400" : ""}`}>{subtitle}</span>
+                <span key={current.key} className="inline-block animate-[heroFade_.5s_ease-out]">
+                  <T text={subtitle} fieldKey={`slide:${current.key}:description`} editor={editor} onEditText={onEditText} />
+                </span>
               ) : (
                 <DirectEditableText tag="span" text={d.subtitle} fieldKey="subtitle" sectionId={section.id} editor={editor} onEditText={onEditText} />
               )}
@@ -449,7 +496,7 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
         <div className={`relative flex min-h-[300px] items-center justify-center ${d.imagePosition === "left" ? "order-first lg:order-first" : ""}`}>
           {slider ? (
             <ModuleSlider modules={modules} index={slide % modules.length} onChange={setSlide} dark={dark}
-              paused={paused || reducedMotion || !!editor} onPause={setPaused} editor={editor} onEditSlide={editSlide} />
+              paused={paused || reducedMotion || !!editor} onPause={setPaused} editor={editor} onEditSlide={editSlide} onEditTextForSlides={onEditText} />
           ) : (
           <div
             className={`group relative flex w-full min-h-[300px] items-center justify-center overflow-hidden rounded-3xl border p-5 shadow-2xl ${
@@ -483,7 +530,7 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
   );
 }
 
-function ModuleLogoScroller() {
+function ModuleLogoScroller({ d = {}, editor, onEditText }) {
   const modules = [
     { name: "Taskosphere", logo: "/logo-transparent.png", description: "Work & task management" },
     { name: "Finix", logo: "/finix-logo.png", description: "Finance & accounting" },
@@ -495,8 +542,8 @@ function ModuleLogoScroller() {
   return (
     <div className="my-8 rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
       <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">Integrated Platform Ecosystem</p>
-        <p className="text-xs text-slate-500">Connected modules for operations, finance, people and compliance.</p>
+        <p className="text-[10px] font-bold uppercase tracking-[.18em] text-slate-400"><T text={d.ecosystemTitle ?? "Integrated Platform Ecosystem"} fieldKey="ecosystemTitle" editor={editor} onEditText={onEditText} /></p>
+        <p className="text-xs text-slate-500"><T text={d.ecosystemText ?? "Connected modules for operations, finance, people and compliance."} fieldKey="ecosystemText" editor={editor} onEditText={onEditText} /></p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {modules.map((module) => (
@@ -531,18 +578,18 @@ function Features({ section, global, editor, onEditText }) {
             </p>
           )}
         </div>
-        <ModuleLogoScroller />
+        {d.showEcosystem !== false && <ModuleLogoScroller d={d} editor={editor} onEditText={onEditText} />}
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {(d.items || []).map((item, i) => (
-            <SmartLink key={i} href={item.route || "#"} className="group rounded-2xl border border-slate-200 bg-white p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg">
+            <SmartLink key={i} href={item.route || "#"} inert={!!editor} className="group rounded-2xl border border-slate-200 bg-white p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg">
               <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-xl text-white shadow-sm" style={{ background: design.primary || "#0D3B66" }}>
                 <Check size={19} />
               </div>
-              <h3 className="text-lg font-extrabold text-slate-900">{item.title}</h3>
-              <p className="mt-2 text-sm leading-6 text-slate-600">{item.description}</p>
+              <h3 className="text-lg font-extrabold text-slate-900"><T text={item.title} fieldKey={`items:${i}:title`} editor={editor} onEditText={onEditText} /></h3>
+              <p className="mt-2 text-sm leading-6 text-slate-600"><T text={item.description} fieldKey={`items:${i}:description`} editor={editor} onEditText={onEditText} multiline /></p>
               {item.route && (
                 <span className="mt-5 inline-flex items-center text-xs font-bold" style={{ color: design.primary || "#0D3B66" }}>
-                  Explore <ArrowRight size={14} className="ml-1" />
+                  <T text={d.exploreText ?? "Explore"} fieldKey="exploreText" editor={editor} onEditText={onEditText} /> <ArrowRight size={14} className="ml-1" />
                 </span>
               )}
             </SmartLink>
@@ -588,16 +635,16 @@ function Pricing({ section, global, editor, onEditText }) {
           {(d.items || []).map((item, i) => (
             <div key={i} className={`rounded-3xl border p-7 ${item.featured ? "border-2 shadow-xl ring-2 ring-blue-500/20" : "border-slate-200 shadow-sm"}`} style={item.featured ? { borderColor: design.accent || "#1FAF5A" } : undefined}>
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-extrabold">{item.name}</h3>
+                <h3 className="text-lg font-extrabold"><T text={item.name} fieldKey={`items:${i}:name`} editor={editor} onEditText={onEditText} /></h3>
                 {item.featured && (
-                  <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">Recommended</span>
+                  <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-bold text-blue-700"><T text={item.badgeText ?? "Recommended"} fieldKey={`items:${i}:badgeText`} editor={editor} onEditText={onEditText} /></span>
                 )}
               </div>
-              <div className="mt-5 text-4xl font-black">{item.price}</div>
-              <div className="mt-1 text-sm text-slate-500">{item.period}</div>
-              <p className="mt-5 text-sm leading-6 text-slate-600">{item.description}</p>
-              <SmartLink href="/login" className="mt-7 block rounded-xl px-4 py-3 text-center text-sm font-bold text-white shadow-sm transition hover:opacity-95" style={{ background: design.primary || "#0D3B66" }}>
-                Get started
+              <div className="mt-5 text-4xl font-black"><T text={item.price} fieldKey={`items:${i}:price`} editor={editor} onEditText={onEditText} /></div>
+              <div className="mt-1 text-sm text-slate-500"><T text={item.period} fieldKey={`items:${i}:period`} editor={editor} onEditText={onEditText} /></div>
+              <p className="mt-5 text-sm leading-6 text-slate-600"><T text={item.description} fieldKey={`items:${i}:description`} editor={editor} onEditText={onEditText} multiline /></p>
+              <SmartLink href={item.href || "/login"} inert={!!editor} className="mt-7 block rounded-xl px-4 py-3 text-center text-sm font-bold text-white shadow-sm transition hover:opacity-95" style={{ background: design.primary || "#0D3B66" }}>
+                <T text={item.buttonText ?? "Get started"} fieldKey={`items:${i}:buttonText`} editor={editor} onEditText={onEditText} />
               </SmartLink>
             </div>
           ))}
@@ -791,9 +838,9 @@ function Testimonials({ section, global, editor, onEditText }) {
           {(d.items || []).map((x, i) => (
             <div key={i} className="rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
               <Quote size={22} style={{ color: design.accent || "#16C7A2" }} />
-              <p className="mt-4 text-lg leading-7 text-slate-700">“{x.quote}”</p>
-              <div className="mt-5 text-sm font-bold text-slate-900">{x.name}</div>
-              <div className="text-xs text-slate-500">{x.role}</div>
+              <p className="mt-4 text-lg leading-7 text-slate-700">“<T text={x.quote} fieldKey={`items:${i}:quote`} editor={editor} onEditText={onEditText} multiline />”</p>
+              <div className="mt-5 text-sm font-bold text-slate-900"><T text={x.name} fieldKey={`items:${i}:name`} editor={editor} onEditText={onEditText} /></div>
+              <div className="text-xs text-slate-500"><T text={x.role} fieldKey={`items:${i}:role`} editor={editor} onEditText={onEditText} /></div>
             </div>
           ))}
         </div>
@@ -813,11 +860,11 @@ function Faq({ section, global, editor, onEditText }) {
         </h2>
         <div className="mt-8 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white shadow-sm">
           {(d.items || []).map((x, i) => (
-            <details key={i} className="group p-5 transition open:bg-slate-50/60">
+            <details key={i} open={editor ? true : undefined} className="group p-5 transition open:bg-slate-50/60">
               <summary className="cursor-pointer list-none font-bold text-slate-900">
-                {x.question}
+                <T text={x.question} fieldKey={`items:${i}:question`} editor={editor} onEditText={onEditText} />
               </summary>
-              <p className="mt-3 text-sm leading-6 text-slate-600">{x.answer}</p>
+              <p className="mt-3 text-sm leading-6 text-slate-600"><T text={x.answer} fieldKey={`items:${i}:answer`} editor={editor} onEditText={onEditText} multiline /></p>
             </details>
           ))}
         </div>
@@ -837,12 +884,12 @@ function FormSection({ section, global, editor, onEditText }) {
             <DirectEditableText tag="span" text={d.heading || "Contact us"} fieldKey="heading" sectionId={section.id} editor={editor} onEditText={onEditText} />
           </h2>
           <div className="mt-6 grid gap-4 sm:grid-cols-2">
-            <input className="rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500" placeholder="Your name" readOnly={editor} />
-            <input className="rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500" placeholder="Email address" readOnly={editor} />
-            <textarea className="min-h-32 rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500 sm:col-span-2" placeholder="How can we help your business?" readOnly={editor} />
-            <button type="button" className="rounded-xl px-5 py-3 text-sm font-bold text-white sm:col-span-2 shadow-sm transition hover:opacity-95" style={{ background: design.primary || "#102A56" }}>
-              Send enquiry
-            </button>
+            {d.text !== undefined || editor ? <p className="text-sm text-slate-600 sm:col-span-2"><T text={d.text ?? ""} fieldKey="text" placeholder="Add an intro line (optional)" editor={editor} onEditText={onEditText} multiline /></p> : null}
+            <input className="rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500" placeholder={d.namePlaceholder || "Your name"} readOnly={editor} />
+            <input className="rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500" placeholder={d.emailPlaceholder || "Email address"} readOnly={editor} />
+            <textarea className="min-h-32 rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500 sm:col-span-2" placeholder={d.messagePlaceholder || "How can we help your business?"} readOnly={editor} />
+            {React.createElement(editor ? "div" : "button", { type: editor ? undefined : "button", className: "rounded-xl px-5 py-3 text-center text-sm font-bold text-white sm:col-span-2 shadow-sm transition hover:opacity-95", style: { background: design.primary || "#102A56" } },
+              <T text={d.submitText ?? "Send enquiry"} fieldKey="submitText" editor={editor} onEditText={onEditText} />)}
           </div>
         </div>
       </Container>
@@ -850,8 +897,17 @@ function FormSection({ section, global, editor, onEditText }) {
   );
 }
 
-export function RenderSection({ section, global, editor, onEditText, onEditImage, onEditButton }) {
+export function RenderSection(props) {
+  const { section } = props;
   if (section.visible === false) return null;
+  return (
+    <SectionTextContext.Provider value={{ styles: section.textStyles || {}, sectionId: section.id }}>
+      <SectionBody {...props} />
+    </SectionTextContext.Provider>
+  );
+}
+
+function SectionBody({ section, global, editor, onEditText, onEditImage, onEditButton }) {
   const props = { section, global, editor, onEditText, onEditImage, onEditButton };
   switch (section.type) {
     case "hero": return <Hero {...props} />;
@@ -886,19 +942,24 @@ export default function WebsiteRenderer({
   onDuplicateSection,
   onDeleteSection,
   onToggleSectionVisibility,
+  onTextAction,
 }) {
   const source = builder && Array.isArray(builder.pages) ? builder : DEFAULT_BUILDER;
   const global = source.global || DEFAULT_BUILDER.global;
   const page = source.pages.find((p) => p.id === source.activePageId) || source.pages[0];
+  const fontKey = useMemo(() => fontsUsedBy(source).join("|"), [source]);
+  useEffect(() => { if (fontKey) ensureFonts(fontKey.split("|")); }, [fontKey]);
+  const actions = useMemo(() => ({ onTextAction: editor ? onTextAction : undefined }), [editor, onTextAction]);
 
   if (!page) return null;
 
   return (
+    <EditorActionsContext.Provider value={actions}>
     <div
       className="min-h-full bg-white"
       style={{
         color: global.design?.text || "#0F172A",
-        fontFamily: global.design?.font || "Plus Jakarta Sans",
+        fontFamily: fontStack(global.design?.font || "Plus Jakarta Sans"),
       }}
       onClick={() => editor && onSelectSection?.(null)}
     >
@@ -908,6 +969,7 @@ export default function WebsiteRenderer({
         editor={editor}
         onSelectHeader={onSelectHeader}
         onEditImage={onEditImage}
+        onEditText={onEditText}
       />
 
       <main>
@@ -1014,26 +1076,31 @@ export default function WebsiteRenderer({
             }
           }}
         >
+          <SectionTextContext.Provider value={{ styles: global.footer?.textStyles || {}, sectionId: "footer" }}>
           <Container width={global.design?.width || "wide"} className="flex flex-col gap-5 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <div className="font-bold text-slate-800">
-                {identity.footer_company || global.footer?.company || identity.site_name || "ONENEXA"}
+                <T text={global.footer?.company || identity.footer_company || identity.site_name || "ONENEXA"} fieldKey="company" editor={editor} onEditText={onEditText} />
               </div>
               <div className="text-xs text-slate-500">
-                {identity.footer_text || global.footer?.text || "A configurable commercial business operating system."}
+                <T text={global.footer?.text ?? identity.footer_text ?? "A configurable commercial business operating system."} fieldKey="text" editor={editor} onEditText={onEditText} multiline />
               </div>
-              {(global.footer?.phone || global.footer?.email) && (
+              {(global.footer?.phone || global.footer?.email || global.footer?.address) && (
                 <div className="text-xs text-slate-400">
-                  {[global.footer.phone, global.footer.email].filter(Boolean).join(" · ")}
+                  {global.footer?.address && <><T text={global.footer.address} fieldKey="address" editor={editor} onEditText={onEditText} />{(global.footer.phone || global.footer.email) ? " · " : ""}</>}
+                  {global.footer?.phone && <><T text={global.footer.phone} fieldKey="phone" editor={editor} onEditText={onEditText} />{global.footer.email ? " · " : ""}</>}
+                  {global.footer?.email && <T text={global.footer.email} fieldKey="email" editor={editor} onEditText={onEditText} />}
                 </div>
               )}
             </div>
             <div className="text-xs text-slate-400">
-              {identity.footer_copyright || global.footer?.copyright || "© 2026 ONENEXA. All rights reserved."}
+              <T text={global.footer?.copyright || identity.footer_copyright || "© 2026 ONENEXA. All rights reserved."} fieldKey="copyright" editor={editor} onEditText={onEditText} />
             </div>
           </Container>
+          </SectionTextContext.Provider>
         </footer>
       )}
     </div>
+    </EditorActionsContext.Provider>
   );
 }
