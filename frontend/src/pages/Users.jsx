@@ -2987,6 +2987,29 @@ export default function Users() {
     { label: 'Active',        value: users.filter(u => u.is_active).length,        icon: CheckCircle, color: COLORS.emeraldGreen },
   ], [users, pendingUsers.length]);
 
+  // Excel export of the users in the current view (tab + search); the server scopes it to what this user may see.
+  const [exportingUsers, setExportingUsers] = useState(false);
+  const exportUsers = useCallback(async () => {
+    const filteredView = activeTab !== 'all' || !!searchQuery.trim();
+    const ids = filteredView ? filteredUsers.map(u => u.id).filter(Boolean) : null;
+    if (ids && !ids.length) { toast.error('No users in this view to export'); return; }
+    setExportingUsers(true);
+    try {
+      const resp = await api.post('/users/export', ids ? { ids } : {}, { responseType: 'blob', timeout: 120000 });
+      const url = URL.createObjectURL(new Blob([resp.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Users_${filteredView ? `${activeTab === 'all' ? 'filtered' : activeTab}_` : ''}${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast.success(`Exported ${ids ? ids.length : users.length} user${(ids ? ids.length : users.length) === 1 ? '' : 's'} to Excel`);
+    } catch (err) {
+      let msg = 'Export failed — please try again';
+      try { const t = await err?.response?.data?.text?.(); if (t) msg = JSON.parse(t).detail || msg; } catch { /* keep default */ }
+      toast.error(msg);
+    } finally { setExportingUsers(false); }
+  }, [activeTab, searchQuery, filteredUsers, users.length]);
+
   const enabledPermCount = Object.entries(permissions).filter(([k, v]) => k.startsWith('can_') && v === true).length;
 
   if (!canViewUserPage) {
@@ -3292,6 +3315,12 @@ export default function Users() {
                 </button>
               )}
             </div>
+            <Button type="button" variant="outline" onClick={exportUsers} disabled={exportingUsers || !users.length}
+              title={activeTab !== 'all' || searchQuery.trim() ? 'Export the users in this view to Excel' : 'Export all users to Excel'}
+              className={`h-11 rounded-xl gap-2 px-4 flex-shrink-0 font-semibold disabled:opacity-60 ${isDark ? 'bg-slate-900/60 border-slate-700 text-slate-200 hover:bg-slate-700 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-slate-900'}`}>
+              {exportingUsers ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              Export
+            </Button>
           </motion.div>
 
           {/* Users Grid */}

@@ -612,6 +612,27 @@ async def get_users(
     return convert_objectids(users_raw)
 
 
+@api_router.post("/users/export")
+async def export_users(body: Optional[dict] = Body(default=None), current_user: User = Depends(get_current_user)):
+    """Excel of the users the caller can see on the Users page (optionally only the ids the page is showing).
+    Built from GET /users, so the scope is exactly the same; secrets are never written (see backend/user_export.py)."""
+    from fastapi.responses import Response
+    from backend.user_export import build_users_workbook, filter_ids
+
+    is_admin = (current_user.role or "").lower() == "admin"
+    if not is_admin and not get_user_permissions(current_user).get("can_view_user_page", False):
+        raise HTTPException(status_code=403, detail="You need the View User Directory permission to export users.")
+    visible = [dict(u) for u in await get_users(None, current_user)]
+    ids = (body or {}).get("ids")
+    rows = filter_ids(visible, [str(i) for i in ids] if isinstance(ids, list) else None)
+    content = build_users_workbook(rows, visible, is_admin, company=getattr(current_user, "company_name", "") or "",
+                                   exported_by=current_user.full_name or current_user.email)
+    await create_audit_log(current_user, "EXPORT_USERS", "user", "export", None, {"count": len(rows)})
+    stamp = datetime.now(IST).strftime("%Y-%m-%d")
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="Users_{stamp}.xlsx"'})
+
+
 @api_router.put("/users/{user_id}", response_model=User)
 async def update_user(
     user_id: str,
