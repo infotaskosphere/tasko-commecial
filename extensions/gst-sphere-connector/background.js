@@ -98,6 +98,36 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   return false;
 });
 
+async function fillLogin(gstin, tabId) {
+  const s = await settings();
+  if (!s.server || !s.key) return { ok: false, error: 'Not paired.' };
+  const res = await fetch(`${s.server}/gst-annual/connector/credentials?gstin=${encodeURIComponent(gstin)}`, { headers: { 'X-Connector-Key': s.key } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) return { ok: false, error: (body.detail && (body.detail.message || body.detail)) || `Server answered ${res.status}` };
+  let tab = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null;
+  if (!tab || !/^https:\/\/([a-z0-9-]+\.)*gst\.gov\.in\//.test(tab.url || '')) tab = await chrome.tabs.create({ url: body.login_url });
+  // the portal renders its login form after load: try for up to ~12 seconds
+  for (let i = 0; i < 24; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      const r = await chrome.tabs.sendMessage(tab.id, { type: 'gsc-fill', username: body.username, password: body.password });
+      if (r && r.filled) {
+        await chrome.tabs.update(tab.id, { active: true });
+        return { ok: true, captcha: r.captcha, username: body.username, password_filled: !!body.password };
+      }
+    } catch (e) { /* page still loading */ }
+  }
+  return { ok: false, error: 'Could not find the login form. Open the GST portal login page and try again.' };
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg && msg.type === 'fill-login') {
+    fillLogin(msg.gstin, msg.tabId).then(reply).catch((e) => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  return false;
+});
+
 chrome.downloads.onCreated.addListener(async (item) => {
   try {
     if (!item.url || !item.url.startsWith('https://')) return;

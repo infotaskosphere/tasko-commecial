@@ -77,6 +77,16 @@ $('pair').addEventListener('click', async () => {
   } catch (e) { $('pairErr').textContent = e.message; }
 });
 
+$('fill').addEventListener('click', async () => {
+  const gstin = $('gstin').value;
+  if (!gstin) { $('fillMsg').textContent = 'Choose a GSTIN in the year checklist first.'; return; }
+  $('fillMsg').textContent = 'Filling…';
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const r = await chrome.runtime.sendMessage({ type: 'fill-login', gstin, tabId: tab && tab.id });
+  $('fillMsg').textContent = r && r.ok
+    ? `Filled ${r.username}${r.password_filled ? ' and the password' : ' (no password saved — type it)'}. Now type the captcha.`
+    : (r && r.error) || 'Could not fill the login.';
+});
 $('enabled').addEventListener('change', (e) => chrome.storage.local.set({ enabled: e.target.checked }));
 $('gstin').addEventListener('change', (e) => { chrome.storage.local.set({ gstin: e.target.value }); refreshStatus(e.target.value, $('fy').value); });
 $('fy').addEventListener('change', (e) => { chrome.storage.local.set({ fy: e.target.value }); refreshStatus($('gstin').value, e.target.value); });

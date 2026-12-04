@@ -9,7 +9,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import {
-  CheckCircle2, ChevronRight, Chrome, Copy, Download, Globe, Inbox, KeyRound, Loader2, Lock, PlugZap, RefreshCw,
+  CheckCircle2, ChevronRight, Chrome, Copy, Download, Eye, EyeOff, Globe, Inbox, KeyRound, Loader2, Lock, PlugZap, RefreshCw, Vault,
   Search, ShieldCheck, Trash2, X, Zap,
 } from 'lucide-react';
 import api from '@/lib/api';
@@ -47,10 +47,78 @@ export function useGspStatus() {
 
 /* ── GSP: OTP login + fetch for one GSTIN ─────────────────────────────── */
 
+/* ── GST portal login kept in the Password Vault ───────────────────────── */
+
+export function VaultLogin({ gstin, actionLabel, onAction, busy, compactMode, hint }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [vault, setVault] = useState(null);
+  const [saveToVault, setSaveToVault] = useState(true);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    setVault(null);
+    setUsername('');
+    if (!GSTIN_RE.test(gstin || '')) return;
+    api.get(`/gst-annual/credentials/${gstin}`).then((r) => {
+      setVault(r.data);
+      if (r.data.found && r.data.username) setUsername(r.data.username);
+      setSaveToVault(!!r.data.can_save);
+    }).catch(() => setVault(null));
+  }, [gstin]);
+  const unchanged = vault?.found && vault.username === username.trim() && !password;
+  const remember = async (quiet) => {
+    if (!vault?.can_save || unchanged || !username.trim()) return;
+    setSaving(true);
+    try {
+      const { data } = await api.post('/gst-annual/credentials', { gstin, username: username.trim(), password: password || undefined });
+      setVault((v) => ({ ...(v || {}), ...data, found: true }));
+      setPassword('');
+      toast.success(data.created ? 'GST portal login saved in the Password Vault' : 'Password Vault entry updated');
+    } catch (e) { if (!quiet) toast.error(err(e, 'Could not save to the Password Vault')); } finally { setSaving(false); }
+  };
+  const run = async () => {
+    if (onAction) {
+      const ok = await onAction(username.trim());
+      if (ok !== false && saveToVault) remember(true);
+    } else remember(false);
+  };
+  return (
+    <div className="space-y-2">
+      <div className={`flex ${compactMode ? 'flex-wrap' : 'flex-col tablet:flex-row'} gap-2`}>
+        <input className={`${input} flex-1 min-w-[160px]`} style={compact} autoComplete="off" placeholder="GST portal username" value={username} onChange={(e) => setUsername(e.target.value)} />
+        <div className="relative flex-1 min-w-[160px]">
+          <input className={`${input} pr-8`} style={compact} type={showPw ? 'text' : 'password'} autoComplete="new-password"
+            placeholder={vault?.has_password ? 'Password saved in vault' : 'Password (saved to vault)'} value={password} onChange={(e) => setPassword(e.target.value)} />
+          <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400" onClick={() => setShowPw((v) => !v)}>{showPw ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}</button>
+        </div>
+        <button className={btnPrimary} disabled={!GSTIN_RE.test(gstin || '') || !username.trim() || busy || saving || (!onAction && (unchanged || !vault?.can_save))} onClick={run}>
+          {(busy || saving) && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{onAction ? actionLabel : (vault?.found ? 'Update vault' : 'Save to Password Vault')}
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-[11px]">
+        {vault?.found && (
+          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-semibold"><Vault className="h-3.5 w-3.5" />Filled from Password Vault{vault.has_password ? ' · password saved' : ''}</span>
+        )}
+        {onAction && vault?.can_save && (
+          <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+            <input type="checkbox" checked={saveToVault} onChange={(e) => setSaveToVault(e.target.checked)} />
+            {vault?.found ? 'Update the Password Vault with these details' : 'Save this login in the Password Vault for next time'}
+          </label>
+        )}
+        {vault && !vault.can_view && <span className="text-slate-400">Your role cannot use the Password Vault.</span>}
+        {vault?.can_view && !vault.can_save && <span className="text-slate-400">Your role cannot save to the Password Vault.</span>}
+      </div>
+      {hint && <p className="text-[11px] text-slate-500">{hint}</p>}
+    </div>
+  );
+}
+
+/* ── GSP: OTP login + fetch for one GSTIN ─────────────────────────────── */
+
 export function GspFetch({ gstin: initialGstin = '', fy, periods, returns = ['GSTR1', 'GSTR3B', 'GSTR2B'], onDone, compactMode }) {
   const [st, reload] = useGspStatus();
   const [gstin, setGstin] = useState(initialGstin);
-  const [username, setUsername] = useState('');
   const [otp, setOtp] = useState('');
   const [stage, setStage] = useState('');
   const [busy, setBusy] = useState('');
@@ -82,22 +150,38 @@ export function GspFetch({ gstin: initialGstin = '', fy, periods, returns = ['GS
   }, [job, onDone]);
 
   if (!st) return <Loader2 className="h-4 w-4 animate-spin text-slate-400" />;
+  const gstinField = !initialGstin && (
+    <input className={`${input} font-mono uppercase`} style={compact} placeholder="GSTIN" maxLength={15} value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} />
+  );
   if (!st.configured) {
     return (
-      <div className="text-xs text-slate-600 dark:text-slate-300 space-y-2">
-        <p className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300"><Lock className="h-3.5 w-3.5" />GSP not connected yet</p>
-        <p>Automatic fetching needs an account with a GST Suvidha Provider (pay-per-use). Once you have one, add these on the server (Render → Environment):</p>
-        <ul className="font-mono text-[11px] bg-slate-50 dark:bg-slate-900/50 rounded-lg p-2 space-y-0.5">
-          {(st.missing || []).map((m) => <li key={m}>{m}</li>)}
-          <li className="text-slate-400">GSP_EXTRA_HEADERS, GSP_API_PATHS (only if your GSP needs them)</li>
-        </ul>
-        <p className="text-slate-500">Until then, use the free browser extension.</p>
+      <div className="space-y-3">
+        {gstinField}
+        <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-3">
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2 flex items-center gap-1.5"><Vault className="h-3.5 w-3.5 text-indigo-500" />GST portal login</p>
+          <VaultLogin gstin={gstin} compactMode={compactMode}
+            hint="Saved in the Password Vault. The GST Sphere Connector can fill it on the gst.gov.in login page, and the GSP fetch uses the username once a GSP is connected." />
+        </div>
+        <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
+          <p className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300"><Lock className="h-3.5 w-3.5" />Automatic fetching: GSP not connected yet</p>
+          <p>It needs an account with a GST Suvidha Provider (pay-per-use). Once you have one, add these on the server (Render → Environment):</p>
+          <ul className="font-mono text-[11px] bg-slate-50 dark:bg-slate-900/50 rounded-lg p-2 space-y-0.5">
+            {(st.missing || []).map((m) => <li key={m}>{m}</li>)}
+            <li className="text-slate-400">GSP_EXTRA_HEADERS, GSP_API_PATHS (only if your GSP needs them)</li>
+          </ul>
+          <p className="text-slate-500">Until then, use the free browser extension.</p>
+        </div>
       </div>
     );
   }
-  const requestOtp = async () => {
+  const requestOtp = async (username) => {
     setBusy('otp');
-    try { await api.post('/gst-annual/gsp/otp', { gstin, username }); setStage('otp'); toast.success('OTP sent to the taxpayer\'s registered mobile and email'); } catch (e) { toast.error(err(e, 'OTP not sent')); } finally { setBusy(''); }
+    try {
+      await api.post('/gst-annual/gsp/otp', { gstin, username });
+      setStage('otp');
+      toast.success('OTP sent to the taxpayer\'s registered mobile and email');
+      return true;
+    } catch (e) { toast.error(err(e, 'OTP not sent')); return false; } finally { setBusy(''); }
   };
   const verify = async () => {
     setBusy('verify');
@@ -109,9 +193,7 @@ export function GspFetch({ gstin: initialGstin = '', fy, periods, returns = ['GS
   };
   return (
     <div className="space-y-3">
-      {!initialGstin && (
-        <input className={`${input} font-mono uppercase`} style={compact} placeholder="GSTIN" maxLength={15} value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} />
-      )}
+      {gstinField}
       {session ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold"><CheckCircle2 className="h-3.5 w-3.5" />GSTN session active</span>
@@ -129,13 +211,8 @@ export function GspFetch({ gstin: initialGstin = '', fy, periods, returns = ['GS
           <button className={btnGhost} onClick={() => setStage('')}>Back</button>
         </div>
       ) : (
-        <div className={`flex ${compactMode ? 'flex-wrap' : 'flex-col tablet:flex-row'} gap-2`}>
-          <input className={`${input} flex-1`} style={compact} placeholder="GST portal username of this taxpayer" value={username} onChange={(e) => setUsername(e.target.value)} />
-          <button className={btnPrimary} disabled={!GSTIN_RE.test(gstin) || !username.trim() || !!busy} onClick={requestOtp}>{busy === 'otp' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Send OTP</button>
-        </div>
-      )}
-      {!session && stage !== 'otp' && (
-        <p className="text-[11px] text-slate-500">The taxpayer must first enable API access on the GST portal (My Profile → Manage API Access, up to 30 days).</p>
+        <VaultLogin gstin={gstin} compactMode={compactMode} actionLabel="Send OTP" onAction={requestOtp} busy={busy === 'otp'}
+          hint="The taxpayer must first enable API access on the GST portal (My Profile → Manage API Access, up to 30 days)." />
       )}
       {job && (
         <div className="rounded-lg bg-slate-50 dark:bg-slate-900/40 p-3 text-xs">
@@ -205,11 +282,12 @@ function ExtensionTab() {
   const [keys, setKeys] = useState(null);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [allowVault, setAllowVault] = useState(false);
   const load = useCallback(() => api.get('/gst-annual/connector/keys').then((r) => setKeys(r.data)).catch(() => setKeys([])), []);
   useEffect(() => { load(); }, [load]);
   const make = async () => {
     setBusy(true);
-    try { const { data } = await api.post('/gst-annual/connector/keys', { label: 'Browser connector' }); setCode(connectorCode(data.key)); load(); } catch (e) { toast.error(err(e, 'Could not create a code')); } finally { setBusy(false); }
+    try { const { data } = await api.post('/gst-annual/connector/keys', { label: allowVault ? 'Browser connector · vault logins' : 'Browser connector', allow_credentials: allowVault }); setCode(connectorCode(data.key)); load(); } catch (e) { toast.error(err(e, 'Could not create a code')); } finally { setBusy(false); }
   };
   const revoke = async (id) => { await api.delete(`/gst-annual/connector/keys/${id}`); toast.success('Disconnected'); load(); };
   const steps = [
@@ -228,6 +306,11 @@ function ExtensionTab() {
           </div>
         ))}
       </div>
+      <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+        <input type="checkbox" className="mt-0.5" checked={allowVault} onChange={(e) => setAllowVault(e.target.checked)} />
+        <span><b>Fill GST portal logins from the Password Vault.</b> On the gst.gov.in login page the extension can fill the username and password of the
+          client you pick (you still type the captcha). Uses your vault rights; every fill is recorded in the vault's access log.</span>
+      </label>
       <div className="flex flex-wrap gap-2">
         <a className={btnPrimary} href="/downloads/gst-sphere-connector.zip" download><Download className="h-3.5 w-3.5" />Download extension (.zip)</a>
         <button className={btnGhost} disabled={busy} onClick={make}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}Create connector code</button>
@@ -248,6 +331,7 @@ function ExtensionTab() {
             <li key={k.id} className="flex items-center gap-2 text-xs">
               <PlugZap className="h-3.5 w-3.5 text-emerald-500" /><span className="font-medium">{k.label}</span>
               <span className="text-slate-400">by {k.created_by_name} · …{k.hint} · last used {k.last_used_at ? when(k.last_used_at) : 'never'}</span>
+              {k.allow_credentials && <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-semibold">vault logins</span>}
               <button className="ml-auto text-rose-600 font-semibold" onClick={() => revoke(k.id)}>Disconnect</button>
             </li>
           ))}</ul>

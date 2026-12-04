@@ -292,3 +292,57 @@ def test_gsp_otp_and_year_fetch_against_simulated_gstn(env, data, monkeypatch):
     g9 = {r["id"]: r for r in c["gstr9"]}
     assert g9["4B"]["portal"]["txval"] > 0 and g9["8A"]["portal"]["iamt"] + g9["8A"]["portal"]["camt"] > 0
     assert abs(g9["5A"]["portal"]["txval"] - exp["export_wop"]) < 1
+
+
+# ── GST portal logins in the Password Vault ─────────────────────────────────
+
+
+def test_portal_login_saved_to_vault_and_reused(env):
+    client, raw, dep = env
+    h = headers(dep, "co-a-admin")
+    v = headers(dep, "co-a-viewer")
+    run(raw.users.update_one({"id": "co-a-viewer"}, {"$set": {"permissions.can_view_passwords": False, "permissions.can_edit_passwords": False}}))
+
+    first = client.get(f"/api/gst-annual/credentials/{GSTIN}", headers=h).json()
+    assert first["found"] is False and first["can_save"] is True
+
+    saved = client.post("/api/gst-annual/credentials", json={"gstin": GSTIN, "username": "alpha_tax", "password": "S3cret!pass",
+                                                             "legal_name": "Alpha Traders"}, headers=h)
+    assert saved.status_code == 200 and saved.json()["created"] is True, saved.text
+    entry = run(raw.passwords.find_one({"id": saved.json()["entry_id"]}))
+    assert entry["portal_type"] == "GST" and f"GSTIN:{GSTIN}" in entry["tags"] and "S3cret" not in entry["password_encrypted"]
+
+    # next time: filled in from the vault
+    again = client.get(f"/api/gst-annual/credentials/{GSTIN}", headers=h).json()
+    assert again["found"] and again["username"] == "alpha_tax" and again["has_password"] and again["can_reveal"]
+    assert client.get(f"/api/gst-annual/credentials/{GSTIN}/reveal", headers=h).json()["password"] == "S3cret!pass"
+    assert run(raw.password_access_logs.count_documents({"entry_id": entry["id"], "action": "REVEAL"})) == 1
+
+    # saving again without a password keeps the stored one, and never makes a second entry
+    client.post("/api/gst-annual/credentials", json={"gstin": GSTIN, "username": "alpha_tax2"}, headers=h)
+    assert run(raw.passwords.count_documents({"portal_type": "GST"})) == 1
+    assert client.get(f"/api/gst-annual/credentials/{GSTIN}/reveal", headers=h).json() == {
+        "gstin": GSTIN, "username": "alpha_tax2", "password": "S3cret!pass", "login_url": "https://services.gst.gov.in/services/login"}
+
+    # someone without vault rights (here also without GST Sphere) cannot read, save or reveal
+    r = client.get(f"/api/gst-annual/credentials/{GSTIN}", headers=v)
+    assert r.status_code == 403 or r.json().get("reason") == "no_vault_access"
+    assert client.post("/api/gst-annual/credentials", json={"gstin": GSTIN, "username": "x"}, headers=v).status_code == 403
+    assert client.get(f"/api/gst-annual/credentials/{GSTIN}/reveal", headers=v).status_code == 403
+
+    # the browser connector fills logins only when its key allows it
+    plain_key = client.post("/api/gst-annual/connector/keys", json={}, headers=h).json()["key"]
+    assert client.get("/api/gst-annual/connector/credentials", params={"gstin": GSTIN}, headers={"X-Connector-Key": plain_key}).status_code == 403
+    vault_key = client.post("/api/gst-annual/connector/keys", json={"allow_credentials": True}, headers=h).json()["key"]
+    r = client.get("/api/gst-annual/connector/credentials", params={"gstin": GSTIN}, headers={"X-Connector-Key": vault_key})
+    assert r.status_code == 200 and r.json()["password"] == "S3cret!pass", r.text
+    assert run(raw.password_access_logs.count_documents({"entry_id": entry["id"], "action": "REVEAL",
+                                                          "via": {"$regex": "browser connector"}})) == 1
+    # a key made by someone without reveal rights cannot read the password
+    import hashlib
+    from backend.gst_annual.connector import _hash
+    k = run(raw.gst_connector_keys.find_one({"allow_credentials": True}))
+    run(raw.gst_connector_keys.insert_one({**{x: y for x, y in k.items() if x != "_id"}, "id": "k-viewer", "created_by": "co-a-viewer",
+                                           "key_hash": _hash("gsc_viewerkey"), "hint": "rkey"}))
+    assert hashlib.sha256(b"gsc_viewerkey").hexdigest() == _hash("gsc_viewerkey")
+    assert client.get("/api/gst-annual/connector/credentials", params={"gstin": GSTIN}, headers={"X-Connector-Key": "gsc_viewerkey"}).status_code == 403

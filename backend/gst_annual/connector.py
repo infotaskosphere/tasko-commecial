@@ -122,10 +122,11 @@ async def create_key(body: Dict[str, Any] = Body(default={}), current_user: User
     secret = KEY_PREFIX + secrets.token_urlsafe(32)
     doc = {"id": str(uuid.uuid4()), "key_hash": _hash(secret), "hint": secret[-6:], "company_id": ctx["company_id"], "ctx": ctx,
            "label": str(body.get("label") or "Browser connector")[:80], "created_by": str(current_user.id),
+           "allow_credentials": bool(body.get("allow_credentials")),
            "created_by_name": _uname(current_user), "created_at": _now(), "last_used_at": None, "revoked": False,
            "expires_at": (datetime.now(timezone.utc) + timedelta(days=180)).isoformat()}
     await _central().gst_connector_keys.insert_one(dict(doc))
-    return {"id": doc["id"], "key": secret, "label": doc["label"], "expires_at": doc["expires_at"]}
+    return {"id": doc["id"], "key": secret, "label": doc["label"], "expires_at": doc["expires_at"], "allow_credentials": doc["allow_credentials"]}
 
 
 @router.get("/connector/keys")

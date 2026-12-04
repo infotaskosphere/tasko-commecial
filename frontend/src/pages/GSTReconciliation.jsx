@@ -19,6 +19,7 @@ import { lookupGSTIN, decodeGSTIN } from '@/lib/gstApi';
 const GSTAnnualReturns = React.lazy(() => import('./GSTAnnualReturns.jsx'));
 const GSTBulkReco = React.lazy(() => import('./GSTBulkReco.jsx'));
 const PortalConnect = React.lazy(() => import('./GSTPortalConnect.jsx'));
+const GspFetchLazy = React.lazy(() => import('./GSTPortalConnect.jsx').then((m) => ({ default: m.GspFetch })));
 
 // GST Sphere modules: each has its own sub-navigation under the header.
 const SPHERE_MODULES = [
@@ -754,6 +755,20 @@ async function clientGstinLookup(gstin) {
  * table header.  Layout varies slightly across FY/portal versions, so we scan
  * every cell in rows 0-12 rather than hard-coding row indices.
  */
+/** "March 2026" / "Mar-2026" / "032026" → "032026" ('' when not a month). */
+function _periodCode(raw) {
+  const s = String(raw || '').trim();
+  const m1 = s.match(/^(0[1-9]|1[0-2])(\d{4})$/);
+  if (m1) return s;
+  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const m2 = s.match(/([a-z]{3,})[^a-z0-9]*(\d{4})/i);
+  if (m2) {
+    const idx = MONTHS.indexOf(m2[1].toLowerCase().slice(0, 3));
+    if (idx >= 0) return `${String(idx + 1).padStart(2, '0')}${m2[2]}`;
+  }
+  return '';
+}
+
 function _parsePeriodString(raw) {
   if (!raw) return '';
   const s = String(raw).trim();
@@ -3227,7 +3242,7 @@ const PAGE_SIZE = 50;
 /* ═══════════════════════════════════════════════════════════════════════════
    DROPZONE COMPONENT
 ═══════════════════════════════════════════════════════════════════════════ */
-const DropZone = ({ label, icon:Icon, colors, file, onFile, onClear, hint }) => {
+const DropZone = ({ label, icon:Icon, colors, file, onFile, onClear, hint, accept = '.xlsx,.xls,.csv' }) => {
   const inputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
   const handleDrop = useCallback(e => { e.preventDefault(); setDragging(false); const f = e.dataTransfer.files[0]; if (f) onFile(f); }, [onFile]);
@@ -3237,7 +3252,7 @@ const DropZone = ({ label, icon:Icon, colors, file, onFile, onClear, hint }) => 
       className={`relative rounded-xl border-2 border-dashed transition-all duration-200 p-5 flex flex-col items-center justify-center gap-3 min-h-[140px] ${
         file ? `${colors.done} cursor-default` : dragging ? `${colors.drag} cursor-copy` : 'border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50 hover:border-slate-400 cursor-pointer'
       }`}>
-      <input ref={inputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={e=>{const f=e.target.files[0];if(f)onFile(f);e.target.value='';}} />
+      <input ref={inputRef} type="file" accept={accept} className="hidden" onChange={e=>{const f=e.target.files[0];if(f)onFile(f);e.target.value='';}} />
       <div className={`p-2.5 rounded-full ${file?colors.iconBg:'bg-slate-200 dark:bg-slate-700'}`}>
         {file ? <CheckCircle2 className={`h-5 w-5 ${colors.iconColor}`}/> : <Icon className="h-5 w-5 text-slate-400"/>}
       </div>
@@ -6731,8 +6746,15 @@ export default function GSTReconciliation() {
     setPortalFile(file);
     if (!file) return;
     try {
-      const wb = await readWorkbook(file);
-      const meta = extractPortalMetadata(wb);
+      let meta;
+      if (/\.json$/i.test(file.name)) {
+        const obj = JSON.parse(await file.text());
+        const d = obj && typeof obj.data === 'object' ? obj.data : obj;
+        if (!d?.docdata) { toast.error('This JSON is not a GSTR-2B download.'); setPortalFile(null); return; }
+        meta = { period: _parsePeriodString(d.rtnprd), gstin: String(d.gstin || '').toUpperCase(), tradeName: '' };
+      } else {
+        meta = extractPortalMetadata(await readWorkbook(file));
+      }
       // Auto-fill period only if user hasn't typed one yet
       if (meta.period) setPeriod(prev => prev || meta.period);
 
@@ -6771,6 +6793,27 @@ export default function GSTReconciliation() {
     } catch (_) { /* If metadata extraction fails, silently continue */ }
   };
 
+  // GSTR-2B as Excel (portal download) or JSON (portal download, GST Sphere Connector, GSP)
+  const readPortalFile = async (file) => (/\.json$/i.test(file?.name || '')
+    ? parse2BJson(JSON.parse(await file.text()))
+    : parseGSTPortalFile(await readWorkbook(file)));
+
+  const [gsp2b, setGsp2b] = useState(false);
+  const [inbox2bBusy, setInbox2bBusy] = useState(false);
+  const fetch2bFromInbox = async () => {
+    const code = _periodCode(period);
+    const g = (company.gstin || '').trim().toUpperCase();
+    if (!GSTIN_PATTERN.test(g) || !code) { toast.error('Fill in the GSTIN and the tax period (e.g. March 2026) first.'); return; }
+    setInbox2bBusy(true);
+    try {
+      const { data } = await api.get('/gst-annual/inbox', { params: { gstin: g, period: code, doc_type: 'GSTR2B_JSON,GSTR2B_EXCEL', limit: 5 } });
+      if (!data.length) { toast.info(`No GSTR-2B for ${_parsePeriodString(code)} in the portal inbox yet — fetch it via GSP or download it with the GST Sphere Connector.`); return; }
+      const res = await api.get(`/gst-annual/inbox/${data[0].id}/content`, { responseType: 'arraybuffer' });
+      await handlePortalFile(new File([res.data], data[0].filename));
+      toast.success(`GSTR-2B ${_parsePeriodString(code)} loaded from the portal inbox`);
+    } catch (e) { toast.error('Could not read the portal inbox'); } finally { setInbox2bBusy(false); }
+  };
+
   const readWorkbook = async file => {
     XLSX = await getXLSX();
     return new Promise((res, rej) => {
@@ -6785,8 +6828,7 @@ export default function GSTReconciliation() {
     if (!portalFile || !booksFile) { toast.error('Please upload both files.'); return; }
     setLoading(true); setResults(null);
     try {
-      const [portalWB, booksWB] = await Promise.all([readWorkbook(portalFile), readWorkbook(booksFile)]);
-      const portalData = parseGSTPortalFile(portalWB);
+      const [portalData, booksWB] = await Promise.all([readPortalFile(portalFile), readWorkbook(booksFile)]);
       const booksData  = parseBooksFile(booksWB, booksFile?.name || '');
       setLastParsedData({ portalData, booksData }); // cache for Reco Again
       if (!portalData.length && !booksData.length) { toast.error('Could not parse data from the files. Please check the file formats.'); return; }
@@ -6855,8 +6897,8 @@ export default function GSTReconciliation() {
         portalData = lastParsedData.portalData;
         booksData  = lastParsedData.booksData;
       } else {
-        const [portalWB, booksWB] = await Promise.all([readWorkbook(portalFile), readWorkbook(booksFile)]);
-        portalData = parseGSTPortalFile(portalWB);
+        const [pd, booksWB] = await Promise.all([readPortalFile(portalFile), readWorkbook(booksFile)]);
+        portalData = pd;
         booksData  = parseBooksFile(booksWB, booksFile?.name || '');
         setLastParsedData({ portalData, booksData });
       }
@@ -7415,7 +7457,29 @@ export default function GSTReconciliation() {
               <Upload className="h-3.5 w-3.5"/> Upload Files
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
-              <DropZone label="GSTR-2B (GST Portal)" icon={Globe}   hint="Download GSTR-2B Excel from GST portal (.xlsx/.xls)"        file={portalFile} onFile={handlePortalFile} onClear={()=>{ setPortalFile(null); }} colors={{ done:'bg-blue-50 dark:bg-blue-900/20 border-blue-400', drag:'bg-blue-50 dark:bg-blue-900/10 border-blue-400', iconBg:'bg-blue-100 dark:bg-blue-900/40', iconColor:'text-blue-600 dark:text-blue-300', btn:'bg-blue-600 hover:bg-blue-700 text-white' }}/>
+              <div className="flex flex-col gap-1.5">
+                <DropZone label="GSTR-2B (GST Portal)" icon={Globe} accept=".xlsx,.xls,.json" hint="GSTR-2B Excel or JSON from the GST portal" file={portalFile} onFile={handlePortalFile} onClear={()=>{ setPortalFile(null); }} colors={{ done:'bg-blue-50 dark:bg-blue-900/20 border-blue-400', drag:'bg-blue-50 dark:bg-blue-900/10 border-blue-400', iconBg:'bg-blue-100 dark:bg-blue-900/40', iconColor:'text-blue-600 dark:text-blue-300', btn:'bg-blue-600 hover:bg-blue-700 text-white' }}/>
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">Or straight from the portal:</span>
+                  <button type="button" onClick={fetch2bFromInbox} disabled={inbox2bBusy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-900/30 disabled:opacity-50">
+                    {inbox2bBusy ? <Loader2 className="h-3 w-3 animate-spin"/> : <Download className="h-3 w-3"/>} Portal inbox
+                  </button>
+                  <button type="button" onClick={() => setGsp2b(v => !v)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-900/30">
+                    <Sparkles className="h-3 w-3"/> Fetch via GSP
+                  </button>
+                  <button type="button" onClick={() => setConnectOpen(true)} className="text-slate-500 hover:text-blue-600 underline">Portal Connect</button>
+                </div>
+                {gsp2b && (
+                  GSTIN_PATTERN.test((company.gstin || '').trim().toUpperCase()) && _periodCode(period) ? (
+                    <div className="p-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-900/10">
+                      <React.Suspense fallback={<Loader2 className="h-4 w-4 animate-spin text-blue-500" />}>
+                        <GspFetchLazy gstin={(company.gstin || '').trim().toUpperCase()} periods={[_periodCode(period)]} returns={['GSTR2B']} compactMode
+                          onDone={() => { setGsp2b(false); fetch2bFromInbox(); }} />
+                      </React.Suspense>
+                    </div>
+                  ) : <p className="text-[11px] text-amber-600">Fill in the GSTIN (Company Details) and the tax period first.</p>
+                )}
+              </div>
               <div className="flex flex-col gap-1.5">
                 <DropZone label="Purchase Register (Books)" icon={BookOpen} hint="GSTR-2 As per Books • B2BInvoices CSV • DayBook • Standard Register (.xlsx/.xls/.csv)" file={booksFile}  onFile={setBooksFile}  onClear={()=>setBooksFile(null)}  colors={{ done:'bg-violet-50 dark:bg-violet-900/20 border-violet-400', drag:'bg-violet-50 dark:bg-violet-900/10 border-violet-400', iconBg:'bg-violet-100 dark:bg-violet-900/40', iconColor:'text-violet-600 dark:text-violet-300', btn:'bg-violet-600 hover:bg-violet-700 text-white' }}/>
                 <button
