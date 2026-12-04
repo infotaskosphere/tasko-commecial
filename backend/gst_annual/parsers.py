@@ -746,6 +746,23 @@ def checksum(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+REGISTERS = {"SALES_REGISTER", "PURCHASE_REGISTER"}
+
+
+def _pick(hint: Optional[str], detected: str) -> str:
+    """The upload zone is a soft hint: content detection wins, except that the zone settles sales vs purchase
+    registers (both look alike) and names files whose content could not be recognised."""
+    if not hint or hint not in DOC_TYPES:
+        return detected
+    if detected in ("UNKNOWN", "", None):
+        return hint
+    if detected in REGISTERS and hint in REGISTERS:
+        return hint
+    if detected == "GSTR2B_EXCEL" and hint in ("GSTR2B_JSON", "GSTR2B_EXCEL"):
+        return detected
+    return detected
+
+
 def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> List[Dict[str, Any]]:
     """One or more parsed documents (a ZIP yields one per entry)."""
     name = (filename or "file").strip()
@@ -766,7 +783,7 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> Lis
     try:
         if low.endswith(".json") or content.lstrip()[:1] in (b"{", b"["):
             obj = json.loads(content.decode("utf-8-sig"))
-            kind = hint or detect_json(obj)
+            kind = _pick(hint, detect_json(obj))
             doc["doc_type"] = kind
             if kind == "GSTR1_JSON":
                 p = parse_gstr1(obj)
@@ -779,7 +796,7 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> Lis
             elif kind == "SYS_GSTR9_JSON":
                 doc["meta"] = {"gstr9": _find_key(obj, ("table4",)) or obj}
         elif low.endswith(".pdf") or content[:4] == b"%PDF":
-            kind = hint or detect_pdf(content)
+            kind = _pick(hint, detect_pdf(content))
             doc["doc_type"] = kind if kind != "SYS_GSTR9_PDF" else "UNKNOWN"
             if kind == "AUDITED_FINANCIALS_PDF":
                 doc["meta"] = parse_financials_pdf(content)
@@ -789,7 +806,7 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> Lis
             best: Optional[Tuple[str, str, List[List[Any]], int, Dict[str, int]]] = None
             for sheet, rows in _sheets(content, name):
                 hi, cols = _header_row(rows)
-                kind = hint or _classify_sheet(sheet, rows, hi, cols)
+                kind = _pick(hint, _classify_sheet(sheet, rows, hi, cols))
                 if kind == "UNKNOWN":
                     continue
                 if kind in ("SALES_REGISTER", "PURCHASE_REGISTER", "GSTR2B_EXCEL"):

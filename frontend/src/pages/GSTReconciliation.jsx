@@ -18,6 +18,16 @@ import { lookupGSTIN, decodeGSTIN } from '@/lib/gstApi';
 // GSTR-9 / GSTR-9C workspaces load only when one of those views is opened.
 const GSTAnnualReturns = React.lazy(() => import('./GSTAnnualReturns.jsx'));
 
+// GST Sphere modules: each has its own sub-navigation under the header.
+const SPHERE_MODULES = [
+  { id: '2b',     label: 'GSTR-2B Reconciliation', short: '2B Reco', icon: ArrowLeftRight,
+    sub: 'Reconcile GSTR-2B with the purchase register and electronic ledgers — month by month.' },
+  { id: 'gstr9',  label: 'GSTR-9 Annual Return',   short: 'GSTR-9',  icon: FileText, badge: 'New',
+    sub: 'Prepare the GSTR-9 annual return from portal returns and books, with every table reconciled.' },
+  { id: 'gstr9c', label: 'GSTR-9C Reconciliation', short: 'GSTR-9C', icon: FileSpreadsheet, badge: 'New',
+    sub: 'Reconcile audited financials with GSTR-9 and draft the reasons for every difference.' },
+];
+
 /* ═══════════════════════════════════════════════════════════════════════════
    PARSING UTILITIES
 ═══════════════════════════════════════════════════════════════════════════ */
@@ -417,6 +427,36 @@ function _parseBooksFallback(rows, hi) {
     });
   }
   return data;
+}
+
+/** Downloads a purchase-register template in exactly the layout the Standard parser reads
+ *  (sheet "Purchase Register", one header row). Tally users can fill it or map a Tally export to it. */
+async function generateGSTBooksTemplate(companyName = '', gstin = '', period = '') {
+  XLSX = await getXLSX();
+  const headers = ['GSTIN of Supplier', 'Trade/Legal name', 'Invoice number', 'Invoice type', 'Invoice Date', 'Invoice Value',
+    'Place of supply', 'Reverse Charge', 'Rate (%)', 'Taxable Value', 'Integrated Tax Paid', 'Central Tax Paid', 'State/UT Tax Paid',
+    'Cess Paid', 'ITC Availability'];
+  const sample = ['24AAACX1234B1Z2', 'Sample Supplier Pvt Ltd', 'INV/25-26/0001', 'Regular', '05-04-2025', 11800,
+    '24-Gujarat', 'N', 18, 10000, 0, 900, 900, 0, 'Inputs'];
+  const ws = XLSX.utils.aoa_to_sheet([headers, sample]);
+  ws['!cols'] = headers.map((h) => ({ wch: Math.max(14, h.length + 2) }));
+  const notes = XLSX.utils.aoa_to_sheet([
+    ['How to use this template'],
+    [`Company: ${companyName || '—'}   GSTIN: ${gstin || '—'}   Period: ${period || '—'}`],
+    [''],
+    ['1. One row per purchase invoice (or credit / debit note — put "Credit Note" / "Debit Note" in Invoice type).'],
+    ['2. Dates as DD-MM-YYYY. Amounts in rupees, without commas or currency signs.'],
+    ['3. Inter-state: fill Integrated Tax Paid. Intra-state: fill Central and State/UT Tax Paid.'],
+    ['4. Reverse Charge: Y or N. ITC Availability: Inputs, Capital goods, Input services or Ineligible.'],
+    ['5. Delete the sample row, save, and upload this file as the Purchase Register in GST Sphere.'],
+  ]);
+  notes['!cols'] = [{ wch: 110 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Purchase Register');
+  XLSX.utils.book_append_sheet(wb, notes, 'Instructions');
+  const safe = (v) => String(v || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  XLSX.writeFile(wb, `Purchase_Register_Template${companyName ? `_${safe(companyName)}` : ''}${period ? `_${safe(period)}` : ''}.xlsx`);
+  toast.success('Template downloaded — fill it and upload it as the Purchase Register.');
 }
 
 /** ── Master Books Parser ──────────────────────────────────────────────────
@@ -4965,7 +5005,7 @@ const EditSessionModal = ({ session, clients, onSave, onClose }) => {
 /* ═══════════════════════════════════════════════════════════════════════════
    HISTORY VIEW — past reconciliation sessions
 ═══════════════════════════════════════════════════════════════════════════ */
-const HistoryView = ({ onOpenSession, clients = [] }) => {
+const HistoryView = ({ onOpenSession, onNewSession, clients = [] }) => {
   const [sessions,  setSessions]  = useState([]);
   const [loading,   setLoading]   = useState(true);
   const [deleting,  setDeleting]  = useState(null);
@@ -5115,7 +5155,7 @@ const HistoryView = ({ onOpenSession, clients = [] }) => {
                   </button>
                   {/* New Session */}
                   <button
-                    onClick={e => { e.stopPropagation(); handleNewSession(); }}
+                    onClick={e => { e.stopPropagation(); onNewSession?.({ clientName: s.client_name, clientGstin: s.client_gstin, clientId: s.client_id }); }}
                     title="Save this session and start a new reconciliation"
                     className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:hover:bg-emerald-900/50 text-emerald-600 dark:text-emerald-300 text-xs font-semibold border border-emerald-200 dark:border-emerald-800 transition-colors"
                   >
@@ -6062,10 +6102,13 @@ const EMPTY_COMPANY = {
 };
 
 export default function GSTReconciliation() {
-  const [pageView,        setPageView]        = useState(() => {   // 'new' | 'history' | 'clients' | 'session' | 'gstr9' | 'gstr9c'
+  const [pageView,        setPageView]        = useState('new');   // 2B module: 'new' | 'history' | 'clients'
+  const [sphereModule,    setSphereModule]    = useState(() => {   // '2b' | 'gstr9' | 'gstr9c'
     const v = new URLSearchParams(window.location.search).get('view');
-    return v === 'gstr9' || v === 'gstr9c' ? v : 'new';
+    return v === 'gstr9' || v === 'gstr9c' ? v : '2b';
   });
+  const [annualView,      setAnnualView]      = useState(() => (new URLSearchParams(window.location.search).get('return') ? 'history' : 'new'));
+  const [annualNav,       setAnnualNav]       = useState(0);       // bumps to close an open annual return when the sub-nav is used
   const [clientDetail,    setClientDetail]    = useState(null);   // null | {client_id,client_name,client_gstin,...}
   const [sessions,        setSessions]        = useState([]);     // list of saved sessions for "New Session" tab
   const [portalFile,      setPortalFile]       = useState(null);
@@ -6861,6 +6904,29 @@ export default function GSTReconciliation() {
     // This ensures the new session will still be associated with the same client.
   }, [results, period, company]);
 
+  const startNewSessionFor = ({ clientName: cn, clientGstin: cg, clientId: cid } = {}) => {
+    handleReset();
+    setCompany(prev => ({ ...EMPTY_COMPANY, name: cn || '', gstin: cg || '' }));
+    // Restore selectedClient so the auto-saved session links to the right client
+    // (prevents a duplicate client card being created in the Clients view)
+    if (cid) {
+      const matchedClient = clients?.find(c => c.id === cid);
+      if (matchedClient) setSelectedClient(matchedClient);
+    }
+    setClientDetail(null);
+    setPageView('new');
+    // Load persisted trade names from backend so party names carry over to the new session
+    api.get('/gst-reconciliation/trade-names')
+      .then(r => {
+        const backendNames = r.data?.names || {};
+        if (Object.keys(backendNames).length) {
+          setManualTradeNames(prev => ({ ...prev, ...backendNames }));
+        }
+      })
+      .catch(() => {});
+    toast.success(`Starting new session for ${cn || 'this client'}.`);
+  };
+
   const activeRecords = results && activeTab !== 'search'
     ? { matched:results.matched, mismatch:results.mismatch, portalOnly:results.portalOnly, booksOnly:results.booksOnly, crossGstin: results.crossGstin||[] }[activeTab] || []
     : [];
@@ -6871,33 +6937,27 @@ export default function GSTReconciliation() {
     <div className="min-h-full bg-slate-50 dark:bg-slate-900">
       <div className="w-full">
 
-        {/* ── Dashboard-Style Banner ── */}
+        {/* ── GST Sphere header ── */}
         <motion.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          className="rounded-2xl mb-5 overflow-hidden shadow-md"
-          style={{ background: 'linear-gradient(135deg, #1e3a5f 0%, #1F6FB2 60%, #2563eb 100%)' }}
+          className="relative rounded-2xl mb-4 overflow-hidden shadow-lg shadow-blue-950/10 ring-1 ring-black/5"
+          style={{ background: 'linear-gradient(120deg, #07152f 0%, #0f2a5c 45%, #1d4ed8 100%)' }}
         >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-5">
-            <div className="flex items-center gap-4">
-              <div className="p-3 rounded-xl bg-white/15 backdrop-blur-sm flex-shrink-0">
-                <ArrowLeftRight className="h-6 w-6 text-white"/>
+          <div aria-hidden className="pointer-events-none absolute inset-0 opacity-[0.06]"
+            style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)', backgroundSize: '28px 28px' }} />
+          <div aria-hidden className="pointer-events-none absolute -right-20 -top-28 h-72 w-72 rounded-full bg-sky-400/25 blur-3xl" />
+          <div className="relative flex flex-col tablet:flex-row tablet:items-center tablet:justify-between gap-4 p-5">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="h-12 w-12 rounded-2xl bg-white/10 ring-1 ring-white/20 flex items-center justify-center flex-shrink-0">
+                <ShieldCheck className="h-6 w-6 text-white"/>
               </div>
-              <div>
-                <p className="text-white/70 text-xs font-medium uppercase tracking-wider mb-0.5">CompliGenie · GST Sphere</p>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <h1 className="text-xl font-bold text-white leading-tight">GST Sphere</h1>
-                  <Link
-                    to="/gst-portal-sync"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-[11px] font-semibold transition-all border border-white/25"
-                  >
-                    <Globe className="h-3 w-3" />
-                    Live Portal Sync &amp; Free API Hub →
-                  </Link>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="text-xl tablet:text-2xl font-bold text-white tracking-tight leading-tight">GST Sphere</h1>
+                  <span className="px-2 py-0.5 rounded-full bg-white/10 ring-1 ring-white/15 text-[10px] font-semibold uppercase tracking-wider text-sky-100">CompliGenie</span>
                 </div>
-                <p className="text-white/65 text-xs mt-0.5">{pageView === 'gstr9' || pageView === 'gstr9c'
-                  ? 'Prepare GSTR-9 annual return and GSTR-9C reconciliation statement from portal returns, books and audited financials'
-                  : <>Reconcile GSTR-2B (GST Portal) with Purchase Register (Books) &amp; Electronic Ledgers</>}</p>
+                <p className="text-white/70 text-xs tablet:text-[13px] mt-0.5">{(SPHERE_MODULES.find(m => m.id === sphereModule) || SPHERE_MODULES[0]).sub}</p>
               </div>
             </div>
             {/* Metric tiles — shown once results are loaded */}
@@ -6918,7 +6978,14 @@ export default function GSTReconciliation() {
                   </div>
                 ))}
               </div>
-            ) : null}
+            ) : (
+              <Link
+                to="/gst-portal-sync"
+                className="self-start tablet:self-auto inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 ring-1 ring-white/20 text-white text-xs font-semibold transition-all whitespace-nowrap"
+              >
+                <Globe className="h-3.5 w-3.5" /> Live Portal Sync &amp; API Hub <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+              </Link>
+            )}
           </div>
           {/* Export buttons strip when results exist */}
           {results && (
@@ -6969,43 +7036,79 @@ export default function GSTReconciliation() {
               </button>
             </div>
           )}
+          {!results && (
+            <div className="relative flex gap-1 px-2 tablet:px-3 overflow-x-auto no-scrollbar border-t border-white/10 bg-black/10">
+              {SPHERE_MODULES.map(m => (
+                <button
+                  key={m.id}
+                  onClick={() => { setSphereModule(m.id); setClientDetail(null); setAnnualNav(n => n + 1); }}
+                  className={`relative flex-shrink-0 flex items-center gap-2 px-3.5 py-3 text-[13px] font-semibold whitespace-nowrap transition-colors ${sphereModule === m.id ? 'text-white' : 'text-white/55 hover:text-white/90'}`}
+                >
+                  <m.icon className="h-4 w-4" />
+                  <span className="hidden tablet-md:inline">{m.label}</span><span className="tablet-md:hidden">{m.short}</span>
+                  {m.badge && <span className="px-1.5 py-px rounded bg-emerald-400/20 text-emerald-200 text-[9px] font-bold uppercase tracking-wide">{m.badge}</span>}
+                  {sphereModule === m.id && <span className="absolute left-2 right-2 bottom-0 h-[3px] rounded-t-full bg-white" />}
+                </button>
+              ))}
+            </div>
+          )}
         </motion.div>
 
-        {/* ── Page View Switcher ── */}
+        {/* ── Module sub-navigation ── */}
         {!results && (
-          <div className="flex flex-wrap gap-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl mb-5 w-fit p-1 shadow-sm">
-            {[
-              { id: 'new',     label: 'New Reconciliation', icon: ArrowLeftRight },
-              { id: 'clients', label: 'Clients',            icon: Building2 },
-              { id: 'history', label: 'History',            icon: History },
-              { id: 'gstr9',   label: 'GSTR-9 Annual Return', icon: FileText },
-              { id: 'gstr9c',  label: 'GSTR-9C Reconciliation', icon: FileSpreadsheet },
-            ].map(v => (
-              <button
-                key={v.id}
-                onClick={() => { setPageView(v.id); setClientDetail(null); }}
-                className={`flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-medium transition-all ${
-                  pageView === v.id
-                    ? 'bg-indigo-50 dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm border border-indigo-100 dark:border-slate-600'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
-                }`}
-              >
-                <v.icon className="h-3.5 w-3.5" />
-                {v.label}
-              </button>
-            ))}
+          <div className="mb-5 flex">
+            <div className="flex gap-1 overflow-x-auto no-scrollbar bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-1 shadow-sm max-w-full">
+              {(sphereModule === '2b'
+                ? [
+                    { id: 'new',     label: 'New Reconciliation', icon: Plus },
+                    { id: 'clients', label: 'Clients',            icon: Building2 },
+                    { id: 'history', label: 'History',            icon: History },
+                  ]
+                : [
+                    { id: 'new',     label: sphereModule === 'gstr9c' ? 'New GSTR-9C' : 'New GSTR-9', icon: Plus },
+                    { id: 'history', label: 'Saved Returns', icon: History },
+                  ]
+              ).map(v => {
+                const active = sphereModule === '2b' ? pageView === v.id : annualView === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    onClick={() => {
+                      if (sphereModule === '2b') { setPageView(v.id); setClientDetail(null); }
+                      else { setAnnualView(v.id); setAnnualNav(n => n + 1); }
+                    }}
+                    className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-all ${
+                      active
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <v.icon className="h-3.5 w-3.5" />
+                    {v.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
         {/* ── GSTR-9 / GSTR-9C ── */}
-        {(pageView === 'gstr9' || pageView === 'gstr9c') && !results && (
+        {sphereModule !== '2b' && !results && (
           <React.Suspense fallback={<div className="flex justify-center p-16"><Loader2 className="h-6 w-6 animate-spin text-indigo-500" /></div>}>
-            <GSTAnnualReturns key={pageView} focus={pageView} clients={clients} />
+            <GSTAnnualReturns
+              key={`${sphereModule}-${annualNav}`}
+              focus={sphereModule}
+              view={annualView}
+              onViewChange={setAnnualView}
+              clients={clients}
+              ClientSelector={ClientSelector}
+              lookupGstin={clientGstinLookup}
+            />
           </React.Suspense>
         )}
 
         {/* ── Clients View ── */}
-        {pageView === 'clients' && !results && !clientDetail && (
+        {sphereModule === '2b' && pageView === 'clients' && !results && !clientDetail && (
           <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm">
             <div className="flex items-center gap-3 mb-5">
               <Building2 className="h-5 w-5 text-indigo-500" />
@@ -7021,7 +7124,7 @@ export default function GSTReconciliation() {
         )}
 
         {/* ── Client Detail View (drill-in) ── */}
-        {pageView === 'clients' && !results && clientDetail && (
+        {sphereModule === '2b' && pageView === 'clients' && !results && clientDetail && (
           <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm">
             <ClientDetailView
               clientKey={clientDetail.client_id || (clientDetail.client_name||'unknown').toLowerCase()}
@@ -7062,41 +7165,20 @@ export default function GSTReconciliation() {
                   .catch(() => {});
                 toast.success('Reconciliation loaded — fully editable.');
               }}
-              onNewSession={({ clientName: cn, clientGstin: cg, clientId: cid } = {}) => {
-                handleReset();
-                setCompany(prev => ({ ...EMPTY_COMPANY, name: cn || '', gstin: cg || '' }));
-                // Restore selectedClient so the auto-saved session links to the right client
-                // (prevents a duplicate client card being created in the Clients view)
-                if (cid) {
-                  const matchedClient = clients?.find(c => c.id === cid);
-                  if (matchedClient) setSelectedClient(matchedClient);
-                }
-                setClientDetail(null);
-                setPageView('new');
-                // Load persisted trade names from backend so party names carry over to the new session
-                api.get('/gst-reconciliation/trade-names')
-                  .then(r => {
-                    const backendNames = r.data?.names || {};
-                    if (Object.keys(backendNames).length) {
-                      setManualTradeNames(prev => ({ ...prev, ...backendNames }));
-                    }
-                  })
-                  .catch(() => {});
-                toast.success(`Starting new session for ${cn || 'this client'}.`);
-              }}
+              onNewSession={startNewSessionFor}
             />
           </div>
         )}
 
         {/* ── History View ── */}
-        {pageView === 'history' && !results && (
+        {sphereModule === '2b' && pageView === 'history' && !results && (
           <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm">
             <div className="flex items-center gap-3 mb-5">
               <History className="h-5 w-5 text-indigo-500" />
               <h2 className="font-semibold text-slate-800 dark:text-slate-100">Reconciliation History</h2>
               <span className="ml-auto text-[11px] text-slate-400">Click <strong className="text-indigo-500">Open</strong> on any entry to reload the full reconciliation, edit it, and re-generate reports.</span>
             </div>
-            <HistoryView clients={clients} onOpenSession={(payload) => {
+            <HistoryView clients={clients} onNewSession={startNewSessionFor} onOpenSession={(payload) => {
               // Restore full reconciliation into the active workspace
               setResults(payload.result);
               setActiveTab('matched');
@@ -7136,8 +7218,28 @@ export default function GSTReconciliation() {
         )}
 
         {/* ── Upload + Company Details Section ── */}
-        {pageView === 'new' && !results && (
-          <motion.div initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 mb-5 shadow-sm">
+        {sphereModule === '2b' && pageView === 'new' && !results && (
+          <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-3 mb-4 shadow-sm overflow-x-auto no-scrollbar">
+            <ol className="flex items-center gap-2 min-w-max">
+              {[
+                { label: 'Client & company', done: !!(company.name && company.gstin) },
+                { label: 'Tax period',       done: !!period },
+                { label: 'Upload files',     done: !!(portalFile && booksFile) },
+                { label: 'Reconcile',        done: false },
+              ].map((st, i, arr) => (
+                <li key={st.label} className="flex-shrink-0 flex items-center gap-2 whitespace-nowrap">
+                  <span className={`h-6 w-6 rounded-full text-[11px] font-bold flex items-center justify-center ${st.done ? 'bg-emerald-500 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300'}`}>
+                    {st.done ? <CheckCircle2 className="h-3.5 w-3.5" /> : i + 1}
+                  </span>
+                  <span className={`text-xs font-medium ${st.done ? 'text-slate-800 dark:text-slate-100' : 'text-slate-400'}`}>{st.label}</span>
+                  {i < arr.length - 1 && <span className="w-8 tablet:w-16 h-px bg-slate-200 dark:bg-slate-600" />}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+        {sphereModule === '2b' && pageView === 'new' && !results && (
+          <motion.div initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 tablet:p-6 mb-5 shadow-sm">
 
             {/* Client Selector */}
             <div className="mb-5">

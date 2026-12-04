@@ -154,9 +154,24 @@ def _close(a: dict, b: dict, tol: float = TOLERANCE) -> bool:
     return abs(float(a.get("txval") or 0) - float(b.get("txval") or 0)) <= tol and abs(tax_of(a) - tax_of(b)) <= tol
 
 
-def match(books: List[dict], portal: List[dict], party_key: bool = True) -> List[dict]:
+DEFAULT_SETTINGS = {"tolerance": TOLERANCE, "fuzzy": True}
+
+
+def settings_of(ret: Optional[dict]) -> Dict[str, Any]:
+    s = dict(DEFAULT_SETTINGS)
+    s.update({k: v for k, v in ((ret or {}).get("settings") or {}).items() if k in DEFAULT_SETTINGS or k in ("auto_ai", "auto_reasons")})
+    try:
+        s["tolerance"] = min(max(float(s.get("tolerance") or 0), 0.0), 100000.0)
+    except (TypeError, ValueError):
+        s["tolerance"] = TOLERANCE
+    s["fuzzy"] = bool(s.get("fuzzy", True))
+    return s
+
+
+def match(books: List[dict], portal: List[dict], party_key: bool = True, tol: float = TOLERANCE, fuzzy: bool = True) -> List[dict]:
     """Exact number, then fuzzy number (FY tags / prefixes / zeros removed), then
-    the last numeric run when the amounts also agree. Returns one row per pair or orphan."""
+    the last numeric run when the amounts also agree. Returns one row per pair or orphan.
+    *tol* is the rupee difference still treated as matched; *fuzzy* off keeps only exact numbers."""
     def pk(r):
         return (r["gstin"] if party_key else "", r["doc"])
 
@@ -177,7 +192,7 @@ def match(books: List[dict], portal: List[dict], party_key: bool = True) -> List
         for p in bucket:
             if id(p) in used:
                 continue
-            if need_close and not _close(b, p, max(TOLERANCE, 0.01 * float(b.get("txval") or 0))):
+            if need_close and not _close(b, p, max(tol, 0.01 * float(b.get("txval") or 0))):
                 continue
             used.add(id(p))
             return p
@@ -186,20 +201,20 @@ def match(books: List[dict], portal: List[dict], party_key: bool = True) -> List
     for b in books:
         p = take(by_raw.get(pk(b) + (str(b.get("inv_no") or "").strip().upper(),), []), b, False)
         how = "exact"
-        if p is None and b.get("inv_key"):
+        if p is None and fuzzy and b.get("inv_key"):
             p, how = take(by_key.get(pk(b) + (b["inv_key"],), []), b, False), "fuzzy"
-        if p is None and b.get("num_key"):
+        if p is None and fuzzy and b.get("num_key"):
             p, how = take(by_num.get(pk(b) + (b["num_key"],), []), b, True), "number+amount"
-        rows.append(_pair(b, p, how))
+        rows.append(_pair(b, p, how, tol))
     for p in portal:
         if id(p) not in used:
-            rows.append(_pair(None, p, ""))
+            rows.append(_pair(None, p, "", tol))
     return rows
 
 
-def _pair(b: Optional[dict], p: Optional[dict], how: str) -> dict:
+def _pair(b: Optional[dict], p: Optional[dict], how: str, tol: float = TOLERANCE) -> dict:
     if b and p:
-        status = "matched" if _close(b, p) else "mismatch"
+        status = "matched" if _close(b, p, tol) else "mismatch"
     else:
         status = "books_only" if b else "portal_only"
     base = b or p
@@ -227,14 +242,15 @@ def _month(d: str) -> str:
     return f"{dd.month:02d}{dd.year}" if dd else ""
 
 
-def outward(ds: dict) -> Dict[str, Any]:
+def outward(ds: dict, settings: Optional[dict] = None) -> Dict[str, Any]:
+    st = settings or DEFAULT_SETTINGS
     fy: FY = ds["fy"]
     g1_cur = [r for r in ds["gstr1"] if fy.period_in_fy(r["period"])]
     g1_next = [r for r in ds["gstr1"] if fy.period_in_next_window(r["period"]) and fy.in_fy(_d(r["date"]))]
     sales = [r for r in ds["sales"] if fy.in_fy(_d(r["date"])) or not r["date"]]
     # B2C sales are reported as state/rate summaries and nil/exempt/non-GST as totals: compared in aggregate below
     inv_level = lambda rs: [r for r in rs if r["cat"] not in ("B2CS", "B2C", "ECO", "NIL", "EXEMPT", "NONGST")]  # noqa: E731
-    rows = match(inv_level(sales), inv_level(g1_cur + g1_next))
+    rows = match(inv_level(sales), inv_level(g1_cur + g1_next), tol=st["tolerance"], fuzzy=st["fuzzy"])
     for row in rows:
         p = row.get("portal") or {}
         row["spillover"] = bool(p and fy.period_in_next_window(p.get("period") or ""))
@@ -266,11 +282,13 @@ def outward(ds: dict) -> Dict[str, Any]:
             "counts": _counts(rows), "spillover": [r for r in rows if r["spillover"]]}
 
 
-def inward(ds: dict) -> Dict[str, Any]:
+def inward(ds: dict, settings: Optional[dict] = None) -> Dict[str, Any]:
+    st = settings or DEFAULT_SETTINGS
     fy: FY = ds["fy"]
     g2_fy = [r for r in ds["gstr2b"] if fy.in_fy(_d(r["date"])) and (fy.period_in_fy(r["period"]) or fy.period_in_next_window(r["period"]) or not r["period"])]
     purch = [r for r in ds["purchases"] if (fy.in_fy(_d(r["date"])) or not r["date"]) and r["cat"] not in ("IMPS",)]
-    rows = match([r for r in purch if r["cat"] not in ("IMPG",)], [r for r in g2_fy if r["cat"] not in ("IMPG", "ISD")])
+    rows = match([r for r in purch if r["cat"] not in ("IMPG",)], [r for r in g2_fy if r["cat"] not in ("IMPG", "ISD")],
+                 tol=st["tolerance"], fuzzy=st["fuzzy"])
     for row in rows:
         p = row.get("portal") or {}
         row["next_fy_2b"] = bool(p and fy.period_in_next_window(p.get("period") or ""))

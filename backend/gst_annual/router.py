@@ -65,6 +65,10 @@ class ReturnIn(BaseModel):
     aggregate_turnover: float = 0
     registration_type: str = "Regular"
     notes: str = ""
+    address: str = ""
+    email: str = ""
+    phone: str = ""
+    settings: Dict[str, Any] = {}
 
 
 @router.get("/returns")
@@ -81,12 +85,14 @@ async def create_return(body: ReturnIn, current_user: User = Depends(get_current
     fy = body.fy.strip()
     if not re.match(r"^\d{4}-\d{2}$", fy):
         raise HTTPException(400, "Financial year must look like 2025-26.")
-    if await db.gst_annual_returns.find_one({"gstin": gstin, "fy": fy}, {"_id": 1}):
-        raise HTTPException(409, f"An annual return for {gstin} / FY {fy} already exists.")
+    existing = await db.gst_annual_returns.find_one({"gstin": gstin, "fy": fy}, {"_id": 0, "id": 1})
+    if existing:
+        raise HTTPException(409, {"message": f"An annual return for {gstin} / FY {fy} already exists.", "existing_id": existing["id"]})
     rid = str(uuid.uuid4())
     doc = {"id": rid, **body.model_dump(), "gstin": gstin, "fy": fy, "pan": body.pan or gstin[2:12],
            "state": P.STATE_CODES.get(gstin[:2], ""), "status": "Draft", "overrides": {}, "class_overrides": {},
            "reasons": {}, "created_at": _now(), "updated_at": _now(), "created_by": str(current_user.id), "snapshot": None}
+    doc["settings"] = E.settings_of(doc)
     await db.gst_annual_returns.insert_one(dict(doc))
     await _audit(rid, current_user, "create", detail=f"{gstin} FY {fy}")
     doc.pop("_id", None)
@@ -106,8 +112,11 @@ async def get_return(rid: str, current_user: User = Depends(get_current_user)):
 @router.patch("/returns/{rid}")
 async def update_return(rid: str, body: Dict[str, Any] = Body(...), current_user: User = Depends(get_current_user)):
     await _get(rid)
-    allowed = {"legal_name", "trade_name", "aggregate_turnover", "registration_type", "notes", "status", "client_id", "pan_share"}
+    allowed = {"legal_name", "trade_name", "aggregate_turnover", "registration_type", "notes", "status", "client_id", "pan_share",
+               "address", "email", "phone", "settings"}
     upd = {k: v for k, v in body.items() if k in allowed}
+    if "settings" in upd:
+        upd["settings"] = E.settings_of({"settings": upd["settings"] if isinstance(upd["settings"], dict) else {}})
     if "status" in upd and upd["status"] not in STATUSES:
         raise HTTPException(400, "Unknown status.")
     upd["updated_at"] = _now()
@@ -279,7 +288,8 @@ async def _compute(ret: dict) -> Dict[str, Any]:
     turnover = float(ret.get("aggregate_turnover") or 0)
     cls = E.classify_purchases(ds, ret.get("class_overrides") or {})
     r37 = E.rule37(ds)
-    rec_out, rec_in = E.outward(ds), E.inward(ds)
+    st = E.settings_of(ret)
+    rec_out, rec_in = E.outward(ds, st), E.inward(ds, st)
     ov = {k.replace("~", "."): v for k, v in (ret.get("overrides") or {}).items()}
     overrides9 = {k[6:]: v for k, v in ov.items() if k.startswith("gstr9|")}
     overrides9c = {k[7:]: v for k, v in ov.items() if k.startswith("gstr9c|")}
