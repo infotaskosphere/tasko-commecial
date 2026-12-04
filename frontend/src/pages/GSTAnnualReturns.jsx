@@ -14,9 +14,12 @@ import { toast } from 'sonner';
 import {
   AlertTriangle, ArrowLeft, BookOpen, Bot, Calculator, CheckCircle2, ChevronRight, ClipboardList, Download, Eye,
   FileJson, FileSpreadsheet, FileText, Globe, History, Layers, Link2, Loader2, Lock, Plus, RefreshCw, RotateCcw,
-  Search, Settings2, ShieldAlert, ShieldCheck, Sparkles, Trash2, Upload, User, X,
+  Search, Send, Settings2, ShieldAlert, ShieldCheck, Sparkles, Trash2, Upload, User, X, Inbox, Zap,
 } from 'lucide-react';
 import api from '@/lib/api';
+import VendorFollowup from './GSTVendorFollowup.jsx';
+import AnnualBulk from './GSTAnnualBulk.jsx';
+import { GspFetch } from './GSTPortalConnect.jsx';
 
 /* ── formatting ─────────────────────────────────────────────────────────── */
 
@@ -250,24 +253,26 @@ const ZONE_TONE = {
 };
 const DEFAULT_SETTINGS = { tolerance: 1, fuzzy: true, auto_ai: true, auto_reasons: true };
 
-export default function GSTAnnualReturns({ focus = 'gstr9', view = 'new', onViewChange, clients = [], ClientSelector, lookupGstin }) {
+export default function GSTAnnualReturns({ focus = 'gstr9', view = 'new', onViewChange, clients = [], ClientSelector, lookupGstin, onOpenConnect }) {
   const [openId, setOpenId] = useState(() => {
     const url = new URL(window.location.href);
     const id = url.searchParams.get('return');
     if (id) { url.searchParams.delete('return'); window.history.replaceState(null, '', url.toString()); }
     return id || null;
   });
-  const open = (id) => { setOpenId(id); onViewChange?.('history'); };
+  const [from, setFrom] = useState('history');
+  const open = (id, origin = 'history') => { setFrom(origin); setOpenId(id); if (origin !== 'bulk') onViewChange?.('history'); };
   if (openId) {
     return (
-      <ReturnResults rid={openId} focus={focus}
-        onBack={() => { setOpenId(null); onViewChange?.('history'); }}
+      <ReturnResults rid={openId} focus={focus} onOpenConnect={onOpenConnect} backLabel={from === 'bulk' ? 'Bulk board' : 'History'}
+        onBack={() => { setOpenId(null); onViewChange?.(from); }}
         onNew={() => { setOpenId(null); onViewChange?.('new'); }}
-        onDeleted={() => { setOpenId(null); onViewChange?.('history'); }} />
+        onDeleted={() => { setOpenId(null); onViewChange?.(from); }} />
     );
   }
+  if (view === 'bulk') return <AnnualBulk clients={clients} onOpenReturn={(id) => open(id, 'bulk')} onOpenConnect={onOpenConnect} />;
   if (view === 'history') return <ReturnHistory focus={focus} onOpen={open} onNew={() => onViewChange?.('new')} />;
-  return <NewAnnualReturn focus={focus} clients={clients} ClientSelector={ClientSelector} lookupGstin={lookupGstin} onDone={open} />;
+  return <NewAnnualReturn focus={focus} clients={clients} ClientSelector={ClientSelector} lookupGstin={lookupGstin} onDone={open} onOpenConnect={onOpenConnect} />;
 }
 
 /* ── shared section header (numbered, like a guided form) ─────────────── */
@@ -345,7 +350,7 @@ function MultiDropZone({ item, tone, files, onAdd, onRemove }) {
   );
 }
 
-function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone }) {
+function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, onOpenConnect }) {
   const fys = useMemo(fyOptions, []);
   const [client, setClient] = useState(null);
   const [co, setCo] = useState({ legal_name: '', gstin: '', pan: '', address: '', phone: '', email: '', fy: fys[0], aggregate_turnover: '', registration_type: 'Regular' });
@@ -531,6 +536,13 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone }
           sub="Drop files into the matching box — each file is also checked by its content, so a misplaced file is still filed correctly."
           right={totalFiles > 0 && <span className="text-xs text-slate-500 whitespace-nowrap">{totalFiles} file{totalFiles > 1 ? 's' : ''} ready</span>}>
           <div className="space-y-5">
+            {onOpenConnect && (
+              <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl border border-indigo-100 dark:border-indigo-500/20 bg-gradient-to-r from-indigo-50 to-sky-50 dark:from-indigo-500/10 dark:to-sky-500/5">
+                <Globe className="h-4 w-4 text-indigo-600 flex-shrink-0" />
+                <p className="text-xs text-slate-700 dark:text-slate-200 flex-1 min-w-[220px]"><b>Skip the downloads folder.</b> With the free GST Sphere Connector, returns you download on gst.gov.in go straight into this return — or fetch the whole year through a GSP.</p>
+                <button type="button" className={btnGhost} onClick={onOpenConnect}>Portal Connect</button>
+              </div>
+            )}
             {UPLOAD_GROUPS.map((g) => (
               <div key={g.id}>
                 <div className="flex items-center gap-2 mb-2">
@@ -720,6 +732,7 @@ const RESULT_TABS = [
   { id: 'outward', label: 'Outward', icon: Globe },
   { id: 'inward', label: 'Inward', icon: BookOpen },
   { id: 'itc', label: 'ITC & Exceptions', icon: ShieldAlert },
+  { id: 'vendors', label: 'Supplier follow-up', icon: Send },
   { id: 'gstr9', label: 'GSTR-9', icon: ClipboardList },
   { id: 'gstr9c', label: 'GSTR-9C & Reasons', icon: Calculator },
   { id: 'risk', label: 'Risk & Export', icon: ShieldCheck },
@@ -753,7 +766,7 @@ function useExporter(rid) {
   return { run, busy, modal };
 }
 
-function ReturnResults({ rid, focus, onBack, onNew, onDeleted }) {
+function ReturnResults({ rid, focus, onBack, onNew, onDeleted, onOpenConnect, backLabel = 'History' }) {
   const [ret, setRet] = useState(null);
   const [data, setData] = useState(null);
   const [computing, setComputing] = useState(false);
@@ -792,7 +805,7 @@ function ReturnResults({ rid, focus, onBack, onNew, onDeleted }) {
     { label: 'Un-reconciled (5R)', value: rupee(sumFinal(data.gstr9c, '5R')), tone: Math.abs(sumFinal(data.gstr9c, '5R')) >= 1 ? 'text-amber-200' : 'text-emerald-200' },
     { label: 'Risk score', value: `${data.risk.score}/100`, tone: data.risk.level === 'High' ? 'text-rose-200' : data.risk.level === 'Medium' ? 'text-amber-200' : 'text-sky-200' },
   ] : [];
-  const needsData = !data && ['summary', 'outward', 'inward', 'itc', 'gstr9', 'gstr9c'].includes(tab);
+  const needsData = !data && ['summary', 'outward', 'inward', 'itc', 'gstr9', 'gstr9c', 'vendors'].includes(tab);
 
   return (
     <div className="space-y-4">
@@ -824,7 +837,7 @@ function ReturnResults({ rid, focus, onBack, onNew, onDeleted }) {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2 px-5 py-3 bg-black/20 border-t border-white/10">
-          <button onClick={onBack} className="flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-xs font-medium rounded-lg border border-white/20"><ArrowLeft className="h-3.5 w-3.5" />History</button>
+          <button onClick={onBack} className="flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-xs font-medium rounded-lg border border-white/20"><ArrowLeft className="h-3.5 w-3.5" />{backLabel}</button>
           <select value={ret.status} onChange={async (e) => { await api.patch(`/gst-annual/returns/${rid}`, { status: e.target.value }); loadReturn(); }}
             style={compact} className="text-xs px-2 rounded-lg bg-white/15 border border-white/20 text-white [&>option]:text-slate-800">
             {['Draft', 'In review', 'Reviewed', 'Filed'].map((s) => <option key={s}>{s}</option>)}
@@ -870,7 +883,8 @@ function ReturnResults({ rid, focus, onBack, onNew, onDeleted }) {
       {tab === 'gstr9' && data && <Gstr9Step data={data} rid={rid} onChanged={compute} onDrill={setDrill} onNext={() => setTab('gstr9c')} />}
       {tab === 'gstr9c' && data && <Gstr9cStep data={data} rid={rid} onChanged={compute} onDrill={setDrill} onNext={() => setTab('risk')} />}
       {tab === 'risk' && <RiskExportStep data={data} ret={ret} rid={rid} onChanged={refresh} onDeleted={onDeleted} exporter={exporter} />}
-      {tab === 'docs' && <UploadStep ret={ret} rid={rid} onChanged={loadReturn} onNext={async () => { const d = await refresh(); if (d) setTab('summary'); }} />}
+      {tab === 'vendors' && data && <VendorFollowup rid={rid} />}
+      {tab === 'docs' && <UploadStep ret={ret} rid={rid} onChanged={loadReturn} onOpenConnect={onOpenConnect} onNext={async () => { const d = await refresh(); if (d) setTab('summary'); }} />}
       {tab === 'setup' && <SetupStep ret={ret} rid={rid} onSaved={refresh} />}
 
       {exporter.modal}
@@ -905,7 +919,7 @@ function SummaryTab({ data, go, onDrill }) {
   const cards = [
     { label: 'Tax payable (4N)', value: rupee(v('4N')), sub: `On turnover ${crore(sumFinal(g9, '5N') - 0)}`, tone: 'indigo', go: 'gstr9' },
     { label: 'ITC availed (6O)', value: rupee(v('6O')), sub: `Net after reversals ${rupee(v('7J'))}`, tone: 'emerald', go: 'gstr9' },
-    { label: 'ITC at risk', value: rupee(n2(i.counts.books_only.books_tax) + Math.max(0, -v('8D'))), sub: `${i.counts.books_only.count} purchase invoice(s) not in 2B`, tone: 'rose', go: 'inward' },
+    { label: 'ITC at risk', value: rupee(n2(i.counts.books_only.books_tax) + Math.max(0, -v('8D'))), sub: `${i.counts.books_only.count} purchase invoice(s) not in 2B — chase suppliers`, tone: 'rose', go: 'vendors' },
     { label: 'Short-paid in 3B', value: rupee(shortMonths.reduce((s, m) => s + n2(m.g1_vs_3b_tax), 0)), sub: shortMonths.length ? `${shortMonths.length} month(s) — pay via DRC-03` : 'GSTR-1 and 3B agree', tone: shortMonths.length ? 'amber' : 'emerald', go: 'outward' },
   ];
   const tones = { indigo: 'from-indigo-50 border-indigo-200 text-indigo-700 dark:from-indigo-500/10 dark:border-indigo-500/30 dark:text-indigo-300',
@@ -916,6 +930,7 @@ function SummaryTab({ data, go, onDrill }) {
     ...(data.sources?.missing_gstr1?.length ? [{ t: `GSTR-1 missing for ${data.sources.missing_gstr1.length} month(s)`, go: 'docs' }] : []),
     ...(missing3b ? [{ t: `GSTR-3B missing for ${missing3b} month(s)`, go: 'docs' }] : []),
     ...(i.counts.portal_only.count ? [{ t: `Book or explain ${i.counts.portal_only.count} supplier invoice(s) seen only in GSTR-2B (Table 8)`, go: 'inward' }] : []),
+    ...(i.counts.books_only.count ? [{ t: `Chase suppliers for ${i.counts.books_only.count} purchase invoice(s) missing from GSTR-2B`, go: 'vendors' }] : []),
     ...(data.classification.low_confidence ? [{ t: `Confirm ${data.classification.low_confidence} low-confidence ITC classification(s)`, go: 'itc' }] : []),
     ...reasonsOpen.map((t) => ({ t: `Give reasons for ${t.diffRow} in GSTR-9C Table ${t.reason}`, go: 'gstr9c' })),
     ...(data.validation.errors.length ? [{ t: `${data.validation.errors.length} validation error(s) to clear before export`, go: 'risk' }] : []),
@@ -1106,7 +1121,7 @@ function Coverage({ label, have, months }) {
   );
 }
 
-function UploadStep({ ret, rid, onChanged, onNext }) {
+function UploadStep({ ret, rid, onChanged, onNext, onOpenConnect }) {
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('');
   const [drag, setDrag] = useState(false);
@@ -1221,6 +1236,7 @@ function UploadStep({ ret, rid, onChanged, onNext }) {
       </div>
 
       <div className="space-y-4">
+        <PortalCard ret={ret} rid={rid} onChanged={onChanged} onOpenConnect={onOpenConnect} />
         <div className={`${card} p-5 space-y-2`}>
           <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">Month coverage</h3>
           <Coverage label="GSTR-1" have={periodsOf(['GSTR1_JSON'])} months={months} />
@@ -1245,6 +1261,31 @@ function UploadStep({ ret, rid, onChanged, onNext }) {
       <SessionsDialog open={sessionsOpen} gstin={ret.gstin} rid={rid} onClose={() => setSessionsOpen(false)} onLinked={() => { setSessionsOpen(false); onChanged(); }} />
       <Confirm open={!!confirmDel} title="Remove document" danger confirmLabel="Remove" onClose={() => setConfirmDel(null)} onConfirm={del}
         body={<p>Remove <b>{confirmDel?.filename}</b> and its {confirmDel?.record_count} records from this workspace?</p>} />
+    </div>
+  );
+}
+
+function PortalCard({ ret, rid, onChanged, onOpenConnect }) {
+  const [busy, setBusy] = useState(false);
+  const [gsp, setGsp] = useState(false);
+  const pull = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/gst-annual/returns/${rid}/pull-inbox`);
+      toast.success(data.added ? `${data.added} document(s) added from the portal inbox` : 'Nothing new in the portal inbox for this GSTIN and year');
+      onChanged();
+    } catch (e) { toast.error(errText(e, 'Could not read the inbox')); } finally { setBusy(false); }
+  };
+  return (
+    <div className={`${card} p-5`}>
+      <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2"><Globe className="h-4 w-4 text-indigo-500" />From the GST portal</h3>
+      <p className="text-[11px] text-slate-500 mt-1">Files downloaded with the GST Sphere Connector, or fetched through a GSP, are filed here automatically.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button className={btnPrimary} disabled={busy} onClick={pull}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Inbox className="h-3.5 w-3.5" />}Pull from portal inbox</button>
+        <button className={btnGhost} onClick={() => setGsp((v) => !v)}><Zap className="h-3.5 w-3.5" />Fetch via GSP</button>
+        {onOpenConnect && <button className={btnGhost} onClick={onOpenConnect}><Link2 className="h-3.5 w-3.5" />Browser extension</button>}
+      </div>
+      {gsp && <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-700"><GspFetch gstin={ret.gstin} fy={ret.fy} compactMode onDone={() => onChanged()} /></div>}
     </div>
   );
 }

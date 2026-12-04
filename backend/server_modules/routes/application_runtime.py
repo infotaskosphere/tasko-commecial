@@ -692,6 +692,14 @@ from backend.module_data_excel import router as module_data_excel_router  # noqa
 api_router.include_router(module_data_excel_router)  # Full module Excel export/import (clients, tasks, ...)
 from backend.gst_annual.router import router as gst_annual_router  # noqa: E402
 api_router.include_router(gst_annual_router)  # GST Sphere: GSTR-9 / GSTR-9C
+from backend.gst_annual.vendors import router as gst_annual_vendors_router  # noqa: E402
+from backend.gst_annual.bulk import router as gst_annual_bulk_router  # noqa: E402
+from backend.gst_annual.connector import router as gst_annual_connector_router  # noqa: E402
+from backend.gst_annual.gsp import router as gst_annual_gsp_router  # noqa: E402
+api_router.include_router(gst_annual_vendors_router)    # supplier follow-up
+api_router.include_router(gst_annual_bulk_router)       # bulk GSTR-9 for CA firms
+api_router.include_router(gst_annual_connector_router)  # portal inbox + browser connector
+api_router.include_router(gst_annual_gsp_router)        # GSTN API through a GSP
 api_router.include_router(invoicing_router)
 api_router.include_router(accounting_router)
 api_router.include_router(party_ledgers_router)   # Customer/Vendor sub-ledgers under AR/AP control accounts

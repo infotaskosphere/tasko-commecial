@@ -17,6 +17,8 @@ import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
 import { lookupGSTIN, decodeGSTIN } from '@/lib/gstApi';
 // GSTR-9 / GSTR-9C workspaces load only when one of those views is opened.
 const GSTAnnualReturns = React.lazy(() => import('./GSTAnnualReturns.jsx'));
+const GSTBulkReco = React.lazy(() => import('./GSTBulkReco.jsx'));
+const PortalConnect = React.lazy(() => import('./GSTPortalConnect.jsx'));
 
 // GST Sphere modules: each has its own sub-navigation under the header.
 const SPHERE_MODULES = [
@@ -514,6 +516,32 @@ function parseBooksFile(workbook, filename) {
 
   // ── 5. Fallback flexible parser ────────────────────────────────────────
   return _parseBooksFallback(rows, hi);
+}
+
+/** GSTR-2B JSON (portal download, GST Sphere Connector or GSP) → the same rows as the B2B sheet of the 2B Excel. */
+function parse2BJson(obj) {
+  const data = obj && typeof obj.data === 'object' ? obj.data : obj;
+  const b2b = data?.docdata?.b2b || [];
+  const out = [];
+  for (const party of b2b) {
+    const gstin = normaliseGSTIN(party.ctin);
+    for (const inv of party.inv || []) {
+      const items = inv.items || [];
+      const sum = (k) => items.reduce((s, it) => s + toNum(it[k]), 0);
+      const invNo = normaliseInvoice(inv.inum);
+      if (!gstin || !invNo) continue;
+      out.push({
+        gstin, invoiceNo: invNo, invoiceNoRaw: String(inv.inum || ''),
+        invoiceDate: fmtDate(inv.dt), invoiceValue: toNum(inv.val),
+        taxableValue: items.length ? sum('txval') : toNum(inv.txval), igst: items.length ? sum('igst') : toNum(inv.igst),
+        cgst: items.length ? sum('cgst') : toNum(inv.cgst), sgst: items.length ? sum('sgst') : toNum(inv.sgst), cess: items.length ? sum('cess') : toNum(inv.cess),
+        placeOfSupply: inv.pos || '', reverseCharge: inv.rev || 'N', invoiceType: inv.typ === 'R' ? 'Regular' : (inv.typ || ''),
+        tradeOrLegalName: party.trdnm || '', itcAvailability: String(inv.itcavl || 'Y').toUpperCase() === 'Y' ? 'Yes' : 'No',
+        filingDate: fmtDate(party.supfildt), rate: 0, source: 'portal',
+      });
+    }
+  }
+  return out;
 }
 
 function parseGSTPortalFile(workbook) {
@@ -1688,6 +1716,17 @@ function reconcile(portalData, booksData) {
 const fmt = n => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n || 0);
 const sumVal = (arr, src) => arr.reduce((s, r) => s + (r[src]?.invoiceValue || 0), 0);
 const sumTax = (arr, src) => arr.reduce((s, r) => { const i = r[src]; return s + (i ? i.igst+i.cgst+i.sgst : 0); }, 0);
+/** The summary saved with every 2B session (single or bulk). */
+function summariseReco(res, portalData, booksData) {
+  return {
+    total_portal: portalData.length, total_books: booksData.length,
+    matched_count: res.matched.length, mismatch_count: res.mismatch.length, portal_only_count: res.portalOnly.length, books_only_count: res.booksOnly.length,
+    matched_value: sumVal(res.matched, 'portal'), mismatch_value: sumVal(res.mismatch, 'portal'),
+    portal_only_value: sumVal(res.portalOnly, 'portal'), books_only_value: sumVal(res.booksOnly, 'books'),
+    matched_tax: sumTax(res.matched, 'portal'), mismatch_tax: sumTax(res.mismatch, 'portal'),
+    portal_only_tax: sumTax(res.portalOnly, 'portal'), books_only_tax: sumTax(res.booksOnly, 'books'),
+  };
+}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    EXPORT FUNCTIONS — Fixed PDF, Word, Excel
@@ -6109,6 +6148,7 @@ export default function GSTReconciliation() {
   });
   const [annualView,      setAnnualView]      = useState(() => (new URLSearchParams(window.location.search).get('return') ? 'history' : 'new'));
   const [annualNav,       setAnnualNav]       = useState(0);       // bumps to close an open annual return when the sub-nav is used
+  const [connectOpen,     setConnectOpen]     = useState(false);   // Portal Connect drawer
   const [clientDetail,    setClientDetail]    = useState(null);   // null | {client_id,client_name,client_gstin,...}
   const [sessions,        setSessions]        = useState([]);     // list of saved sessions for "New Session" tab
   const [portalFile,      setPortalFile]       = useState(null);
@@ -6927,6 +6967,43 @@ export default function GSTReconciliation() {
     toast.success(`Starting new session for ${cn || 'this client'}.`);
   };
 
+  const openSavedSession = (payload) => {
+  // Restore full reconciliation into the active workspace
+  setResults(payload.result);
+  setActiveTab('matched');
+  setPeriod(payload.period || '');
+  if (payload.company && Object.keys(payload.company).length) {
+    setCompany(prev => ({ ...prev, ...payload.company }));
+  } else if (payload.clientName || payload.clientGstin) {
+    setCompany(prev => ({ ...prev, name: payload.clientName || prev.name, gstin: payload.clientGstin || prev.gstin }));
+  }
+  setLoadedSessionId(payload.sessionId || null);
+  // Capture an immutable baseline snapshot — used to confirm-save before the first edit
+  setBaselineSnapshot({
+    result:         JSON.parse(JSON.stringify(payload.result)),
+    company:        payload.company || {},
+    period:         payload.period || '',
+    portalFilename: payload.portalFilename || '',
+    booksFilename:  payload.booksFilename  || '',
+    sessionId:      payload.sessionId || null,
+    clientName:     payload.clientName || '',
+    clientGstin:    payload.clientGstin || '',
+    openedAt:       new Date().toISOString(),
+  });
+  setSnapshotSaved(false);
+  setPageView('new');
+  // Re-fetch latest shared trade names from backend so history view always shows
+  // the most current party names (even if another user updated them since this session was saved)
+  api.get('/gst-reconciliation/trade-names')
+    .then(r => {
+      const backendNames = r.data?.names || {};
+      if (!Object.keys(backendNames).length) return;
+      setManualTradeNames(prev => ({ ...prev, ...backendNames }));
+    })
+    .catch(() => {});
+  toast.success('Reconciliation loaded — fully editable. Your first edit will be confirmed before changes apply.');
+            };
+
   const activeRecords = results && activeTab !== 'search'
     ? { matched:results.matched, mismatch:results.mismatch, portalOnly:results.portalOnly, booksOnly:results.booksOnly, crossGstin: results.crossGstin||[] }[activeTab] || []
     : [];
@@ -6979,12 +7056,20 @@ export default function GSTReconciliation() {
                 ))}
               </div>
             ) : (
-              <Link
-                to="/gst-portal-sync"
-                className="self-start tablet:self-auto inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 ring-1 ring-white/20 text-white text-xs font-semibold transition-all whitespace-nowrap"
-              >
-                <Globe className="h-3.5 w-3.5" /> Live Portal Sync &amp; API Hub <ChevronRight className="h-3.5 w-3.5 opacity-70" />
-              </Link>
+              <div className="self-start tablet:self-auto flex flex-wrap gap-2">
+                <button
+                  onClick={() => setConnectOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-sky-50 text-xs font-semibold shadow-sm transition-all whitespace-nowrap"
+                >
+                  <Globe className="h-3.5 w-3.5 text-indigo-600" /> Portal Connect
+                </button>
+                <Link
+                  to="/gst-portal-sync"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 ring-1 ring-white/20 text-white text-xs font-semibold transition-all whitespace-nowrap"
+                >
+                  Live Portal Sync &amp; API Hub <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+                </Link>
+              </div>
             )}
           </div>
           {/* Export buttons strip when results exist */}
@@ -7063,10 +7148,12 @@ export default function GSTReconciliation() {
                     { id: 'new',     label: 'New Reconciliation', icon: Plus },
                     { id: 'clients', label: 'Clients',            icon: Building2 },
                     { id: 'history', label: 'History',            icon: History },
+                    { id: 'bulk',    label: 'Bulk Reconciliation', icon: Layers },
                   ]
                 : [
                     { id: 'new',     label: sphereModule === 'gstr9c' ? 'New GSTR-9C' : 'New GSTR-9', icon: Plus },
                     { id: 'history', label: 'Saved Returns', icon: History },
+                    { id: 'bulk',    label: 'Bulk (CA firm)', icon: Layers },
                   ]
               ).map(v => {
                 const active = sphereModule === '2b' ? pageView === v.id : annualView === v.id;
@@ -7103,7 +7190,26 @@ export default function GSTReconciliation() {
               clients={clients}
               ClientSelector={ClientSelector}
               lookupGstin={clientGstinLookup}
+              onOpenConnect={() => setConnectOpen(true)}
             />
+          </React.Suspense>
+        )}
+
+        {/* ── Bulk 2B reconciliation ── */}
+        {sphereModule === '2b' && pageView === 'bulk' && !results && (
+          <React.Suspense fallback={<div className="flex justify-center p-16"><Loader2 className="h-6 w-6 animate-spin text-indigo-500" /></div>}>
+            <GSTBulkReco
+              clients={clients}
+              engine={{ readWorkbook, parseGSTPortalFile, parseBooksFile, extractPortalMetadata, reconcile, parse2BJson,
+                        summarise: summariseReco, getXLSX }}
+              onOpenResult={(p) => { openSavedSession(p); setActiveTab(p.result?.mismatch?.length ? 'mismatch' : 'matched'); }}
+              onOpenConnect={() => setConnectOpen(true)}
+            />
+          </React.Suspense>
+        )}
+        {connectOpen && (
+          <React.Suspense fallback={null}>
+            <PortalConnect open={connectOpen} onClose={() => setConnectOpen(false)} />
           </React.Suspense>
         )}
 
@@ -7178,42 +7284,7 @@ export default function GSTReconciliation() {
               <h2 className="font-semibold text-slate-800 dark:text-slate-100">Reconciliation History</h2>
               <span className="ml-auto text-[11px] text-slate-400">Click <strong className="text-indigo-500">Open</strong> on any entry to reload the full reconciliation, edit it, and re-generate reports.</span>
             </div>
-            <HistoryView clients={clients} onNewSession={startNewSessionFor} onOpenSession={(payload) => {
-              // Restore full reconciliation into the active workspace
-              setResults(payload.result);
-              setActiveTab('matched');
-              setPeriod(payload.period || '');
-              if (payload.company && Object.keys(payload.company).length) {
-                setCompany(prev => ({ ...prev, ...payload.company }));
-              } else if (payload.clientName || payload.clientGstin) {
-                setCompany(prev => ({ ...prev, name: payload.clientName || prev.name, gstin: payload.clientGstin || prev.gstin }));
-              }
-              setLoadedSessionId(payload.sessionId || null);
-              // Capture an immutable baseline snapshot — used to confirm-save before the first edit
-              setBaselineSnapshot({
-                result:         JSON.parse(JSON.stringify(payload.result)),
-                company:        payload.company || {},
-                period:         payload.period || '',
-                portalFilename: payload.portalFilename || '',
-                booksFilename:  payload.booksFilename  || '',
-                sessionId:      payload.sessionId || null,
-                clientName:     payload.clientName || '',
-                clientGstin:    payload.clientGstin || '',
-                openedAt:       new Date().toISOString(),
-              });
-              setSnapshotSaved(false);
-              setPageView('new');
-              // Re-fetch latest shared trade names from backend so history view always shows
-              // the most current party names (even if another user updated them since this session was saved)
-              api.get('/gst-reconciliation/trade-names')
-                .then(r => {
-                  const backendNames = r.data?.names || {};
-                  if (!Object.keys(backendNames).length) return;
-                  setManualTradeNames(prev => ({ ...prev, ...backendNames }));
-                })
-                .catch(() => {});
-              toast.success('Reconciliation loaded — fully editable. Your first edit will be confirmed before changes apply.');
-            }} />
+            <HistoryView clients={clients} onNewSession={startNewSessionFor} onOpenSession={openSavedSession} />
           </div>
         )}
 

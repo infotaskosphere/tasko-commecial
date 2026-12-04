@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>GST Sphere Connector</title>
+  <style>
+    :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --brand:#1d4ed8; --ok:#059669; --bad:#e11d48; }
+    * { box-sizing: border-box; }
+    body { margin:0; width:380px; font:13px/1.45 -apple-system, Segoe UI, Roboto, Arial, sans-serif; color:var(--ink); background:#f8fafc; }
+    header { background:linear-gradient(120deg,#07152f,#0f2a5c 55%,#1d4ed8); color:#fff; padding:14px 16px; display:flex; gap:10px; align-items:center; }
+    header img { width:28px; height:28px; border-radius:7px; }
+    header b { display:block; font-size:14px; } header span { font-size:11px; opacity:.75; }
+    main { padding:12px 14px 14px; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; }
+    h3 { margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+    textarea, select { width:100%; border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; background:#fff; }
+    textarea { height:64px; resize:none; font-family:ui-monospace, Menlo, monospace; font-size:11px; }
+    button { border:0; border-radius:8px; padding:8px 12px; font-family:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+    .primary { background:var(--brand); color:#fff; } .ghost { background:#fff; border:1px solid var(--line); color:var(--ink); }
+    .row { display:flex; gap:8px; align-items:center; } .grow { flex:1; }
+    .muted { color:var(--muted); font-size:11px; } .err { color:var(--bad); font-size:11px; }
+    .grid { display:grid; grid-template-columns:44px repeat(12,1fr); gap:2px; font-size:9px; text-align:center; margin-top:8px; }
+    .grid div { padding:3px 0; border-radius:3px; }
+    .y { background:#d1fae5; color:#047857; } .n { background:#fee2e2; color:#be123c; } .h { color:var(--muted); font-weight:600; }
+    .log { max-height:170px; overflow:auto; margin:0; padding:0; list-style:none; }
+    .log li { padding:6px 0; border-bottom:1px solid var(--line); font-size:11px; } .log li:last-child { border:0; }
+    .dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:5px; }
+    a { color:var(--brand); text-decoration:none; font-weight:600; }
+    .switch { display:flex; align-items:center; gap:8px; font-size:12px; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <header><img src="icons/icon48.png" alt=""><div><b>GST Sphere Connector</b><span>Portal downloads → Task-O-Sphere</span></div></header>
+  <main>
+    <section id="unpaired" class="hidden">
+      <div class="card">
+        <h3>Connect</h3>
+        <p class="muted" style="margin:0 0 8px">In Task-O-Sphere open <b>GST Sphere → Portal Connect → Browser extension</b>, create a connector code and paste it here.</p>
+        <textarea id="code" placeholder="GSC1.…"></textarea>
+        <div class="row" style="margin-top:8px"><button id="pair" class="primary">Connect</button><span id="pairErr" class="err"></span></div>
+      </div>
+    </section>
+
+    <section id="paired" class="hidden">
+      <div class="card">
+        <div class="row"><div class="grow"><h3 style="margin:0">Connected</h3><span class="muted" id="who"></span></div>
+          <label class="switch"><input type="checkbox" id="enabled"> Capture</label></div>
+        <div class="row" style="margin-top:10px">
+          <a href="https://services.gst.gov.in/services/login" target="_blank">Open GST portal ↗</a>
+          <span class="muted">·</span>
+          <a href="https://return.gst.gov.in/returns/auth/dashboard" target="_blank">Returns dashboard ↗</a>
+        </div>
+        <p class="muted" style="margin:8px 0 0">Log in as usual, then download GSTR-1, GSTR-3B and GSTR-2B (JSON or Excel) for each month. Each file is sent automatically.</p>
+      </div>
+      <div class="card">
+        <h3>Year checklist</h3>
+        <div class="row"><select id="gstin" class="grow"></select><select id="fy" style="width:96px"></select></div>
+        <div id="grid" class="grid"></div>
+        <div id="statusErr" class="err"></div>
+      </div>
+      <div class="card">
+        <h3>Recent files</h3>
+        <ul class="log" id="log"></ul>
+      </div>
+      <div class="row"><span class="grow muted" id="server"></span><button id="unpair" class="ghost">Disconnect</button></div>
+    </section>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -77,25 +77,35 @@ async def list_returns(current_user: User = Depends(get_current_user)):
     return rows
 
 
-@router.post("/returns")
-async def create_return(body: ReturnIn, current_user: User = Depends(get_current_user)):
+async def open_or_create_return(body: "ReturnIn", user: Any) -> tuple:
+    """(return, created). One workspace per GSTIN + FY: an existing one is returned untouched."""
     gstin = P.clean_gstin(body.gstin)
     if not P.gstin_ok(gstin):
         raise HTTPException(400, f"'{body.gstin}' is not a valid GSTIN.")
     fy = body.fy.strip()
     if not re.match(r"^\d{4}-\d{2}$", fy):
         raise HTTPException(400, "Financial year must look like 2025-26.")
-    existing = await db.gst_annual_returns.find_one({"gstin": gstin, "fy": fy}, {"_id": 0, "id": 1})
+    existing = await db.gst_annual_returns.find_one({"gstin": gstin, "fy": fy}, {"_id": 0})
     if existing:
-        raise HTTPException(409, {"message": f"An annual return for {gstin} / FY {fy} already exists.", "existing_id": existing["id"]})
+        return existing, False
     rid = str(uuid.uuid4())
     doc = {"id": rid, **body.model_dump(), "gstin": gstin, "fy": fy, "pan": body.pan or gstin[2:12],
            "state": P.STATE_CODES.get(gstin[:2], ""), "status": "Draft", "overrides": {}, "class_overrides": {},
-           "reasons": {}, "created_at": _now(), "updated_at": _now(), "created_by": str(current_user.id), "snapshot": None}
+           "reasons": {}, "created_at": _now(), "updated_at": _now(), "created_by": str(user.id), "snapshot": None}
     doc["settings"] = E.settings_of(doc)
     await db.gst_annual_returns.insert_one(dict(doc))
-    await _audit(rid, current_user, "create", detail=f"{gstin} FY {fy}")
+    await _audit(rid, user, "create", detail=f"{gstin} FY {fy}")
     doc.pop("_id", None)
+    return doc, True
+
+
+@router.post("/returns")
+async def create_return(body: ReturnIn, current_user: User = Depends(get_current_user)):
+    doc, created = await open_or_create_return(body, current_user)
+    if not created:
+        raise HTTPException(409, {"message": f"An annual return for {doc['gstin']} / FY {doc['fy']} already exists.", "existing_id": doc["id"]})
+    from .connector import file_inbox_into   # returns already captured from the portal join the new workspace
+    doc["from_inbox"] = (await file_inbox_into(doc, current_user))["added"]
     return doc
 
 
@@ -113,7 +123,7 @@ async def get_return(rid: str, current_user: User = Depends(get_current_user)):
 async def update_return(rid: str, body: Dict[str, Any] = Body(...), current_user: User = Depends(get_current_user)):
     await _get(rid)
     allowed = {"legal_name", "trade_name", "aggregate_turnover", "registration_type", "notes", "status", "client_id", "pan_share",
-               "address", "email", "phone", "settings"}
+               "address", "email", "phone", "settings", "assignee_id", "assignee_name"}
     upd = {k: v for k, v in body.items() if k in allowed}
     if "settings" in upd:
         upd["settings"] = E.settings_of({"settings": upd["settings"] if isinstance(upd["settings"], dict) else {}})
@@ -171,32 +181,44 @@ async def _store_doc(rid: str, parsed: dict, user: User, source: str = "upload")
     return doc
 
 
-@router.post("/returns/{rid}/upload")
-async def upload(rid: str, files: List[UploadFile] = File(...), doc_type: str = Form(""),
-                 current_user: User = Depends(get_current_user)):
+async def ingest(rid: str, items: List[tuple], user: Any, hint: Optional[str] = None, source: str = "upload",
+                 reject_other_gstin: bool = False) -> List[dict]:
+    """Parse and store files for one return. *items* are (filename, bytes). Used by uploads, the browser
+    connector, the GSP fetch and bulk ZIP routing, so every route behaves the same (dedup by checksum,
+    GSTIN check, audit trail)."""
     ret = await _get(rid)
-    hint = doc_type if doc_type in P.DOC_TYPES and doc_type != "UNKNOWN" else None
-    existing = {d["checksum"] for d in await db.gst_annual_docs.find({"return_id": rid}, {"checksum": 1}).to_list(1000)}
+    hint = hint if hint in P.DOC_TYPES and hint != "UNKNOWN" else None
+    existing = {d["checksum"] for d in await db.gst_annual_docs.find({"return_id": rid, "purged": {"$ne": True}}, {"checksum": 1}).to_list(5000)}
     out = []
-    for f in files:
-        content = await f.read()
+    for filename, content in items:
         if len(content) > MAX_UPLOAD:
-            out.append({"filename": f.filename, "doc_type": "UNKNOWN", "warnings": ["File is larger than 80 MB."]})
+            out.append({"filename": filename, "doc_type": "UNKNOWN", "warnings": ["File is larger than 80 MB."]})
             continue
-        for parsed in P.parse_file(f.filename or "file", content, hint):
+        for parsed in P.parse_file(filename or "file", content, hint):
             if parsed["checksum"] in existing:
                 out.append({"filename": parsed["filename"], "doc_type": parsed["doc_type"], "label": parsed.get("label"),
                             "duplicate": True, "warnings": ["Already uploaded (same file)."]})
                 continue
-            existing.add(parsed["checksum"])
             gst_warn = _gstin_warning(parsed, ret["gstin"])
+            if gst_warn and reject_other_gstin:
+                out.append({"filename": parsed["filename"], "doc_type": parsed["doc_type"], "label": parsed.get("label"),
+                            "rejected": True, "warnings": [gst_warn + " Not added."]})
+                continue
+            existing.add(parsed["checksum"])
             if gst_warn:
                 parsed.setdefault("warnings", []).append(gst_warn)
-            stored = await _store_doc(rid, parsed, current_user)
-            await _audit(rid, current_user, "upload", detail=f"{stored['filename']} → {stored['label']} ({stored['record_count']} records)")
+            stored = await _store_doc(rid, parsed, user, source)
+            await _audit(rid, user, "upload", detail=f"{stored['filename']} → {stored['label']} ({stored['record_count']} records, {source})")
             out.append(stored)
     await db.gst_annual_returns.update_one({"id": rid}, {"$set": {"updated_at": _now()}})
-    return {"documents": out}
+    return out
+
+
+@router.post("/returns/{rid}/upload")
+async def upload(rid: str, files: List[UploadFile] = File(...), doc_type: str = Form(""),
+                 current_user: User = Depends(get_current_user)):
+    items = [(f.filename or "file", await f.read()) for f in files]
+    return {"documents": await ingest(rid, items, current_user, doc_type)}
 
 
 def _gstin_warning(parsed: dict, gstin: str) -> Optional[str]:
@@ -326,16 +348,34 @@ def _doc_summary(ds: dict) -> Dict[str, Any]:
             "missing_gstr3b": [m for m in fy.months() if m not in ds["gstr3b"]]}
 
 
-@router.get("/returns/{rid}/compute")
-async def compute(rid: str, current_user: User = Depends(get_current_user)):
-    ret = await _get(rid)
+REASON_ROWS = {"6": "5R", "8": "7G", "10": "9R", "13": "12F", "15": "14T"}
+
+
+def _open_items(ret: dict, c: dict) -> dict:
+    """Counts the bulk board shows without recomputing: reasons still to give, suppliers to chase."""
+    reasons = ret.get("reasons") or {}
+    pending = [t for t, row in REASON_ROWS.items() if abs(c["g9c"].f(row, "amount") if row != "9R" else
+               sum(c["g9c"].f("9R", k) for k in E.TAX)) >= 1 and not reasons.get(t)]
+    missing_in_2b = {r["gstin"] for r in c["rec_in"]["rows"] if r["status"] in ("books_only", "mismatch") and r.get("gstin")}
+    return {"reasons_pending": pending, "suppliers_to_chase": len(missing_in_2b),
+            "match_out": c["rec_out"]["counts"].get("match_rate"), "match_in": c["rec_in"]["counts"].get("match_rate")}
+
+
+async def compute_and_snapshot(ret: dict) -> tuple:
     c = await _compute(ret)
     snapshot = {"computed_at": _now(), "risk_score": c["risk"]["score"], "risk_level": c["risk"]["level"],
                 "turnover": E.r2(c["g9"].f("5N", "txval")), "tax_payable": E.r2(sum(c["g9"].f("4N", k) for k in E.TAX)),
                 "net_itc": E.r2(sum(c["g9"].f("7J", k) for k in E.TAX)), "unreconciled_turnover": E.r2(c["g9c"].f("5R", "amount")),
                 "unreconciled_itc": E.r2(c["g9c"].f("12F", "amount")), "errors": len(c["validation"]["errors"]),
-                "warnings": len(c["validation"]["warnings"])}
-    await db.gst_annual_returns.update_one({"id": rid}, {"$set": {"snapshot": snapshot}})
+                "warnings": len(c["validation"]["warnings"]), **_open_items(ret, c)}
+    await db.gst_annual_returns.update_one({"id": ret["id"]}, {"$set": {"snapshot": snapshot}})
+    return c, snapshot
+
+
+@router.get("/returns/{rid}/compute")
+async def compute(rid: str, current_user: User = Depends(get_current_user)):
+    ret = await _get(rid)
+    c, snapshot = await compute_and_snapshot(ret)
     lite = lambda rows: rows[:1500]  # noqa: E731
     return {
         "return": {k: v for k, v in ret.items() if k not in ("overrides", "class_overrides")},
@@ -425,12 +465,8 @@ async def ai_hsn(rid: str, current_user: User = Depends(get_current_user)):
     return {"suggestions": list(found.values())}
 
 
-@router.post("/returns/{rid}/reasons/{table}/generate")
-async def generate_reasons(rid: str, table: str, use_ai: bool = Query(True), current_user: User = Depends(get_current_user)):
-    if table not in T.UNRECONCILED:
-        raise HTTPException(400, "Reasons are drafted for GSTR-9C Tables 6, 8, 10, 13 and 15.")
-    ret = await _get(rid)
-    c = await _compute(ret)
+async def draft_reasons(ret: dict, table: str, use_ai: bool, c: Optional[dict] = None) -> tuple:
+    c = c or await _compute(ret)
     diff = T.unreconciled_amount(c["g9c"], table)
     bridge = c["bridge"].get(table, [])
     reasons = E.rule_reasons(table, diff, bridge)
@@ -439,10 +475,19 @@ async def generate_reasons(rid: str, table: str, use_ai: bool = Query(True), cur
         rid_row = T.UNRECONCILED[table][0]
         ctx = {"table": table, "unreconciled_row": rid_row, "label": T.UNRECONCILED[table][1], "difference": diff,
                "fy": ret["fy"], "bridge_items": bridge,
-               "figures": {r: c["g9c"].rows[r]["final"] for r in c["g9c"].order if c["g9c"].rows[r]["table"] in ("5", "7", "12") }}
+               "figures": {r: c["g9c"].rows[r]["final"] for r in c["g9c"].order if c["g9c"].rows[r]["table"] in ("5", "7", "12")}}
         ai = await E.ai_reasons(table, ctx)
         if ai:
             reasons, source = ai, "ai"
+    return reasons, source, diff
+
+
+@router.post("/returns/{rid}/reasons/{table}/generate")
+async def generate_reasons(rid: str, table: str, use_ai: bool = Query(True), current_user: User = Depends(get_current_user)):
+    if table not in T.UNRECONCILED:
+        raise HTTPException(400, "Reasons are drafted for GSTR-9C Tables 6, 8, 10, 13 and 15.")
+    ret = await _get(rid)
+    reasons, source, diff = await draft_reasons(ret, table, use_ai)
     await db.gst_annual_returns.update_one({"id": rid}, {"$set": {f"reasons.{table}": reasons, "updated_at": _now()}})
     await _audit(rid, current_user, "reasons_generated", form="gstr9c", row=f"Table {table}", detail=f"{len(reasons)} reason(s) by {source}")
     return {"reasons": reasons, "source": source, "difference": diff}

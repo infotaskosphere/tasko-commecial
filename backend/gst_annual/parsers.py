@@ -746,6 +746,15 @@ def checksum(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def json_gstin(obj: Any) -> str:
+    """The taxpayer GSTIN a portal JSON belongs to (top level, or under "data" as in GSTR-2B)."""
+    if not isinstance(obj, dict):
+        return ""
+    inner = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+    g = clean_gstin(str(obj.get("gstin") or inner.get("gstin") or ""))
+    return g if gstin_ok(g) else ""
+
+
 REGISTERS = {"SALES_REGISTER", "PURCHASE_REGISTER"}
 
 
@@ -795,6 +804,9 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> Lis
                 doc["records"], doc["meta"] = p["records"], {"periods": p["periods"]}
             elif kind == "SYS_GSTR9_JSON":
                 doc["meta"] = {"gstr9": _find_key(obj, ("table4",)) or obj}
+            own = json_gstin(obj)
+            if own and kind != "UNKNOWN":
+                doc["meta"]["gstin"] = own
         elif low.endswith(".pdf") or content[:4] == b"%PDF":
             kind = _pick(hint, detect_pdf(content))
             doc["doc_type"] = kind if kind != "SYS_GSTR9_PDF" else "UNKNOWN"
