@@ -120,7 +120,10 @@ def validate(g9: Form, g9c: Optional[Form], gstin: str, hsn: Dict[str, list], re
     errors, warnings = [], []
     if not gstin_ok(gstin):
         errors.append({"where": "GSTIN", "msg": f"'{gstin}' is not a valid GSTIN."})
-    for form in (g9, g9c):
+    # GSTR-9C is checked cell by cell once it has its starting point (turnover per the financial statements);
+    # before that its later tables are differences against nothing, and the missing input is reported instead.
+    fs_in = g9c is not None and bool(g9c.f("5A", "amount") or g9c.f("5P", "amount"))
+    for form in (g9, g9c if fs_in else None):
         if form is None:
             continue
         for rid, row in form.rows.items():
@@ -145,13 +148,32 @@ def validate(g9: Form, g9c: Optional[Form], gstin: str, hsn: Dict[str, list], re
         if not code or len(code) < required_digits:
             warnings.append({"where": "GSTR-9 Table 17", "msg": f"HSN '{code or 'blank'}' — {required_digits} digits required."})
             break
-    if needs_9c and g9c is not None:
+    if needs_9c and g9c is not None and not g9c.f("5A", "amount") and not g9c.f("5P", "amount"):
+        errors.append({"where": "GSTR-9C Table 5", "msg": "GSTR-9C starts from the turnover in the audited financial statements — "
+                                                          "upload the financial statements (PDF) or trial balance, then the sales / purchase registers."})
+    elif needs_9c and g9c is not None:
         for table, rid in (("6", "5R"), ("8", "7G"), ("13", "12F")):
             if abs(g9c.f(rid, "amount")) >= 1 and not reasons.get(table):
                 errors.append({"where": f"GSTR-9C Table {table}", "msg": f"Un-reconciled amount in {rid} ({g9c.f(rid, 'amount'):,.2f}) has no reasons."})
         if not g9c.f("5A", "amount"):
             warnings.append({"where": "GSTR-9C 5A", "msg": "Turnover as per audited financial statements is blank."})
     return {"errors": errors, "warnings": warnings}
+
+
+def source_warnings(ds: dict, hsn: Dict[str, list], g9: Form) -> List[dict]:
+    """Warnings about what the uploaded files can and cannot fill (PDF returns carry table totals only)."""
+    out: List[dict] = []
+    pdf_months = ds.get("g1_summary_periods") or []
+    if pdf_months and not (hsn.get("17") or []):
+        out.append({"where": "GSTR-9 Table 17", "msg": "GSTR-1 came as PDF, which has only the HSN total — upload the GSTR-1 JSON "
+                                                       "or the sales register (with HSN) to fill the HSN-wise summary."})
+    if pdf_months:
+        out.append({"where": "Outward recon", "msg": f"GSTR-1 for {len(pdf_months)} month(s) came as PDF: books are compared "
+                                                     "with it month by month (not invoice by invoice). Upload the JSON for invoice-level matching."})
+    if g9.f("5M", "txval") < 0:
+        out.append({"where": "GSTR-9 5M", "msg": "Credit notes on nil-rated / exempt / non-GST supplies exceed those supplies for the year "
+                                                 f"({g9.f('5M', 'txval'):,.2f}). Check GSTR-1 Table 8 — the portal may not accept a negative 5M."})
+    return out
 
 
 # ── Excel working papers ─────────────────────────────────────────────────────

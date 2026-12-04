@@ -19,7 +19,6 @@ import json
 import logging
 import re
 import uuid
-import zipfile
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile
@@ -184,23 +183,39 @@ def _route(path: str, content: bytes, known: Dict[str, str]) -> Optional[str]:
         inner = obj.get("data") if isinstance(obj.get("data"), dict) else {}
         g = P.clean_gstin(str(obj.get("gstin") or inner.get("gstin") or ""))
         return known.get(g)
+    if path.lower().endswith(".pdf") or content[:5] == b"%PDF-":
+        from . import portal_files as PF
+        return known.get(PF.gstin_in(PF.first_page_text(content)))
+    if path.lower().endswith((".xlsx", ".xls", ".xlsm")):
+        try:
+            for d in P.parse_file(path.rsplit("/", 1)[-1], content):
+                g = (d.get("meta") or {}).get("gstin")
+                if g in known:
+                    return known[g]
+        except Exception:
+            return None
     return None
 
 
 def _expand(name: str, content: bytes, depth: int = 0) -> List[tuple]:
-    if name.lower().endswith(".zip") and depth < 2:
-        out = []
-        try:
-            with zipfile.ZipFile(io.BytesIO(content)) as z:
-                for info in z.infolist():
-                    if info.is_dir() or info.file_size > MAX_UPLOAD or "__MACOSX" in info.filename:
-                        continue
-                    inner = f"{name.rsplit('.', 1)[0]}/{info.filename}" if depth else info.filename
-                    out.extend(_expand(inner, z.read(info), depth + 1))
-        except zipfile.BadZipFile:
-            return [(name, content)]
-        return out
-    return [(name, content)]
+    """Files inside ZIP / RAR / 7z / TAR archives (and archives inside them), keeping folder names for routing."""
+    from . import portal_files as PF
+
+    if depth >= 3:
+        return [(name, content)]
+    try:
+        members = PF.extract_archive(name, content)
+    except PF.ArchiveError:
+        return [(name, content)]  # parse_file reports why it could not be opened
+    if members is None:
+        return [(name, content)]
+    out = []
+    for path, data in members:
+        if len(data) > MAX_UPLOAD:
+            continue
+        inner = f"{name.rsplit('.', 1)[0]}/{path}" if depth else path
+        out.extend(_expand(inner, data, depth + 1))
+    return out
 
 
 @router.post("/batches/{bid}/upload")

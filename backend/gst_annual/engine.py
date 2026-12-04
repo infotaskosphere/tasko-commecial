@@ -86,6 +86,38 @@ def _dedupe(records: Iterable[dict], key) -> List[dict]:
     return list(seen.values())
 
 
+def _pkey(p: str) -> str:
+    return f"{p[2:]}{p[:2]}" if p and len(p) == 6 else ""
+
+
+def _fold_amendments(records: List[dict]) -> List[dict]:
+    """An amended invoice (GSTR-1 9A / GSTR-2B B2BA, CDNRA) replaces the original rather than adding to it: the
+    original keeps its place with the amended figures, and the amendment row is dropped. An amendment whose original
+    is not in the uploaded files stays as it is."""
+    from .parsers import norm_invoice
+
+    originals: Dict[tuple, List[dict]] = {}
+    for r in records:
+        if not r.get("amended"):
+            originals.setdefault((r.get("gstin") or "", r["doc"], r["inv_key"] or r["inv_no"]), []).append(r)
+    out = []
+    for r in sorted((r for r in records if r.get("amended")), key=lambda r: _pkey(r.get("period") or "")):
+        key = norm_invoice(r.get("orig_inv") or r["inv_no"])[0] or r["inv_key"] or r["inv_no"]
+        cands = [o for o in originals.get((r.get("gstin") or "", r["doc"], key), [])
+                 if _pkey(o.get("period") or "") <= _pkey(r.get("period") or "")]
+        if not cands:
+            out.append(r)
+            continue
+        o = max(cands, key=lambda o: _pkey(o.get("period") or ""))
+        for k in AMT:
+            o[k] = r.get(k, 0.0)
+        for k in ("inv_no", "inv_key", "num_key", "date", "pos", "rate", "itc_avl", "rcm"):
+            if r.get(k) not in (None, ""):
+                o[k] = r[k]
+        o["amended_in"] = r.get("period") or ""
+    return [r for r in records if not r.get("amended")] + out
+
+
 def build_dataset(docs: List[dict], fy_label: str) -> Dict[str, Any]:
     fy = FY(fy_label)
     g1, g2b, sales, purch, hsn, tb, assets = [], [], [], [], [], [], []
@@ -96,24 +128,44 @@ def build_dataset(docs: List[dict], fy_label: str) -> Dict[str, Any]:
     fs: Dict[str, float] = {}
     sys_gstr9 = None
     g1_periods: set = set()
+    g1_amend: List[dict] = []
+    # A month uploaded both as portal JSON and as PDF is taken from the JSON (invoice-level); the PDF is ignored
+    # for that month so nothing is counted twice.
+    is_pdf = lambda m: (m or {}).get("source") == "pdf"  # noqa: E731
+    json_g1 = {p for d in docs if d.get("doc_type") == "GSTR1_JSON" and not is_pdf(d.get("meta"))
+               for p in (d.get("meta") or {}).get("periods") or []}
+    g3b_src: Dict[str, str] = {}
+    g1_pdf_periods: set = set()
     for doc in docs:
         kind = doc.get("doc_type")
         recs = doc.get("records") or []
         meta = doc.get("meta") or {}
         if kind == "GSTR1_JSON":
-            g1.extend(recs)
+            pdf = is_pdf(meta)
+            periods = [p for p in meta.get("periods") or [] if not (pdf and p in json_g1)]
+            if pdf and not periods:
+                continue
+            g1.extend(r for r in recs if not (pdf and r.get("period") in json_g1))
             hsn.extend(meta.get("hsn") or [])
-            for p in meta.get("periods") or []:
+            for p in periods:
                 if fy.period_in_fy(p):
                     g1_periods.add(p)
-            if any(fy.period_in_fy(p) for p in meta.get("periods") or []) or not meta.get("periods"):
+                    if pdf:
+                        g1_pdf_periods.add(p)
+            if any(fy.period_in_fy(p) for p in periods) or not meta.get("periods"):
                 for k in nil:
                     nil[k] += float((meta.get("nil") or {}).get(k) or 0)
                 add_to(adv, meta.get("advances") or {})
                 add_to(adv_adj, meta.get("advances_adjusted") or {})
+                g1_amend.extend(a for a in meta.get("amendments") or [] if fy.period_in_fy(a.get("period") or ""))
         elif kind == "GSTR3B_JSON":
+            src = "pdf" if is_pdf(meta) else "json"
             for p in meta.get("periods") or []:
-                g3b[p.get("period") or f"x{len(g3b)}"] = p
+                key = p.get("period") or f"x{len(g3b)}"
+                if src == "pdf" and g3b_src.get(key) == "json":
+                    continue
+                g3b[key] = p
+                g3b_src[key] = src
         elif kind in ("GSTR2B_JSON", "GSTR2B_EXCEL"):
             g2b.extend(recs)
         elif kind == "SALES_REGISTER":
@@ -130,6 +182,8 @@ def build_dataset(docs: List[dict], fy_label: str) -> Dict[str, Any]:
             sys_gstr9 = meta.get("gstr9")
     g1 = _dedupe(g1, lambda r: (r["period"], r["cat"], r["doc"], r["gstin"], r["inv_key"] or r["inv_no"], r.get("amended")))
     g2b = _dedupe(g2b, lambda r: (r["period"], r["cat"], r["doc"], r["gstin"], r["inv_key"] or r["inv_no"], r.get("amended")))
+    g1 = _fold_amendments(g1)
+    g2b = _fold_amendments(g2b)
     sales = _dedupe(sales, lambda r: (r["doc"], r["gstin"], r["inv_key"] or r["inv_no"], r["date"], r["hsn"], r["rate"], r["txval"]))
     purch = _dedupe(purch, lambda r: (r["doc"], r["gstin"], r["inv_key"] or r["inv_no"], r["date"], r["hsn"], r["ledger"], r["txval"]))
     for i, r in enumerate(sales):
@@ -144,6 +198,8 @@ def build_dataset(docs: List[dict], fy_label: str) -> Dict[str, Any]:
         "fy": fy, "gstr1": g1, "gstr3b": g3b, "gstr2b": g2b, "sales": sales, "purchases": purch, "hsn": hsn,
         "tb": tb, "assets": assets, "fs": fs, "nil": {k: r2(v) for k, v in nil.items()}, "advances": rounded(adv),
         "advances_adjusted": rounded(adv_adj), "sys_gstr9": sys_gstr9, "gstr1_periods": sorted(g1_periods),
+        "g1_amend": g1_amend, "g1_summary_periods": sorted(g1_pdf_periods),
+        "g3b_pdf_periods": sorted(p for p, s in g3b_src.items() if s == "pdf"),
     }
 
 
@@ -234,7 +290,7 @@ def _slim(r: Optional[dict]) -> Optional[dict]:
 
 # ── outward / inward matrices ────────────────────────────────────────────────
 
-OUT_TAXED = {"B2B", "B2CL", "B2CS", "B2C", "EXPWP", "SEZWP", "DE", "ECO"}
+OUT_TAXED = {"B2B", "B2CL", "B2CS", "B2C", "EXPWP", "SEZWP", "DE", "ECO"}  # ECO95_SUP: tax paid by the operator
 
 
 def _month(d: str) -> str:
@@ -249,8 +305,12 @@ def outward(ds: dict, settings: Optional[dict] = None) -> Dict[str, Any]:
     g1_next = [r for r in ds["gstr1"] if fy.period_in_next_window(r["period"]) and fy.in_fy(_d(r["date"]))]
     sales = [r for r in ds["sales"] if fy.in_fy(_d(r["date"])) or not r["date"]]
     # B2C sales are reported as state/rate summaries and nil/exempt/non-GST as totals: compared in aggregate below
-    inv_level = lambda rs: [r for r in rs if r["cat"] not in ("B2CS", "B2C", "ECO", "NIL", "EXEMPT", "NONGST")]  # noqa: E731
-    rows = match(inv_level(sales), inv_level(g1_cur + g1_next), tol=st["tolerance"], fuzzy=st["fuzzy"])
+    inv_level = lambda rs: [r for r in rs if r["cat"] not in ("B2CS", "B2C", "ECO", "ECO95_SUP", "NIL", "EXEMPT", "NONGST")  # noqa: E731
+                            and not r.get("summary")]
+    # months whose GSTR-1 came as a PDF have table totals only: those months are compared in total, not invoice by invoice
+    summary_months = set(ds.get("g1_summary_periods") or [])
+    sales_inv = [r for r in sales if _month(r["date"]) not in summary_months] if summary_months else sales
+    rows = match(inv_level(sales_inv), inv_level(g1_cur + g1_next), tol=st["tolerance"], fuzzy=st["fuzzy"])
     for row in rows:
         p = row.get("portal") or {}
         row["spillover"] = bool(p and fy.period_in_next_window(p.get("period") or ""))
@@ -264,6 +324,9 @@ def outward(ds: dict, settings: Optional[dict] = None) -> Dict[str, Any]:
         for r in g1_cur:
             if r["period"] == m:
                 add_to(g1, r, -1 if r["doc"] == "CN" else 1)
+        for a in ds.get("g1_amend") or []:  # GSTR-1 amendments (9A/9C/10) feed GSTR-3B of the month they are made in
+            if a.get("period") == m and a.get("cat") not in ("EXPWOP", "SEZWOP", "RCM_OUT"):
+                add_to(g1, a)
         b3 = ds["gstr3b"].get(m) or {}
         t3 = zero()
         for key in ("osup_det", "osup_zero"):
@@ -279,7 +342,8 @@ def outward(ds: dict, settings: Optional[dict] = None) -> Dict[str, Any]:
         if r["cat"] in ("B2CS", "B2CL"):
             add_to(b2c_portal, r, -1 if r["doc"] == "CN" else 1)
     return {"rows": rows, "months": months, "b2c": {"books": rounded(b2c_books), "gstr1": rounded(b2c_portal)},
-            "counts": _counts(rows), "spillover": [r for r in rows if r["spillover"]]}
+            "counts": _counts(rows), "spillover": [r for r in rows if r["spillover"]],
+            "summary_months": sorted(summary_months)}
 
 
 def inward(ds: dict, settings: Optional[dict] = None) -> Dict[str, Any]:
@@ -303,10 +367,12 @@ def inward(ds: dict, settings: Optional[dict] = None) -> Dict[str, Any]:
             if r["period"] == m and r["itc_avl"] and not r["rcm"]:
                 add_to(g2, r, -1 if r["doc"] == "CN" else 1)
         b3 = ds["gstr3b"].get(m) or {}
-        avl = zero()
+        avl, rcm_itc = zero(), zero()
         for ty, v in (b3.get("itc_avl") or {}).items():
-            add_to(avl, v)
-        months.append({"period": m, "books": rounded(bk), "gstr2b": rounded(g2), "gstr3b_itc": rounded(avl), "has_3b": bool(b3),
+            # reverse-charge ITC (4A(3)) never appears in GSTR-2B, so it is kept out of the 3B-vs-2B comparison
+            add_to(rcm_itc if str(ty).upper() == "ISRC" else avl, v)
+        months.append({"period": m, "books": rounded(bk), "gstr2b": rounded(g2), "gstr3b_itc": rounded(avl),
+                       "gstr3b_rcm_itc": rounded(rcm_itc), "has_3b": bool(b3),
                        "itc_3b_vs_2b": r2(tax_of(avl) - tax_of(g2)), "books_vs_2b": r2(tax_of(bk) - tax_of(g2))})
     prior_fy = [r for r in ds["gstr2b"] if fy.period_in_fy(r["period"]) and _d(r["date"]) and _d(r["date"]) < fy.start]
     next_fy = [r for r in g2_fy if fy.period_in_next_window(r["period"])]
@@ -648,7 +714,7 @@ def risk_checks(g9: Dict[str, dict], g9c: Dict[str, dict], ds: dict, rec_out: di
     # 6. Books vs GSTR-1
     bk = sum(m["books"]["txval"] for m in rec_out["months"])
     g1 = sum(m["gstr1"]["txval"] for m in rec_out["months"])
-    if abs(bk - g1) > max(50000, 0.01 * max(bk, g1)):
+    if ds["sales"] and abs(bk - g1) > max(50000, 0.01 * max(bk, g1)):
         add("books_vs_g1", "Medium" if abs(bk - g1) < 0.05 * max(bk, g1, 1) else "High",
             "Turnover in books differs from GSTR-1", bk - g1, f"Books Rs.{bk:,.0f} vs GSTR-1 Rs.{g1:,.0f}.",
             "Review the Outward matrix (books-only / portal-only invoices); report missed supplies in Table 10 or pay via DRC-03.", ["4", "10", "11"])
@@ -670,9 +736,15 @@ def risk_checks(g9: Dict[str, dict], g9c: Dict[str, dict], ds: dict, rec_out: di
     if hsn["issues"]:
         add("hsn_quality", "Low", "HSN / rate issues in Table 17", 0, f"{len(hsn['issues'])} line(s) with missing, short or invalid codes / rates.",
             f"Use {hsn['required_digits']}-digit codes and valid rates; see the HSN validator.", ["17", "18"])
-    # 10. Unreconciled 9C differences
-    for row, title, tbl in (("5R", "Unreconciled turnover (GSTR-9C 5R)", "6"), ("7G", "Unreconciled taxable turnover (7G)", "8"),
-                            ("12F", "Unreconciled ITC (12F)", "13")):
+    # 10. Unreconciled 9C differences (only meaningful once books / financial statements are in)
+    has_fin = bool(ds["fs"] or ds["tb"] or ds["sales"] or ds["purchases"])
+    if not has_fin and aggregate_turnover > 5e7:
+        add("9c_inputs", "Medium", "GSTR-9C needs the books", 0,
+            "Only returns were uploaded, so GSTR-9C Tables 5-14 cannot be reconciled yet.",
+            "Upload the audited financial statements (PDF) or trial balance, and the sales / purchase registers.", ["9C"])
+    nine_c = (("5R", "Unreconciled turnover (GSTR-9C 5R)", "6"), ("7G", "Unreconciled taxable turnover (7G)", "8"),
+              ("12F", "Unreconciled ITC (12F)", "13"))
+    for row, title, tbl in (nine_c if has_fin else ()):
         amt = _val("gstr9c", row, "amount", g9c)
         if abs(amt) > 1000:
             given = (reasons or {}).get(tbl) or []

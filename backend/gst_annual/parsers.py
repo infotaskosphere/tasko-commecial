@@ -27,20 +27,19 @@ import hashlib
 import io
 import json
 import re
-import zipfile
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 DOC_TYPES = [
     "GSTR1_JSON", "GSTR3B_JSON", "GSTR2B_JSON", "GSTR2B_EXCEL", "SALES_REGISTER", "PURCHASE_REGISTER",
-    "TRIAL_BALANCE", "FIXED_ASSET_REGISTER", "AUDITED_FINANCIALS_PDF", "SYS_GSTR9_JSON", "UNKNOWN",
+    "TRIAL_BALANCE", "FIXED_ASSET_REGISTER", "AUDITED_FINANCIALS_PDF", "SYS_GSTR9_JSON", "GSTR2B_PDF", "UNKNOWN",
 ]
 DOC_LABELS = {
     "GSTR1_JSON": "GSTR-1 (portal JSON)", "GSTR3B_JSON": "GSTR-3B (portal JSON)", "GSTR2B_JSON": "GSTR-2B (portal JSON)",
     "GSTR2B_EXCEL": "GSTR-2B (portal Excel)", "SALES_REGISTER": "Sales register (books)",
     "PURCHASE_REGISTER": "Purchase register (books)", "TRIAL_BALANCE": "Trial balance",
     "FIXED_ASSET_REGISTER": "Fixed asset register", "AUDITED_FINANCIALS_PDF": "Audited financial statements",
-    "SYS_GSTR9_JSON": "System-computed GSTR-9", "UNKNOWN": "Not recognised",
+    "SYS_GSTR9_JSON": "System-computed GSTR-9", "GSTR2B_PDF": "GSTR-2B (PDF summary)", "UNKNOWN": "Not recognised",
 }
 
 STATE_CODES = {
@@ -275,7 +274,8 @@ def parse_gstr1(obj: dict) -> Dict[str, Any]:
             for inv in party.get("inv", []) or []:
                 t = _sum_items(inv.get("itms"), "itm_det")
                 add(cat="B2B", gstin=clean_gstin(party.get("ctin")), inv_no=inv.get("inum"), date=parse_date(inv.get("idt")),
-                    orig_date=parse_date(inv.get("oidt")), amended=True, pos=str(inv.get("pos") or ""), **t)
+                    orig_date=parse_date(inv.get("oidt")), amended=True, orig_inv=str(inv.get("oinum") or ""),
+                    pos=str(inv.get("pos") or ""), **t)
         for grp in body.get("b2cl", []) or []:
             for inv in grp.get("inv", []) or []:
                 t = _sum_items(inv.get("itms"), "itm_det")
@@ -326,8 +326,11 @@ def parse_gstr1(obj: dict) -> Dict[str, Any]:
                         "rate": num(row.get("rt")) if row.get("rt") is not None else None,
                         "iamt": num(row.get("iamt")), "camt": num(row.get("camt")), "samt": num(row.get("samt")),
                         "csamt": num(row.get("csamt")), "period": period})
-        for row in body.get("supeco", {}).get("clttx", []) if isinstance(body.get("supeco"), dict) else []:
-            add(cat="ECO", inv_no=f"ECO-{period}-{row.get('etin','')}", gstin=clean_gstin(row.get("etin")),
+        supeco = body.get("supeco") if isinstance(body.get("supeco"), dict) else {}
+        # 14(a) TCS u/s 52: already part of Tables 4/5/7, so not added again.
+        # 14(b) supplies on which the e-commerce operator pays tax u/s 9(5): GSTR-9 Table 5C1 of the supplier.
+        for row in supeco.get("paytx", []) or []:
+            add(cat="ECO95_SUP", inv_no=f"ECO95-{period}-{row.get('etin','')}", gstin=clean_gstin(row.get("etin")),
                 txval=row.get("suppval"), iamt=row.get("igst"), camt=row.get("cgst"), samt=row.get("sgst"), csamt=row.get("cess"))
     for k in ("nil", "advances", "advances_adjusted"):
         summary[k] = {kk: r2(vv) for kk, vv in summary[k].items()}
@@ -418,20 +421,23 @@ def parse_gstr2b(obj: Any) -> Dict[str, Any]:
                     add(cat=cat, gstin=clean_gstin(party.get("ctin")), name=party.get("trdnm") or "",
                         inv_no=inv.get("inum"), date=parse_date(inv.get("dt")), pos=str(inv.get("pos") or ""),
                         rcm=str(inv.get("rev") or "N").upper() == "Y", itc_avl=str(inv.get("itcavl") or "Y").upper() != "N",
-                        amended=key.endswith("a"), **tot(inv))
+                        amended=key.endswith("a"), orig_inv=str(inv.get("oinum") or "") if key.endswith("a") else "", **tot(inv))
         for key in ("cdnr", "cdnra"):
             for party in dd.get(key, []) or []:
                 for nt in party.get("nt", []) or []:
                     add(doc="CN" if str(nt.get("typ") or "C").upper() == "C" else "DN", cat="B2B",
                         gstin=clean_gstin(party.get("ctin")), name=party.get("trdnm") or "", inv_no=nt.get("ntnum"),
                         date=parse_date(nt.get("dt")), rcm=str(nt.get("rev") or "N").upper() == "Y",
-                        itc_avl=str(nt.get("itcavl") or "Y").upper() != "N", amended=key.endswith("a"), **tot(nt))
-        for party in dd.get("isd", []) or []:
-            for doc in party.get("doclist", []) or []:
-                add(cat="ISD", doc="CN" if str(doc.get("doctyp") or "I").upper() == "C" else "INV",
-                    gstin=clean_gstin(party.get("ctin")), name=party.get("trdnm") or "", inv_no=doc.get("docnum"),
-                    date=parse_date(doc.get("docdt")), itc_avl=str(doc.get("itcelg") or "Y").upper() != "N",
-                    txval=0, iamt=doc.get("igst"), camt=doc.get("cgst"), samt=doc.get("sgst"), csamt=doc.get("cess"))
+                        itc_avl=str(nt.get("itcavl") or "Y").upper() != "N", amended=key.endswith("a"),
+                        orig_inv=str(nt.get("ontnum") or nt.get("ont_num") or "") if key.endswith("a") else "", **tot(nt))
+        for key in ("isd", "isda"):
+            for party in dd.get(key, []) or []:
+                for doc in party.get("doclist", []) or []:
+                    add(cat="ISD", doc="CN" if str(doc.get("doctyp") or "I").upper() == "C" else "INV",
+                        gstin=clean_gstin(party.get("ctin")), name=party.get("trdnm") or "", inv_no=doc.get("docnum"),
+                        date=parse_date(doc.get("docdt")), itc_avl=str(doc.get("itcelg") or "Y").upper() != "N",
+                        amended=key == "isda", orig_inv=str(doc.get("odocnum") or "") if key == "isda" else "",
+                        txval=0, iamt=doc.get("igst"), camt=doc.get("cgst"), samt=doc.get("sgst"), csamt=doc.get("cess"))
         for key, cat in (("impg", "IMPG"), ("impgsez", "IMPG")):
             for doc in dd.get(key, []) or []:
                 add(cat=cat, gstin=clean_gstin(doc.get("ctin")), inv_no=f"BOE-{doc.get('portcd','')}-{doc.get('boenum','')}",
@@ -772,23 +778,26 @@ def _pick(hint: Optional[str], detected: str) -> str:
     return detected
 
 
-def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> List[Dict[str, Any]]:
-    """One or more parsed documents (a ZIP yields one per entry)."""
+def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth: int = 0) -> List[Dict[str, Any]]:
+    """One or more parsed documents (an archive yields one per file inside it)."""
+    from . import portal_files as PF
+
     name = (filename or "file").strip()
     low = name.lower()
-    if low.endswith(".zip") or content[:4] == b"PK\x03\x04" and not low.endswith((".xlsx", ".xlsm", ".xls")):
-        try:
-            out = []
-            with zipfile.ZipFile(io.BytesIO(content)) as z:
-                for info in z.infolist():
-                    if info.is_dir() or info.file_size > 60 * 1024 * 1024 or info.filename.startswith("__MACOSX"):
-                        continue
-                    out.extend(parse_file(info.filename.split("/")[-1], z.read(info), None))
-            return out
-        except zipfile.BadZipFile:
-            pass
-    doc: Dict[str, Any] = {"filename": name, "checksum": checksum(content), "size": len(content), "doc_type": "UNKNOWN",
-                           "records": [], "meta": {}, "warnings": []}
+    base = {"filename": name, "checksum": checksum(content), "size": len(content), "doc_type": "UNKNOWN",
+            "records": [], "meta": {}, "warnings": []}
+    try:
+        members = PF.extract_archive(name, content) if _depth < 3 else None
+    except PF.ArchiveError as exc:
+        return [{**base, "warnings": [str(exc)], "label": DOC_LABELS["UNKNOWN"]}]
+    if members is not None:
+        out: List[Dict[str, Any]] = []
+        for path, data in members:
+            out.extend(parse_file(path.rsplit("/", 1)[-1], data, None, _depth + 1))
+        if not out:
+            return [{**base, "warnings": ["The archive has no files in it."], "label": DOC_LABELS["UNKNOWN"]}]
+        return out
+    doc: Dict[str, Any] = dict(base)
     try:
         if low.endswith(".json") or content.lstrip()[:1] in (b"{", b"["):
             obj = json.loads(content.decode("utf-8-sig"))
@@ -807,39 +816,76 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None) -> Lis
             own = json_gstin(obj)
             if own and kind != "UNKNOWN":
                 doc["meta"]["gstin"] = own
-        elif low.endswith(".pdf") or content[:4] == b"%PDF":
-            kind = _pick(hint, detect_pdf(content))
-            doc["doc_type"] = kind if kind != "SYS_GSTR9_PDF" else "UNKNOWN"
-            if kind == "AUDITED_FINANCIALS_PDF":
-                doc["meta"] = parse_financials_pdf(content)
-            elif kind == "SYS_GSTR9_PDF":
-                doc["warnings"].append("System-computed GSTR-9 PDFs are kept for reference; upload the GSTR-9 JSON from the portal for figures.")
+        elif low.endswith(".pdf") or content[:5] == b"%PDF-":
+            _parse_pdf(doc, content, hint, PF)
         else:
-            best: Optional[Tuple[str, str, List[List[Any]], int, Dict[str, int]]] = None
-            for sheet, rows in _sheets(content, name):
-                hi, cols = _header_row(rows)
-                kind = _pick(hint, _classify_sheet(sheet, rows, hi, cols))
-                if kind == "UNKNOWN":
-                    continue
-                if kind in ("SALES_REGISTER", "PURCHASE_REGISTER", "GSTR2B_EXCEL"):
-                    kind_for_rows = "PURCHASE_REGISTER" if kind == "GSTR2B_EXCEL" else kind
-                    recs = parse_register(rows, hi, cols, kind_for_rows)
-                    if kind == "GSTR2B_EXCEL":
-                        for rec in recs:
-                            rec["src"] = "gstr2b"
-                    doc["records"].extend(recs)
-                    doc["doc_type"] = kind
-                    doc["meta"].setdefault("columns", {}).update({f: str(rows[hi][i]) for f, i in cols.items()})
-                elif kind == "TRIAL_BALANCE":
-                    doc["doc_type"] = kind
-                    doc["meta"]["ledgers"] = parse_trial_balance(rows, hi)
-                elif kind == "FIXED_ASSET_REGISTER":
-                    doc["doc_type"] = kind
-                    doc["meta"]["assets"] = parse_fixed_assets(rows, hi)
-                best = best or (sheet, kind, rows, hi, cols)
-            if doc["doc_type"] == "UNKNOWN":
-                doc["warnings"].append("Could not recognise the columns. Choose the document type and upload again.")
+            sheets = _sheets(content, name)
+            if PF.is_portal_2b_workbook(sheets):
+                p = PF.parse_gstr2b_excel(sheets, name, _rec, parse_date)
+                doc["doc_type"] = "GSTR2B_EXCEL"
+                doc["records"], doc["meta"] = p["records"], p["meta"]
+                doc["warnings"].extend(p["warnings"])
+                if not p["records"]:
+                    doc["warnings"].append("No invoices found in this GSTR-2B workbook.")
+            else:
+                for sheet, rows in sheets:
+                    hi, cols = _header_row(rows)
+                    kind = _pick(hint, _classify_sheet(sheet, rows, hi, cols))
+                    if kind == "UNKNOWN":
+                        continue
+                    if kind in ("SALES_REGISTER", "PURCHASE_REGISTER", "GSTR2B_EXCEL"):
+                        kind_for_rows = "PURCHASE_REGISTER" if kind == "GSTR2B_EXCEL" else kind
+                        recs = parse_register(rows, hi, cols, kind_for_rows)
+                        if kind == "GSTR2B_EXCEL":
+                            for rec in recs:
+                                rec["src"] = "gstr2b"
+                        doc["records"].extend(recs)
+                        doc["doc_type"] = kind
+                        doc["meta"].setdefault("columns", {}).update({f: str(rows[hi][i]) for f, i in cols.items()})
+                    elif kind == "TRIAL_BALANCE":
+                        doc["doc_type"] = kind
+                        doc["meta"]["ledgers"] = parse_trial_balance(rows, hi)
+                    elif kind == "FIXED_ASSET_REGISTER":
+                        doc["doc_type"] = kind
+                        doc["meta"]["assets"] = parse_fixed_assets(rows, hi)
+                if doc["doc_type"] == "UNKNOWN":
+                    doc["warnings"].append("Could not recognise the columns. Choose the document type and upload again.")
     except Exception as exc:  # a bad file never stops the others
         doc["warnings"].append(f"Could not read this file: {exc}")
-    doc["label"] = DOC_LABELS.get(doc["doc_type"], doc["doc_type"])
+    doc["label"] = doc.get("label") or DOC_LABELS.get(doc["doc_type"], doc["doc_type"])
     return [doc]
+
+
+def _parse_pdf(doc: Dict[str, Any], content: bytes, hint: Optional[str], PF: Any) -> None:
+    kind, pt = PF.detect_portal_pdf(content)
+    if pt is not None and pt.error and not pt.text.strip():
+        doc["warnings"].append(pt.error)
+        return
+    if kind in ("GSTR1", "GSTR1A"):
+        p = PF.parse_gstr1_pdf(pt, doc["filename"], _rec, kind)
+        doc["doc_type"], doc["records"], doc["meta"] = "GSTR1_JSON", p["records"], p["meta"]
+        doc["label"] = "GSTR-1A (portal PDF)" if kind == "GSTR1A" else "GSTR-1 (portal PDF)"
+        doc["warnings"].extend(p["warnings"])
+    elif kind == "GSTR3B":
+        p = PF.parse_gstr3b_pdf(pt, doc["filename"])
+        doc["doc_type"], doc["meta"] = "GSTR3B_JSON", p["meta"]
+        doc["label"] = "GSTR-3B (portal PDF)"
+        doc["warnings"].extend(p["warnings"])
+    elif kind == "GSTR2B":
+        p = PF.parse_gstr2b_pdf(pt, doc["filename"])
+        doc["doc_type"], doc["meta"] = "GSTR2B_PDF", p["meta"]
+        doc["warnings"].extend(p["warnings"])
+    elif kind == "GSTR2A":
+        doc["warnings"].append("GSTR-2A is not used for GSTR-9 (ITC is taken from GSTR-2B). Upload the GSTR-2B JSON or Excel instead.")
+    elif kind in ("GSTR9", "GSTR9C") and "balance sheet" not in pt.text.lower():
+        doc["warnings"].append("GSTR-9 / 9C PDFs are kept for reference; upload the GSTR-9 JSON from the portal for figures.")
+    else:
+        detected = detect_pdf(content)
+        if detected == "AUDITED_FINANCIALS_PDF" or hint == "AUDITED_FINANCIALS_PDF":
+            doc["doc_type"] = "AUDITED_FINANCIALS_PDF"
+            doc["meta"] = parse_financials_pdf(content)
+        else:
+            doc["warnings"].append("This PDF is not a GSTR-1, GSTR-3B or GSTR-2B from the GST portal, or audited financial "
+                                   "statements. Upload the portal PDF/JSON for returns.")
+    if doc["doc_type"] != "UNKNOWN" and doc["meta"].get("gstin") and not gstin_ok(doc["meta"]["gstin"]):
+        doc["meta"].pop("gstin", None)

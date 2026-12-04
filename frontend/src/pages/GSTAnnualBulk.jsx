@@ -144,8 +144,8 @@ function Board({ bid, onBack, onOpen, onOpenConnect }) {
         <button className={btnGhost} onClick={onBack}><ArrowLeft className="h-3.5 w-3.5" />Batches</button>
         <div className="min-w-0"><h3 className="text-[15px] font-semibold text-slate-900 dark:text-white truncate">{d.batch.name}</h3><p className="text-[11px] text-slate-500">FY {d.batch.fy} · {d.rows.length} clients</p></div>
         <div className="ml-auto flex flex-wrap gap-2">
-          <input ref={fileRef} type="file" multiple accept=".zip,.json,.xlsx,.xls,.xlsm,.csv,.pdf" className="hidden" onChange={(e) => doUpload(e.target.files)} />
-          <button className={btnGhost} disabled={!!busy} onClick={() => fileRef.current?.click()}>{busy === 'upload' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderInput className="h-3.5 w-3.5" />}Upload ZIP</button>
+          <input ref={fileRef} type="file" multiple accept=".zip,.rar,.7z,.json,.xlsx,.xls,.xlsm,.csv,.pdf" className="hidden" onChange={(e) => doUpload(e.target.files)} />
+          <button className={btnGhost} disabled={!!busy} onClick={() => fileRef.current?.click()}>{busy === 'upload' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderInput className="h-3.5 w-3.5" />}Upload ZIP / RAR</button>
           {onOpenConnect && <button className={btnGhost} onClick={onOpenConnect}><Globe className="h-3.5 w-3.5" />Portal Connect</button>}
           <button className={btnGhost} disabled={!!busy} onClick={exportXlsx}>{busy === 'export' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5" />}Excel</button>
           <button className={btnPrimary} disabled={!!busy || job?.state === 'running'} onClick={process}>{job?.state === 'running' || busy === 'process' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}Process all</button>
@@ -176,7 +176,7 @@ function Board({ bid, onBack, onOpen, onOpenConnect }) {
           {['', 'Draft', 'In review', 'Reviewed', 'Filed'].map((s) => (
             <button key={s} onClick={() => setStatus(s)} className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${status === s ? 'bg-slate-900 border-slate-900 text-white dark:bg-white dark:text-slate-900' : 'border-slate-200 dark:border-slate-600 text-slate-500'}`}>{s || 'All'}</button>
           ))}
-          <span className="ml-auto text-[11px] text-slate-400">ZIP tip: one folder per client named with its GSTIN — portal JSON is also routed by the GSTIN inside it.</span>
+          <span className="ml-auto text-[11px] text-slate-400">ZIP / RAR tip: one folder per client named with its GSTIN — portal JSON, PDF and 2B Excel are also routed by the GSTIN inside them.</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full">

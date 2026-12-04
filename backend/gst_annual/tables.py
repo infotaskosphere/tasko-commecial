@@ -156,15 +156,35 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
           B(lambda r: r["cat"] in taxed and r["doc"] == "CN"), sign="-", drill=D("outward", cats=list(taxed), doc="CN"))
     F.row("4J", "4", "Debit notes issued in respect of A to F (+)", C5, P(lambda r: r["cat"] in taxed and r["doc"] == "DN"),
           B(lambda r: r["cat"] in taxed and r["doc"] == "DN"), drill=D("outward", cats=list(taxed), doc="DN"))
-    F.row("4K", "4", "Supplies / tax declared through amendments (+)", C5, {} if has_g1 else None, None,
-          note="Enter net upward amendments (GSTR-1 Tables 9A/9C) made during the year.")
-    F.row("4L", "4", "Supplies / tax reduced through amendments (-)", C5, {} if has_g1 else None, None, sign="-")
+    amd = ds.get("g1_amend") or []
+    untaxed_amd = ("EXPWOP", "SEZWOP", "RCM_OUT")
+
+    def amd_sum(taxed: bool, up: bool) -> Dict[str, float]:
+        acc = zero()
+        for a in amd:
+            if (a.get("cat") not in untaxed_amd) != taxed:
+                continue
+            for k in AMT:
+                v = float(a.get(k) or 0)
+                if (v > 0) == up and v:
+                    acc[k] += abs(v)
+        return rounded(acc)
+
+    amd_note = "From GSTR-1 Tables 9A / 9C / 10 (net differential) of the PDFs." if amd else \
+        "Enter net upward amendments (GSTR-1 Tables 9A/9C) made during the year."
+    F.row("4K", "4", "Supplies / tax declared through amendments (+)", C5, (amd_sum(True, True) if amd else {}) if has_g1 else None, None,
+          note=amd_note)
+    F.row("4L", "4", "Supplies / tax reduced through amendments (-)", C5, (amd_sum(True, False) if amd else {}) if has_g1 else None, None,
+          sign="-")
     F.row("4M", "4", "Sub-total (I to L)", C5, fn=lambda: F.combine(["4J", "4K"], ["4I", "4L"]))
     F.row("4N", "4", "Supplies and advances on which tax is to be paid (H + M)", C5, fn=lambda: F.combine(["4H", "4M"]))
 
     # Table 5 — supplies on which tax is not payable
     nil = ds["nil"]
-    nilv = lambda k: ({"txval": nil.get(k, 0)} if has_g1 else None)  # noqa: E731
+    # GSTR-1 Table 8 is net of credit notes and can be negative in a month or for the year; GSTR-9 Table 5D-5F
+    # cannot, so a negative net figure is reported as credit notes in Table 5H.
+    nil_neg = sum(-float(nil.get(k, 0) or 0) for k in ("exempt", "nil", "nongst") if float(nil.get(k, 0) or 0) < 0)
+    nilv = lambda k: ({"txval": max(0.0, float(nil.get(k, 0) or 0))} if has_g1 else None)  # noqa: E731
     F.row("5A", "5", "Zero rated supply (Export) without payment of tax", CV, P(lambda r: r["cat"] == "EXPWOP" and r["doc"] == "INV"),
           B(lambda r: r["cat"] == "EXPWOP" and r["doc"] == "INV"), drill=D("outward", cats=["EXPWOP"], doc="INV"))
     F.row("5B", "5", "Supply to SEZs without payment of tax", CV, P(lambda r: r["cat"] == "SEZWOP" and r["doc"] == "INV"),
@@ -172,19 +192,23 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
     F.row("5C", "5", "Supplies on which tax is to be paid by the recipient (reverse charge)", CV,
           P(lambda r: r["cat"] == "RCM_OUT" and r["doc"] == "INV"), B(lambda r: r["cat"] == "RCM" and r["doc"] == "INV"),
           drill=D("outward", cats=["RCM_OUT", "RCM"], doc="INV"))
-    F.row("5C1", "5", "Supplies on which tax is paid by e-commerce operator u/s 9(5) [supplier]", CV, {} if has_g1 else None, None)
+    F.row("5C1", "5", "Supplies on which tax is paid by e-commerce operator u/s 9(5) [supplier]", CV,
+          P(lambda r: r["cat"] == "ECO95_SUP" and r["doc"] == "INV"), None, note="GSTR-1 Table 14(b).")
     F.row("5D", "5", "Exempted", CV, nilv("exempt"), B(lambda r: r["cat"] == "EXEMPT" and r["doc"] == "INV"), drill=D("outward", cats=["EXEMPT"]))
     F.row("5E", "5", "Nil rated", CV, nilv("nil"), B(lambda r: r["cat"] == "NIL" and r["doc"] == "INV"), drill=D("outward", cats=["NIL"]))
     F.row("5F", "5", "Non-GST supply (includes 'no supply')", CV, nilv("nongst"), B(lambda r: r["cat"] == "NONGST" and r["doc"] == "INV"),
           drill=D("outward", cats=["NONGST"]))
     F.row("5G", "5", "Sub-total (A to F)", CV, fn=lambda: F.combine(["5A", "5B", "5C", "5C1", "5D", "5E", "5F"], cols=CV))
     untaxed = ("EXPWOP", "SEZWOP", "RCM_OUT", "RCM")
-    F.row("5H", "5", "Credit notes issued in respect of A to F (-)", CV, P(lambda r: r["cat"] in untaxed and r["doc"] == "CN"),
+    cn_5h = P(lambda r: r["cat"] in untaxed and r["doc"] == "CN")
+    if cn_5h is not None and nil_neg:
+        cn_5h = {**cn_5h, "txval": r2(float(cn_5h.get("txval") or 0) + nil_neg)}
+    F.row("5H", "5", "Credit notes issued in respect of A to F (-)", CV, cn_5h,
           B(lambda r: r["cat"] in untaxed and r["doc"] == "CN"), sign="-", drill=D("outward", cats=list(untaxed), doc="CN"))
     F.row("5I", "5", "Debit notes issued in respect of A to F (+)", CV, P(lambda r: r["cat"] in untaxed and r["doc"] == "DN"),
           B(lambda r: r["cat"] in untaxed and r["doc"] == "DN"), drill=D("outward", cats=list(untaxed), doc="DN"))
-    F.row("5J", "5", "Supplies declared through amendments (+)", CV, {} if has_g1 else None, None)
-    F.row("5K", "5", "Supplies reduced through amendments (-)", CV, {} if has_g1 else None, None, sign="-")
+    F.row("5J", "5", "Supplies declared through amendments (+)", CV, (amd_sum(False, True) if amd else {}) if has_g1 else None, None)
+    F.row("5K", "5", "Supplies reduced through amendments (-)", CV, (amd_sum(False, False) if amd else {}) if has_g1 else None, None, sign="-")
     F.row("5L", "5", "Sub-total (H to K)", CV, fn=lambda: F.combine(["5I", "5J"], ["5H", "5K"], cols=CV))
     F.row("5M", "5", "Turnover on which tax is not to be paid (G + L)", CV, fn=lambda: F.combine(["5G", "5L"], cols=CV))
     F.row("5N", "5", "Total turnover including advances (4N + 5M − 4G − 4G1)", CV,
@@ -233,7 +257,7 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
         if prefix in ("6C", "6D") and has_3b:
             isrc = _3b(ds, fy, "itc_avl.ISRC")
             u, g = tax_of(_sum(rcm_unreg, lambda r: True)), tax_of(_sum(rcm_reg, lambda r: True))
-            share = (u / (u + g)) if (u + g) else (0.0 if prefix == "6C" else 1.0)
+            share = (u / (u + g)) if (u + g) else 0.0  # unregistered share; without books all RCM credit goes to 6D
             share = share if prefix == "6C" else 1 - share
             total3b = {k: isrc[k] * share for k in AMT}
         portal_split = _split(total3b, books_split or {t: zero() for t in types}) if total3b is not None else None

@@ -330,6 +330,7 @@ async def _compute(ret: dict) -> Dict[str, Any]:
     br = T.bridge(ds, g9, g9c, rec_out)
     needs_9c = turnover > 5e7
     validation = X.validate(g9, g9c, ret["gstin"], hsn, hsn_val["required_digits"], needs_9c, reasons)
+    validation["warnings"].extend(X.source_warnings(ds, hsn, g9))
     return {"ds": ds, "cls": cls, "r37": r37, "r4243": r4243, "rec_out": rec_out, "rec_in": rec_in, "g9": g9, "g9c": g9c,
             "hsn": hsn, "hsn_val": hsn_val, "risk": risk, "bridge": br, "validation": validation, "turnover": turnover, "needs_9c": needs_9c}
 
@@ -345,7 +346,9 @@ def _doc_summary(ds: dict) -> Dict[str, Any]:
             "gstr2b_records": len(ds["gstr2b"]), "sales_records": len(ds["sales"]), "purchase_records": len(ds["purchases"]),
             "tb_ledgers": len(ds["tb"]), "assets": len(ds["assets"]), "fs": ds["fs"],
             "missing_gstr1": [m for m in fy.months() if m not in ds["gstr1_periods"]] if ds["gstr1"] else fy.months(),
-            "missing_gstr3b": [m for m in fy.months() if m not in ds["gstr3b"]]}
+            "missing_gstr3b": [m for m in fy.months() if m not in ds["gstr3b"]],
+            "gstr1_from_pdf": [m for m in fy.months() if m in (ds.get("g1_summary_periods") or [])],
+            "gstr3b_from_pdf": [m for m in fy.months() if m in (ds.get("g3b_pdf_periods") or [])]}
 
 
 REASON_ROWS = {"6": "5R", "8": "7G", "10": "9R", "13": "12F", "15": "14T"}

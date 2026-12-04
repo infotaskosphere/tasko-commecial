@@ -100,7 +100,7 @@ const STATUS_STYLE = {
 const STATUS_LABEL = { matched: 'Matched', mismatch: 'Mismatch', books_only: 'Books only', portal_only: 'Portal only' };
 const ITC_LABEL = { ip: 'Inputs', cg: 'Capital goods', is: 'Input services' };
 const DOC_TYPES = [
-  ['', 'Detect automatically'], ['GSTR1_JSON', 'GSTR-1 JSON'], ['GSTR3B_JSON', 'GSTR-3B JSON'], ['GSTR2B_JSON', 'GSTR-2B JSON'],
+  ['', 'Detect automatically'], ['GSTR1_JSON', 'GSTR-1 (JSON / PDF)'], ['GSTR3B_JSON', 'GSTR-3B (JSON / PDF)'], ['GSTR2B_JSON', 'GSTR-2B JSON'],
   ['GSTR2B_EXCEL', 'GSTR-2B Excel'], ['SALES_REGISTER', 'Sales register'], ['PURCHASE_REGISTER', 'Purchase register'],
   ['TRIAL_BALANCE', 'Trial balance'], ['FIXED_ASSET_REGISTER', 'Fixed asset register'], ['AUDITED_FINANCIALS_PDF', 'Audited financials (PDF)'],
   ['SYS_GSTR9_JSON', 'System-computed GSTR-9 JSON'],
@@ -220,19 +220,19 @@ const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const UPLOAD_GROUPS = [
   {
     id: 'portal', title: 'Returns from the GST portal', tone: 'sky', icon: Globe,
-    sub: 'Returns Dashboard → select month → Download JSON. Drop all months at once, or one ZIP per return.',
+    sub: 'Returns Dashboard → select month → Download JSON or PDF. Drop all months at once, or one ZIP / RAR per return.',
     items: [
-      { key: 'g1', type: 'GSTR1_JSON', label: 'GSTR-1', hint: '12 monthly JSON (+ Apr–Oct of next year for amendments)', accept: '.json,.zip', expect: ['GSTR1_JSON'], required: true },
-      { key: 'g3b', type: 'GSTR3B_JSON', label: 'GSTR-3B', hint: '12 monthly JSON', accept: '.json,.zip', expect: ['GSTR3B_JSON'], required: true },
-      { key: 'g2b', type: 'GSTR2B_JSON', label: 'GSTR-2B', hint: 'JSON or Excel, 12 months (+ Apr–Oct next year for Tables 8A / 13)', accept: '.json,.zip,.xlsx,.xls', expect: ['GSTR2B_JSON', 'GSTR2B_EXCEL'] },
+      { key: 'g1', type: 'GSTR1_JSON', label: 'GSTR-1', hint: '12 months — JSON or PDF (+ Apr–Oct of next year for amendments)', accept: '.json,.pdf,.zip,.rar,.7z', expect: ['GSTR1_JSON'], required: true },
+      { key: 'g3b', type: 'GSTR3B_JSON', label: 'GSTR-3B', hint: '12 months — JSON or PDF', accept: '.json,.pdf,.zip,.rar,.7z', expect: ['GSTR3B_JSON'], required: true },
+      { key: 'g2b', type: 'GSTR2B_JSON', label: 'GSTR-2B', hint: 'JSON or Excel, 12 months (+ Apr–Oct next year for Tables 8A / 13)', accept: '.json,.xlsx,.xls,.zip,.rar,.7z', expect: ['GSTR2B_JSON', 'GSTR2B_EXCEL'] },
     ],
   },
   {
     id: 'books', title: 'Books of account', tone: 'violet', icon: BookOpen,
     sub: 'Invoice-wise registers from Tally, Busy, Marg or any ERP (.xlsx / .csv).',
     items: [
-      { key: 'sales', type: 'SALES_REGISTER', label: 'Sales register', hint: 'Invoice no, date, GSTIN, taxable value, tax, HSN', accept: '.xlsx,.xls,.xlsm,.csv,.zip', expect: ['SALES_REGISTER'] },
-      { key: 'purch', type: 'PURCHASE_REGISTER', label: 'Purchase register', hint: 'Add payment date / outstanding for the Rule 37 test', accept: '.xlsx,.xls,.xlsm,.csv,.zip', expect: ['PURCHASE_REGISTER'] },
+      { key: 'sales', type: 'SALES_REGISTER', label: 'Sales register', hint: 'Invoice no, date, GSTIN, taxable value, tax, HSN', accept: '.xlsx,.xls,.xlsm,.csv,.zip,.rar,.7z', expect: ['SALES_REGISTER'] },
+      { key: 'purch', type: 'PURCHASE_REGISTER', label: 'Purchase register', hint: 'Add payment date / outstanding for the Rule 37 test', accept: '.xlsx,.xls,.xlsm,.csv,.zip,.rar,.7z', expect: ['PURCHASE_REGISTER'] },
     ],
   },
   {
@@ -405,7 +405,7 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
     const plan = [
       { id: 'ws', label: 'Creating workspace' },
       ...UPLOAD_GROUPS.flatMap((g) => g.items).filter((it) => files[it.key]?.length).map((it) => ({ id: it.key, label: `Reading ${it.label} (${files[it.key].length})`, item: it })),
-      ...(bulk.length ? [{ id: 'bulk', label: `Reading ZIP / mixed files (${bulk.length})` }] : []),
+      ...(bulk.length ? [{ id: 'bulk', label: `Reading archives / mixed files (${bulk.length})` }] : []),
       { id: 'recon', label: 'Reconciling books with GSTR-1, 3B and 2B' },
       ...(settings.auto_ai ? [{ id: 'ai', label: 'Classifying uncertain ITC lines with AI' }] : []),
       ...(settings.auto_reasons ? [{ id: 'reasons', label: 'Drafting GSTR-9C reasons' }] : []),
@@ -563,7 +563,7 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wide">Or everything in one go</span>
               </div>
               <MultiDropZone tone="slate" files={bulk} onAdd={(l) => setBulk((b) => [...b, ...l])} onRemove={(i) => setBulk((b) => b.filter((_, j) => j !== i))}
-                item={{ label: 'ZIP or mixed files', hint: 'A ZIP of the whole year or any mix of the files above — sorted automatically by content', accept: '.zip,.json,.xlsx,.xls,.xlsm,.csv,.pdf' }} />
+                item={{ label: 'ZIP / RAR or mixed files', hint: 'A ZIP or RAR of the whole year (folders are fine) or any mix of the files above — JSON, PDF and Excel are sorted automatically by content', accept: '.zip,.rar,.7z,.json,.xlsx,.xls,.xlsm,.csv,.pdf' }} />
             </div>
           </div>
         </Section>
@@ -700,7 +700,7 @@ function ReturnHistory({ focus, onOpen, onNew }) {
                       <td className={td}>
                         <div className="flex items-center gap-2.5">
                           <span className="h-8 w-8 rounded-lg bg-gradient-to-br from-indigo-500 to-blue-500 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">{(r.legal_name || r.gstin || '?')[0]}</span>
-                          <span><span className="block font-medium text-slate-800 dark:text-slate-100">{r.legal_name || r.trade_name || '—'}</span>
+                          <span className="min-w-0 max-w-[17rem]"><span className="block truncate font-medium text-slate-800 dark:text-slate-100" title={r.legal_name || r.trade_name || ''}>{r.legal_name || r.trade_name || '—'}</span>
                             <span className="block text-[10px] font-mono text-slate-400">{r.gstin} · {r.state}</span></span>
                         </div>
                       </td>
@@ -798,11 +798,12 @@ function ReturnResults({ rid, focus, onBack, onNew, onDeleted, onOpenConnect, ba
   const snap = data?.snapshot || ret.snapshot || {};
   const g9 = data?.gstr9 || [];
   const v9 = (id, cols = ['txval']) => { const r = g9.find((x) => x.id === id); return r ? cols.reduce((s, c) => s + n2(r.final[c]), 0) : 0; };
+  const needsFs = !!data && data.needs_9c && !Object.keys(data.sources?.fs || {}).length && !data.sources?.tb_ledgers;
   const metrics = data ? [
     { label: 'Turnover (5N)', value: crore(v9('5N')), tone: 'text-white' },
     { label: 'Tax payable', value: crore(v9('4N', TAX)), tone: 'text-sky-200' },
     { label: 'Net ITC (7J)', value: crore(v9('7J', TAX)), tone: 'text-emerald-200' },
-    { label: 'Un-reconciled (5R)', value: rupee(sumFinal(data.gstr9c, '5R')), tone: Math.abs(sumFinal(data.gstr9c, '5R')) >= 1 ? 'text-amber-200' : 'text-emerald-200' },
+    { label: 'Un-reconciled (5R)', value: needsFs ? 'Needs FS' : rupee(sumFinal(data.gstr9c, '5R')), tone: needsFs || Math.abs(sumFinal(data.gstr9c, '5R')) >= 1 ? 'text-amber-200' : 'text-emerald-200' },
     { label: 'Risk score', value: `${data.risk.score}/100`, tone: data.risk.level === 'High' ? 'text-rose-200' : data.risk.level === 'Medium' ? 'text-amber-200' : 'text-sky-200' },
   ] : [];
   const needsData = !data && ['summary', 'outward', 'inward', 'itc', 'gstr9', 'gstr9c', 'vendors'].includes(tab);
@@ -895,7 +896,16 @@ function ReturnResults({ rid, focus, onBack, onNew, onDeleted, onOpenConnect, ba
 
 /* ── summary dashboard ─────────────────────────────────────────────────── */
 
-function Meter({ label, pct, sub }) {
+function Meter({ label, pct, sub, na }) {
+  if (na) {
+    return (
+      <div className="flex-1 min-w-[200px]">
+        <div className="flex items-center justify-between mb-1"><span className="text-xs font-semibold text-slate-600 dark:text-slate-300">{label}</span><span className="text-xs font-semibold text-slate-400 whitespace-nowrap">{na}</span></div>
+        <div className="h-2 bg-slate-100 dark:bg-slate-700 rounded-full" />
+        {sub && <p className="text-[10px] text-slate-400 mt-1">{sub}</p>}
+      </div>
+    );
+  }
   const p = Math.max(0, Math.min(100, n2(pct)));
   const c = p >= 90 ? 'bg-emerald-500' : p >= 70 ? 'bg-amber-500' : 'bg-rose-500';
   const t = p >= 90 ? 'text-emerald-600' : p >= 70 ? 'text-amber-600' : 'text-rose-600';
@@ -916,6 +926,8 @@ function SummaryTab({ data, go, onDrill }) {
   const reasonsOpen = G9C_TABLES.filter((t) => t.reason && Math.abs(sumFinal(data.gstr9c, t.diffRow)) >= 1 && !(data.reasons?.[t.reason] || []).length);
   const shortMonths = o.months.filter((m) => m.has_3b && n2(m.g1_vs_3b_tax) > 1);
   const missing3b = o.months.filter((m) => !m.has_3b).length;
+  const noSales = !data.sources?.sales_records, noPurch = !data.sources?.purchase_records;
+  const pdfMonths = (data.sources?.gstr1_from_pdf || []).length;
   const cards = [
     { label: 'Tax payable (4N)', value: rupee(v('4N')), sub: `On turnover ${crore(sumFinal(g9, '5N') - 0)}`, tone: 'indigo', go: 'gstr9' },
     { label: 'ITC availed (6O)', value: rupee(v('6O')), sub: `Net after reversals ${rupee(v('7J'))}`, tone: 'emerald', go: 'gstr9' },
@@ -929,7 +941,9 @@ function SummaryTab({ data, go, onDrill }) {
   const todo = [
     ...(data.sources?.missing_gstr1?.length ? [{ t: `GSTR-1 missing for ${data.sources.missing_gstr1.length} month(s)`, go: 'docs' }] : []),
     ...(missing3b ? [{ t: `GSTR-3B missing for ${missing3b} month(s)`, go: 'docs' }] : []),
-    ...(i.counts.portal_only.count ? [{ t: `Book or explain ${i.counts.portal_only.count} supplier invoice(s) seen only in GSTR-2B (Table 8)`, go: 'inward' }] : []),
+    ...(data.sources?.gstr1_from_pdf?.length ? [{ t: `GSTR-1 read from PDF for ${data.sources.gstr1_from_pdf.length} month(s) — add the JSON for invoice-level matching and the HSN table (optional)`, go: 'docs' }] : []),
+    ...(noSales || noPurch ? [{ t: `Add the ${[noSales && 'sales', noPurch && 'purchase'].filter(Boolean).join(' and ')} register to reconcile books with the portal`, go: 'docs' }] : []),
+    ...(i.counts.portal_only.count && !noPurch ? [{ t: `Book or explain ${i.counts.portal_only.count} supplier invoice(s) seen only in GSTR-2B (Table 8)`, go: 'inward' }] : []),
     ...(i.counts.books_only.count ? [{ t: `Chase suppliers for ${i.counts.books_only.count} purchase invoice(s) missing from GSTR-2B`, go: 'vendors' }] : []),
     ...(data.classification.low_confidence ? [{ t: `Confirm ${data.classification.low_confidence} low-confidence ITC classification(s)`, go: 'itc' }] : []),
     ...reasonsOpen.map((t) => ({ t: `Give reasons for ${t.diffRow} in GSTR-9C Table ${t.reason}`, go: 'gstr9c' })),
@@ -938,8 +952,8 @@ function SummaryTab({ data, go, onDrill }) {
   return (
     <div className="space-y-4">
       <div className={`${card} p-4 grid grid-cols-1 tablet-md:grid-cols-3 gap-5`}>
-        <Meter label="Sales matched with GSTR-1" pct={rate(o.counts, o.total_rows)} sub={`${o.counts.matched.count} of ${o.total_rows} documents`} />
-        <Meter label="Purchases matched with GSTR-2B" pct={rate(i.counts, i.total_rows)} sub={`${i.counts.matched.count} of ${i.total_rows} documents`} />
+        <Meter label="Sales matched with GSTR-1" pct={rate(o.counts, o.total_rows)} sub={noSales ? 'Add the sales register to match invoices with GSTR-1' : `${o.counts.matched.count} of ${o.total_rows} documents${pdfMonths ? ` · ${pdfMonths} PDF month(s) compared in total` : ''}`} na={noSales ? 'No books' : ''} />
+        <Meter label="Purchases matched with GSTR-2B" pct={rate(i.counts, i.total_rows)} sub={noPurch ? `Add the purchase register to match it with ${i.total_rows} GSTR-2B documents` : `${i.counts.matched.count} of ${i.total_rows} documents`} na={noPurch ? 'No books' : ''} />
         <div className="flex-1 min-w-[200px]">
           <div className="flex items-center justify-between mb-1"><span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Filing readiness</span>
             <span className={`text-sm font-bold ${todo.length ? 'text-amber-600' : 'text-emerald-600'}`}>{todo.length ? `${todo.length} to do` : 'Ready'}</span></div>
@@ -1107,16 +1121,16 @@ function SecurityNote() {
 function Coverage({ label, have, months }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="w-20 text-[11px] font-semibold text-slate-500">{label}</span>
-      <div className="flex gap-0.5">
+      <span className="w-16 flex-shrink-0 text-[11px] font-semibold text-slate-500">{label}</span>
+      <div className="flex gap-0.5 min-w-0">
         {months.map((m) => (
-          <span key={m} title={period(m)} className={`h-5 w-7 rounded text-[9px] flex items-center justify-center font-medium ${have.includes(m)
+          <span key={m} title={period(m)} className={`h-5 w-7 flex-shrink-0 rounded text-[9px] flex items-center justify-center font-medium ${have.includes(m)
             ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300' : 'bg-rose-50 text-rose-400 dark:bg-rose-500/10'}`}>
             {['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar'][months.indexOf(m)]}
           </span>
         ))}
       </div>
-      <span className="text-[11px] text-slate-400">{months.filter((m) => have.includes(m)).length}/12</span>
+      <span className="text-[11px] text-slate-400 whitespace-nowrap">{months.filter((m) => have.includes(m)).length}/12</span>
     </div>
   );
 }
@@ -1182,9 +1196,9 @@ function UploadStep({ ret, rid, onChanged, onNext, onOpenConnect }) {
             className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors ${drag
               ? 'border-indigo-400 bg-indigo-50/60 dark:bg-indigo-500/10' : 'border-slate-200 dark:border-slate-600 hover:border-indigo-300 hover:bg-slate-50 dark:hover:bg-slate-700/30'}`}>
             {busy ? <Loader2 className="h-8 w-8 mx-auto animate-spin text-indigo-500" /> : <Upload className="h-8 w-8 mx-auto text-indigo-400" />}
-            <p className="mt-2 text-sm font-medium text-slate-700 dark:text-slate-200">{busy ? 'Reading files…' : 'Drop files or a ZIP here, or click to choose'}</p>
-            <p className="text-xs text-slate-400 mt-1">Portal JSON (GSTR-1 / 3B / 2B), Excel or CSV registers and trial balance, PDF financial statements, ZIP archives. Each file is recognised by its content.</p>
-            <input ref={fileRef} type="file" multiple className="hidden" accept=".json,.zip,.xlsx,.xls,.xlsm,.csv,.pdf,.txt" onChange={(e) => upload(e.target.files)} />
+            <p className="mt-2 text-sm font-medium text-slate-700 dark:text-slate-200">{busy ? 'Reading files…' : 'Drop files or a ZIP / RAR here, or click to choose'}</p>
+            <p className="text-xs text-slate-400 mt-1">Portal JSON or PDF (GSTR-1 / 3B), GSTR-2B JSON or Excel, Excel or CSV registers and trial balance, PDF financial statements, ZIP / RAR / 7z archives. Each file is recognised by its content.</p>
+            <input ref={fileRef} type="file" multiple className="hidden" accept=".json,.zip,.rar,.7z,.xlsx,.xls,.xlsm,.csv,.pdf,.txt" onChange={(e) => upload(e.target.files)} />
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <span className="text-[11px] text-slate-500">Treat files as</span>
@@ -1739,7 +1753,7 @@ function ReviewGrid({ rows, form, rid, colLabels, onChanged, onDrill, mode }) {
                               commit(r, c, e.target.value);
                             }}
                             onKeyDown={(e) => move(e, ri, ci)}
-                            className={`w-full min-w-[118px] text-right tabular-nums text-xs px-2 py-1 rounded border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${over
+                            className={`w-full min-w-[136px] text-right tabular-nums text-xs px-2 py-1 rounded border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${over
                               ? 'bg-yellow-50 border-yellow-300 dark:bg-yellow-500/10 dark:border-yellow-500/40' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-600'} dark:text-slate-100`} />
                         </td>
                       );
