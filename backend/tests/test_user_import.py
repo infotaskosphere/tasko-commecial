@@ -56,7 +56,7 @@ ROWS = [
     ["co-a-viewer", "co-a-viewer@co-a.test", "9123456780", "", "", "", "", "", "", "", "", "Inactive"],   # existing: phone + status
     ["Bad Mail", "not-an-email", "", "", "", "", "", "", "", "", "", ""],
     ["Twice", "vik@co-a.test", "", "", "", "", "", "", "", "", "", ""],
-    ["Boss", "boss@co-a.test", "", "Admin", "", "", "", "", "", "", "", ""],        # licensee admins add Staff / Manager only
+    ["Boss", "boss@co-a.test", "", "Admin", "", "", "", "", "", "", "", ""],        # another admin of the licensee
     ["Late", "late@co-a.test", "", "", "", "", "31-02-2025", "", "", "", "short", ""],
     ["Other tenant email", "dup@other.test", "", "", "", "", "", "", "", "", "", ""],  # allowed: other company
 ]
@@ -87,13 +87,13 @@ def test_preview_saves_nothing(env):
     assert acts["not-an-email"][0] == "error" and "Email" in acts["not-an-email"][1][0]
     twice = [row for row in out["rows"] if row["row"] == 6][0]
     assert twice["action"] == "error" and "row 3" in twice["errors"][0]
-    assert acts["boss@co-a.test"][0] == "error" and "Staff, Manager" in acts["boss@co-a.test"][1][0]
+    assert acts["boss@co-a.test"][0] == "create"
     late = acts["late@co-a.test"]
     assert late[0] == "error" and any("Joining date" in e for e in late[1]) and any("Password" in e for e in late[1])
     assert acts["dup@other.test"][0] == "create"
     upd = next(row for row in out["rows"] if row["email"] == "co-a-viewer@co-a.test")
     assert upd["changes"] == ["Phone", "Status → Inactive"]
-    assert out["summary"] == {"create": 3, "update": 1, "unchanged": 0, "error": 4}
+    assert out["summary"] == {"create": 4, "update": 1, "unchanged": 0, "error": 3}
     assert run(raw.users.count_documents({})) == before
 
 
@@ -104,7 +104,9 @@ def test_import_creates_in_own_company_and_activates(env):
     r = post(client, headers(dep, "co-a-admin"), xlsx(ROWS), dry_run=False, activate=True)
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["summary"] == {"created": 3, "activated": 3, "updated": 1, "unchanged": 0, "failed": 4}
+    assert out["summary"] == {"created": 4, "activated": 4, "updated": 1, "unchanged": 0, "failed": 3}
+    boss = run(raw.users.find_one({"email": "boss@co-a.test"}, {"_id": 0}))
+    assert boss["role"] == "admin" and boss["company_id"] == "co-a" and boss.get("identity_type") != "licensee_admin"
     asha = run(raw.users.find_one({"email": "asha.rao@co-a.test"}, {"_id": 0}))
     assert asha["company_id"] == "co-a" and asha["license_id"] == "lic-co-a" and asha["status"] == "active"
     assert asha["departments"] == ["GST", "ROC"] and asha["designation"] == "Article" and asha["phone"] == "9876543210"

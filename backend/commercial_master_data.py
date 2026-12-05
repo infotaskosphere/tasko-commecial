@@ -9,7 +9,7 @@ is licensed; it does not own the user accounts.
 """
 import uuid
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -648,8 +648,21 @@ async def create_company_user(payload: Dict[str, Any], current_user: User = Depe
             raise HTTPException(status_code=400, detail=f"User limit reached for this license ({max_users} users).")
 
     role = str(payload.get("role") or "staff").strip().lower()
-    if role not in {"staff", "manager"}:
+    if role not in {"staff", "manager", "admin"} or (role == "admin" and is_platform_owner(current_user)):
         role = "staff"
+
+    # Company: an admin sits on the company the licence was issued on (the super admin's); others on the
+    # company picked, which must be one of the licence's companies, else the creating admin's own.
+    company_name = company.get("name") or current_user.company_name
+    if role == "admin":
+        company_id, main_name = await _licence_main_company(license_doc, company)
+        company_name = main_name or company_name
+    elif payload.get("company_id") and not is_platform_owner(current_user):
+        picked = str(payload.get("company_id") or "").strip()
+        if picked not in await _licence_company_ids(license_doc, company):
+            raise HTTPException(status_code=403, detail="The selected company does not belong to your licence.")
+        picked_doc = await db.companies.find_one({"id": picked}, {"_id": 0, "name": 1})
+        company_id, company_name = picked, (picked_doc or {}).get("name") or company_name
 
     now = _now()
     user_id = str(uuid.uuid4())
@@ -658,6 +671,9 @@ async def create_company_user(payload: Dict[str, Any], current_user: User = Depe
         from backend.permission_governance import _enforce_module_hierarchy, _cap_permissions_to_license
         user_perms = _enforce_module_hierarchy(custom_perms)
         user_perms = await _cap_permissions_to_license(user_perms, current_user)
+    elif role == "admin":
+        from backend.commercial_licensee_admin import get_all_admin_permissions
+        user_perms = get_all_admin_permissions(license_doc)
     else:
         user_perms = _license_permissions(role, license_doc, current_user)
 
@@ -681,7 +697,7 @@ async def create_company_user(payload: Dict[str, Any], current_user: User = Depe
         "approved_at": None,
         "created_at": now,
         "company_id": company_id,
-        "company_name": company.get("name") or current_user.company_name,
+        "company_name": company_name,
         "commercial_customer_id": company.get("commercial_customer_id") or license_doc.get("customer_id"),
         "license_id": license_doc.get("id"),
         "license_key": license_doc.get("license_key"),
@@ -712,13 +728,49 @@ async def create_company_user(payload: Dict[str, Any], current_user: User = Depe
     return safe
 
 
+async def _licence_user(license_doc: Dict[str, Any], company: Dict[str, Any], user_id: str,
+                        extra: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """A user of this licence in ANY of its legal companies (not only the admin's own), with the query that
+    targets exactly that user for the following update / delete."""
+    scope = await _license_user_query(license_doc, company)
+    query = {**scope, "id": user_id, **(extra or {})}
+    return await db.users.find_one(query, {"_id": 0}), {**scope, "id": user_id}
+
+
+async def _licence_company_ids(license_doc: Dict[str, Any], company: Dict[str, Any]) -> List[str]:
+    customer_id = str(license_doc.get("customer_id") or company.get("commercial_customer_id") or "").strip()
+    clauses: List[Dict[str, Any]] = [{"commercial_customer_id": customer_id}] if customer_id else []
+    if license_doc.get("id"):
+        clauses.append({"license_id": license_doc.get("id")})
+    ids = await db.companies.distinct("id", {"$or": clauses}) if clauses else []
+    out = [str(i) for i in ids if i]
+    for extra in (str(company.get("id") or ""), customer_id):
+        if extra and extra not in out:
+            out.append(extra)
+    return out
+
+
+async def _licence_main_company(license_doc: Dict[str, Any], company: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+    """The company the licence was issued on: the super admin's company (else the licence's own company)."""
+    customer_id = str(license_doc.get("customer_id") or company.get("commercial_customer_id") or "").strip()
+    owner = await db.users.find_one(
+        {"identity_type": "licensee_admin", "role": "admin", "$or": [{"commercial_customer_id": customer_id},
+                                                                     {"license_id": license_doc.get("id")}]},
+        {"_id": 0, "company_id": 1, "company_name": 1})
+    if owner and owner.get("company_id"):
+        return str(owner["company_id"]), owner.get("company_name")
+    main = await db.companies.find_one({"id": customer_id}, {"_id": 0, "id": 1, "name": 1}) if customer_id else None
+    if main:
+        return str(main["id"]), main.get("name")
+    return str(company.get("id") or customer_id), company.get("name") or company.get("company_name")
+
+
 @router.put("/users/{user_id}")
 async def update_company_user(user_id: str, payload: Dict[str, Any], current_user: User = Depends(get_current_user)):
     license_doc, company = await _company_context(current_user)
     if is_platform_owner(current_user):
         raise HTTPException(status_code=403, detail="The platform owner is not a customer tenant and cannot edit customer users here.")
-    company_id = str(company["id"])
-    existing = await db.users.find_one({"id": user_id, "company_id": company_id}, {"_id": 0})
+    existing, target = await _licence_user(license_doc, company, user_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Company user not found.")
     from backend.super_admin import guard_update as _guard_super_admin_update
@@ -745,14 +797,35 @@ async def update_company_user(user_id: str, payload: Dict[str, Any], current_use
             raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
         updates["password"] = pwd_context.hash(password)
 
-    role = str(updates.get("role") or existing.get("role") or "staff").lower()
-    if role == "admin" and str(existing.get("role") or "").lower() == "admin":
-        pass  # an admin stays admin when edited here (this form only picks Staff / Manager for new roles)
-    elif role not in {"staff", "manager"}:
+    old_role = str(existing.get("role") or "staff").lower()
+    role = str(updates.get("role") or old_role).lower()
+    if role not in {"staff", "manager", "admin"}:
         role = "staff"
     updates["role"] = role
+    if role == "admin":
+        # every admin of the licensee sits on the company the licence was issued on (the super admin's)
+        main_id, main_name = await _licence_main_company(license_doc, company)
+        updates["company_id"], updates["company_name"] = main_id, main_name or existing.get("company_name")
+        if str(existing.get("identity_type") or "") != "licensee_admin":
+            updates["identity_type"] = "licensee_user"
+    elif payload.get("company_id"):
+        picked = str(payload.get("company_id") or "").strip()
+        if picked not in await _licence_company_ids(license_doc, company):
+            raise HTTPException(status_code=403, detail="The selected company does not belong to your licence.")
+        picked_doc = await db.companies.find_one({"id": picked}, {"_id": 0, "name": 1})
+        updates["company_id"] = picked
+        updates["company_name"] = (picked_doc or {}).get("name") or str(payload.get("company_name") or "").strip() or None
+    for field in ("commercial_customer_id", "license_id"):
+        value = license_doc.get("customer_id" if field == "commercial_customer_id" else "id")
+        if value and not existing.get(field):
+            updates[field] = value
     if "permissions" in payload and isinstance(payload["permissions"], dict):
         updates["permissions"] = payload["permissions"]
+    elif role != old_role and role == "admin":
+        from backend.commercial_licensee_admin import get_all_admin_permissions
+        updates["permissions"] = get_all_admin_permissions(license_doc)
+    elif role != old_role and old_role == "admin":
+        updates["permissions"] = _license_permissions(role, license_doc)
     elif existing.get("permissions"):
         updates["permissions"] = existing.get("permissions")
     else:
@@ -761,10 +834,10 @@ async def update_company_user(user_id: str, payload: Dict[str, Any], current_use
     updates["selected_features"] = license_doc.get("selected_features") or {}
 
     if updates:
-        await db.users.update_one({"id": user_id, "company_id": company_id}, {"$set": updates})
+        await db.users.update_one(target, {"$set": updates})
     safe_updates = {k: v for k, v in updates.items() if k != "password"}
     await create_audit_log(current_user, "UPDATE_COMPANY_USER", "company_master_users", user_id, old_data=_clean_user(existing), new_data=safe_updates)
-    updated = await db.users.find_one({"id": user_id, "company_id": company_id}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0})
+    updated = await db.users.find_one({"id": user_id}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0})
     return _clean_user(updated or {})
 
 
@@ -772,8 +845,7 @@ async def _change_user_status(user_id: str, status: str, current_user: User):
     license_doc, company = await _company_context(current_user)
     if is_platform_owner(current_user):
         raise HTTPException(status_code=403, detail="The platform owner is not a customer tenant.")
-    company_id = str(company["id"])
-    existing = await db.users.find_one({"id": user_id, "company_id": company_id}, {"_id": 0})
+    existing, target = await _licence_user(license_doc, company, user_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Company user not found.")
     if user_id == current_user.id:
@@ -797,7 +869,7 @@ async def _change_user_status(user_id: str, status: str, current_user: User):
     else:
         update = {"status": "inactive", "is_active": False}
         action = "DEACTIVATE_COMPANY_USER"
-    await db.users.update_one({"id": user_id, "company_id": company_id}, {"$set": update})
+    await db.users.update_one(target, {"$set": update})
     await create_audit_log(current_user, action, "company_master_users", user_id, old_data=_clean_user(existing), new_data=update)
     return {"message": f"User {status} successfully", "user_id": user_id, "status": status}
 
@@ -821,8 +893,7 @@ async def deactivate_company_user(user_id: str, current_user: User = Depends(get
 async def delete_company_user(user_id: str, current_user: User = Depends(get_current_user)):
     license_doc, company = await _company_context(current_user)
     if is_platform_owner(current_user): raise HTTPException(status_code=403, detail="The platform owner is not a customer tenant.")
-    company_id = str(company["id"])
-    existing = await db.users.find_one({"id": user_id, "company_id": company_id, "status": {"$ne": "deleted"}}, {"_id": 0})
+    existing, target = await _licence_user(license_doc, company, user_id, {"status": {"$ne": "deleted"}})
     if not existing: raise HTTPException(status_code=404, detail="Company user not found.")
     if user_id == current_user.id: raise HTTPException(status_code=400, detail="The company administrator cannot delete their own account here.")
     from backend.super_admin import guard as _guard_super_admin
@@ -847,9 +918,7 @@ async def delete_company_user(user_id: str, current_user: User = Depends(get_cur
         old_data=_clean_user(existing),
         new_data=hard_delete_audit,
     )
-    deleted_result = await db.users.delete_one(
-        {"id": user_id, "company_id": company_id}
-    )
+    deleted_result = await db.users.delete_one(target)
     if deleted_result.deleted_count != 1:
         raise HTTPException(status_code=409, detail="User could not be deleted from MongoDB.")
 
@@ -876,14 +945,13 @@ async def list_deleted_company_users(current_user: User = Depends(get_current_us
 async def restore_company_user(user_id: str, current_user: User = Depends(get_current_user)):
     license_doc, company = await _company_context(current_user)
     if is_platform_owner(current_user): raise HTTPException(status_code=403, detail="The platform owner is not a customer tenant.")
-    company_id = str(company["id"])
-    existing = await db.users.find_one({"id": user_id, "company_id": company_id, "status": "deleted"}, {"_id": 0})
+    existing, target = await _licence_user(license_doc, company, user_id, {"status": "deleted"})
     if not existing: raise HTTPException(status_code=404, detail="Deleted company user not found.")
     max_users = max(1, int(license_doc.get("max_users", 1)))
     q = await _license_user_query(license_doc, company); q["status"] = "active"
     if await db.users.count_documents(q) >= max_users: raise HTTPException(status_code=400, detail=f"User limit reached for this license ({max_users} users).")
     now = _now(); update = {"status": "active", "is_active": True, "approved_by": current_user.id, "approved_at": now, "restored_at": now, "restored_by": current_user.id}
-    await db.users.update_one({"id": user_id, "company_id": company_id}, {"$set": update})
+    await db.users.update_one(target, {"$set": update})
     await create_audit_log(current_user, "RESTORE_COMPANY_USER", "company_master_users", user_id, old_data=_clean_user(existing), new_data=update)
     return {"message": "User restored successfully", "user_id": user_id, "status": "active"}
 from backend.permission_governance import router as _permission_governance_router

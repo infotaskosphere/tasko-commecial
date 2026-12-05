@@ -670,7 +670,7 @@ async def _user_import_adapter(current_user: User):
         return await _cap_permissions_to_license(_enforce_module_hierarchy(dict(perms)), current_user)
 
     class _A(Adapter):
-        allowed_roles = ("staff", "manager") if commercial else ("staff", "manager", "admin")
+        allowed_roles = ("staff", "manager", "admin")  # licensee admins are equal (super admin stays protected)
         min_password = 8  # same rule as Add Member (UserCreate) and password resets
         supported = ("designation", "employee_code", "reporting_manager_id") if commercial else ()
         self_id = str(current_user.id)

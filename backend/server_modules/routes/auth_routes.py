@@ -702,10 +702,19 @@ async def register(
     own_company = str(getattr(current_user, "company_id", "") or "").strip()
     licensee = bool(own_company) and not is_platform_owner(current_user)
     company_id = picked_company or (own_company if licensee else "")
+    company_name = (str(user_data.company_name or "").strip()
+                    or (getattr(current_user, "company_name", None) if company_id == own_company else None))
+    if licensee and role_val == "admin":
+        # an admin of the licensee sits on the company the licence was issued on (the super admin's company)
+        from backend.commercial_master_data import _licence_main_company
+        from backend.commercial_onboarding import _active_company_license
+
+        own_doc = await db.companies.find_one({"id": own_company}, {"_id": 0}) or {"id": own_company}
+        company_id, main_name = await _licence_main_company(await _active_company_license(current_user), own_doc)
+        company_name = main_name or company_name
     if company_id:
         new_user["company_id"] = company_id
-        new_user["company_name"] = (str(user_data.company_name or "").strip()
-                                    or (getattr(current_user, "company_name", None) if company_id == own_company else None))
+        new_user["company_name"] = company_name
     if licensee:
         for field in ("commercial_customer_id", "license_id", "licensee_uid", "identity_org_uid"):
             if getattr(current_user, field, None):
