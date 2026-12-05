@@ -183,10 +183,10 @@ async def reset_password(data: ResetPasswordRequest, request: Request):
             detail="OTP has expired. Please request a new one."
         )
 
-    if len(data.new_password) < 12:
+    if len(data.new_password) < 8:
         raise HTTPException(
             status_code=400,
-            detail="Password must be at least 12 characters."
+            detail="Password must be at least 8 characters."
         )
 
     # The new password applies to every account that signs in with this email.

@@ -78,7 +78,7 @@ export default function ForgotPassword() {
   /* ── Step 3: Reset Password ───────────────────────────────────────── */
   const handleReset = async () => {
     const code = otp.join('');
-    if (newPassword.length < 6)  { toast.error('Password must be at least 6 characters'); return; }
+    if (newPassword.length < 8)  { toast.error('Password must be at least 8 characters'); return; }
     if (newPassword !== confirm)  { toast.error('Passwords do not match'); return; }
     setLoading(true);
     try {
@@ -252,7 +252,7 @@ export default function ForgotPassword() {
 
               <Input
                 type="password"
-                placeholder="New password (min 6 characters)"
+                placeholder="New password (min 8 characters)"
                 value={newPassword}
                 onChange={e => setNewPass(e.target.value)}
                 style={{ background: inputBg }}

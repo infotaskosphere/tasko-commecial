@@ -668,7 +668,7 @@ async def _user_import_adapter(current_user: User):
 
     class _A(Adapter):
         allowed_roles = ("staff", "manager") if commercial else ("staff", "manager", "admin")
-        min_password = 12  # same rule as Add Member (UserCreate) and password resets
+        min_password = 8  # same rule as Add Member (UserCreate) and password resets
         supported = ("designation", "employee_code", "reporting_manager_id") if commercial else ()
         self_id = str(current_user.id)
         self_email = str(current_user.email or "")
@@ -871,8 +871,8 @@ async def update_user(
             update_payload["monthly_salary"] = None
     new_password = user_data.get("password")
     if new_password and len(new_password.strip()) > 0:
-        if len(new_password.strip()) < 12:
-            raise HTTPException(status_code=400, detail="Password must be at least 12 characters.")
+        if len(new_password.strip()) < 8:
+            raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
         update_payload["password"] = get_password_hash(new_password)
         # SaaS accounts authenticate from the scrypt password_hash/password_salt
         # pair. Keep the legacy bcrypt field for compatibility, but update the

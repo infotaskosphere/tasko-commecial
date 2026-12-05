@@ -798,8 +798,8 @@ class UserCreate(BaseModel):
     @field_validator("password")
     @classmethod
     def validate_password_length(cls, v):
-        if not isinstance(v, str) or len(v) < 12:
-            raise ValueError("Password must be at least 12 characters.")
+        if not isinstance(v, str) or len(v) < 8:
+            raise ValueError("Password must be at least 8 characters.")
         return v
 
 
@@ -833,8 +833,8 @@ class UserUpdate(BaseModel):
     @field_validator("password")
     @classmethod
     def validate_optional_password_length(cls, v):
-        if v is not None and len(v) < 12:
-            raise ValueError("Password must be at least 12 characters.")
+        if v is not None and len(v) < 8:
+            raise ValueError("Password must be at least 8 characters.")
         return v
 
     model_config = ConfigDict(from_attributes=True, extra="ignore")

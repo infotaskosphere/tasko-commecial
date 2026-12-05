@@ -1,6 +1,6 @@
 """Users page → Add New Member (POST /auth/register) by a commercial licensee admin: the new account belongs to the
 admin's company (or the company picked on the form), so the licence check accepts it; short passwords get a clear
-422 message."""
+422 message (minimum 8 characters)."""
 import pytest
 
 pytest.importorskip("mongomock_motor")
@@ -46,6 +46,9 @@ def test_picked_company_must_be_the_licensees(env):
 
 def test_short_password_explains_itself(env):
     client, _raw, dep = env
-    r = client.post("/api/auth/register", headers=headers(dep, "co-a-admin"), json={**FORM, "email": "m5@co-a.test", "password": "Admin@123"})
+    h = headers(dep, "co-a-admin")
+    r = client.post("/api/auth/register", headers=h, json={**FORM, "email": "m5@co-a.test", "password": "Admin@1"})
     assert r.status_code == 422
-    assert "at least 12 characters" in r.json()["detail"][0]["msg"]
+    assert "at least 8 characters" in r.json()["detail"][0]["msg"]
+    ok = client.post("/api/auth/register", headers=h, json={**FORM, "email": "m6@co-a.test", "password": "Admin@12"})
+    assert ok.status_code == 200, ok.text                           # exactly 8 is enough

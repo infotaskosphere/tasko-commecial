@@ -2814,8 +2814,8 @@ export default function Users() {
   const handleSubmit = useCallback(async () => {
     if (!formData.full_name.trim())              { toast.error('Full name is required'); return; }
     if (!selectedUser && !formData.email.trim()) { toast.error('Email is required');     return; }
-    if (!selectedUser && !formData.password)     { toast.error('Set an initial password (at least 12 characters)'); return; }
-    if (formData.password && formData.password.trim().length < 12) { toast.error('Password must be at least 12 characters'); return; }
+    if (!selectedUser && !formData.password)     { toast.error('Set an initial password (at least 8 characters)'); return; }
+    if (formData.password && formData.password.trim().length < 8) { toast.error('Password must be at least 8 characters'); return; }
     setLoading(true);
     try {
       if (selectedUser) {
@@ -3953,9 +3953,9 @@ export default function Users() {
                   <KeyRound className="h-3.5 w-3.5" />{selectedUser ? 'New Password' : 'Initial Password'}
                 </Label>
                 <Input type="password" name="password" value={formData.password} onChange={handleInput} autoComplete="new-password"
-                  placeholder={selectedUser ? 'Leave blank to keep current' : 'At least 12 characters'} className="h-11 rounded-xl" />
-                <p className={`text-[11px] ${formData.password && formData.password.trim().length < 12 ? 'text-red-500' : 'text-slate-400'}`}>
-                  {formData.password ? `${formData.password.trim().length} / 12 characters minimum` : selectedUser ? 'Only to set a new password — at least 12 characters' : 'At least 12 characters'}
+                  placeholder={selectedUser ? 'Leave blank to keep current' : 'At least 8 characters'} className="h-11 rounded-xl" />
+                <p className={`text-[11px] ${formData.password && formData.password.trim().length < 8 ? 'text-red-500' : 'text-slate-400'}`}>
+                  {formData.password ? `${formData.password.trim().length} / 8 characters minimum` : selectedUser ? 'Only to set a new password — at least 8 characters' : 'At least 8 characters'}
                 </p>
               </div>
             </div>
