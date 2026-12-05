@@ -26,11 +26,15 @@ from datetime import date
 from datetime import datetime
 from datetime import timezone
 from fastapi import Body
+from fastapi import File
+from fastapi import Form
+from fastapi import UploadFile
 from fastapi import Depends
 from fastapi import HTTPException
 from typing import Any
 from typing import Optional
 import hashlib
+import re
 import secrets
 import uuid
 from backend.server import IST, api_router, logger  # created in backend/server.py before route modules load
@@ -631,6 +635,129 @@ async def export_users(body: Optional[dict] = Body(default=None), current_user: 
     stamp = datetime.now(IST).strftime("%Y-%m-%d")
     return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="Users_{stamp}.xlsx"'})
+
+
+# ── Users page → Import (template + preview + import) ───────────────────────
+
+
+def _require_import_admin(current_user: User) -> None:
+    if (current_user.role or "").lower() != "admin":
+        raise HTTPException(status_code=403, detail="Only administrators can import users.")
+
+
+async def _user_import_adapter(current_user: User):
+    """The import goes through the same functions as the Users page: a commercial licensee admin works through
+    the company-user functions (licence seat limit, licence-capped permissions, Staff/Manager only); other
+    admins through register / update_user / approve_user."""
+    from backend.models import DEFAULT_ROLE_PERMISSIONS, UserCreate
+    from backend.platform_owner import is_platform_owner
+    from backend.server_modules.routes.auth_routes import register
+    from backend.user_export import _perm_label
+    from backend.user_import import Adapter
+
+    commercial = bool(getattr(current_user, "company_id", None)) and not is_platform_owner(current_user)
+    visible = [dict(u) for u in await get_users(None, current_user)]
+    keys = {k for perms in DEFAULT_ROLE_PERMISSIONS.values() for k, v in perms.items() if k.startswith("can_") and isinstance(v, bool)}
+    keys |= {k for u in visible for k, v in (u.get("permissions") or {}).items() if k.startswith("can_") and isinstance(v, bool)}
+
+    async def capped(perms: dict) -> dict:
+        if not commercial:
+            return perms
+        from backend.permission_governance import _cap_permissions_to_license, _enforce_module_hierarchy
+        return await _cap_permissions_to_license(_enforce_module_hierarchy(dict(perms)), current_user)
+
+    class _A(Adapter):
+        allowed_roles = ("staff", "manager") if commercial else ("staff", "manager", "admin")
+        supported = ("designation", "employee_code", "reporting_manager_id") if commercial else ()
+        self_id = str(current_user.id)
+        self_email = str(current_user.email or "")
+        perm_keys = tuple(sorted(keys, key=_perm_label))
+        perm_label = staticmethod(_perm_label)
+        users = visible
+
+        async def find_hidden(self, email):
+            q = await _scope_users_query_by_company(current_user, {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
+            return await db.users.find_one(q, {"_id": 0, "id": 1})
+
+        async def create(self, fields, permissions):
+            role = fields.get("role") or "staff"
+            if commercial:
+                from backend.commercial_master_data import create_company_user, update_company_user
+                payload = {k: v for k, v in fields.items() if k != "birthday"}
+                payload["role"] = role
+                if permissions is not None:  # sheet flags over the licence defaults; capped by create_company_user
+                    from backend.commercial_master_data import _company_context, _license_permissions
+                    license_doc, _company = await _company_context(current_user)
+                    payload["permissions"] = {**_license_permissions(role, license_doc, current_user), **permissions}
+                doc = await create_company_user(payload, current_user)
+                if fields.get("birthday"):
+                    await update_company_user(doc["id"], {"birthday": fields["birthday"], "role": role}, current_user)
+                return doc["id"]
+            perms = None
+            if permissions is not None:
+                perms = {**DEFAULT_ROLE_PERMISSIONS.get(role, {}), **permissions}
+            data = UserCreate(**{k: v for k, v in fields.items() if k in UserCreate.model_fields and k not in ("role", "permissions")},
+                              role=role, permissions=perms)
+            out = await register(data, current_user)
+            return out["user"]["id"]
+
+        async def update(self, user, changes):
+            changes = dict(changes)
+            if "permissions" in changes:
+                changes["permissions"] = await capped(changes["permissions"])
+            if commercial and str(user.get("role") or "").lower() in ("staff", "manager"):
+                from backend.commercial_master_data import update_company_user
+                await update_company_user(str(user["id"]), changes, current_user)
+            else:
+                await update_user(str(user["id"]), {k: v for k, v in changes.items() if k not in self.supported}, current_user)
+
+        async def set_status(self, user_id, active):
+            if commercial:
+                from backend.commercial_master_data import _change_user_status
+                await _change_user_status(user_id, "active" if active else "inactive", current_user)
+                return
+            target = next((u for u in visible if str(u.get("id")) == str(user_id)), None) or \
+                await db.users.find_one({"id": user_id}, {"_id": 0, "status": 1})
+            if active and str((target or {}).get("status") or "") in ("", "pending_approval"):
+                await approve_user(user_id, current_user)
+            else:
+                await update_user(user_id, {"is_active": bool(active), "status": "active" if active else "inactive"}, current_user)
+
+    return _A()
+
+
+@api_router.get("/users/import-template")
+async def users_import_template(current_user: User = Depends(get_current_user)):
+    from fastapi.responses import Response
+    from backend.user_import import template_workbook
+
+    _require_import_admin(current_user)
+    content = template_workbook(await _user_import_adapter(current_user))
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="Users_import_template.xlsx"'})
+
+
+@api_router.post("/users/import")
+async def import_users(
+    file: UploadFile = File(...),
+    dry_run: bool = Form(True),
+    activate: bool = Form(False),
+    current_user: User = Depends(get_current_user),
+):
+    """Preview (dry_run, the default) or apply an import of users from Excel / CSV (backend/user_import.py)."""
+    from backend.user_import import ImportFileError, run_import
+
+    _require_import_admin(current_user)
+    content = await file.read()
+    try:
+        result = await run_import(file.filename or "users.xlsx", content, await _user_import_adapter(current_user),
+                                  dry_run=dry_run, activate_new=activate)
+    except ImportFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not dry_run:
+        await create_audit_log(current_user, "IMPORT_USERS", "user", "import", None,
+                               {"file": file.filename, **result["summary"]})
+    return result
 
 
 @api_router.put("/users/{user_id}", response_model=User)

@@ -12,6 +12,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import api from '@/lib/api';
+import UserImportDialog from '@/components/UserImportDialog';
 import { normalizeCompanies } from "@/lib/companies";
 import { toast } from 'sonner';
 import { currentDepartments, useDepartments } from '@/lib/departments';
@@ -2989,6 +2990,7 @@ export default function Users() {
 
   // Excel export of the users in the current view (tab + search); the server scopes it to what this user may see.
   const [exportingUsers, setExportingUsers] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const exportUsers = useCallback(async () => {
     const filteredView = activeTab !== 'all' || !!searchQuery.trim();
     const ids = filteredView ? filteredUsers.map(u => u.id).filter(Boolean) : null;
@@ -3321,6 +3323,13 @@ export default function Users() {
               {exportingUsers ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
               Export
             </Button>
+            {isAdmin && (
+              <Button type="button" variant="outline" onClick={() => setImportOpen(true)} title="Add or update users from Excel / CSV"
+                className={`h-11 rounded-xl gap-2 px-4 flex-shrink-0 font-semibold ${isDark ? 'bg-slate-900/60 border-slate-700 text-slate-200 hover:bg-slate-700 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-slate-900'}`}>
+                <Upload className="h-4 w-4" />
+                Import
+              </Button>
+            )}
           </motion.div>
 
           {/* Users Grid */}
@@ -4236,6 +4245,8 @@ export default function Users() {
         allUsers={users}
         onComplete={() => { fetchUsers(); }}
       />
+
+      {isAdmin && <UserImportDialog open={importOpen} onOpenChange={setImportOpen} onDone={fetchUsers} isDark={isDark} />}
 
       {/* ── QUICK ADD/UPDATE SALARY DIALOG (Salary tab) ── */}
       <Dialog open={salaryDialogOpen} onOpenChange={setSalaryDialogOpen}>
