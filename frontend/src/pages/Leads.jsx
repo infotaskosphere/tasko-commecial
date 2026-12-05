@@ -1333,70 +1333,37 @@ export default function LeadsPage() {
 
   return (
     <motion.div
-      className={`space-y-4 min-h-full rounded-2xl ${isDark ? 'bg-[#0f172a]' : ''}`}
+      className={`space-y-4 min-h-full ${isDark ? 'bg-[#0f172a]' : ''}`}
       variants={containerVariants} initial="hidden" animate="visible">
 
-      {/* ── Header Banner (Dashboard-style) ── */}
+      {/* ── Page header — same banner as Quotations / other module pages ── */}
       <motion.div variants={itemVariants}>
-        <div
-          className="relative overflow-hidden rounded-2xl px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
-          style={{
-            background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a5fa8 100%)`,
-            boxShadow: `0 8px 32px rgba(13,59,102,0.28)`,
-          }}
-        >
-          {/* decorative circles */}
-          <div className="absolute right-0 top-0 w-72 h-72 rounded-full -mr-24 -mt-24 opacity-10"
-            style={{ background: 'radial-gradient(circle, white 0%, transparent 70%)' }} />
-          <div className="absolute left-0 bottom-0 w-48 h-48 rounded-full -ml-20 -mb-20 opacity-5"
-            style={{ background: 'white' }} />
-
-          <div className="relative flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="flex-1 min-w-0">
-              <p className="text-white/50 text-[10px] font-semibold uppercase tracking-widest mb-1 flex items-center gap-1.5">
-                <TrendingUp className="h-3 w-3" /> CRM
-              </p>
-              <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">Lead Pipeline</h1>
-              <p className="text-white/60 text-sm mt-1">
-                <span className="text-white/80 font-medium">{stats.active}</span> active ·{' '}
-                <span className="text-emerald-300 font-medium">{stats.won} won</span>
-                {stats.overdue > 0 && <span className="text-red-300 font-medium"> · {stats.overdue} overdue</span>}
-              </p>
+        <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm"
+          style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)` }}>
+          <div className="absolute inset-0 opacity-10" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
+          <div className="relative flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 px-4 sm:px-6 pt-4 sm:pt-5 pb-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-white/15 backdrop-blur-sm border border-white/20 flex-shrink-0">
+                <Target className="h-5 w-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">Lead Pipeline</h1>
+                <p className="text-sm text-blue-200 mt-0.5">
+                  {stats.active} active · {stats.won} won
+                  {stats.overdue > 0 && <span className="text-red-200"> · {stats.overdue} overdue</span>}
+                  {' '}· Track enquiries from first contact to won
+                </p>
+              </div>
             </div>
-
-            <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
-              {/* Revenue pills */}
-              <div className="hidden md:flex items-center gap-3">
-                <div className="flex flex-col items-center px-4 py-2 rounded-xl"
-                  style={{ background: 'rgba(31,175,90,0.18)', border: '1px solid rgba(31,175,90,0.3)' }}>
-                  <span className="text-[9px] font-bold uppercase tracking-widest text-emerald-300">Won Revenue</span>
-                  <span className="text-base font-black text-white leading-tight mt-0.5">₹{stats.wonValue.toLocaleString()}</span>
-                </div>
-                <div className="flex flex-col items-center px-4 py-2 rounded-xl"
-                  style={{ background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.18)' }}>
-                  <span className="text-[9px] font-bold uppercase tracking-widest text-blue-200">Pipeline</span>
-                  <span className="text-base font-black text-white leading-tight mt-0.5">₹{stats.pipeValue.toLocaleString()}</span>
-                </div>
-              </div>
-
-              {/* View toggle */}
-              <div className="flex p-1 rounded-xl gap-0.5" style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.2)' }}>
-                {[{ id: 'list', icon: List }, { id: 'kanban', icon: LayoutGrid }].map(v => (
-                  <button key={v.id}
-                    className={cn('flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all', viewMode === v.id ? 'bg-white text-slate-800 shadow' : 'text-white/70 hover:text-white hover:bg-white/10')}
-                    onClick={() => setViewMode(v.id)}>
-                    <v.icon className="h-3.5 w-3.5" />{v.id.charAt(0).toUpperCase() + v.id.slice(1)}
-                  </button>
-                ))}
-              </div>
-
+            {/* Uniform action tiles — same look as the Quotations header grid. */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full sm:w-[min(660px,100%)]
+              [&>button]:h-[38px] [&>button]:w-full [&>button]:justify-center [&>button]:rounded-xl
+              [&>button]:bg-white/10 [&>button]:border [&>button]:border-white/25 [&>button]:text-white
+              [&>button]:font-semibold [&>button]:text-sm [&>button:hover]:bg-white/20 [&>button:hover]:text-white">
               <ModuleDataTransfer module="leads" label="Leads" onImported={() => fetchLeads()} />
-              <button
-                onClick={() => openAddDialog()}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold transition-all active:scale-95 hover:shadow-lg"
-                style={{ background: `${COLORS.emeraldGreen}`, color: 'white', boxShadow: `0 4px 14px rgba(31,175,90,0.4)` }}>
+              <Button onClick={() => openAddDialog()} className="gap-2">
                 <Plus className="h-4 w-4" /> New Lead
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -1406,11 +1373,11 @@ export default function LeadsPage() {
       <motion.div variants={itemVariants} className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {[
           { label: 'Total', value: stats.total, color: isDark ? '#e2e8f0' : COLORS.deepBlue, iconBg: isDark ? 'rgba(96,165,250,0.12)' : `${COLORS.deepBlue}12`, filter: 'all' },
-          { label: 'Active', value: stats.active, color: isDark ? '#93c5fd' : COLORS.mediumBlue, iconBg: isDark ? 'rgba(31,111,178,0.2)' : `${COLORS.mediumBlue}12`, filter: 'active' },
-          { label: 'Won', value: stats.won, color: isDark ? '#6ee7b7' : COLORS.emeraldGreen, iconBg: isDark ? 'rgba(31,175,90,0.2)' : `${COLORS.emeraldGreen}12`, filter: 'won' },
+          { label: 'Active', value: stats.active, sub: `₹${stats.pipeValue.toLocaleString()} pipeline`, color: isDark ? '#93c5fd' : COLORS.mediumBlue, iconBg: isDark ? 'rgba(31,111,178,0.2)' : `${COLORS.mediumBlue}12`, filter: 'active' },
+          { label: 'Won', value: stats.won, sub: `₹${stats.wonValue.toLocaleString()} won revenue`, color: isDark ? '#6ee7b7' : COLORS.emeraldGreen, iconBg: isDark ? 'rgba(31,175,90,0.2)' : `${COLORS.emeraldGreen}12`, filter: 'won' },
           { label: 'Lost', value: stats.lost, color: '#ef4444', iconBg: isDark ? 'rgba(239,68,68,0.15)' : '#fef2f2', filter: 'lost' },
           { label: 'Negotiation', value: stats.negotiation, color: '#f97316', iconBg: isDark ? 'rgba(249,115,22,0.15)' : '#fff7ed', filter: 'negotiation' },
-        ].map(({ label, value, color, iconBg, filter }) => (
+        ].map(({ label, value, sub, color, iconBg, filter }) => (
           <motion.div key={filter}
             whileHover={{ y: -3, transition: { type: 'spring', stiffness: 280, damping: 22 } }}
             whileTap={{ scale: 0.985 }}
@@ -1427,6 +1394,7 @@ export default function LeadsPage() {
                 <div className="min-w-0 flex-1 mr-2">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
                   <p className="text-2xl font-bold mt-1 tracking-tight" style={{ color }}>{value}</p>
+                  {sub && <p className="text-[11px] font-medium text-slate-400 mt-0.5 truncate">{sub}</p>}
                 </div>
                 <div className="p-2 rounded-xl group-hover:scale-110 transition-transform flex-shrink-0" style={{ backgroundColor: iconBg }}>
                   <Target className="h-4 w-4" style={{ color }} />
@@ -1437,23 +1405,10 @@ export default function LeadsPage() {
         ))}
       </motion.div>
 
-      {/* ── Revenue (mobile only — hidden on md+) ── */}
-      <motion.div variants={itemVariants} className="grid grid-cols-2 gap-3 md:hidden">
-        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 p-4">
-          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Won Revenue</p>
-          <p className="text-xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">₹{stats.wonValue.toLocaleString()}</p>
-        </div>
-        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/20 p-4">
-          <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">Pipeline Value</p>
-          <p className="text-xl font-bold text-indigo-700 dark:text-indigo-400 mt-1">₹{stats.pipeValue.toLocaleString()}</p>
-        </div>
-      </motion.div>
-
       {/* ── Email Integration Banner ── */}
       {!emailBannerDismissed && (
         <motion.div variants={itemVariants}>
           <div className={`rounded-2xl border overflow-hidden shadow-sm ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
-            <div className="h-[2px] w-full" style={{ background: `linear-gradient(90deg, #EA4335, #4285F4, #34A853)` }} />
             <div className="px-4 py-3 flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2.5 flex-1 min-w-0">
                 <div className={`p-2 rounded-xl flex-shrink-0 ${isDark ? 'bg-blue-900/30' : 'bg-blue-50'}`}>
@@ -1505,46 +1460,66 @@ export default function LeadsPage() {
         </motion.div>
       )}
 
-      {/* ── Filters — Dashboard SectionCard style ── */}
+      {/* ── Filters + view toggle — same layout as Quotations ── */}
       <motion.div variants={itemVariants}>
-        <div className={`bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 rounded-2xl overflow-hidden shadow-sm`}>
-          <div className="h-[2px] w-full" style={{ background: `linear-gradient(90deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue}, ${COLORS.emeraldGreen})` }} />
-          <div className="px-4 py-3 flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30">
-                <Search className="h-4 w-4 text-blue-500" />
-              </div>
-              <h3 className="font-semibold text-sm text-slate-800 dark:text-slate-100">Filter Leads</h3>
+        <div className={`rounded-2xl border shadow-sm ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}>
+          {/* Search row */}
+          <div className={`flex items-center gap-3 px-3.5 py-3 border-b ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
+            <div className="relative flex-1">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+              <Input
+                placeholder="Search by company, contact or email…"
+                className={`pl-10 h-9 border-none focus-visible:ring-1 focus-visible:ring-blue-300 rounded-xl text-sm ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`}
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button onClick={() => setSearchQuery('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-            <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative w-full sm:w-56">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-                <Input placeholder="Search leads…" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
-                  className="pl-9 h-8 text-sm bg-slate-50 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-100 rounded-xl border-slate-200" />
-              </div>
-              <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="w-36 h-8 text-xs bg-slate-50 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-100 rounded-xl border-slate-200">
-                  <SelectValue placeholder="All Stages" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Stages</SelectItem>
-                  <SelectItem value="active">Active Leads</SelectItem>
-                  {PIPELINE_STAGES.map(s => <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              <Select value={serviceFilter} onValueChange={setServiceFilter}>
-                <SelectTrigger className="w-36 h-8 text-xs bg-slate-50 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-100 rounded-xl border-slate-200">
-                  <SelectValue placeholder="All Services" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Services</SelectItem>
-                  {LEAD_SERVICES.map(s => <SelectItem key={s.value} value={s.value}>{s.value}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              <span className="ml-auto text-xs font-medium text-slate-400 dark:text-slate-500">
-                {filteredLeads.length} lead{filteredLeads.length !== 1 ? 's' : ''}
-              </span>
+            <div className={`h-9 px-3 flex items-center rounded-xl text-xs font-bold border whitespace-nowrap flex-shrink-0 ${isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+              {filteredLeads.length} <span className="ml-1 font-normal text-slate-400">lead{filteredLeads.length !== 1 ? 's' : ''}</span>
             </div>
+            {/* View mode toggle */}
+            <div className={`flex items-center rounded-xl border overflow-hidden flex-shrink-0 ${isDark ? 'border-slate-600' : 'border-slate-200'}`}>
+              {[{ id: 'list', icon: List, label: 'List' }, { id: 'kanban', icon: LayoutGrid, label: 'Kanban' }].map(v => (
+                <button key={v.id} onClick={() => setViewMode(v.id)}
+                  className={`h-9 px-3 flex items-center gap-1.5 text-xs font-semibold transition-all ${viewMode === v.id ? 'bg-blue-600 text-white' : (isDark ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-white text-slate-500 hover:bg-slate-50')}`}>
+                  <v.icon className="h-3.5 w-3.5" /> {v.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {/* Filter row */}
+          <div className="flex items-center gap-2 px-3.5 py-2.5 overflow-x-auto">
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className={`h-9 w-[150px] border-none rounded-xl text-xs flex-shrink-0 font-semibold ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`}>
+                <SelectValue placeholder="All Stages" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Stages</SelectItem>
+                <SelectItem value="active">Active Leads</SelectItem>
+                {PIPELINE_STAGES.map(s => <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={serviceFilter} onValueChange={setServiceFilter}>
+              <SelectTrigger className={`h-9 w-[150px] border-none rounded-xl text-xs flex-shrink-0 font-semibold ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`}>
+                <SelectValue placeholder="All Services" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Services</SelectItem>
+                {LEAD_SERVICES.map(s => <SelectItem key={s.value} value={s.value}>{s.value}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            {(statusFilter !== 'all' || serviceFilter !== 'all' || searchQuery) && (
+              <button
+                onClick={() => { setStatusFilter('all'); setServiceFilter('all'); setSearchQuery(''); }}
+                className={`h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 ${isDark ? 'bg-red-900/30 text-red-400 hover:bg-red-900/50' : 'bg-red-50 text-red-600 hover:bg-red-100'}`}>
+                <X className="h-3 w-3" /> Clear
+              </button>
+            )}
           </div>
         </div>
       </motion.div>
@@ -1553,10 +1528,20 @@ export default function LeadsPage() {
       {viewMode === 'list' && (
         <motion.div className="space-y-3" variants={containerVariants}>
           {filteredLeads.length === 0 && (
-            <div className="text-center py-20 text-slate-400">
-              <Circle className="h-12 w-12 mx-auto mb-4 opacity-20" />
-              <p className="text-sm font-medium">No leads found</p>
-              <p className="text-xs mt-1">Try adjusting your filters or add a new lead</p>
+            <div className={`rounded-2xl border p-16 text-center ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+              <div className="w-16 h-16 rounded-2xl mx-auto flex items-center justify-center mb-4"
+                style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}20, ${COLORS.mediumBlue}20)` }}>
+                <Target className="h-8 w-8" style={{ color: COLORS.mediumBlue }} />
+              </div>
+              <h3 className={`text-lg font-bold mb-2 ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>No leads found</h3>
+              <p className={`text-sm mb-6 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                {searchQuery || statusFilter !== 'all' || serviceFilter !== 'all' ? 'Try adjusting your filters' : 'Add your first lead to start the pipeline'}
+              </p>
+              <Button onClick={() => openAddDialog()}
+                className="h-10 px-6 rounded-xl text-white gap-2"
+                style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}>
+                <Plus className="h-4 w-4" /> New Lead
+              </Button>
             </div>
           )}
 
