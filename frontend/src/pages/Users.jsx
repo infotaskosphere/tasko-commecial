@@ -2843,7 +2843,7 @@ export default function Users() {
         if (selectedUser.id === user?.id) await refreshUser();
         toast.success('✓ User updated successfully');
       } else {
-        await api.post('/auth/register', {
+        const { data: created } = await api.post('/auth/register', {
           full_name: formData.full_name.trim(), email: formData.email.trim(),
           password: formData.password, role: formData.role, departments: formData.departments,
           phone: formData.phone || null, birthday: formData.birthday || null,
@@ -2858,7 +2858,9 @@ export default function Users() {
           payroll_date: formData.payroll_date || null,
           monthly_salary: formData.monthly_salary !== '' ? Number(formData.monthly_salary) : null,
         });
-        toast.success('✓ Member registered — awaiting approval');
+        // licensed company admins' staff are created active (commercial onboarding); others wait for approval
+        const createdStatus = created?.status || created?.user?.status;
+        toast.success(createdStatus === 'active' ? '✓ Member created and active' : '✓ Member registered — awaiting approval');
       }
       setDialogOpen(false); fetchUsers();
     } catch (err) {

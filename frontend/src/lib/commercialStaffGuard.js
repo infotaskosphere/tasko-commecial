@@ -34,15 +34,27 @@ api.interceptors.request.use((config) => {
   if (!['staff', 'manager'].includes(role)) return config;
 
   config.url = '/commercial-onboarding/create-staff';
+  // Every field of the Add Member form goes through; the server works out which of the licensee's
+  // companies the member belongs to (the one picked, otherwise the administrator's own).
   config.data = {
     full_name: payload.full_name,
     email: payload.email,
     password: payload.password,
     role,
-    company_name: payload.company_name || user.company_name || '',
-    company_id: payload.company_id || user.company_id || '',
+    company_name: payload.company_name || '',
+    company_id: payload.company_id || '',
     departments: payload.departments || [],
     phone: payload.phone || null,
+    birthday: payload.birthday || null,
+    telegram_id: payload.telegram_id ?? null,
+    punch_in_time: payload.punch_in_time || null,
+    grace_time: payload.grace_time || null,
+    punch_out_time: payload.punch_out_time || null,
+    joining_date: payload.joining_date || null,
+    training_period_end: payload.training_period_end || null,
+    payroll_date: payload.payroll_date || null,
+    monthly_salary: payload.monthly_salary ?? null,
+    profile_picture: payload.profile_picture || null,
   };
   return config;
 });

@@ -662,7 +662,8 @@ async def create_custom_admin(payload: Dict[str, Any]):
         user_id = str(user_doc.get("id") or "")
         return {"access_token": "", "token_type": "bearer", "user": user_doc, "company": company, "license": _public_license(license_doc)}
 
-    licensee_uid = str(getattr(current_user, "licensee_uid", "") or license_doc.get("licensee_uid") or "").strip()
+    # public endpoint (no signed-in user): the licensee identity comes from the customer / licence records
+    licensee_uid = str(customer.get("licensee_uid") or license_doc.get("licensee_uid") or "").strip()
     if not licensee_uid:
         licensee_uid = await ensure_licensee_uid(db, str(customer.get("id") or license_doc.get("customer_id") or ""), customer)
     existing_staff = await db.users.find_one(
@@ -714,15 +715,30 @@ async def create_custom_admin(payload: Dict[str, Any]):
 
 @router.post("/create-staff")
 async def create_custom_staff(payload: Dict[str, Any], current_user: User = Depends(get_current_user)):
+    """Users page → Add New Member (Staff / Manager) by a licensed company administrator.
+
+    The member may belong to any legal company of the licensee (the company picked on the form, otherwise the
+    administrator's own). Every field of the form is saved."""
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Only the company administrator can create staff accounts.")
-    company_name = str(payload.get("company_name") or "").strip()
-    if _norm(company_name) != _norm(getattr(current_user, "company_name", "")):
-        raise HTTPException(status_code=403, detail="Company name does not match your licensed company.")
     license_doc = await _active_company_license(current_user)
-    customer = await db.commercial_license_customers.find_one({"id": license_doc.get("customer_id")}, {"_id": 0})
-    if not customer or _norm(customer.get("company_name")) != _norm(company_name):
-        raise HTTPException(status_code=403, detail="Company name does not match the licensed company.")
+    customer = await db.commercial_license_customers.find_one({"id": license_doc.get("customer_id")}, {"_id": 0}) or {}
+    customer_id = str(customer.get("id") or license_doc.get("customer_id") or "")
+    licence_companies = {"$or": [{"commercial_customer_id": customer_id}, {"license_id": license_doc.get("id")}]}
+
+    picked_id = str(payload.get("company_id") or "").strip()
+    own_id = str(getattr(current_user, "company_id", "") or "").strip()
+    company = None
+    if picked_id:
+        company = await db.companies.find_one({"id": picked_id, **licence_companies}, {"_id": 0})
+        if not company and picked_id != customer_id:
+            raise HTTPException(status_code=403, detail="The selected company does not belong to your licence.")
+    elif own_id:
+        company = await db.companies.find_one({"id": own_id, **licence_companies}, {"_id": 0})
+    company_id = str((company or {}).get("id") or picked_id or own_id or customer_id)
+    company_name = (company or {}).get("name") or str(payload.get("company_name") or "").strip() \
+        or customer.get("company_name") or getattr(current_user, "company_name", None)
+
     email = str(payload.get("email") or "").strip().lower()
     password = str(payload.get("password") or "")
     full_name = str(payload.get("full_name") or "").strip()
@@ -731,13 +747,19 @@ async def create_custom_staff(payload: Dict[str, Any], current_user: User = Depe
     from backend.login_accounts import assert_login_email_allowed
 
     assert_login_email_allowed(email)
-    active_users = await db.users.count_documents({"company_id": customer.get("id"), "is_active": True})
     max_users = int(license_doc.get("max_users", 1))
+    active_users = await db.users.count_documents({"is_active": True, "status": {"$ne": "deleted"}, "$or": [
+        {"commercial_customer_id": customer_id}, {"company_id": {"$in": list({customer_id, company_id, own_id} - {""})}}]})
     if active_users >= max_users:
         raise HTTPException(status_code=400, detail=f"User limit reached for this license ({max_users} users).")
     role = str(payload.get("role") or "staff").lower()
     if role not in {"staff", "manager"}:
         role = "staff"
+
+    licensee_uid = str(getattr(current_user, "licensee_uid", "") or customer.get("licensee_uid") or license_doc.get("licensee_uid") or "").strip()
+    if not licensee_uid:
+        licensee_uid = await ensure_licensee_uid(db, customer_id, customer)
+
     now = _now().isoformat()
     permissions = _apply_feature_entitlements(role, list(license_doc.get("modules") or []), license_doc.get("selected_features"))
     user_id = str(uuid.uuid4())
@@ -747,12 +769,34 @@ async def create_custom_staff(payload: Dict[str, Any], current_user: User = Depe
         organization_uid=licensee_uid,
         identity_type="licensee_user",
     )
+
+    def _text(key: str, default: Optional[str] = None) -> Optional[str]:
+        value = payload.get(key)
+        return str(value).strip() if value not in (None, "") else default
+
+    salary = payload.get("monthly_salary")
+    try:
+        salary = float(salary) if salary not in (None, "") else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Monthly salary must be a valid number.")
+    telegram = payload.get("telegram_id")
+    try:
+        telegram = int(telegram) if telegram not in (None, "") else None
+    except (TypeError, ValueError):
+        telegram = None
+
     user_doc = {
         "id": user_id, "user_uid": user_uid, "email": email, "full_name": full_name, "role": role,
         "password": pwd_context.hash(password), "permissions": permissions,
-        "departments": list(payload.get("departments") or []), "phone": str(payload.get("phone") or "").strip() or None,
+        "departments": list(payload.get("departments") or []), "phone": _text("phone"),
+        "birthday": _text("birthday"), "telegram_id": telegram,
+        "punch_in_time": _text("punch_in_time", "10:30"), "grace_time": _text("grace_time", "00:10"),
+        "punch_out_time": _text("punch_out_time", "19:00"), "profile_picture": payload.get("profile_picture") or None,
+        "joining_date": _text("joining_date"), "training_period_end": _text("training_period_end"),
+        "payroll_date": _text("payroll_date"), "monthly_salary": salary,
         "is_active": True, "status": "active", "approved_by": current_user.id, "approved_at": now, "created_at": now,
-        "company_id": customer.get("id"), "company_name": customer.get("company_name"),
+        "company_id": company_id, "company_name": company_name,
+        "commercial_customer_id": customer_id,
         "license_id": license_doc.get("id"), "license_key": license_doc.get("license_key"),
         "licensee_uid": licensee_uid, "identity_org_uid": licensee_uid,
         "identity_type": "licensee_user", "email_normalized": email,
@@ -760,7 +804,7 @@ async def create_custom_staff(payload: Dict[str, Any], current_user: User = Depe
         "licensed_modules": list(license_doc.get("modules") or []), "selected_features": license_doc.get("selected_features") or {},
     }
     await db.users.insert_one(user_doc)
-    return {k: v for k, v in user_doc.items() if k != "password"}
+    return {k: v for k, v in user_doc.items() if k not in ("password", "_id")}
 
 
 @router.get("/my-company")
