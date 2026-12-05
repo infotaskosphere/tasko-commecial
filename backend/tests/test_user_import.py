@@ -52,7 +52,7 @@ def post(client, h, content, dry_run=True, activate=False, name="users.xlsx"):
 
 ROWS = [
     ["Asha Rao", "Asha.Rao@co-a.test", 9876543210, "Staff", "GST, ROC", "Article", "01-04-2025", "14/08/1998", "10:00", 25000, "", ""],
-    ["Vik Shah", "vik@co-a.test", "", "manager", "Audit", "", "2025-05-02", "", "", "", "Secret#2025", ""],
+    ["Vik Shah", "vik@co-a.test", "", "manager", "Audit", "", "2025-05-02", "", "", "", "Secret#20256", ""],
     ["co-a-viewer", "co-a-viewer@co-a.test", "9123456780", "", "", "", "", "", "", "", "", "Inactive"],   # existing: phone + status
     ["Bad Mail", "not-an-email", "", "", "", "", "", "", "", "", "", ""],
     ["Twice", "vik@co-a.test", "", "", "", "", "", "", "", "", "", ""],
@@ -112,7 +112,7 @@ def test_import_creates_in_own_company_and_activates(env):
     row = next(x for x in out["rows"] if x["email"] == "asha.rao@co-a.test")
     assert pwd_context.verify(row["temporary_password"], asha["password"])          # generated, shown once
     vik = run(raw.users.find_one({"email": "vik@co-a.test"}, {"_id": 0}))
-    assert vik["role"] == "manager" and pwd_context.verify("Secret#2025", vik["password"])
+    assert vik["role"] == "manager" and pwd_context.verify("Secret#20256", vik["password"])
     assert "temporary_password" not in next(x for x in out["rows"] if x["email"] == "vik@co-a.test")
     dup = run(raw.users.find_one({"email": "dup@other.test", "company_id": "co-a"}, {"_id": 0}))
     assert dup and run(raw.users.count_documents({"email": "dup@other.test"})) == 2        # co-b user untouched

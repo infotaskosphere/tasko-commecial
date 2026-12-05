@@ -668,6 +668,7 @@ async def _user_import_adapter(current_user: User):
 
     class _A(Adapter):
         allowed_roles = ("staff", "manager") if commercial else ("staff", "manager", "admin")
+        min_password = 12  # same rule as Add Member (UserCreate) and password resets
         supported = ("designation", "employee_code", "reporting_manager_id") if commercial else ()
         self_id = str(current_user.id)
         self_email = str(current_user.email or "")

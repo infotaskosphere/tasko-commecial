@@ -693,6 +693,24 @@ async def register(
         "monthly_salary": getattr(user_data, "monthly_salary", None),
     }
 
+    # Company of the new account. A commercial licensee's users always belong to one of its legal companies
+    # (backend/commercial_license_user_limit.py refuses the insert otherwise): the company picked on the form,
+    # or else the creator's own company. Platform-owner / internal admins only set it when one is picked.
+    from backend.platform_owner import is_platform_owner
+
+    picked_company = str(user_data.company_id or "").strip()
+    own_company = str(getattr(current_user, "company_id", "") or "").strip()
+    licensee = bool(own_company) and not is_platform_owner(current_user)
+    company_id = picked_company or (own_company if licensee else "")
+    if company_id:
+        new_user["company_id"] = company_id
+        new_user["company_name"] = (str(user_data.company_name or "").strip()
+                                    or (getattr(current_user, "company_name", None) if company_id == own_company else None))
+    if licensee:
+        for field in ("commercial_customer_id", "license_id"):
+            if getattr(current_user, field, None):
+                new_user[field] = getattr(current_user, field)
+
     await db.users.insert_one(new_user)
 
     # Background sync (NON-BLOCKING)

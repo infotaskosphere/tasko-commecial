@@ -251,6 +251,7 @@ class Adapter:
     """What an app provides. Every write goes through the app's own user functions."""
 
     allowed_roles: Tuple[str, ...] = ("staff", "manager", "admin")
+    min_password: int = 8                     # the app's own minimum for a new password
     supported: Tuple[str, ...] = ()           # optional fields this app stores (designation, employee_code, …)
     self_id: str = ""
     self_email: str = ""
@@ -330,8 +331,8 @@ def _validate(raw: dict, ad: Adapter, names: Dict[str, str]) -> Tuple[Dict[str, 
                 fields["monthly_salary"] = _money(value)
             elif field == "password":
                 pw = str(value)
-                if len(pw) < 8:
-                    raise ValueError("must be at least 8 characters")
+                if len(pw) < ad.min_password:
+                    raise ValueError(f"must be at least {ad.min_password} characters")
                 fields["password"] = pw
             elif field in ("designation", "employee_code"):
                 if field in ad.supported:
@@ -546,7 +547,7 @@ GUIDE = [
     ("Grace time", "Optional; default 00:10", "00:10"),
     ("Punch out", "Optional; default 19:00", "19:00"),
     ("Monthly salary", "Optional number", "25000"),
-    ("Password", "Optional, at least 8 characters. Blank = a temporary password is created and shown in the results file", ""),
+    ("Password", "Optional, at least {min_pw} characters. Blank = a temporary password is created and shown in the results file", ""),
     ("Status", "Existing users only: Active or Inactive. New users start as pending approval unless you tick 'Approve & activate'", "Active"),
 ]
 
@@ -594,7 +595,7 @@ def template_workbook(ad: Adapter, permission_sheet: bool = True) -> bytes:
         c.fill = PatternFill("solid", fgColor=navy)
     admin_txt = ", Admin" if "admin" in ad.allowed_roles else ""
     for h, note, ex in rows:
-        note = note.replace("{admin}", admin_txt)
+        note = note.replace("{admin}", admin_txt).replace("{min_pw}", str(ad.min_password))
         note = re.sub(r"\{sup_[a-z_]+\}", "", note)
         g.append([h, note, ex])
     g.append([])

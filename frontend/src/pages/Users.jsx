@@ -2814,6 +2814,8 @@ export default function Users() {
   const handleSubmit = useCallback(async () => {
     if (!formData.full_name.trim())              { toast.error('Full name is required'); return; }
     if (!selectedUser && !formData.email.trim()) { toast.error('Email is required');     return; }
+    if (!selectedUser && !formData.password)     { toast.error('Set an initial password (at least 12 characters)'); return; }
+    if (formData.password && formData.password.trim().length < 12) { toast.error('Password must be at least 12 characters'); return; }
     setLoading(true);
     try {
       if (selectedUser) {
@@ -2860,8 +2862,12 @@ export default function Users() {
       }
       setDialogOpen(false); fetchUsers();
     } catch (err) {
+      // FastAPI sends a string, or a list of field errors for a 422: show the real reason either way
       const detail = err.response?.data?.detail;
-      toast.error(typeof detail === 'string' ? detail : 'Failed to save user');
+      const msg = typeof detail === 'string' ? detail
+        : Array.isArray(detail) && detail.length ? String(detail[0]?.msg || '').replace(/^Value error,\s*/i, '')
+        : typeof detail?.message === 'string' ? detail.message : '';
+      toast.error(msg || 'Failed to save user');
     } finally { setLoading(false); }
   }, [selectedUser, formData, isAdmin, user?.id, refreshUser, fetchUsers]);
 
@@ -3946,8 +3952,11 @@ export default function Users() {
                 <Label className="text-[11px] font-semibold tracking-widest text-slate-500 uppercase flex items-center gap-1.5">
                   <KeyRound className="h-3.5 w-3.5" />{selectedUser ? 'New Password' : 'Initial Password'}
                 </Label>
-                <Input type="password" name="password" value={formData.password} onChange={handleInput}
-                  placeholder={selectedUser ? 'Leave blank to keep current' : 'Secure password'} className="h-11 rounded-xl" />
+                <Input type="password" name="password" value={formData.password} onChange={handleInput} autoComplete="new-password"
+                  placeholder={selectedUser ? 'Leave blank to keep current' : 'At least 12 characters'} className="h-11 rounded-xl" />
+                <p className={`text-[11px] ${formData.password && formData.password.trim().length < 12 ? 'text-red-500' : 'text-slate-400'}`}>
+                  {formData.password ? `${formData.password.trim().length} / 12 characters minimum` : selectedUser ? 'Only to set a new password — at least 12 characters' : 'At least 12 characters'}
+                </p>
               </div>
             </div>
             <div className={`rounded-xl p-5 border ${isDark ? 'bg-blue-950/20 border-blue-900/50' : 'bg-blue-50 border-blue-100'}`}>
