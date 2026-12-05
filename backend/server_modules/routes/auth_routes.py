@@ -707,9 +707,22 @@ async def register(
         new_user["company_name"] = (str(user_data.company_name or "").strip()
                                     or (getattr(current_user, "company_name", None) if company_id == own_company else None))
     if licensee:
-        for field in ("commercial_customer_id", "license_id"):
+        for field in ("commercial_customer_id", "license_id", "licensee_uid", "identity_org_uid"):
             if getattr(current_user, field, None):
                 new_user[field] = getattr(current_user, field)
+        # Another admin of the licensee: the same powers as the licence owner (all licensed pages), but not the
+        # owner's identity — the super admin's account stays protected (backend/super_admin.py).
+        new_user["identity_type"] = "licensee_user"
+        if role_val == "admin" and not user_data.permissions:
+            try:
+                from backend.commercial_licensee_admin import get_all_admin_permissions
+                from backend.commercial_onboarding import _active_company_license
+
+                new_user["permissions"] = get_all_admin_permissions(await _active_company_license(current_user))
+            except HTTPException:
+                raise
+            except Exception as exc:  # keep the role defaults; the licence guard still caps them
+                logger.warning("licensee admin permissions not applied: %s", exc)
 
     await db.users.insert_one(new_user)
 

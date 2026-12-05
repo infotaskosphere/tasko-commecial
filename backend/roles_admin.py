@@ -400,6 +400,9 @@ async def assign_role(user_id: str, payload: AssignRoleIn, current_user: User = 
     role = next((r for r in await _all_roles() if r["key"] == payload.role_key), None)
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
+    from backend.super_admin import guard as _guard_super_admin
+
+    _guard_super_admin(current_user, user, "change the role of")
     if user_id == current_user.id and role["base_role"] != "admin":
         raise HTTPException(
             status_code=400,

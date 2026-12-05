@@ -527,6 +527,11 @@ async def revoke_module_access(user_id: str, module: str, current_user: User = D
     mod = GOVERNED_MODULES.get(module)
     if not mod:
         raise HTTPException(status_code=400, detail="Unknown module.")
+    from backend.super_admin import guard as _guard_super_admin
+
+    _guard_super_admin(current_user, await db.users.find_one(_scope_user_query({"id": user_id}), {"_id": 0, "id": 1, "role": 1,
+                                                                                               "identity_type": 1}),
+                       "change the permissions of")
     await _apply_flag(user_id, mod["flag"], False, current_user)
     return {"success": True}
 
@@ -681,6 +686,9 @@ async def update_user_permissions(
         )
         if not existing:
             raise HTTPException(status_code=404, detail="User not found")
+        from backend.super_admin import guard as _guard_super_admin
+
+        _guard_super_admin(current_user, existing, "change the permissions of")
         old_permissions = existing.get("permissions", {})
         # Guarantee the module hierarchy holds even if the client sent a page
         # flag as True while its parent module flag is False.

@@ -107,11 +107,13 @@ const slideIn = {
 // ── Department Config ─────────────────────────────────────────────────────────
 // Departments come from Admin → Departments (lib/departments).
 
+const isSuperAdminUser = (u) => String(u?.role || '').toLowerCase() === 'admin' && u?.identity_type === 'licensee_admin';
 const ROLE_CONFIG = {
   admin:   { gradient: 'from-violet-600 to-indigo-600', hex: '#7C3AED', icon: Crown,     label: 'Admin'   },
   manager: { gradient: 'from-blue-500 to-cyan-500',     hex: '#1F6FB2', icon: Briefcase, label: 'Manager' },
   staff:   { gradient: 'from-slate-400 to-slate-500',   hex: '#475569', icon: UserIcon,  label: 'User'    },
 };
+const SUPER_ADMIN_CFG = { ...ROLE_CONFIG.admin, gradient: 'from-amber-500 to-orange-600', hex: '#D97706', label: 'Super Admin' };
 
 // ── Transfer Options for Offboarding Dialog ───────────────────────────────────
 const TRANSFER_OPTIONS = [
@@ -1652,7 +1654,9 @@ const PendingUserCard = ({ userData, onApprove, onReject, approving }) => (
 const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApprove, onReject, currentUserId, isAdmin, isManager, canEditUsers, canManagePermissions, approving }) => {
   const [hovered, setHovered] = useState(false);
   const isPending = userData.status === 'pending_approval';
-  const roleCfg   = ROLE_CONFIG[userData.role?.toLowerCase()] || ROLE_CONFIG.staff;
+  // the admin the licence was issued to: only they can delete, deactivate or demote their own account
+  const isSuperAdmin = isSuperAdminUser(userData);
+  const roleCfg   = isSuperAdmin ? SUPER_ADMIN_CFG : (ROLE_CONFIG[userData.role?.toLowerCase()] || ROLE_CONFIG.staff);
   const RoleIcon  = roleCfg.icon;
   const permCount = useMemo(() =>
     userData.permissions ? Object.entries(userData.permissions).filter(([k, v]) => k.startsWith('can_') && v === true).length : 0
@@ -1687,14 +1691,14 @@ const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApp
                 <Pencil className="h-3.5 w-3.5" />
               </button>
             )}
-            {/* Delete button: Admin only per permission matrix */}
-            {isAdmin && userData.id !== currentUserId && (
+            {/* Delete button: Admin only per permission matrix; never on the super admin's card */}
+            {isAdmin && userData.id !== currentUserId && !isSuperAdmin && (
               <button onClick={() => onDelete(userData.id)} title="Delete User"
                 className="w-8 h-8 bg-red-50 dark:bg-red-900/40 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-600 dark:text-red-400 rounded-xl flex items-center justify-center border border-red-100 dark:border-red-800 shadow-sm transition-all">
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             )}
-            {isAdmin && userData.id !== currentUserId && (
+            {isAdmin && userData.id !== currentUserId && !isSuperAdmin && (
               <button onClick={() => onOffboard(userData)} title="Offboard & Replace"
                 className="w-8 h-8 bg-amber-50 dark:bg-amber-900/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-600 dark:text-amber-400 rounded-xl flex items-center justify-center border border-amber-100 dark:border-amber-800 shadow-sm transition-all">
                 <UserMinus className="h-3.5 w-3.5" />
@@ -3425,7 +3429,7 @@ export default function Users() {
                       return !q || (u.full_name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.role || '').toLowerCase().includes(q);
                     })
                     .map(u => {
-                      const roleCfg = ROLE_CONFIG[u.role?.toLowerCase()] || ROLE_CONFIG.staff;
+                      const roleCfg = isSuperAdminUser(u) ? SUPER_ADMIN_CFG : (ROLE_CONFIG[u.role?.toLowerCase()] || ROLE_CONFIG.staff);
                       const RoleIcon = roleCfg.icon;
                       return (
                         <tr key={u.id} className={`transition-colors ${isDark ? 'hover:bg-slate-700/30' : 'hover:bg-slate-50/80'}`}>

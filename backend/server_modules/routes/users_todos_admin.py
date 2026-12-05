@@ -388,6 +388,9 @@ async def reject_user(user_id: str, current_user: User = Depends(get_current_use
 
     if not existing:
         raise HTTPException(status_code=404, detail="User not found")
+    from backend.super_admin import guard as _guard_super_admin
+
+    _guard_super_admin(current_user, existing, "reject")
 
     update_data = {"status": "rejected", "is_active": False}
 
@@ -795,6 +798,9 @@ async def update_user(
         existing = await db.users.find_one(_make_user_id_query(user_id, lookup_email))
     if not existing:
         raise HTTPException(status_code=404, detail="User not found.")
+    from backend.super_admin import guard_update as _guard_super_admin_update
+
+    _guard_super_admin_update(current_user, existing, user_data)
 
     target_oid = existing.get("_id")
     target_id = str(existing.get("id") or target_oid or user_id)
@@ -963,6 +969,9 @@ async def delete_user(
     existing = await _get_scoped_user_for_mutation(current_user, user_id)
     if not existing:
         raise HTTPException(status_code=404, detail="User not found")
+    from backend.super_admin import guard as _guard_super_admin
+
+    _guard_super_admin(current_user, existing, "delete")
     await create_audit_log(
         current_user, "DELETE_USER", "user", record_id=user_id, old_data=existing
     )
@@ -1046,6 +1055,9 @@ async def offboard_user(
     old_user = await _get_scoped_user_for_mutation(current_user, user_id)
     if not old_user:
         raise HTTPException(status_code=404, detail="User to offboard not found")
+    from backend.super_admin import guard as _guard_super_admin
+
+    _guard_super_admin(current_user, old_user, "offboard")
 
     new_user = await _get_scoped_user_for_mutation(current_user, body.replacement_user_id)
     if not new_user:

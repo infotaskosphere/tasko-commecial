@@ -721,6 +721,9 @@ async def update_company_user(user_id: str, payload: Dict[str, Any], current_use
     existing = await db.users.find_one({"id": user_id, "company_id": company_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Company user not found.")
+    from backend.super_admin import guard_update as _guard_super_admin_update
+
+    _guard_super_admin_update(current_user, existing, payload)
 
     updates: Dict[str, Any] = {}
     for field in USER_FIELDS:
@@ -743,7 +746,9 @@ async def update_company_user(user_id: str, payload: Dict[str, Any], current_use
         updates["password"] = pwd_context.hash(password)
 
     role = str(updates.get("role") or existing.get("role") or "staff").lower()
-    if role not in {"staff", "manager"}:
+    if role == "admin" and str(existing.get("role") or "").lower() == "admin":
+        pass  # an admin stays admin when edited here (this form only picks Staff / Manager for new roles)
+    elif role not in {"staff", "manager"}:
         role = "staff"
     updates["role"] = role
     if "permissions" in payload and isinstance(payload["permissions"], dict):
@@ -773,6 +778,10 @@ async def _change_user_status(user_id: str, status: str, current_user: User):
         raise HTTPException(status_code=404, detail="Company user not found.")
     if user_id == current_user.id:
         raise HTTPException(status_code=400, detail="The company administrator cannot change their own status here.")
+    if status != "active":
+        from backend.super_admin import guard as _guard_super_admin
+
+        _guard_super_admin(current_user, existing, "reject" if status == "rejected" else "deactivate")
     if status == "active":
         max_users = max(1, int(license_doc.get("max_users", 1)))
         active_count_query = await _license_user_query(license_doc, company)
@@ -816,6 +825,8 @@ async def delete_company_user(user_id: str, current_user: User = Depends(get_cur
     existing = await db.users.find_one({"id": user_id, "company_id": company_id, "status": {"$ne": "deleted"}}, {"_id": 0})
     if not existing: raise HTTPException(status_code=404, detail="Company user not found.")
     if user_id == current_user.id: raise HTTPException(status_code=400, detail="The company administrator cannot delete their own account here.")
+    from backend.super_admin import guard as _guard_super_admin
+    _guard_super_admin(current_user, existing, "delete")
     if str(existing.get("email") or "").strip().lower() in platform_owner_emails() or existing.get("is_internal_commercial_admin") is True:
         raise HTTPException(status_code=403, detail="Platform/internal accounts cannot be deleted from a customer tenant.")
     now = _now()
