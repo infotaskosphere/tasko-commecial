@@ -1377,20 +1377,27 @@ async def get_current_user_with_commercial_guard(
                 feature_module,
             )
         ):
+            license_pages = sorted(
+                _selected_license_features(commercial, feature_module)
+            )
+            # Say which side is missing: the licence, or only this user's
+            # own permission (the licence has the page but the admin hasn't
+            # granted it to this user).
+            reason = (
+                f"Your account does not have the {feature_flag} permission. "
+                "Ask your admin to grant it."
+                if feature_flag in license_pages
+                else f"This company license does not include the {feature_flag} feature."
+            )
             raise _deny(
                 request,
                 user,
-                f"This company license does not include the {feature_flag} feature.",
+                reason,
                 commercial,
                 {
                     "rules": GUARD_RULES_VERSION,
                     "flag": feature_flag,
-                    "license_pages": sorted(
-                        _selected_license_features(
-                            commercial,
-                            feature_module,
-                        )
-                    ),
+                    "license_pages": license_pages,
                     "user_has_flag": bool(
                         (
                             getattr(

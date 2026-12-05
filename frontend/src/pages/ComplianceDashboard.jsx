@@ -78,15 +78,24 @@ export default function ComplianceDashboard() {
     let cancelled = false;
     (async () => {
       setModuleStatsLoading(true);
+      // Only ask a module for numbers when its card is shown to this user.
+      // Fetching a module the user has no permission for just produces a
+      // 403 in the console (and a warning in the server log) for nothing.
+      const visible = new Set(MODULES.filter(canSee).map((m) => m.path));
+      const fetchIf = (path, url) => (
+        visible.has(path)
+          ? api.get(url, { _silent: true })
+          : Promise.reject(new Error('module not visible'))
+      );
       const [gst, tm, roc, mis, salary] = await Promise.allSettled([
-        api.get('/gst-reconciliation/dashboard-summary', { _silent: true }),
+        fetchIf('/gst-reconciliation', '/gst-reconciliation/dashboard-summary'),
         // Trademark Sphere's stats route is mounted un-prefixed on the
         // backend (router prefix="" in trademark_sphere.py), so its real
         // path is just /api/stats rather than /api/trademark-sphere/stats.
-        api.get('/stats', { _silent: true }),
-        api.get('/roc-sphere/companies', { _silent: true }),
-        api.get('/mis/clients', { _silent: true }),
-        api.get('/compliance/salary-slips/dashboard-summary', { _silent: true }),
+        fetchIf('/trademark-sphere', '/stats'),
+        fetchIf('/roc-sphere', '/roc-sphere/companies'),
+        fetchIf('/mis-report', '/mis/clients'),
+        fetchIf('/salary-slips', '/compliance/salary-slips/dashboard-summary'),
       ]);
       if (cancelled) return;
 
@@ -145,7 +154,7 @@ export default function ComplianceDashboard() {
     return () => { cancelled = true; };
     // Re-run once `summary` (the Compliance Tracker's own numbers) lands too,
     // so its card's stats strip fills in alongside the others.
-  }, [summary]);
+  }, [summary, user?.id, user?.role]);
 
   const canSee = (m) => {
     if (!m.permission) return true;

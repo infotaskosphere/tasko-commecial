@@ -835,22 +835,21 @@ async def get_access_logs(
 
 @router.get("/stats")
 async def get_password_stats_user(current_user: User = Depends(check_module_permission("password_vault", "view"))):
-    """Stats scoped to the current user's permitted departments."""
-    p = getattr(current_user, 'permissions', None) or {}
-    can_view = current_user.role == 'admin' or bool(p.get('can_view_passwords'))
-    if not can_view:
-        raise HTTPException(403, "Access denied")
+    """Stats over exactly the entries the vault list shows this user.
 
-    allowed_depts = p.get('password_departments') if isinstance(p, dict) else None
-    if current_user.role == 'admin' or not allowed_depts:
-        query: dict = {}
-    else:
-        query = {"department": {"$in": allowed_depts}}
-
-    total = await db.passwords.count_documents(query)
+    Uses the same ``_can_view`` rule as ``list_passwords`` so the counts
+    always match what the user can open. (``current_user.permissions`` is a
+    UserPermissions model, not a dict — ``_get_user_perms`` handles both.)
+    """
+    docs = await db.passwords.find(
+        {}, {"_id": 0, "portal_type": 1, "department": 1}
+    ).to_list(5000)
     by_type: dict = {}
-    docs = await db.passwords.find(query, {"_id": 0, "portal_type": 1}).to_list(5000)
+    total = 0
     for d in docs:
+        if not _can_view(current_user, d):
+            continue
+        total += 1
         ptype = d.get("portal_type", "OTHER") or "OTHER"
         by_type[ptype] = by_type.get(ptype, 0) + 1
     return {"total": total, "by_portal_type": by_type}
