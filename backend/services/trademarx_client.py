@@ -156,8 +156,15 @@ async def self_test(name: str = "PRODIGIST", nice_class: str = "35",
             report[label] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             return None
 
-    s = await run("search", "/search", {"name": name, "class": nice_class})
-    recs = _records(s["data"]) if s and s.get("status") == 200 else []
+    # Try the given name first, then well-known marks, until search returns a record to test the other two with.
+    tries = [(name, nice_class), ("TATA", "35"), ("AMUL", "29"), ("INFOSYS", "42"), ("APPLE", "9")]
+    recs: list = []
+    for n, c in tries:
+        s = await run("search", "/search", {"name": n, "class": c})
+        recs = _records(s["data"]) if s and s.get("status") == 200 else []
+        report["search"]["tried"] = f"{n} / class {c}"
+        if recs or not s or s.get("status") != 200:
+            break
     first = recs[0] if recs and isinstance(recs[0], dict) else {}
     application_no = application_no or _pick(first, "applicationNo", "application_no", "applicationNumber", "appNo")
     journal_no = journal_no or _pick(first, "journalNo", "journal_no", "journalNumber", "journal")
