@@ -8,6 +8,7 @@ Storage (all company-scoped through the tenant layer):
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -181,6 +182,32 @@ async def _store_doc(rid: str, parsed: dict, user: User, source: str = "upload")
     return doc
 
 
+# One GST file parse at a time across the server: PDF/ZIP parsing is memory-heavy, and two large uploads at
+# once could push a small instance over its memory limit.
+_PARSE_LOCK = asyncio.Lock()
+
+
+_HEAVY_EXT = (".pdf", ".zip", ".rar", ".7z", ".tar", ".tgz", ".gz")
+
+
+def _parse_and_release(filename: str, content: bytes, hint: Optional[str]) -> List[dict]:
+    from . import portal_files as PF
+    heavy = (filename or "").lower().endswith(_HEAVY_EXT) or content[:5] == b"%PDF-" or content[:2] == b"PK" \
+        or content[:4] == b"Rar!" or len(content) > 2_000_000
+    try:
+        return list(P.parse_file(filename, content, hint))
+    finally:
+        if heavy:  # only PDFs / archives / big files leave a large freed heap behind
+            PF.release_memory()
+
+
+async def _parse_off_loop(filename: str, content: bytes, hint: Optional[str]) -> List[dict]:
+    """Parse in a worker thread so a long PDF/ZIP upload never freezes the server for everyone else
+    (logins and other pages keep answering while a GSTR file is being read)."""
+    async with _PARSE_LOCK:
+        return await asyncio.to_thread(_parse_and_release, filename, content, hint)
+
+
 async def ingest(rid: str, items: List[tuple], user: Any, hint: Optional[str] = None, source: str = "upload",
                  reject_other_gstin: bool = False) -> List[dict]:
     """Parse and store files for one return. *items* are (filename, bytes). Used by uploads, the browser
@@ -194,7 +221,7 @@ async def ingest(rid: str, items: List[tuple], user: Any, hint: Optional[str] = 
         if len(content) > MAX_UPLOAD:
             out.append({"filename": filename, "doc_type": "UNKNOWN", "warnings": ["File is larger than 80 MB."]})
             continue
-        for parsed in P.parse_file(filename or "file", content, hint):
+        for parsed in await _parse_off_loop(filename or "file", content, hint):
             if parsed["checksum"] in existing:
                 out.append({"filename": parsed["filename"], "doc_type": parsed["doc_type"], "label": parsed.get("label"),
                             "duplicate": True, "warnings": ["Already uploaded (same file)."]})
