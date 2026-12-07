@@ -11,7 +11,9 @@ Where data comes from
   • Look-alike marks: TradeMarx search on each mark's name across all classes.
   • Journal watch: TradeMarx journal API, matched against every mark in the portfolio.
 
-Weekly (Tuesday morning, after Monday's journal) the checks run by themselves for every firm.
+Every morning the checks run by themselves for every firm, a share at a time: each mark's status and look-alikes
+are refreshed once a week, new journals are read as they appear, and a run stops before TradeMarx's daily limits
+(shared by all firms on this server) so the rest carries over to the next day.
 
     GET    /api/trademark-sphere/portfolio/overview
     GET    /api/trademark-sphere/portfolio/items
@@ -52,6 +54,10 @@ router = APIRouter(prefix="/api/trademark-sphere/portfolio", tags=["Trademark Po
 IST = ZoneInfo("Asia/Kolkata")
 
 MAX_IMPORT = 2000
+RECHECK_DAYS = 7          # each mark: status + look-alikes once a week
+STATUS_PER_RUN = 40       # of TradeMarx's 50 status lookups a day; past that the older lookup is used
+SEARCH_RESERVE = 25       # searches left for people using the page today
+JOURNAL_RESERVE = 5
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _RUNNING: Dict[str, str] = {}   # tenant key → job id of the weekly/manual check in progress
 
@@ -278,15 +284,19 @@ async def _import_many(job: Dict[str, Any], numbers: List[str], *, agent_code: s
 # ── look-alikes and journal ────────────────────────────────────────────────────
 
 async def _portfolio_marks() -> List[dict]:
-    cur = db.trademark_sphere.find({}, {"_id": 0, "id": 1, "application_number": 1, "word_mark": 1, "class_number": 1})
-    return [d async for d in cur if (d.get("word_mark") or "").strip()]
+    cur = db.trademark_sphere.find({}, {"_id": 0, "id": 1, "application_number": 1, "word_mark": 1, "class_number": 1,
+                                        "last_fetched": 1, "lookalikes_checked_at": 1})
+    return [d async for d in cur]
 
 
 async def lookalikes_for(mark: dict, own_numbers: set) -> int:
     """Search TradeMarx for marks like this one (all classes); store new look-alikes. Returns how many were new."""
+    if not (mark.get("word_mark") or "").strip():
+        return 0  # device marks often have no word to compare
     data = await tmx.search(mark["word_mark"])
     new = 0
     now = _now()
+    await db.trademark_sphere.update_one({"id": mark["id"]}, {"$set": {"lookalikes_checked_at": now}})
     for rec in _records(data):
         f = tmx_fields(rec)
         their = _norm_no(f["application_number"])
@@ -320,8 +330,9 @@ async def check_journal(journal_no: str, marks: Optional[List[dict]] = None) -> 
         raise HTTPException(400, "Enter a journal number.")
     marks = marks if marks is not None else await _portfolio_marks()
     own = {_norm_no(m.get("application_number")) for m in marks}
-    data = await tmx.journal(journal_no)
-    recs = _records(data)
+    marks = [m for m in marks if (m.get("word_mark") or "").strip()]
+    read = await tmx.journal_all(journal_no, reserve=JOURNAL_RESERVE)
+    recs = [r for r in read["records"] if isinstance(r, dict)]
     hits = new = 0
     now = _now()
     for rec in recs:
@@ -354,10 +365,11 @@ async def check_journal(journal_no: str, marks: Optional[List[dict]] = None) -> 
         {"type": "journal"},
         {"$set": {"type": "journal", "last_checked_no": str(latest), "last_checked_at": now},
          "$push": {"history": {"$each": [{"journal_no": journal_no, "records": len(recs), "matches": hits,
-                                          "new": new, "at": now}], "$slice": -26}}},
+                                          "new": new, "at": now, "total": read["total"],
+                                          "complete": read["complete"]}], "$slice": -26}}},
         upsert=True,
     )
-    return {"records": len(recs), "matches": hits, "new": new}
+    return {"records": len(recs), "matches": hits, "new": new, "total": read["total"], "complete": read["complete"]}
 
 
 async def _notify_managers(title: str, message: str):
@@ -372,33 +384,63 @@ async def _notify_managers(title: str, message: str):
         logger.exception("trademark notifications failed")
 
 
-async def run_checks(job: Optional[Dict[str, Any]] = None, *, refresh: bool = True) -> Dict[str, Any]:
-    """Refresh statuses, find look-alikes, and read any new journals — for the current firm."""
+def _due(stamp: Optional[str], days: float) -> bool:
+    if not stamp:
+        return True
+    try:
+        when = datetime.fromisoformat(str(stamp))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=IST)
+        return datetime.now(IST) - when >= timedelta(days=days)
+    except ValueError:
+        return True
+
+
+async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float = RECHECK_DAYS) -> Dict[str, Any]:
+    """Refresh statuses, find look-alikes and read new journals for the current firm — the marks that are due,
+    oldest first, stopping before TradeMarx's daily limits."""
     job = job or _new_job("checks")
     key = job["tenant"]
     _RUNNING[key] = job["id"]
-    summary = {"refreshed": 0, "lookalikes_new": 0, "journals": [], "journal_new": 0, "errors": 0}
+    summary = {"refreshed": 0, "lookalikes_checked": 0, "lookalikes_new": 0, "journals": [], "journal_new": 0,
+               "waiting": 0, "errors": 0}
     try:
         if not tmx.configured():
             job.update(status="error", message="TradeMarx key is not set on the server.")
             return summary
         marks = await _portfolio_marks()
         own = {_norm_no(m.get("application_number")) for m in marks}
-        job["total"] = len(marks) * (2 if refresh else 1)
+        oldest = lambda field: sorted(  # noqa: E731
+            [m for m in marks if _due(m.get(field), every_days)], key=lambda m: m.get(field) or "")
+        to_refresh = oldest("last_fetched")[:STATUS_PER_RUN]
+        to_search = [m for m in oldest("lookalikes_checked_at") if (m.get("word_mark") or "").strip()]
+        job["total"] = len(to_refresh) + len(to_search)
 
-        if refresh:
-            for m in marks:
-                try:
-                    await upsert_application(m["application_number"], source="weekly check")
-                    summary["refreshed"] += 1
-                except Exception:
-                    summary["errors"] += 1
-                job["done"] += 1
-            marks = await _portfolio_marks()
-
-        for m in marks:
+        for m in to_refresh:
             try:
-                summary["lookalikes_new"] += await lookalikes_for(m, own)
+                await upsert_application(m["application_number"], source="scheduled check")
+                summary["refreshed"] += 1
+            except Exception:
+                summary["errors"] += 1
+            job["done"] += 1
+
+        latest = {d["id"]: d async for d in db.trademark_sphere.find(
+            {"id": {"$in": [m["id"] for m in to_search]}}, {"_id": 0, "id": 1, "application_number": 1,
+                                                             "word_mark": 1, "class_number": 1})}
+        for i, m in enumerate(to_search):
+            if not tmx.available("search", SEARCH_RESERVE):
+                summary["waiting"] = len(to_search) - i
+                job["total"] -= summary["waiting"]
+                break
+            try:
+                summary["lookalikes_new"] += await lookalikes_for(latest.get(m["id"], m), own)
+                summary["lookalikes_checked"] += 1
+            except tmx.TradeMarxError as exc:
+                if exc.status == 429:
+                    summary["waiting"] = len(to_search) - i
+                    job["total"] -= summary["waiting"]
+                    break
+                summary["errors"] += 1
             except Exception as exc:
                 summary["errors"] += 1
                 logger.info("look-alike search for %s failed: %s", m.get("word_mark"), exc)
@@ -409,6 +451,8 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, refresh: bool = Tr
         last = int(_norm_no(settings.get("last_checked_no")) or 0)
         if last:
             for no in range(last + 1, last + 5):  # catch up to four missed weeks
+                if not tmx.available("journal", JOURNAL_RESERVE):
+                    break
                 try:
                     res = await check_journal(str(no), marks)
                 except Exception as exc:
@@ -419,9 +463,11 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, refresh: bool = Tr
                 summary["journals"].append(no)
                 summary["journal_new"] += res["new"]
 
-        job.update(status="done", message=(
-            f"{summary['refreshed']} refreshed, {summary['lookalikes_new']} new look-alikes, "
-            f"{summary['journal_new']} new journal matches"))
+        parts = [f"{summary['refreshed']} refreshed", f"{summary['lookalikes_checked']} searched for look-alikes",
+                 f"{summary['lookalikes_new']} new look-alikes", f"{summary['journal_new']} new journal matches"]
+        if summary["waiting"]:
+            parts.append(f"{summary['waiting']} marks wait for tomorrow's TradeMarx limit")
+        job.update(status="done", message=", ".join(parts))
         await db.tm_portfolio_settings.update_one(
             {"type": "checks"}, {"$set": {"type": "checks", "last_run_at": _now(), "summary": summary}}, upsert=True)
         if summary["lookalikes_new"] or summary["journal_new"]:
@@ -440,8 +486,8 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, refresh: bool = Tr
         _RUNNING.pop(key, None)
 
 
-async def weekly_job():
-    """Scheduler entry (runs once per firm)."""
+async def scheduled_job():
+    """Scheduler entry (runs once per firm every morning)."""
     if await db.trademark_sphere.count_documents({}, limit=1):
         await run_checks()
 
@@ -490,7 +536,7 @@ async def overview(user: User = Depends(get_current_user)):
     running = _RUNNING.get(_tenant_key())
     return {
         "agents": agents, "stats": stats, "can_manage": _can_manage(user),
-        "trademarx_ready": tmx.configured(), "last_check": checks, "journal": journal,
+        "trademarx_ready": tmx.configured(), "trademarx_quota": tmx.quota(), "last_check": checks, "journal": journal,
         "running_job": _JOBS.get(running) if running else None,
     }
 
@@ -739,5 +785,5 @@ async def check_now(user: User = Depends(get_current_user)):
     if running and _JOBS.get(running, {}).get("status") == "running":
         return _JOBS[running]
     job = _new_job("checks")
-    asyncio.create_task(run_checks(job))
+    asyncio.create_task(run_checks(job, every_days=1))  # anything not looked at today, within today's limits
     return job

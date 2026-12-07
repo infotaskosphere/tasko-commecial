@@ -240,18 +240,17 @@ def register_scheduler_jobs(
         replace_existing=True,
     )
 
-    def _trademark_weekly():
-        from backend.trademark_portfolio import weekly_job
-        return weekly_job()
-    _trademark_weekly.__name__ = "trademark_weekly_checks"
+    def _trademark_checks():
+        from backend.trademark_portfolio import scheduled_job
+        return scheduled_job()
+    _trademark_checks.__name__ = "trademark_daily_checks"
     scheduler.add_job(
-        _per_tenant(_trademark_weekly),  # after Monday's Trade Marks Journal
+        _per_tenant(_trademark_checks),  # a share every morning: each mark weekly, within TradeMarx's daily limits
         "cron",
-        day_of_week="tue",
         hour=6,
         minute=23,
         timezone=ist,
-        id="trademark_weekly_checks",
+        id="trademark_daily_checks",
         replace_existing=True,
     )
 

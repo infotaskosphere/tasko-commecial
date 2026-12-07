@@ -292,6 +292,13 @@ function ConnectAgentModal({ onClose, onStarted }) {
 
 /* ── agent bar ────────────────────────────────────────────────────────────── */
 
+function quotaText(q) {
+  if (!q) return '';
+  const part = (k, label) => (q[k]?.remaining != null && q[k]?.limit ? `${label} ${q[k].remaining}/${q[k].limit}` : null);
+  const bits = [part('search', 'searches'), part('status', 'status'), part('journal', 'journal')].filter(Boolean);
+  return bits.length ? ` · TradeMarx left today: ${bits.join(', ')}` : '';
+}
+
 function AgentBar({ overview, onAdd, onSync, onRemove, onCheck }) {
   const t = useTheme();
   const agents = overview?.agents || [];
@@ -309,7 +316,9 @@ function AgentBar({ overview, onAdd, onSync, onRemove, onCheck }) {
           {manage && <button type="button" onClick={() => onRemove(a)} aria-label={`Remove ${a.agent_code}`} className={t.muted}><X className="w-3.5 h-3.5" /></button>}
         </span>
       ))}
-      <span className={`ml-auto text-[11px] ${t.muted}`}>{last ? `Weekly check ran ${fmtDate(last)}` : 'Weekly check runs every Tuesday'}</span>
+      <span className={`ml-auto text-[11px] ${t.muted}`} title="Every morning a share of marks is checked so each one is looked at once a week, within TradeMarx's free daily limits.">
+        {last ? `Last check ${fmtDate(last)}` : 'Checks run every morning'}{quotaText(overview?.trademarx_quota)}
+      </span>
       {manage && <button type="button" className={t.btn} onClick={onCheck}><ShieldAlert className="w-3.5 h-3.5" />Run checks now</button>}
       {manage && <button type="button" className={t.primary} style={{ background: BLUE }} onClick={onAdd}><Plus className="w-3.5 h-3.5" />Add agent</button>}
     </div>
@@ -542,7 +551,8 @@ function JournalTab({ overview, reloadKey, onChanged }) {
     setBusy(true);
     try {
       const { data: r } = await api.post(`${BASE}/journal/check`, { last_checked_no: checkNo });
-      toast.success(`Journal ${checkNo}: ${r.records} marks read, ${r.matches} match your portfolio (${r.new} new).`);
+      toast.success(`Journal ${checkNo}: ${r.records}${r.total && r.total > r.records ? ` of ${r.total}` : ''} filings read, ${r.matches} match your portfolio (${r.new} new).`);
+      if (r.total && r.total > r.records) toast.message("TradeMarx returns at most 1,000 filings per journal, or fewer when today's limit runs low.");
       load(checkNo); onChanged();
     } catch (e) { toast.error(err(e, 'Journal check failed.')); } finally { setBusy(false); }
   };
@@ -556,7 +566,7 @@ function JournalTab({ overview, reloadKey, onChanged }) {
       <div className={`border p-3 grid gap-4 md:grid-cols-3 ${t.card}`}>
         <div>
           <div className={`text-[12px] font-semibold ${t.text}`}>Last journal reviewed</div>
-          <div className={`text-[11px] mb-2 ${t.muted}`}>Every Tuesday the check reads each journal published after this one.</div>
+          <div className={`text-[11px] mb-2 ${t.muted}`}>Each morning the check reads any journal published after this one.</div>
           <div className="flex gap-2">
             <input className={`${t.input} w-28`} value={lastNo} onChange={(e) => setLastNo(e.target.value)} placeholder="2250" disabled={!manage} aria-label="Last journal reviewed" />
             {manage && <button type="button" className={t.btn} onClick={save}>Save</button>}

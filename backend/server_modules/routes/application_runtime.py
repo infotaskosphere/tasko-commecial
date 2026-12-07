@@ -70,7 +70,7 @@ from backend.server_modules.startup_indexes import initialize_startup_indexes
 from backend.server_modules.startup_orchestrator import run_startup_orchestration
 from backend.telegram import router as telegram_router
 from backend.trademark_portals_router import router as trademark_portals_router
-from backend.trademarx_router import router as trademarx_router, startup_self_test as trademarx_startup_self_test
+from backend.trademarx_router import router as trademarx_router
 from backend.trademark_portfolio import router as trademark_portfolio_router
 from backend.trademark_sphere import router as trademark_sphere_router
 from backend.visits import router as visits_router
@@ -774,12 +774,6 @@ async def _startup_login_account_indexes():
 
 
 app.on_event("startup")(_startup_login_account_indexes)
-
-
-@app.on_event("startup")
-async def _startup_trademarx_check():
-    import asyncio as _asyncio
-    _asyncio.create_task(trademarx_startup_self_test())
 
 # Organisation mailbox ("Settings → Integrations → Email"), used by every module.
 from backend.org_mail import router as org_mail_router

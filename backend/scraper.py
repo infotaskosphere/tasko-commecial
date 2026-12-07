@@ -24,6 +24,7 @@ import re
 import asyncio
 import base64
 import logging
+import contextvars
 import random
 from typing import List, Dict, Optional, Set, Tuple
 from urllib.parse import quote_plus
@@ -298,6 +299,18 @@ async def _fetch_image_as_data_url(url: str, client: httpx.AsyncClient) -> Optio
     return None
 
 
+# Pages that could not be read during one search_trademarks() call. Without this a timeout, block or parse
+# error looked exactly like "no trademarks found", and the report then said the name was available.
+_FAILED_PAGES: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("qc_failed_pages", default=None)
+
+
+def _failed(page: int, class_filter: Optional[int], status: Optional[int] = None):
+    bucket = _FAILED_PAGES.get()
+    if bucket is not None and not (status == 404 and page > 1):  # a 404 past the last page is just the end
+        bucket.append({"page": page, "class": class_filter, "status": status})
+    return [], None
+
+
 async def _fetch_page(
     client: httpx.AsyncClient,
     query: str,
@@ -354,7 +367,7 @@ async def _fetch_page(
                 if attempt < MAX_RETRIES:
                     await asyncio.sleep(wait)
                     continue
-                return [], None
+                return _failed(page, class_filter)
 
             if resp.status_code >= 500:
                 # Server-side error — worth a retry, QC's backend can be flaky.
@@ -365,7 +378,7 @@ async def _fetch_page(
                 if attempt < MAX_RETRIES:
                     await _backoff_sleep(attempt)
                     continue
-                return [], None
+                return _failed(page, class_filter)
 
             resp.raise_for_status()
 
@@ -378,14 +391,14 @@ async def _fetch_page(
             if attempt < MAX_RETRIES:
                 await _backoff_sleep(attempt)
                 continue
-            return [], None
+            return _failed(page, class_filter)
         except httpx.HTTPStatusError as e:
             # Non-retryable 4xx (bad request, not found, etc.)
             logger.warning("QC HTTP error page=%d class=%s query=%r: %s", page, class_filter, query, e)
-            return [], None
+            return _failed(page, class_filter, getattr(e.response, 'status_code', None))
         except Exception as e:
             logger.warning("QC fetch error page=%d class=%s query=%r: %s", page, class_filter, query, e)
-            return [], None
+            return _failed(page, class_filter)
 
         # Success
         try:
@@ -399,7 +412,7 @@ async def _fetch_page(
             logger.error(
                 "QC parse error page=%d class=%s query=%r: %s", page, class_filter, query, e
             )
-            return [], None
+            return _failed(page, class_filter)
 
         logger.debug(
             "QC fetch: query=%r class=%s page=%d \u2192 %d cards",
@@ -413,7 +426,7 @@ async def _fetch_page(
             "QC fetch failed after %d attempts page=%d class=%s query=%r: %s",
             MAX_RETRIES, page, class_filter, query, last_exc,
         )
-    return [], None
+    return _failed(page, class_filter)
 
 
 async def _backoff_sleep(attempt: int) -> None:
@@ -526,6 +539,8 @@ async def search_trademarks(
             "classes_fetched": [], "classes_failed": [],
         }
 
+    failed_pages: List[Dict] = []
+    failed_token = _FAILED_PAGES.set(failed_pages)
     all_results:   List[Dict] = []
     seen_ids:      Set[str]   = set()
     total_estimated: Optional[int] = None
@@ -624,8 +639,12 @@ async def search_trademarks(
         query, len(all_results), total_estimated, classes_fetched, classes_failed
     )
 
+    _FAILED_PAGES.reset(failed_token)
     return {
         "query":           query.strip(),
+        # Pages that could not be read; the report must not call the name clear when these exist.
+        "failed_pages":    failed_pages,
+        "complete":        not failed_pages and not classes_failed,
         "total_estimated": total_estimated or len(all_results),
         "results":         all_results,
         "source":          "quickcompany.in",

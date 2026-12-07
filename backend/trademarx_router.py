@@ -1,14 +1,13 @@
 """Trademark Sphere ↔ TradeMarx API.
 
     GET /api/trademark-sphere/trademarx/health                 admin: calls all three endpoints once
+    GET /api/trademark-sphere/trademarx/quota                  today's remaining TradeMarx requests
     GET /api/trademark-sphere/trademarx/search?name=&nice_class=
     GET /api/trademark-sphere/trademarx/journal?journal_no=
     GET /api/trademark-sphere/trademarx/status/{application_no}
 """
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 from typing import Optional
 
@@ -43,6 +42,11 @@ async def health(
     return await tmx.self_test(name, nice_class, application_no, journal_no)
 
 
+@router.get("/quota")
+async def quota(user: User = Depends(get_current_user)):
+    return tmx.quota()
+
+
 @router.get("/search")
 async def search(name: str = Query(..., min_length=1, max_length=80),
                  nice_class: Optional[str] = Query(None, max_length=3),
@@ -69,14 +73,3 @@ async def status(application_no: str, user: User = Depends(get_current_user)):
     except Exception as exc:
         _fail(exc)
 
-
-async def startup_self_test(delay: float = 20.0):
-    """Once per boot, when the key is set: log whether the three endpoints answer (shapes only, no records)."""
-    if not tmx.configured():
-        return
-    await asyncio.sleep(delay)
-    try:
-        report = await tmx.self_test()
-        logger.warning("TradeMarx self-test: %s", json.dumps(report, default=str))
-    except Exception as exc:  # never let this touch startup
-        logger.warning("TradeMarx self-test failed: %s: %s", type(exc).__name__, exc)

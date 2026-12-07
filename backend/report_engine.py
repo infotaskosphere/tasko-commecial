@@ -35,6 +35,32 @@ BLOCKING_STATUSES = {
 }
 DEAD_STATUSES = {"Abandoned", "Refused", "Withdrawn", "Removed"}
 
+# Registry statuses are free text ("Accepted & Advertised", "Registered ", "Marked for Exam", "Opposed - Hearing"…),
+# so an exact set lookup missed most live marks. Classify by the words in them instead.
+_DEAD_WORDS = ("abandon", "refus", "withdraw", "remov", "rectif", "cancel", "expired", "lapse")
+_LIVE_WORDS = ("regist", "accept", "advert", "oppos", "object", "exam", "formalit", "vienna", "pending",
+               "hearing", "publish", "new application", "send to", "under")
+
+
+def status_kind(status: Optional[str]) -> str:
+    """'dead', 'live' or 'unknown' for a free-text registry status."""
+    v = (status or "").strip().lower()
+    if not v:
+        return "unknown"
+    if any(w in v for w in _DEAD_WORDS):
+        return "dead"
+    if any(w in v for w in _LIVE_WORDS):
+        return "live"
+    return "unknown"
+
+
+def _blocking(status: Optional[str]) -> bool:
+    return status_kind(status) == "live"
+
+
+def _dead(status: Optional[str]) -> bool:
+    return status_kind(status) == "dead"
+
 # Comprehensive Nice classification hints
 CLASS_HINTS: Dict[int, str] = {
     1:  "Chemicals, adhesives, fertilisers",
@@ -157,9 +183,9 @@ def _risk_from_match(match_type: str, status: str) -> int:
         "similar":  35,
         "weak":     10,
     }.get(match_type, 10)
-    if status in BLOCKING_STATUSES:
+    if _blocking(status):
         base += 18
-    elif status in DEAD_STATUSES:
+    elif _dead(status):
         base -= 25
     return max(0, min(100, base))
 
@@ -226,9 +252,9 @@ def build_report(
             "sector": CLASS_HINTS.get(c, "—"),
         })
         b["total"] += 1
-        if r.get("status") in BLOCKING_STATUSES:
+        if _blocking(r.get("status")):
             b["blocking"] += 1
-        elif r.get("status") in DEAD_STATUSES:
+        elif _dead(r.get("status")):
             b["dead"] += 1
 
     # Every class the user actually searched must show up in the breakdown —
@@ -282,8 +308,12 @@ def build_report(
     phonetic = [r for r in focused_results if r["match_type"] == "phonetic"]
     contains = [r for r in focused_results if r["match_type"] in ("contains", "similar")]
 
-    blocking_exact    = [r for r in exact    if r.get("status") in BLOCKING_STATUSES]
-    blocking_phonetic = [r for r in phonetic if r.get("status") in BLOCKING_STATUSES]
+    blocking_exact    = [r for r in exact    if _blocking(r.get("status"))]
+    blocking_phonetic = [r for r in phonetic if _blocking(r.get("status"))]
+    # A page that could not be read is not "no trademark found": never call the name clear in that case.
+    failed_pages = scraped.get("failed_pages") or []
+    failed_classes = scraped.get("classes_failed") or []
+    search_incomplete = bool(failed_pages or failed_classes) or scraped.get("complete") is False
 
     # ── Overall verdict ────────────────────────────────────────────────────────
     if blocking_exact:
@@ -314,12 +344,25 @@ def build_report(
         else:
             headline = "No conflicting trademarks were found in the QuickCompany index."
 
+    # ── A search that didn't finish can't clear a name ────────────────────────
+    if search_incomplete and overall == "AVAILABLE":
+        overall = "CAUTION"
+        where = ", ".join(sorted({f"Class {f['class']}" if f.get("class") else "all classes"
+                                  for f in failed_pages} | {f"Class {c}" for c in failed_classes})) or "some pages"
+        headline = (f"Search incomplete — results for {where} could not be read, so this is not a clearance. "
+                    "Run the search again before relying on it.")
+
     # ── Risk score ────────────────────────────────────────────────────────────
+    # The average of the top five alone let one identical live mark be diluted by four weak ones.
     if focused_results:
         top = sorted([r["individual_risk_score"] for r in focused_results], reverse=True)[:5]
         risk_score = round(sum(top) / len(top))
+        if blocking_exact or blocking_phonetic:
+            risk_score = max(risk_score, top[0])
     else:
         risk_score = 5
+    if search_incomplete:
+        risk_score = max(risk_score, 50)
 
     # ── Recommendations ────────────────────────────────────────────────────────
     recommendations: List[str] = []
@@ -338,6 +381,8 @@ def build_report(
         recommendations.append("Proceed with filing — risk profile is low.")
         recommendations.append("Lock in the mark quickly: TM registration in India operates on a first-to-file basis.")
         recommendations.append("Consider filing across multiple relevant classes for stronger protection.")
+    if search_incomplete:
+        recommendations.insert(0, "Part of this search could not be read. Run it again before relying on the verdict.")
     recommendations.append("Always confirm results on the official IP India database before filing.")
 
     alt_suggestions = _suggest_alternatives(query) if overall != "AVAILABLE" else []
@@ -349,6 +394,8 @@ def build_report(
         # search this is just [class_filter]; for "All classes" it's None.
         "class_filters":    effective_classes,
         "overall_status":   overall,
+        "search_incomplete": search_incomplete,
+        "failed_pages":     len(failed_pages),
         "risk_score":       risk_score,
         "headline":         headline,
         "summary_counts": {
