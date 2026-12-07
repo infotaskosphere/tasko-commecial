@@ -99,6 +99,12 @@ def effective_license_module_names(license_doc: Optional[Dict[str, Any]]) -> lis
 # page the Platform Owner ticks.
 TASKOSPHERE_INCLUDED_PAGES = ("can_view_staff_activity", "can_view_reports", "can_download_reports")
 
+# Per-user lists the licensee admin sets in the Permission Matrix; kept as-is when the licence ceiling is applied.
+ADMIN_SET_LISTS = (
+    "view_other_tasks", "view_other_todos", "view_other_attendance", "view_other_visits", "view_other_reports",
+    "view_other_activity", "assigned_clients", "view_password_departments",
+)
+
 COMMERCIAL_LEGACY_PAGE_FLAGS = {
     "can_manage_invoices",
     "can_create_quotations",
@@ -525,10 +531,12 @@ def get_tenant_user_permissions(
         base[flag] = bool(admin_on and (user_on if has_existing else True))
 
     base["governance_matrix"] = matrix
-    # Whose activity a user granted Team Activity may see is the licensee admin's own choice (Cross Visibility →
-    # Activity), not a licence page: keep it instead of resetting it to the role default.
-    if has_existing and isinstance(current.get("view_other_activity"), list):
-        base["view_other_activity"] = [str(x) for x in current["view_other_activity"] if x]
+    # People / scope lists are the licensee admin's own choices for this user (Cross Visibility, assigned clients,
+    # password-vault departments), not licence pages: keep them instead of resetting them to the role default.
+    if has_existing:
+        for key in ADMIN_SET_LISTS:
+            if isinstance(current.get(key), list):
+                base[key] = [str(x) for x in current[key] if x]
     return base
 
 

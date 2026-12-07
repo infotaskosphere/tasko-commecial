@@ -976,3 +976,22 @@ def test_a_granted_user_sees_themselves_and_the_people_listed_for_them(client, e
         "act_scope-staff", "act_scope-listed", "act_scope-other"}
     # nobody from another firm
     assert not any(pid.startswith("tasks_pages") or pid.startswith("only_") for pid in everyone)
+
+
+ADMIN_SET_LISTS = ("view_other_tasks", "view_other_todos", "view_other_attendance", "view_other_visits",
+                   "view_other_reports", "view_other_activity", "assigned_clients", "view_password_departments")
+
+
+def test_people_lists_set_by_the_admin_survive_sign_in(client, env):
+    """A licensee user's permissions are rebuilt from the licence on every sign-in; the admin's people lists
+    (Cross Visibility, assigned clients, password-vault departments) must come through unchanged."""
+    app, raw, dep = env
+    _run(_seed(raw, "lists_co", ["taskosphere", "records"]))
+    perms = _full_permissions(client, env, "lists_co-admin", "lists_co-staff")
+    chosen = {key: [f"lists_co-{key}-1", f"lists_co-{key}-2"] for key in ADMIN_SET_LISTS}
+    perms.update(chosen)
+    assert client.put("/api/users/lists_co-staff/permissions", json=perms,
+                      headers=_auth(env, "lists_co-admin")).status_code == 200
+    me = client.get("/api/auth/me", headers=_auth(env, "lists_co-staff")).json()["permissions"]
+    for key, value in chosen.items():
+        assert me.get(key) == value, key
