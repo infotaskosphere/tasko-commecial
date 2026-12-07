@@ -114,96 +114,241 @@ async function pullParties(gstins, onDone, source = getPullSource()) {
   return all;
 }
 
-/** GST portal "Search Taxpayer", one GSTIN at a time: the portal's captcha is shown, the person types it. */
+const CAPTCHA_MODE_KEY = 'einv-captcha-mode';
+const BATCH_SIZE = 20;
+const PARALLEL = 5; // portal searches running at the same time
+async function runPool(items, size, fn) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (next < items.length) { const item = items[next++]; await fn(item); }
+  }));
+}
+
+/** GST portal "Search Taxpayer" for GSTINs no paid source answered. Each GSTIN has its own portal session and
+ *  captcha; the person types every captcha. Batch: up to 20 on screen, typed and searched together.
+ *  One by one: a single captcha at a time. */
 function PortalSearchHost() {
   const [queue, setQueue] = useState([]);
-  const [idx, setIdx] = useState(0);
-  const [cap, setCap] = useState(null); // { sid, image }
+  const [handled, setHandled] = useState(() => new Set());
+  const [mode, setModeState] = useState(() => { try { return localStorage.getItem(CAPTCHA_MODE_KEY) || 'batch'; } catch { return 'batch'; } });
+  const [saved, setSaved] = useState(0);
+  const [fatal, setFatal] = useState('');
+  const doneRef = useRef(null);
+  const savedRef = useRef(0);
+  // one by one
+  const [cap, setCap] = useState(null);
   const [text, setText] = useState('');
   const [msg, setMsg] = useState('');
-  const [fatal, setFatal] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(0);
-  const doneRef = useRef(null);
   const inputRef = useRef(null);
-  const gstin = queue[idx];
+  // batch
+  const [rows, setRows] = useState([]); // { gstin, sid, image, text, state, msg }
+  const [searching, setSearching] = useState(false);
+  const rowInputs = useRef({});
 
-  const load = useCallback(async (g, sid = '') => {
-    setBusy(true); setMsg(''); setText('');
+  const remaining = queue.filter((g) => !handled.has(g));
+  const gstin = remaining[0];
+  const markDone = (g, wasSaved) => {
+    setHandled((h) => new Set(h).add(g));
+    if (wasSaved) { savedRef.current += 1; setSaved(savedRef.current); }
+  };
+  const setMode = (m) => { try { localStorage.setItem(CAPTCHA_MODE_KEY, m); } catch { /* ignore */ } setModeState(m); };
+
+  const fetchCaptcha = async (g, sid = '') => {
     try {
       const { data } = await api.post(`${API}/lookup/portal/captcha`, { gstin: g, sid }, { timeout: 60000 });
-      if (data.ok) setCap({ sid: data.sid, image: data.image });
-      else { setCap(null); setMsg(data.message); setFatal(data.reason === 'refused'); }
-    } catch (e) { setCap(null); setMsg(errText(e, 'Could not reach the GST portal.')); }
-    finally { setBusy(false); setTimeout(() => inputRef.current?.focus(), 50); }
-  }, []);
+      if (!data.ok && data.reason === 'refused') setFatal(data.message);
+      return data;
+    } catch (e) { return { ok: false, message: errText(e, 'Could not reach the GST portal.') }; }
+  };
+  const search = async (g, sid, typed) => {
+    try { return (await api.post(`${API}/lookup/portal/search`, { sid, gstin: g, captcha: typed }, { timeout: 60000 })).data; }
+    catch (e) { return { ok: false, reason: 'network', message: errText(e, 'Search failed') }; }
+  };
 
+  // ── one by one ──
+  const loadOne = useCallback(async (g, sid = '') => {
+    if (!g) return;
+    setBusy(true); setMsg(''); setText('');
+    const data = await fetchCaptcha(g, sid);
+    if (data.ok) setCap({ sid: data.sid, image: data.image }); else { setCap(null); setMsg(data.message); }
+    setBusy(false); setTimeout(() => inputRef.current?.focus(), 50);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const submitOne = async () => {
+    if (!text.trim() || !cap || !gstin) return;
+    setBusy(true); setMsg('');
+    const data = await search(gstin, cap.sid, text);
+    setBusy(false);
+    if (data.ok) {
+      toast.success(`${data.party?.lgl_nm || gstin}: ${data.saved ? `saved — ${data.invoices_updated} invoice(s) updated` : data.message}`);
+      markDone(gstin, data.saved); setCap(null); return;
+    }
+    if (data.reason === 'captcha' && data.image) { setCap({ sid: data.sid, image: data.image }); setText(''); }
+    if (data.reason === 'not_found') { toast.warning(`${gstin}: ${data.message}`); markDone(gstin, false); setCap(null); return; }
+    if (data.reason === 'refused') setFatal(data.message);
+    setMsg(data.message); setTimeout(() => inputRef.current?.focus(), 50);
+  };
+
+  // ── batch ──
+  const loadBatch = useCallback(async (list) => {
+    const batch = list.slice(0, BATCH_SIZE).map((g) => ({ gstin: g, sid: '', image: '', text: '', state: 'loading', msg: '' }));
+    setRows(batch);
+    if (!batch.length) return;
+    await runPool(batch, PARALLEL, async (r) => {
+      const data = await fetchCaptcha(r.gstin);
+      setRows((cur) => cur.map((x) => (x.gstin !== r.gstin ? x : data.ok
+        ? { ...x, sid: data.sid, image: data.image, state: 'ready' }
+        : { ...x, state: 'error', msg: data.message })));
+    });
+    setTimeout(() => rowInputs.current[batch[0].gstin]?.focus(), 50);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const patchRow = (g, patch) => setRows((cur) => cur.map((x) => (x.gstin === g ? { ...x, ...patch } : x)));
+  const refreshRow = async (r) => {
+    patchRow(r.gstin, { state: 'loading', msg: '', text: '' });
+    const data = await fetchCaptcha(r.gstin, r.sid);
+    patchRow(r.gstin, data.ok ? { sid: data.sid, image: data.image, state: 'ready' } : { state: 'error', msg: data.message });
+  };
+  const searchAll = async () => {
+    const todo = rows.filter((r) => r.text.trim() && ['ready', 'wrong'].includes(r.state));
+    if (!todo.length) { toast.info('Type at least one captcha first.'); return; }
+    setSearching(true);
+    todo.forEach((r) => patchRow(r.gstin, { state: 'searching', msg: '' }));
+    await runPool(todo, PARALLEL, async (r) => {
+      const data = await search(r.gstin, r.sid, r.text);
+      if (data.ok) {
+        patchRow(r.gstin, { state: 'done', msg: data.saved ? `${data.party?.lgl_nm || ''} — saved${data.invoices_updated ? `, ${data.invoices_updated} invoice(s) updated` : ''}` : data.message });
+        markDone(r.gstin, data.saved);
+      } else if (data.reason === 'captcha' && data.image) {
+        patchRow(r.gstin, { state: 'wrong', sid: data.sid, image: data.image, text: '', msg: 'Wrong captcha — type the new one' });
+      } else if (data.reason === 'not_found') {
+        patchRow(r.gstin, { state: 'notfound', msg: data.message }); markDone(r.gstin, false);
+      } else {
+        patchRow(r.gstin, { state: 'error', msg: data.message });
+      }
+    });
+    setSearching(false);
+  };
+  const skipRow = (g) => { patchRow(g, { state: 'skipped', msg: 'Skipped' }); markDone(g, false); };
+
+  // open
   useEffect(() => {
     const on = (e) => {
       const list = e.detail?.gstins || [];
       if (!list.length) return;
-      doneRef.current = e.detail?.onDone; setQueue(list); setIdx(0); setSaved(0); setFatal(false); load(list[0]);
+      doneRef.current = e.detail?.onDone; savedRef.current = 0;
+      setQueue(list); setHandled(new Set()); setSaved(0); setFatal(''); setRows([]); setCap(null);
     };
     window.addEventListener('einv-portal-search', on);
     return () => window.removeEventListener('einv-portal-search', on);
-  }, [load]);
+  }, []);
 
-  const close = (n = saved) => {
-    if (queue.length) toast.info(`GST portal search finished — ${n} part(ies) saved.`);
-    setQueue([]); setCap(null); setMsg('');
+  // keep the current screen filled: next captcha (one by one) or next 20 (batch, once this batch is all handled)
+  const batchOpen = rows.some((r) => !handled.has(r.gstin));
+  useEffect(() => {
+    if (!queue.length || fatal) return;
+    if (!remaining.length) { close(); return; }
+    if (mode === 'one') { if (!cap && !busy && !msg) loadOne(remaining[0]); }
+    else if (!batchOpen && !searching) loadBatch(remaining);
+  }, [queue, handled, mode, fatal]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const close = () => {
+    if (queue.length) toast.info(`GST portal search finished — ${savedRef.current} part(ies) saved.`);
+    setQueue([]); setRows([]); setCap(null); setMsg(''); setFatal('');
     window.dispatchEvent(new Event('einv-sources-changed'));
     doneRef.current?.(); doneRef.current = null;
   };
-  const next = (n = saved) => {
-    if (idx + 1 >= queue.length) { close(n); return; }
-    setIdx(idx + 1); load(queue[idx + 1]);
+  const switchMode = (m) => {
+    if (m === mode) return;
+    setRows([]); setCap(null); setMsg(''); setMode(m);
   };
-  const submit = async () => {
-    if (!text.trim() || !cap) return;
-    setBusy(true); setMsg('');
-    try {
-      const { data } = await api.post(`${API}/lookup/portal/search`, { sid: cap.sid, gstin, captcha: text }, { timeout: 60000 });
-      if (data.ok) {
-        const n = saved + (data.saved ? 1 : 0);
-        setSaved(n);
-        toast.success(`${data.party?.lgl_nm || gstin}: ${data.saved ? `saved — ${data.invoices_updated} invoice(s) updated` : data.message}`);
-        setBusy(false); next(n); return;
-      }
-      if (data.reason === 'captcha' && data.image) { setCap({ sid: data.sid, image: data.image }); setText(''); }
-      setFatal(data.reason === 'refused');
-      setMsg(data.message);
-    } catch (e) { setMsg(errText(e, 'Search failed')); }
-    setBusy(false); setTimeout(() => inputRef.current?.focus(), 50);
-  };
+
   if (!queue.length) return null;
+  const typed = rows.filter((r) => r.text.trim() && ['ready', 'wrong'].includes(r.state)).length;
+  const doneCount = queue.length - remaining.length;
+  const rowTone = { done: 'border-emerald-300 bg-emerald-50/60', notfound: 'border-amber-200 bg-amber-50/60', skipped: 'border-slate-200 bg-slate-50 opacity-60',
+    wrong: 'border-red-300', error: 'border-red-300', searching: 'border-blue-300', loading: 'border-slate-200', ready: 'border-slate-200' };
   return (
     <Dialog open onOpenChange={(v) => !v && close()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className={mode === 'batch' ? 'max-w-5xl max-h-[92vh] overflow-y-auto' : 'max-w-md'}>
         <DialogHeader>
-          <DialogTitle>GST portal search — {idx + 1} of {queue.length}</DialogTitle>
-          <DialogDescription>Cashfree and GSTINCheck could not answer these. Type the characters in the image to search <b className="font-mono">{gstin}</b> on the GST portal.</DialogDescription>
+          <DialogTitle>GST portal search — {doneCount} of {queue.length} done{saved ? ` · ${saved} saved` : ''}</DialogTitle>
+          <DialogDescription>Cashfree and GSTINCheck could not answer these. Type the characters in each image — the app never reads the captcha itself.</DialogDescription>
         </DialogHeader>
-        <div className="space-y-3">
-          <div className="h-20 flex items-center justify-center border border-slate-200 bg-white">
-            {busy && !cap ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : cap ? <img src={cap.image} alt="GST portal captcha" className="h-16" /> : <span className="text-xs text-slate-400">No captcha</span>}
-          </div>
-          <div className="flex gap-2">
-            <input ref={inputRef} className={`${inputCls} flex-1 font-mono tracking-widest`} placeholder="Type the characters" value={text} disabled={!cap || busy}
-              onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} autoComplete="off" />
-            <Button variant="outline" className="h-9 px-2" title="New captcha" disabled={busy || fatal} onClick={() => load(gstin, cap?.sid || '')}><RefreshCw className="h-4 w-4" /></Button>
-          </div>
-          {msg && <div className={`px-3 py-2 text-sm border ${fatal ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>{msg}</div>}
-          <div className="flex flex-wrap justify-between gap-2 pt-1">
-            <div className="flex gap-2">
-              <Button variant="ghost" className="h-9" onClick={() => close()}>Stop</Button>
-              <Button variant="outline" className="h-9" disabled={busy} onClick={() => next()}>Skip</Button>
-            </div>
-            <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy || !cap || !text.trim()} onClick={submit}>
-              {busy && cap ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}Search
-            </Button>
-          </div>
-          <p className="text-[11px] text-slate-400">The app sends your typed characters to the GST portal with this GSTIN; it never reads the captcha itself. Found details are saved to the party master.</p>
+        <div className="flex border border-slate-200 w-fit" role="tablist">
+          {[['batch', `Batch — ${BATCH_SIZE} at a time`], ['one', 'One by one']].map(([m, l]) => (
+            <button key={m} role="tab" aria-selected={mode === m} onClick={() => switchMode(m)} disabled={searching || busy}
+              className={`h-8 px-3 text-xs font-semibold ${mode === m ? 'bg-[#0D3B66] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>{l}</button>
+          ))}
         </div>
+        {fatal && <div className="px-3 py-2 text-sm border border-red-200 bg-red-50 text-red-700">{fatal}</div>}
+
+        {mode === 'one' ? (
+          <div className="space-y-3">
+            <div className="text-sm">Search <b className="font-mono">{gstin}</b></div>
+            <div className="h-20 flex items-center justify-center border border-slate-200 bg-white">
+              {busy && !cap ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : cap ? <img src={cap.image} alt="GST portal captcha" className="h-16" /> : <span className="text-xs text-slate-400">No captcha</span>}
+            </div>
+            <div className="flex gap-2">
+              <input ref={inputRef} className={`${inputCls} flex-1 font-mono tracking-widest`} placeholder="Type the characters" value={text} disabled={!cap || busy}
+                onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submitOne(); }} autoComplete="off" />
+              <Button variant="outline" className="h-9 px-2" title="New captcha" disabled={busy || !!fatal} onClick={() => { setCap(null); setMsg(''); loadOne(gstin, cap?.sid || ''); }}><RefreshCw className="h-4 w-4" /></Button>
+            </div>
+            {msg && <div className="px-3 py-2 text-sm border border-amber-200 bg-amber-50 text-amber-800">{msg}</div>}
+            <div className="flex flex-wrap justify-between gap-2 pt-1">
+              <div className="flex gap-2">
+                <Button variant="ghost" className="h-9" onClick={close}>Stop</Button>
+                <Button variant="outline" className="h-9" disabled={busy} onClick={() => { setCap(null); setMsg(''); markDone(gstin, false); }}>Skip</Button>
+              </div>
+              <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy || !cap || !text.trim()} onClick={submitOne}>
+                {busy && cap ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}Search
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid md:grid-cols-2 gap-2">
+              {rows.map((r, k) => {
+                const open = ['ready', 'wrong'].includes(r.state);
+                return (
+                  <div key={r.gstin} className={`flex items-center gap-2 p-2 border ${rowTone[r.state] || 'border-slate-200'}`}>
+                    <div className="w-36 flex-shrink-0">
+                      <div className="font-mono text-[11px] font-semibold text-slate-700">{r.gstin}</div>
+                      <div className={`text-[10px] leading-tight mt-0.5 ${r.state === 'done' ? 'text-emerald-700' : ['wrong', 'error'].includes(r.state) ? 'text-red-600' : 'text-slate-400'}`}>
+                        {r.state === 'loading' ? 'Loading captcha…' : r.state === 'searching' ? 'Searching…' : r.msg || (open ? 'Type the captcha' : '')}
+                      </div>
+                    </div>
+                    <div className="h-12 w-36 flex-shrink-0 flex items-center justify-center bg-white border border-slate-100">
+                      {r.state === 'done' ? <CheckCircle2 className="h-6 w-6 text-emerald-600" />
+                        : r.image && !['loading', 'notfound', 'skipped'].includes(r.state) ? <img src={r.image} alt={`Captcha for ${r.gstin}`} className="h-11" />
+                          : r.state === 'loading' || r.state === 'searching' ? <Loader2 className="h-4 w-4 animate-spin text-blue-500" /> : null}
+                    </div>
+                    <input ref={(el) => { rowInputs.current[r.gstin] = el; }} className={`${inputCls} h-9 w-24 flex-1 min-w-0 font-mono tracking-wider`} placeholder="Captcha"
+                      value={r.text} disabled={!open || searching} autoComplete="off"
+                      onChange={(e) => patchRow(r.gstin, { text: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key !== 'Enter') return;
+                        const nextRow = rows.slice(k + 1).find((x) => ['ready', 'wrong'].includes(x.state));
+                        if (nextRow) rowInputs.current[nextRow.gstin]?.focus(); else searchAll();
+                      }} />
+                    <div className="flex flex-col">
+                      <button className="p-1 text-slate-400 hover:text-[#1F6FB2] disabled:opacity-30" title="New captcha" disabled={searching || ['done', 'notfound', 'skipped', 'loading'].includes(r.state)} onClick={() => refreshRow(r)}><RefreshCw className="h-3.5 w-3.5" /></button>
+                      <button className="p-1 text-slate-400 hover:text-red-600 disabled:opacity-30" title="Skip this GSTIN" disabled={searching || ['done', 'notfound', 'skipped'].includes(r.state)} onClick={() => skipRow(r.gstin)}><X className="h-3.5 w-3.5" /></button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" className="h-9" onClick={close} disabled={searching}>Stop</Button>
+                <span className="text-xs text-slate-500">Enter moves to the next box · {remaining.length} left in total</span>
+              </div>
+              <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={searching || !typed} onClick={searchAll}>
+                {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}Search all ({typed} typed)
+              </Button>
+            </div>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );
