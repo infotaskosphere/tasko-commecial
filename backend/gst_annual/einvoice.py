@@ -31,6 +31,7 @@ from backend.dependencies import db, get_current_user
 from backend.models import User
 
 from . import einvoice_core as C
+from . import gstin_sources as S
 from . import parsers as P
 
 logger = logging.getLogger(__name__)
@@ -234,52 +235,54 @@ async def _enrich_buyer(b: dict, use_lookup: bool = True, budget: Optional[dict]
     return notes
 
 
+async def _lookup_cfg() -> dict:
+    cfg = await db.gst_einvoice_settings.find_one({"type": "lookup"}, {"_id": 0}) or {}
+    if not cfg.get("cashfree_client_id"):
+        cfg["cashfree_client_id"] = os.environ.get("CASHFREE_CLIENT_ID", "")
+    if not cfg.get("cashfree_client_secret"):
+        cfg["cashfree_client_secret"] = os.environ.get("CASHFREE_CLIENT_SECRET", "")
+    return cfg
+
+
 async def _lookup_key() -> str:
-    cfg = await db.gst_api_config.find_one({"id": "global_config"}, {"_id": 0}) or {}
-    return (str(cfg.get("api_key") or "").strip() or os.environ.get("GSTINCHECK_API_KEY", "").strip()
+    """GSTINCheck key: GST Sphere lookup settings, else the app's GST API settings, else the environment."""
+    cfg = await _lookup_cfg()
+    if str(cfg.get("gstincheck_key") or "").strip():
+        return str(cfg["gstincheck_key"]).strip()
+    api = await db.gst_api_config.find_one({"id": "global_config"}, {"_id": 0}) or {}
+    return (str(api.get("api_key") or "").strip() or os.environ.get("GSTINCHECK_API_KEY", "").strip()
             or os.environ.get("GST_API_KEY", "").strip() or os.environ.get("SHEETGST_API_KEY", "").strip())
 
 
-def _party_from_registry(data: dict) -> dict:
-    """GST registry record (as GSTINCheck returns it: lgnm, tradeNam, sts, pradr.addr{bno, flno, bnm, st, loc,
-    city, dst, pncd}) -> party fields."""
-    pr = data.get("pradr") if isinstance(data.get("pradr"), dict) else {}
-    ad = pr.get("addr") if isinstance(pr.get("addr"), dict) else {}
-    line1 = ", ".join(x for x in (str(ad.get(k) or "").strip() for k in ("bno", "flno", "bnm")) if x)
-    line2 = ", ".join(x for x in (str(ad.get(k) or "").strip() for k in ("st", "locality", "landMark")) if x)
-    if not line1:
-        line1, line2 = line2, ""
-    if not line1 and pr.get("adr"):  # some responses only carry the joined address
-        sp = C.split_address(pr.get("adr"))
-        return {"lgl_nm": str(data.get("lgnm") or "").strip(), "trd_nm": str(data.get("tradeNam") or "").strip(),
-                "addr1": sp["addr1"], "addr2": sp["addr2"], "loc": sp["loc"], "pin": sp["pin"], "ph": "", "em": ""}
-    return {"lgl_nm": str(data.get("lgnm") or "").strip(), "trd_nm": str(data.get("tradeNam") or "").strip(),
-            "addr1": line1[:100], "addr2": line2[:100],
-            "loc": str(ad.get("loc") or ad.get("city") or ad.get("dst") or "").strip()[:100],
-            "pin": C.pin_str(ad.get("pncd")), "ph": "", "em": ""}
+async def _lookup_ready() -> bool:
+    cfg = await _lookup_cfg()
+    return bool((cfg.get("cashfree_client_id") and cfg.get("cashfree_client_secret")) or await _lookup_key())
 
 
-async def _lookup_party(gstin: str) -> dict:
-    """Registered name and principal address of a GSTIN from the GSTIN lookup service set in GST settings
-    (GSTINCheck). {'ok': True, 'party': {...}, 'status': 'Active'} or {'ok': False, 'reason': ..., 'message': ...}."""
-    key = await _lookup_key()
-    if not key:
-        return {"ok": False, "reason": "no_key",
-                "message": "No GSTIN lookup key is set. Ask an admin to add the GSTINCheck key in GST Sphere → Live Portal Sync & API Hub → API Settings."}
-    try:
-        import httpx
+_party_from_registry = S.party_from_registry
 
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            r = await client.get(f"https://sheet.gstincheck.co.in/check/{key}/{gstin}")
-        body = r.json() if r.status_code == 200 else {}
-    except Exception:
-        return {"ok": False, "reason": "network", "message": "The GSTIN lookup service did not answer. Try again."}
-    data = body.get("data") if isinstance(body.get("data"), dict) else None
-    if not (body.get("flag") is True and data):
-        msg = str(body.get("message") or "GSTIN not found.")
-        reason = "quota" if re.search(r"credit|limit|quota|expired|invalid api|key", msg, re.I) else "not_found"
-        return {"ok": False, "reason": reason, "message": msg}
-    return {"ok": True, "party": _party_from_registry(data), "status": str(data.get("sts") or "")}
+
+async def _lookup_party(gstin: str, skip: Optional[set] = None) -> dict:
+    """Cashfree, then GSTINCheck. Sources that are not set up are passed over; one that refuses or runs out of
+    credit is added to `skip` so the rest of a batch does not keep asking it. When neither finds the GSTIN the
+    answer says so ('needs_portal'); the GST portal search with a typed captcha is the last step."""
+    skip = skip if skip is not None else set()
+    cfg = await _lookup_cfg()
+    tried: List[str] = []
+    for name in ("cashfree", "gstincheck"):
+        if name in skip:
+            continue
+        res = (await S.cashfree_lookup(gstin, cfg) if name == "cashfree"
+               else await S.gstincheck_lookup(gstin, await _lookup_key()))
+        if res.get("ok"):
+            return res
+        if res.get("reason") == "not_set":
+            continue
+        tried.append(res.get("message") or name)
+        if res.get("reason") in ("refused", "quota"):
+            skip.add(name)
+    return {"ok": False, "reason": "needs_portal", "tried": tried,
+            "message": (" ".join(tried) + " " if tried else "") + "Search it on the GST portal (type the captcha)."}
 
 
 async def _refill_open_docs(gstin: str, skip_id: str = "") -> int:
@@ -321,7 +324,7 @@ LOOKUPS_PER_IMPORT = 15  # the free GSTIN lookup has a small daily quota — the
 async def _ingest(docs: List[dict], seller: dict, user: User, source: str) -> Dict[str, Any]:
     band = await _band(seller["gstin"])
     created, updated, skipped = [], [], []
-    has_key = bool(await _lookup_key())
+    has_key = await _lookup_ready()
     budget = {"left": LOOKUPS_PER_IMPORT if has_key else 0, "deferred": 0}
     seen: Dict[str, Tuple[dict, List[str]]] = {}  # one enrichment per buyer GSTIN per file
     for d in docs:
@@ -574,39 +577,132 @@ async def delete_party(gstin: str, current_user: User = Depends(get_current_user
     return {"deleted": res.deleted_count}
 
 
+async def _save_pulled(g: str, found: dict) -> Tuple[dict, bool, int]:
+    party = {"gstin": g, **found["party"]}
+    existing = await db.gst_einvoice_parties.find_one({"gstin": g}, {"_id": 0}) or {}
+    for f in PARTY_FIELDS:
+        if not party.get(f) and existing.get(f):
+            party[f] = existing[f]
+    ok = await _remember_party(party, found.get("source") or "gstin_lookup")
+    return party, ok, (await _refill_open_docs(g) if ok else 0)
+
+
 @router.post("/parties/pull")
 async def pull_parties(body: dict = Body(...), current_user: User = Depends(get_current_user)):
-    """Fetch registered name + address + pincode for the given buyer GSTINs, save complete ones to the party
-    master and re-check every open invoice for them. Stops early when the lookup key is missing or used up."""
+    """Fetch registered name + address + pincode for buyer GSTINs: Cashfree, then GSTINCheck. Complete answers go
+    to the party master and every open invoice for that buyer is re-checked. GSTINs no source could answer come
+    back in 'portal_queue' for the GST portal search, where the person types each captcha."""
     gstins = list(dict.fromkeys(P.clean_gstin(g) for g in (body.get("gstins") or [])))
     gstins = [g for g in gstins if P.gstin_ok(g)][:50]
     if not gstins:
         raise HTTPException(400, "Select at least one valid GSTIN.")
-    results, saved, invoices = [], 0, 0
+    results, saved, invoices, queue = [], 0, 0, []
+    skip: set = set()
     for g in gstins:
-        res = await _lookup_party(g)
+        res = await _lookup_party(g, skip)
         if not res.get("ok"):
-            if res.get("reason") in ("no_key", "quota"):
-                if not results:
-                    raise HTTPException(400, res["message"])
-                results.append({"gstin": g, "ok": False, "message": res["message"]})
-                break
-            results.append({"gstin": g, "ok": False, "message": res["message"]})
+            queue.append(g)
+            results.append({"gstin": g, "ok": False, "needs_portal": True, "message": res["message"]})
             continue
-        party = {"gstin": g, **res["party"]}
-        existing = await db.gst_einvoice_parties.find_one({"gstin": g}, {"_id": 0}) or {}
-        for f in PARTY_FIELDS:
-            if not party.get(f) and existing.get(f):
-                party[f] = existing[f]
-        ok = await _remember_party(party, "gstin_lookup")
-        n = await _refill_open_docs(g) if ok else 0
+        party, ok, n = await _save_pulled(g, res)
         saved += int(ok)
         invoices += n
         results.append({"gstin": g, "ok": True, "saved": ok, "party": party, "status": res.get("status"),
-                        "invoices_updated": n,
+                        "source": res.get("source"), "invoices_updated": n,
                         "message": "" if ok else "Found, but the registry has no full address / pincode — complete it by hand."})
-    return {"results": results, "saved": saved, "invoices_updated": invoices,
-            "not_done": len(gstins) - len(results)}
+    return {"results": results, "saved": saved, "invoices_updated": invoices, "portal_queue": queue,
+            "sources_used_up": sorted(skip)}
+
+
+@router.post("/lookup/portal/captcha")
+async def portal_captcha(body: dict = Body(...), current_user: User = Depends(get_current_user)):
+    g = P.clean_gstin(body.get("gstin"))
+    if not P.gstin_ok(g):
+        raise HTTPException(400, "Not a valid GSTIN.")
+    return await S.portal_captcha(g, str(body.get("sid") or ""))
+
+
+@router.post("/lookup/portal/search")
+async def portal_search(body: dict = Body(...), current_user: User = Depends(get_current_user)):
+    g = P.clean_gstin(body.get("gstin"))
+    cap = str(body.get("captcha") or "").strip()
+    if not P.gstin_ok(g) or not cap:
+        raise HTTPException(400, "GSTIN and the captcha text are needed.")
+    res = await S.portal_search(str(body.get("sid") or ""), g, cap)
+    if not res.get("ok"):
+        return res
+    party, ok, n = await _save_pulled(g, res)
+    return {"ok": True, "party": party, "saved": ok, "invoices_updated": n, "status": res.get("status"),
+            "message": "" if ok else "Found, but the portal shows no full address / pincode — complete it by hand."}
+
+
+def _mask(v: Any) -> str:
+    v = str(v or "")
+    return "" if not v else ("•" * 6 + v[-4:] if len(v) > 6 else "••••")
+
+
+LOOKUP_FIELDS = ("cashfree_client_id", "cashfree_client_secret", "cashfree_public_key", "gstincheck_key")
+
+
+@router.get("/lookup-settings")
+async def get_lookup_settings(current_user: User = Depends(get_current_user)):
+    cfg = await _lookup_cfg()
+    key = await _lookup_key()
+    return {"order": ["cashfree", "gstincheck", "gst_portal"],
+            "cashfree": {"configured": bool(cfg.get("cashfree_client_id") and cfg.get("cashfree_client_secret")),
+                         "client_id": _mask(cfg.get("cashfree_client_id")),
+                         "has_secret": bool(cfg.get("cashfree_client_secret")),
+                         "has_public_key": bool(str(cfg.get("cashfree_public_key") or "").strip()),
+                         "env": cfg.get("cashfree_env") or "production"},
+            "gstincheck": {"configured": bool(key), "key": _mask(key)},
+            "gst_portal": {"configured": True},
+            "can_edit": current_user.role == "admin"}
+
+
+@router.put("/lookup-settings")
+async def put_lookup_settings(body: dict = Body(...), current_user: User = Depends(get_current_user)):
+    if current_user.role != "admin":
+        raise HTTPException(403, "Only an admin can change the lookup keys.")
+    upd: Dict[str, Any] = {}
+    for f in LOOKUP_FIELDS:
+        v = str(body.get(f) or "").strip()
+        if v:  # a blank box keeps the saved value; 'clear' removes it
+            upd[f] = v
+    for f in body.get("clear") or []:
+        if f in LOOKUP_FIELDS:
+            upd[f] = ""
+    if body.get("cashfree_env") in ("production", "sandbox"):
+        upd["cashfree_env"] = body["cashfree_env"]
+    if upd.get("cashfree_public_key"):
+        try:
+            S.cashfree_signature("check", upd["cashfree_public_key"], now=0)
+        except Exception:
+            raise HTTPException(400, "The Cashfree public key is not a valid PEM key "
+                                     "(it starts with -----BEGIN PUBLIC KEY-----).")
+    await db.gst_einvoice_settings.update_one(
+        {"type": "lookup"}, {"$set": {**upd, "type": "lookup", "updated_at": _now(), "updated_by": current_user.id}},
+        upsert=True)
+    return await get_lookup_settings(current_user)
+
+
+@router.post("/lookup-settings/test")
+async def test_lookup(body: dict = Body(default={}), current_user: User = Depends(get_current_user)):
+    """Try each source with one GSTIN so an admin can see which ones work from this server."""
+    g = P.clean_gstin(body.get("gstin") or "")
+    if not P.gstin_ok(g):
+        raise HTTPException(400, "Enter a valid GSTIN to test with.")
+    cfg = await _lookup_cfg()
+    out: Dict[str, Any] = {}
+    for name in ("cashfree", "gstincheck"):
+        res = (await S.cashfree_lookup(g, cfg) if name == "cashfree"
+               else await S.gstincheck_lookup(g, await _lookup_key()))
+        out[name] = {"ok": bool(res.get("ok")), "name": (res.get("party") or {}).get("lgl_nm"),
+                     "message": "Works" if res.get("ok") else res.get("message")}
+    cap = await S.portal_captcha(g)
+    out["gst_portal"] = {"ok": bool(cap.get("ok")),
+                         "message": "Captcha received — the GST portal answers this server" if cap.get("ok")
+                         else cap.get("message")}
+    return out
 
 
 @router.post("/recheck")

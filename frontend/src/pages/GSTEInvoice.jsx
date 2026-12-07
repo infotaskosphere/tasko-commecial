@@ -53,28 +53,190 @@ async function openClearTax(gstin) {
   try { await navigator.clipboard.writeText(gstin); toast.info(`${gstin} copied — paste it in the ClearTax search box`); } catch { toast.info(`Search ${gstin} on ClearTax`); }
   window.open(CLEARTAX, '_blank', 'noopener,noreferrer');
 }
-/** Pull registered name / address / pincode for these buyer GSTINs (50 per request), report the outcome. */
+/** Pull registered name / address / pincode for these buyer GSTINs: Cashfree → GSTINCheck on the server (50 per
+ *  request); whatever they can't answer opens the GST portal search, where the person types each captcha. */
 async function pullParties(gstins, onDone) {
   const list = [...new Set(gstins.filter(Boolean))];
   if (!list.length) { toast.info('Select buyers with a GSTIN first.'); return null; }
   const id = toast.loading(`Pulling details for ${list.length} GSTIN(s)…`);
-  let saved = 0, updated = 0, failed = [], stopped = '';
-  const all = [];
+  let saved = 0, updated = 0;
+  const all = [], queue = [], incomplete = [];
   for (let i = 0; i < list.length; i += 50) {
     try {
       const { data } = await api.post(`${API}/parties/pull`, { gstins: list.slice(i, i + 50) }, { timeout: 600000 });
       saved += data.saved; updated += data.invoices_updated; all.push(...data.results);
-      failed.push(...data.results.filter((r) => !r.ok || !r.saved));
-      if (data.not_done) { stopped = data.results[data.results.length - 1]?.message || 'Lookup stopped.'; break; }
+      queue.push(...(data.portal_queue || []));
+      incomplete.push(...data.results.filter((r) => r.ok && !r.saved));
       toast.loading(`Pulling details… ${Math.min(i + 50, list.length)}/${list.length}`, { id });
-    } catch (e) { stopped = errText(e, 'Lookup failed'); break; }
+    } catch (e) { toast.error(errText(e, 'Lookup failed'), { duration: 10000 }); break; }
   }
   toast.dismiss(id);
   if (saved) toast.success(`${saved} part(ies) saved to the party master — ${updated} invoice(s) updated`, { duration: 8000 });
-  if (stopped) toast.error(stopped, { duration: 12000, action: list.length === 1 ? { label: 'Open ClearTax', onClick: () => openClearTax(list[0]) } : undefined });
-  else if (failed.length) toast.warning(`${failed.length} not completed: ${failed.slice(0, 3).map((f) => `${f.gstin} — ${f.message}`).join('; ')}${failed.length > 3 ? '…' : ''}`, { duration: 12000 });
-  onDone?.(all);
+  if (incomplete.length) toast.warning(`${incomplete.length} found without a full address / pincode — finish them on Party Master.`, { duration: 10000 });
+  if (queue.length) {
+    window.dispatchEvent(new CustomEvent('einv-portal-search', { detail: { gstins: queue, onDone: () => onDone?.(all) } }));
+  } else onDone?.(all);
   return all;
+}
+
+/** GST portal "Search Taxpayer", one GSTIN at a time: the portal's captcha is shown, the person types it. */
+function PortalSearchHost() {
+  const [queue, setQueue] = useState([]);
+  const [idx, setIdx] = useState(0);
+  const [cap, setCap] = useState(null); // { sid, image }
+  const [text, setText] = useState('');
+  const [msg, setMsg] = useState('');
+  const [fatal, setFatal] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(0);
+  const doneRef = useRef(null);
+  const inputRef = useRef(null);
+  const gstin = queue[idx];
+
+  const load = useCallback(async (g, sid = '') => {
+    setBusy(true); setMsg(''); setText('');
+    try {
+      const { data } = await api.post(`${API}/lookup/portal/captcha`, { gstin: g, sid }, { timeout: 60000 });
+      if (data.ok) setCap({ sid: data.sid, image: data.image });
+      else { setCap(null); setMsg(data.message); setFatal(data.reason === 'refused'); }
+    } catch (e) { setCap(null); setMsg(errText(e, 'Could not reach the GST portal.')); }
+    finally { setBusy(false); setTimeout(() => inputRef.current?.focus(), 50); }
+  }, []);
+
+  useEffect(() => {
+    const on = (e) => {
+      const list = e.detail?.gstins || [];
+      if (!list.length) return;
+      doneRef.current = e.detail?.onDone; setQueue(list); setIdx(0); setSaved(0); setFatal(false); load(list[0]);
+    };
+    window.addEventListener('einv-portal-search', on);
+    return () => window.removeEventListener('einv-portal-search', on);
+  }, [load]);
+
+  const close = (n = saved) => {
+    if (queue.length) toast.info(`GST portal search finished — ${n} part(ies) saved.`);
+    setQueue([]); setCap(null); setMsg('');
+    doneRef.current?.(); doneRef.current = null;
+  };
+  const next = (n = saved) => {
+    if (idx + 1 >= queue.length) { close(n); return; }
+    setIdx(idx + 1); load(queue[idx + 1]);
+  };
+  const submit = async () => {
+    if (!text.trim() || !cap) return;
+    setBusy(true); setMsg('');
+    try {
+      const { data } = await api.post(`${API}/lookup/portal/search`, { sid: cap.sid, gstin, captcha: text }, { timeout: 60000 });
+      if (data.ok) {
+        const n = saved + (data.saved ? 1 : 0);
+        setSaved(n);
+        toast.success(`${data.party?.lgl_nm || gstin}: ${data.saved ? `saved — ${data.invoices_updated} invoice(s) updated` : data.message}`);
+        setBusy(false); next(n); return;
+      }
+      if (data.reason === 'captcha' && data.image) { setCap({ sid: data.sid, image: data.image }); setText(''); }
+      setFatal(data.reason === 'refused');
+      setMsg(data.message);
+    } catch (e) { setMsg(errText(e, 'Search failed')); }
+    setBusy(false); setTimeout(() => inputRef.current?.focus(), 50);
+  };
+  if (!queue.length) return null;
+  return (
+    <Dialog open onOpenChange={(v) => !v && close()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>GST portal search — {idx + 1} of {queue.length}</DialogTitle>
+          <DialogDescription>Cashfree and GSTINCheck could not answer these. Type the characters in the image to search <b className="font-mono">{gstin}</b> on the GST portal.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="h-20 flex items-center justify-center border border-slate-200 bg-white">
+            {busy && !cap ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : cap ? <img src={cap.image} alt="GST portal captcha" className="h-16" /> : <span className="text-xs text-slate-400">No captcha</span>}
+          </div>
+          <div className="flex gap-2">
+            <input ref={inputRef} className={`${inputCls} flex-1 font-mono tracking-widest`} placeholder="Type the characters" value={text} disabled={!cap || busy}
+              onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} autoComplete="off" />
+            <Button variant="outline" className="h-9 px-2" title="New captcha" disabled={busy || fatal} onClick={() => load(gstin, cap?.sid || '')}><RefreshCw className="h-4 w-4" /></Button>
+          </div>
+          {msg && <div className={`px-3 py-2 text-sm border ${fatal ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>{msg}</div>}
+          <div className="flex flex-wrap justify-between gap-2 pt-1">
+            <div className="flex gap-2">
+              <Button variant="ghost" className="h-9" onClick={() => close()}>Stop</Button>
+              <Button variant="outline" className="h-9" disabled={busy} onClick={() => next()}>Skip</Button>
+            </div>
+            <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy || !cap || !text.trim()} onClick={submit}>
+              {busy && cap ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}Search
+            </Button>
+          </div>
+          <p className="text-[11px] text-slate-400">The app sends your typed characters to the GST portal with this GSTIN; it never reads the captcha itself. Found details are saved to the party master.</p>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Party Master → which sources Pull uses, in order, and their keys (admin). */
+function LookupSourcesCard() {
+  const [st, setSt] = useState(null);
+  const [f, setF] = useState({ cashfree_client_id: '', cashfree_client_secret: '', cashfree_public_key: '', cashfree_env: 'production', gstincheck_key: '' });
+  const [busy, setBusy] = useState('');
+  const [testG, setTestG] = useState('');
+  const [test, setTest] = useState(null);
+  const load = useCallback(async () => {
+    try { const { data } = await api.get(`${API}/lookup-settings`); setSt(data); setF((x) => ({ ...x, cashfree_env: data.cashfree.env })); } catch { setSt(null); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  if (!st) return null;
+  const save = async (extra = {}) => {
+    setBusy('save');
+    try {
+      const { data } = await api.put(`${API}/lookup-settings`, { ...f, ...extra });
+      setSt(data); setF({ cashfree_client_id: '', cashfree_client_secret: '', cashfree_public_key: '', cashfree_env: data.cashfree.env, gstincheck_key: '' });
+      toast.success('Lookup sources saved');
+    } catch (e) { toast.error(errText(e, 'Could not save')); } finally { setBusy(''); }
+  };
+  const runTest = async () => {
+    setBusy('test'); setTest(null);
+    try { setTest((await api.post(`${API}/lookup-settings/test`, { gstin: testG }, { timeout: 120000 })).data); }
+    catch (e) { toast.error(errText(e, 'Test failed')); } finally { setBusy(''); }
+  };
+  const chip = (ok, label = ok ? 'Set up' : 'Not set') => <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 border ${ok ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-500 border-slate-200'}`}>{label}</span>;
+  const inp = (k, ph, type = 'text') => <input type={type} className={`${inputCls} w-full`} placeholder={ph} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} autoComplete="off" disabled={!st.can_edit} />;
+  return (
+    <Card title="Where Pull looks (tried in this order)" icon={PullIcon}
+      actions={st.can_edit ? <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy === 'save'} onClick={() => save()}>{busy === 'save' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}Save</Button> : <span className="text-xs text-slate-500">Only an admin can change these.</span>}>
+      <div className="grid lg:grid-cols-3 gap-3">
+        <div className="border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+          <div className="flex items-center justify-between"><b className="text-sm">1 · Cashfree</b>{chip(st.cashfree.configured)}</div>
+          <p className="text-[11px] text-slate-500">Paid per GSTIN, instant, works for bulk. Cashfree only accepts whitelisted IPs: add the backend's outbound IPs (Render dashboard → the backend service → Connect → Outbound) in Cashfree Secure ID, and optionally the 2FA public key.</p>
+          {inp('cashfree_client_id', st.cashfree.client_id ? `Client ID ${st.cashfree.client_id}` : 'Client ID')}
+          {inp('cashfree_client_secret', st.cashfree.has_secret ? 'Client secret saved — type to replace' : 'Client secret', 'password')}
+          <textarea className={`${inputCls} w-full h-16 py-1.5 font-mono text-[11px]`} placeholder={st.cashfree.has_public_key ? 'Public key saved — paste to replace' : '2FA public key (optional) — -----BEGIN PUBLIC KEY-----'} value={f.cashfree_public_key} onChange={(e) => setF({ ...f, cashfree_public_key: e.target.value })} disabled={!st.can_edit} />
+          <select className={`${inputCls} w-full`} value={f.cashfree_env} onChange={(e) => setF({ ...f, cashfree_env: e.target.value })} disabled={!st.can_edit}>
+            <option value="production">Production</option><option value="sandbox">Sandbox (test data only)</option>
+          </select>
+          {st.can_edit && st.cashfree.configured && <button className="text-[11px] text-red-600 hover:underline" onClick={() => save({ clear: ['cashfree_client_id', 'cashfree_client_secret', 'cashfree_public_key'] })}>Remove Cashfree</button>}
+        </div>
+        <div className="border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+          <div className="flex items-center justify-between"><b className="text-sm">2 · GSTINCheck</b>{chip(st.gstincheck.configured)}</div>
+          <p className="text-[11px] text-slate-500">Used when Cashfree is not set up, refuses, runs out of balance or doesn't find the GSTIN. Key from gstincheck.co.in (small free tier, then paid).</p>
+          {inp('gstincheck_key', st.gstincheck.key ? `Key ${st.gstincheck.key} — type to replace` : 'GSTINCheck API key', 'password')}
+          {st.can_edit && st.gstincheck.configured && <button className="text-[11px] text-red-600 hover:underline" onClick={() => save({ clear: ['gstincheck_key'] })}>Remove key</button>}
+        </div>
+        <div className="border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+          <div className="flex items-center justify-between"><b className="text-sm">3 · GST portal</b>{chip(true, 'Always on')}</div>
+          <p className="text-[11px] text-slate-500">Free. For GSTINs the first two can't answer, the GST portal's Search Taxpayer captcha opens here and you type it — one per GSTIN. The portal may refuse servers outside India; use Test to check.</p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 mt-3">
+        <input className={`${inputCls} w-56 font-mono`} placeholder="GSTIN to test with" value={testG} onChange={(e) => setTestG(e.target.value.toUpperCase())} />
+        <Button variant="outline" className="h-9 gap-1.5" disabled={busy === 'test' || testG.length !== 15} onClick={runTest}>{busy === 'test' ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}Test all sources</Button>
+        {test && ['cashfree', 'gstincheck', 'gst_portal'].map((k) => (
+          <span key={k} className={`text-xs px-2 py-1 border ${test[k].ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}>
+            <b>{{ cashfree: 'Cashfree', gstincheck: 'GSTINCheck', gst_portal: 'GST portal' }[k]}:</b> {test[k].ok ? (test[k].name || test[k].message) : test[k].message}
+          </span>
+        ))}
+      </div>
+    </Card>
+  );
 }
 
 const GOODS_UNITS = [['NOS', 'NOS — numbers'], ['PCS', 'PCS — pieces'], ['BOX', 'BOX — boxes'], ['BTL', 'BTL — bottles'],
@@ -175,6 +337,7 @@ export default function GSTEInvoice({ view = 'invoices', onViewChange }) {
   const props = { sellers, seller, setSeller, reloadSellers, go: onViewChange };
   return (
     <div className="space-y-4">
+      <PortalSearchHost />
       {view === 'invoices' && <InvoicesView {...props} />}
       {view === 'create' && <CreateView {...props} />}
       {view === 'results' && <ResultsView {...props} />}
@@ -202,10 +365,17 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState(false);
 
+  const rechecked = useRef(new Set());
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await api.get(`${API}/docs`, { params: { seller_gstin: gstin, status, period, q } });
+      let { data } = await api.get(`${API}/docs`, { params: { seller_gstin: gstin, status, period, q } });
+      // supplier details live in Clients / Companies: refresh open invoices once when they still show old supplier errors
+      const key = gstin || '*';
+      if (!rechecked.current.has(key) && (data.docs || []).some((d) => (d.errors || []).some((e) => e.startsWith('Supplier')))) {
+        rechecked.current.add(key);
+        try { await api.post(`${API}/recheck`, { seller_gstin: gstin }, { timeout: 300000 }); ({ data } = await api.get(`${API}/docs`, { params: { seller_gstin: gstin, status, period, q } })); } catch { /* keep the list */ }
+      }
       setDocs(data.docs || []); setCounts(data.counts || {});
     } catch (e) { toast.error(errText(e, 'Could not load e-invoices')); }
     finally { setLoading(false); }
@@ -582,7 +752,7 @@ function CreateView({ sellers, seller, setSeller, go }) {
           {result.parties_missing > 0 && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border border-blue-200 bg-blue-50 text-sm text-blue-900">
               <span><b>{result.parties_missing} buyer(s)</b> need an address and pincode before their invoices can go to the portal. Fill each one once — every invoice for that buyer updates, now and in later months.
-                {result.lookup_available === false ? ' Tip: add a GSTIN lookup key (Live Portal Sync & API Hub → API Settings) and press Pull all to fetch them automatically.' : ' Press Pull all there to fetch them from the GSTIN registry.'}</span>
+                {result.lookup_available === false ? ' Press Pull all there — without Cashfree / GSTINCheck set up, the GST portal search opens and you type a captcha per buyer.' : ' Press Pull all there to fetch them automatically.'}</span>
               <Button className="bg-[#0D3B66] text-white gap-1.5" onClick={() => go?.('parties')}><Users className="h-4 w-4" />Fill party details</Button>
             </div>
           )}
@@ -827,10 +997,11 @@ function PartyRow({ row, onSaved, checked, onCheck }) {
   const [pulling, setPulling] = useState(false);
   const pull = async () => {
     setPulling(true);
-    const res = await pullParties([row.gstin]);
+    const res = await pullParties([row.gstin], () => onSaved?.());
     setPulling(false);
     const r = res?.[0];
     if (r?.ok && r.saved) { onSaved?.(); return; }
+    if (r?.needs_portal) return; // the GST portal search dialog takes over
     if (r?.ok && r.party) {  // found but incomplete: put what came back in the boxes to finish by hand
       setF((cur) => ({ lgl_nm: r.party.lgl_nm || cur.lgl_nm, addr1: r.party.addr1 || cur.addr1, loc: r.party.loc || cur.loc, pin: r.party.pin || cur.pin }));
     }
@@ -908,7 +1079,7 @@ function PartiesView() {
           <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}Import party list</Button>
           <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f); }} />
         </>}>
-        <p className="text-xs text-slate-500 mb-3">The e-invoice portal needs each buyer's address and pincode, which a GSTR-1 report does not have. <b>Pull</b> fetches the registered name, address and pincode from the GSTIN registry (tick buyers, or Pull all) using the GSTIN lookup key in Live Portal Sync &amp; API Hub → API Settings. Or fill them here, import your billing software's party list (GSTIN, Name, Address, City, Pincode), or use <ExternalLink className="inline h-3 w-3" /> to look one up on ClearTax yourself. Saved parties are reused every month.</p>
+        <p className="text-xs text-slate-500 mb-3">The e-invoice portal needs each buyer's address and pincode, which a GSTR-1 report does not have. <b>Pull</b> fetches the registered name, address and pincode (tick buyers, or Pull all) — from Cashfree, then GSTINCheck, then the GST portal with a captcha you type (set up below). Or fill them here, import your billing software's party list (GSTIN, Name, Address, City, Pincode), or use <ExternalLink className="inline h-3 w-3" /> to look one up on ClearTax yourself. Saved parties are reused every month.</p>
         {!data ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : !needs.length ? (
           <div className="py-8 text-center text-sm text-emerald-700"><CheckCircle2 className="h-6 w-6 mx-auto mb-2" />Every buyer on your open e-invoices has full details.</div>
         ) : (
@@ -923,6 +1094,7 @@ function PartiesView() {
           </table></div>
         )}
       </Card>
+      <LookupSourcesCard />
       {data?.parties?.length > 0 && (
         <Card title={`Saved parties (${data.count})`} icon={CheckCircle2}>
           <div className="overflow-x-auto -mx-4"><table className="w-full text-sm" style={{ minWidth: 820 }}>
@@ -1063,7 +1235,7 @@ const FAQ = [
   ['What if I upload the same invoice twice?', 'The portal gives only one IRN per supplier GSTIN, document type and invoice number — a repeat is rejected as a duplicate, never registered twice.'],
   ['Why are B2C invoices missing?', 'E-invoicing applies to B2B supplies, exports and credit/debit notes to registered buyers. B2C sales are not reported to the e-invoice portal.'],
   ['The file has no unit / description — is that a problem?', 'Description is optional and left out. Goods need a GST unit code, so choose the unit (NOS, PCS, BOX…) when you upload; you can change it per invoice.'],
-  ['How does Pull get buyer details?', 'It asks the GSTIN lookup service set in Live Portal Sync & API Hub → API Settings (GSTINCheck) for the registered name and principal address, and saves complete answers to the party master. ClearTax and GSTZen do not allow automated use of their sites, so the ClearTax link opens their search for you to use by hand.'],
+  ['How does Pull get buyer details?', 'In order: Cashfree (if set up), then GSTINCheck (if set up), then the GST portal\'s own Search Taxpayer — where you type the captcha for each remaining GSTIN. Complete answers are saved to the party master. Set the sources up on Party Master → "Where Pull looks".'],
   ['Do I need a GSP or any paid service?', 'No. This route uses only the free e-invoice portal with the client\'s own login. A GSP would only remove the manual upload step.'],
   ['Where do the IRN and QR show?', 'On each e-invoice here (with a downloadable QR image), on the Finix invoice PDF (IRN, Ack No, Ack Date), and in the Client GST Status board.'],
 ];

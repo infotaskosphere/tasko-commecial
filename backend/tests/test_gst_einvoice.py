@@ -1,9 +1,11 @@
 """GST Sphere → E-Invoice (free bulk-upload route): create → check → bulk JSON → portal results → IRN,
 plus the 30-day tracker, GSTR-1 check, supplier QR verification, GSTIN monitor and status board."""
+import base64
 import io
 import json
 from datetime import date, timedelta
 
+import httpx
 import pytest
 
 pytest.importorskip("mongomock_motor")
@@ -437,33 +439,116 @@ def test_supplier_one_line_address_gives_city_and_recheck_refreshes(env):
     assert d["seller"]["loc"] == "Surat City" and d["seller"]["pin"] == "395002"
 
 
-def test_pull_party_details_from_lookup(env, monkeypatch):
+def test_pull_chain_cashfree_then_gstincheck_then_portal(env, monkeypatch):
     client, raw, h = env
-    from backend.gst_annual import einvoice as E
+    from backend.gst_annual import gstin_sources as S
 
     client.post(f"{API}/import-excel", headers=h, data={"seller_kind": "company", "seller_id": "co-a"},
                 files={"file": ("g1.xlsx", _g1_report())})
-    # no lookup key configured → clear message, nothing changes
-    r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_NEW]})
-    assert r.status_code == 400 and "lookup key" in r.json()["detail"]
+    # nothing set up → every GSTIN goes to the GST portal captcha queue, nothing breaks
+    r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_NEW, BUYER_KA]})
+    assert r.status_code == 200 and r.json()["portal_queue"] == [BUYER_NEW, BUYER_KA] and r.json()["saved"] == 0
 
     calls = []
 
-    async def fake_lookup(g):
-        calls.append(g)
-        if g == BUYER_NEW:
-            return {"ok": True, "party": E._party_from_registry(REGISTRY_SAMPLE["data"]), "status": "Active"}
-        return {"ok": False, "reason": "not_found", "message": "GSTIN not found."}
+    async def cashfree(g, cfg):
+        calls.append(("cashfree", g))
+        return {"ok": False, "reason": "refused", "message": "Cashfree refused the request (IP not whitelisted)."}
 
-    monkeypatch.setattr(E, "_lookup_party", fake_lookup)
+    async def gstincheck(g, key):
+        calls.append(("gstincheck", g))
+        if g == BUYER_NEW:
+            return {"ok": True, "party": S.party_from_registry(REGISTRY_SAMPLE["data"]), "status": "Active",
+                    "source": "gstincheck"}
+        return {"ok": False, "reason": "not_found", "message": "GSTINCheck: GSTIN not found."}
+
+    monkeypatch.setattr(S, "cashfree_lookup", cashfree)
+    monkeypatch.setattr(S, "gstincheck_lookup", gstincheck)
     r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_NEW, BUYER_KA, "bad"]})
     assert r.status_code == 200, r.text
     res = r.json()
-    assert calls == [BUYER_NEW, BUYER_KA] and res["saved"] == 1 and res["invoices_updated"] == 1
+    # Cashfree refused once → not asked again in this batch; GSTINCheck answered the first, not the second
+    assert calls == [("cashfree", BUYER_NEW), ("gstincheck", BUYER_NEW), ("gstincheck", BUYER_KA)]
+    assert res["saved"] == 1 and res["invoices_updated"] == 1 and res["portal_queue"] == [BUYER_KA]
+    assert res["sources_used_up"] == ["cashfree"]
     p = next(x for x in res["results"] if x["gstin"] == BUYER_NEW)["party"]
     assert p["lgl_nm"] == "NOVA MEDICALS PRIVATE LIMITED" and p["pin"] == "440001" and p["loc"] == "Nagpur"
     assert p["addr1"] == "4, Ground Floor, Station Plaza" and p["addr2"] == "Station Road"
+
+    # last step: GST portal search, captcha typed by the person (simulated portal)
+    attempts = []
+
+    def portal(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/searchtp"):
+            return httpx.Response(200, text="<html>search</html>", headers={"set-cookie": "CaptchaCookie=abc; Path=/"})
+        if request.url.path.endswith("/captcha"):
+            return httpx.Response(200, content=b"\x89PNG fake", headers={"content-type": "image/png"})
+        body = json.loads(request.content)
+        attempts.append(body["captcha"])
+        if body["captcha"] != "7Kq2p":
+            return httpx.Response(200, json={"errorCode": "SWEB_9000", "message": "Invalid Captcha"})
+        return httpx.Response(200, json={"lgnm": "KARNATAKA PHARMA LLP", "tradeNam": "KARNATAKA PHARMA", "sts": "Active",
+                                         "pradr": {"addr": {"bno": "22", "bnm": "MG Towers", "st": "MG Road",
+                                                            "loc": "Bengaluru", "dst": "Bengaluru Urban",
+                                                            "pncd": "560001"}}})
+
+    transport = httpx.MockTransport(portal)
+    monkeypatch.setattr(S, "_client", lambda **kw: httpx.AsyncClient(transport=transport, follow_redirects=True,
+                                                                      headers=kw.get("headers"), cookies=kw.get("cookies")))
+    cap = client.post(f"{API}/lookup/portal/captcha", headers=h, json={"gstin": BUYER_KA}).json()
+    assert cap["ok"] and cap["image"].startswith("data:image/png;base64,") and cap["sid"]
+    wrong = client.post(f"{API}/lookup/portal/search", headers=h,
+                        json={"sid": cap["sid"], "gstin": BUYER_KA, "captcha": "xxxx"}).json()
+    assert wrong["ok"] is False and wrong["reason"] == "captcha" and wrong["image"] and wrong["sid"] == cap["sid"]
+    right = client.post(f"{API}/lookup/portal/search", headers=h,
+                        json={"sid": cap["sid"], "gstin": BUYER_KA, "captcha": " 7Kq2p "}).json()
+    assert right["ok"] and right["saved"] and right["invoices_updated"] == 1, right
+    assert right["party"]["pin"] == "560001" and right["party"]["addr1"] == "22, MG Towers"
+    assert attempts == ["xxxx", "7Kq2p"]
     docs = {d["doc_no"]: d for d in client.get(f"{API}/docs", headers=h).json()["docs"]}
-    assert docs["A004060"]["status"] == "ready" and docs["A004061"]["status"] == "invalid"
-    need = {n["gstin"] for n in client.get(f"{API}/parties", headers=h).json()["needs_details"]}
-    assert need == {BUYER_KA}
+    assert all(d["status"] == "ready" for d in docs.values()), {k: d["errors"] for k, d in docs.items()}
+
+    # a server the portal refuses gets a clear message
+    monkeypatch.setattr(S, "_client", lambda **kw: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(403, text="Access Denied")), headers=kw.get("headers")))
+    blocked = client.post(f"{API}/lookup/portal/captcha", headers=h, json={"gstin": BUYER_KA}).json()
+    assert blocked["ok"] is False and blocked["reason"] == "refused" and "India" in blocked["message"]
+
+
+def test_cashfree_signature_and_mapping():
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from backend.gst_annual import gstin_sources as S
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                        serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    sig = S.cashfree_signature("CF123", pem, now=1700000000)
+    plain = key.decrypt(base64.b64decode(sig), padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA1()),
+                                                            algorithm=hashes.SHA1(), label=None))
+    assert plain == b"CF123.1700000000"
+    p = S.party_from_cashfree({
+        "legal_name_of_business": "NOVA MEDICALS PRIVATE LIMITED", "trade_name_of_business": "NOVA",
+        "gst_in_status": "Active", "valid": True,
+        "principal_place_address": "4, Station Plaza, Station Road, Nagpur, Maharashtra, 440001",
+        "principal_place_split_address": {"building_number": "4", "building_name": "Station Plaza",
+                                          "street": "Station Road", "city": "", "district": "Nagpur",
+                                          "pincode": "440001"}})
+    assert p == {"lgl_nm": "NOVA MEDICALS PRIVATE LIMITED", "trd_nm": "NOVA", "addr1": "4, Station Plaza",
+                 "addr2": "Station Road", "loc": "Nagpur", "pin": "440001", "ph": "", "em": ""}
+
+
+def test_lookup_settings_are_masked_and_admin_only(env):
+    client, raw, h = env
+    r = client.put(f"{API}/lookup-settings", headers=h,
+                   json={"cashfree_client_id": "CF1848C4NLRC16", "cashfree_client_secret": "secret-value-9876",
+                         "gstincheck_key": "gk-abcdef123456"})
+    assert r.status_code == 200, r.text
+    st = r.json()
+    assert st["cashfree"]["configured"] and st["gstincheck"]["configured"]
+    assert st["cashfree"]["client_id"].endswith("RC16") and "CF1848" not in st["cashfree"]["client_id"]
+    assert "9876" not in json.dumps(st) and "abcdef" not in json.dumps(st)
+    r = client.put(f"{API}/lookup-settings", headers=h, json={"cashfree_public_key": "not a key"})
+    assert r.status_code == 400
+    r = client.put(f"{API}/lookup-settings", headers=h, json={"clear": ["gstincheck_key"]})
+    assert r.json()["gstincheck"]["configured"] is False and r.json()["cashfree"]["configured"] is True
