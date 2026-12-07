@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from fastapi import Query
 from fastapi import UploadFile
 from fastapi.responses import StreamingResponse
-from fpdf import FPDF
+from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
 from io import BytesIO
 from io import StringIO
 from typing import List
@@ -32,7 +32,7 @@ from typing import Optional
 import asyncio
 import csv
 import os
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 import uuid
 from backend.server import IST, api_router, logger  # created in backend/server.py before route modules load
 from backend.server_modules.routes.users_todos_admin import _scope_users_query_by_company
@@ -163,7 +163,7 @@ async def export_reports(
             },
         )
     elif format == "pdf":
-        pdf = FPDF()
+        pdf = _fpdf.FPDF()
         pdf.add_page()
         pdf.set_font("Arial", size=12)
         pdf.cell(200, 10, txt="Efficiency Report", ln=1, align="C")

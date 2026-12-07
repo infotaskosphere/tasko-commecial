@@ -35,7 +35,7 @@ from typing import List
 from typing import Optional
 import asyncio
 import csv
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 import re
 import uuid
 from backend.server import api_router, logger  # created in backend/server.py before route modules load

@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 import pdfplumber
 from PIL import Image
 
@@ -110,7 +110,7 @@ class BankStatementParser:
         return cls._parse_dataframe(df, bank_account_id)
 
     @classmethod
-    def _parse_dataframe(cls, df: pd.DataFrame, bank_account_id: str) -> List[Dict[str, Any]]:
+    def _parse_dataframe(cls, df: "pd.DataFrame", bank_account_id: str) -> List[Dict[str, Any]]:
         """
         Fuzzy column mapping helper to standardise transaction records.
         """

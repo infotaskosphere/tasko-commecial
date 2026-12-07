@@ -28,7 +28,7 @@ from fastapi import HTTPException
 from fastapi import Request
 from fastapi import UploadFile
 from fastapi.responses import StreamingResponse
-from fpdf import FPDF
+from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
 from io import BytesIO
 from typing import List
 from typing import Optional
@@ -705,7 +705,7 @@ async def export_attendance_pdf(
         .sort("date", 1)
         .to_list(1000)
     )
-    pdf = FPDF()
+    pdf = _fpdf.FPDF()
     pdf.add_page()
     pdf.set_font("Arial", "B", 14)
     pdf.cell(200, 10, txt="Attendance Report", ln=True, align="C")

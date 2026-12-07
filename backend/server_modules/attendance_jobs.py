@@ -174,7 +174,7 @@ from backend.dependencies import (
 )
 
 # External Services
-from fpdf import FPDF
+from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
 from apscheduler.schedulers.background import BackgroundScheduler
 
 # ====================== CONFIG ======================

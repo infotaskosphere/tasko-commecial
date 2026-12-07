@@ -36,17 +36,24 @@ except Exception:
         raise
     _fernet = None
 
-try:
-    import google.generativeai as genai
-    import os as _os2
-    _gemini_key = _os2.environ.get("GEMINI_API_KEY", "")
-    if _gemini_key:
-        genai.configure(api_key=_gemini_key)
-        _gemini = genai.GenerativeModel("gemini-2.0-flash-lite")
-    else:
-        _gemini = None
-except Exception:
-    _gemini = None
+_GEMINI_MODEL = None
+
+
+def _gemini_model():
+    """The Gemini SDK takes ~60 MB, so load it the first time an email is summarised, not at startup."""
+    global _GEMINI_MODEL
+    if _GEMINI_MODEL is None:
+        import os as _os2
+        key = _os2.environ.get("GEMINI_API_KEY", "")
+        if not key:
+            return None
+        try:
+            import google.generativeai as genai
+            genai.configure(api_key=key)
+            _GEMINI_MODEL = genai.GenerativeModel("gemini-2.0-flash-lite")
+        except Exception:
+            return None
+    return _GEMINI_MODEL
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/email", tags=["email"])
@@ -1130,6 +1137,7 @@ async def _extract_events_from_email(
             return [ev]
 
     # ── 2. Gemini AI ──────────────────────────────────────────────────────────
+    _gemini = _gemini_model()
     if _gemini:
         try:
             prompt = (

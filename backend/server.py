@@ -15,7 +15,7 @@ import calendar
 import requests
 import httpx
 import shutil
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 from datetime import datetime, date, timezone, timedelta, time as dtime
 from collections import Counter
 
@@ -206,7 +206,7 @@ from backend.dependencies import (
     _raw_db,
 )
 
-from fpdf import FPDF
+from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
 from apscheduler.schedulers.background import BackgroundScheduler
 
 # Single IST definition

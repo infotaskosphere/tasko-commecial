@@ -10,7 +10,7 @@ from typing import Optional, List, Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Response
 from pydantic import BaseModel, Field, ConfigDict, ValidationError
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 import io
 from backend.dependencies import db, get_current_user, require_admin, check_module_permission
 from backend.models import User

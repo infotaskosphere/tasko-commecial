@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from fastapi import Query
 from fastapi import UploadFile
 from fastapi.responses import StreamingResponse
-from fpdf import FPDF
+from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
 from io import BytesIO
 from io import StringIO
 from typing import Optional
@@ -611,7 +611,7 @@ async def export_task_log_pdf(
     )
     if not logs:
         raise HTTPException(status_code=404, detail="No audit logs found")
-    pdf = FPDF()
+    pdf = _fpdf.FPDF()
     pdf.set_auto_page_break(auto=True, margin=10)
     pdf.add_page()
     pdf.set_font("Arial", "B", 16)

@@ -21,8 +21,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from zoneinfo import ZoneInfo
 
-import pandas as pd
-import numpy as np
+from backend.lazy_modules import pd  # loads pandas on first use
+from backend.lazy_modules import np  # loads numpy on first use
 from fastapi import (
     APIRouter, Depends, HTTPException, UploadFile, File,
     Form, Query, BackgroundTasks,

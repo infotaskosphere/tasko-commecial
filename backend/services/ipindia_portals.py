@@ -48,6 +48,56 @@ DEFAULT_HEADERS = {
 SESSION_TTL = 20 * 60   # 20 minutes
 _GC_LOCK = threading.Lock()
 
+# ── eFiling browser: kept small, because the whole app shares one 512 MB server ─────────────────────────────
+import os as _os
+from pathlib import Path as _Path
+
+# Install/look for Chromium inside the app folder. Render keeps the project folder from build to run, but not
+# its default cache (~/.cache/ms-playwright), so a browser installed there at build time was gone at runtime.
+_os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(_Path(__file__).resolve().parents[2] / ".playwright-browsers"))
+
+AGENT_SESSION_TTL = 3 * 60          # a sign-in left open is closed after 3 minutes
+DETAIL_FETCH_SECONDS = 45           # after sign-in, read details for this long, then close the browser
+BROWSER_MIN_FREE_MB = int(_os.environ.get("BROWSER_MIN_FREE_MB", "190"))  # browser ~162 MB + margin
+LEAN_CHROMIUM_ARGS = [
+    "--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+    "--disable-extensions", "--disable-background-networking", "--disable-default-apps", "--disable-sync",
+    "--no-first-run", "--mute-audio", "--renderer-process-limit=1", "--disable-site-isolation-trials",
+    "--js-flags=--max-old-space-size=128", "--window-size=1024,700",
+    # One page only, so run it in a single process: ~162 MB instead of ~180 MB (measured).
+    "--single-process", "--no-zygote",
+    "--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints",
+]
+
+
+def _read_int(path: str) -> Optional[int]:
+    try:
+        raw = open(path).read().strip()
+        return None if raw in ("", "max") else int(raw)
+    except (OSError, ValueError):
+        return None
+
+
+def memory_free_mb() -> Optional[int]:
+    """Free memory left in this container (cgroup v2 or v1), in MB; None when the limit can't be read."""
+    for limit_path, used_path in (
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ):
+        limit, used = _read_int(limit_path), _read_int(used_path)
+        if limit and used is not None and limit < (1 << 50):  # v1 reports a huge number when unlimited
+            return max(0, (limit - used) // (1024 * 1024))
+    return None
+
+
+def ensure_memory_for_browser() -> None:
+    free = memory_free_mb()
+    if free is not None and free < BROWSER_MIN_FREE_MB:
+        raise RuntimeError(
+            f"The server is short of memory right now ({free} MB free), so the eFiling sign-in wasn't opened "
+            "to keep the app running for everyone. Try again in a minute, or use Upload list."
+        )
+
 
 def _new_requests_session() -> requests.Session:
     s = requests.Session()
@@ -239,8 +289,15 @@ class AgentEfilingPortal:
         self._browsers:  Dict[str, Any] = {}
         self._pws:       Dict[str, Any] = {}   # sync_playwright() instances
 
+    def close_all(self) -> None:
+        """Only one eFiling browser at a time: a new captcha closes any earlier one."""
+        with _GC_LOCK:
+            for sid in list(self._sessions) + list(self._pws):
+                self._close_pw(sid)
+                self._sessions.pop(sid, None)
+
     def _gc(self) -> None:
-        cutoff = time.time() - SESSION_TTL
+        cutoff = time.time() - AGENT_SESSION_TTL
         with _GC_LOCK:
             for sid in [k for k, v in self._sessions.items() if v.created_at < cutoff]:
                 self._close_pw(sid)
@@ -268,7 +325,8 @@ class AgentEfilingPortal:
         Launch headless Chromium, open IP India eFiling login page,
         screenshot the CAPTCHA area, return as PNG data-URL.
         """
-        self._gc()
+        self.close_all()
+        ensure_memory_for_browser()
         sid = str(uuid.uuid4())
 
         try:
@@ -282,25 +340,27 @@ class AgentEfilingPortal:
         pw = browser = None
         try:
             pw = sync_playwright().start()
-            browser = pw.chromium.launch(
-                headless=True,
-                args=[
-                    "--no-sandbox", "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage", "--disable-gpu",
-                    "--disable-blink-features=AutomationControlled",
-                    "--window-size=1280,800",
-                ],
-            )
+            browser = pw.chromium.launch(headless=True, args=LEAN_CHROMIUM_ARGS)
             ctx = browser.new_context(
                 user_agent=UA,
                 locale="en-IN",
-                viewport={"width": 1280, "height": 800},
+                viewport={"width": 1024, "height": 700},
                 extra_http_headers={"Accept-Language": "en-IN,en;q=0.9"},
             )
             # Hide webdriver flag
             ctx.add_init_script(
                 "Object.defineProperty(navigator,'webdriver',{get:()=>undefined})"
             )
+            # Fonts and media are never needed; images only until the captcha has been captured.
+            state = {"captcha_done": False}
+
+            def _route(route):
+                kind = route.request.resource_type
+                if kind in ("font", "media") or (kind == "image" and state["captcha_done"]):
+                    return route.abort()
+                return route.continue_()
+
+            ctx.route("**/*", _route)
             page = ctx.new_page()
 
             logger.info("Opening IP India eFiling login page …")
@@ -311,6 +371,7 @@ class AgentEfilingPortal:
             if captcha_bytes is None:
                 # Fallback: whole-page screenshot
                 captcha_bytes = page.screenshot()
+            state["captcha_done"] = True
 
             self._pws[sid]      = pw
             self._browsers[sid] = browser
@@ -630,10 +691,15 @@ class AgentEfilingPortal:
         return False
 
     def _fetch_all_details(self, page, app_numbers: List[str]) -> List[Dict[str, Any]]:
-        """Fetch full trademark details for each application number."""
+        """Fetch full trademark details for each application number — for DETAIL_FETCH_SECONDS at most, so the
+        browser is closed quickly; the rest are filled in afterwards from TradeMarx / the public record."""
         results = []
         total = len(app_numbers)
+        deadline = time.time() + DETAIL_FETCH_SECONDS
         for idx, num in enumerate(app_numbers, 1):
+            if time.time() > deadline:
+                logger.info("eFiling details: time budget used after %d/%d; the rest come later", idx - 1, total)
+                break
             logger.info("Fetching details %d/%d: %s", idx, total, num)
             try:
                 detail = self._fetch_one_detail(page, num)

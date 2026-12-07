@@ -59,7 +59,7 @@ from typing import Optional, List, Dict, Any
 from decimal import Decimal, ROUND_HALF_UP
 from collections import defaultdict
 
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, UploadFile, File, Form
 from pydantic import BaseModel, Field
 
@@ -69,23 +69,6 @@ from backend.modules.finix_ai.accounting.models_extended import OpeningBalanceLi
 
 from backend.models import User
 from backend.accounting_core import get_default_account_id
-
-# ── Try importing AI clients (optional — degrade gracefully if missing) ───
-try:
-    import groq as _groq_module
-    _GROQ_API_KEY = __import__('os').environ.get('GROQ_API_KEY', '')
-    _groq_client = _groq_module.Groq(api_key=_GROQ_API_KEY) if _GROQ_API_KEY else None
-except Exception:
-    _groq_client = None
-
-try:
-    import google.generativeai as genai
-    _GEMINI_KEY = __import__('os').environ.get('GOOGLE_API_KEY', '')
-    if _GEMINI_KEY:
-        genai.configure(api_key=_GEMINI_KEY)
-    _gemini_client = genai.GenerativeModel('gemini-1.5-flash') if _GEMINI_KEY else None
-except Exception:
-    _gemini_client = None
 
 router = APIRouter(tags=["Accounting Extended"])
 

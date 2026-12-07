@@ -47,7 +47,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
 
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm

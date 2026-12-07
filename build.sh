@@ -22,7 +22,10 @@ echo "==> Installing Python dependencies..."
 #   uv pip compile requirements.txt --python-version 3.12 --python-platform linux -o requirements.lock
 pip install -r requirements.lock
 
-echo "==> Installing Playwright browser binary..."
-playwright install chromium
+echo "==> Installing Playwright browser binary (inside the app folder, so it is still there at runtime)..."
+# Render keeps the project folder from build to run but not ~/.cache, where Chromium went before.
+# backend/services/ipindia_portals.py points Playwright at the same folder.
+export PLAYWRIGHT_BROWSERS_PATH="$(cd "$(dirname "$0")" && pwd)/.playwright-browsers"
+playwright install chromium || echo "!! Chromium install failed — eFiling sign-in will ask people to use Upload list"
 
 echo "==> Build complete."

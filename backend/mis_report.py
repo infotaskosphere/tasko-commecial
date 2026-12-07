@@ -41,8 +41,8 @@ from datetime import datetime, timezone, date
 from typing import Optional, List, Dict, Any
 from zoneinfo import ZoneInfo
 
-import pandas as pd
-import numpy as np
+from backend.lazy_modules import pd  # loads pandas on first use
+from backend.lazy_modules import np  # loads numpy on first use
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from pydantic import BaseModel, Field
 
@@ -170,7 +170,7 @@ BANK_COLS = {
 }
 
 
-def _map_row(row: pd.Series, colmap: Dict[str, Optional[str]]) -> Dict[str, Any]:
+def _map_row(row: "pd.Series", colmap: Dict[str, Optional[str]]) -> Dict[str, Any]:
     out = {}
     for key, col in colmap.items():
         out[key] = row[col] if col is not None and col in row.index else None
@@ -181,7 +181,7 @@ def _map_row(row: pd.Series, colmap: Dict[str, Optional[str]]) -> Dict[str, Any]
 # HELPERS — reading the uploaded file into a DataFrame
 # ══════════════════════════════════════════════════════════════════════════
 
-def _read_tabular(file_bytes: bytes, filename: str) -> pd.DataFrame:
+def _read_tabular(file_bytes: bytes, filename: str) -> "pd.DataFrame":
     name = (filename or "").lower()
     try:
         if name.endswith(".csv") or name.endswith(".tsv"):
@@ -212,7 +212,7 @@ def _read_any(file_bytes: bytes, filename: str) -> ParsedDocument:
         raise HTTPException(status_code=400, detail=f"Could not read file '{filename}': {e}")
 
 
-def _score_table(df: pd.DataFrame, spec: Dict[str, List[str]], weighted: List[str]) -> int:
+def _score_table(df: "pd.DataFrame", spec: Dict[str, List[str]], weighted: List[str]) -> int:
     """How well a table's headers match a column spec — used to pick the data table."""
     if df is None or df.empty:
         return 0
@@ -224,7 +224,7 @@ def _score_table(df: pd.DataFrame, spec: Dict[str, List[str]], weighted: List[st
 
 
 def _pick_table(doc: ParsedDocument, spec: Dict[str, List[str]], weighted: List[str],
-                min_score: int = 3) -> Optional[pd.DataFrame]:
+                min_score: int = 3) -> "Optional[pd.DataFrame]":
     """
     A PDF/Excel export usually holds several tables (cover page, summary,
     then the real register). Concatenate every table that matches the
@@ -352,7 +352,7 @@ def _categorize_expense(narration: str, given_category: str = "") -> str:
 # PARSERS — one per doc_type, all return List[dict] transaction rows
 # ══════════════════════════════════════════════════════════════════════════
 
-def _best_effort_colmap(df: pd.DataFrame, spec: Dict[str, List[str]]) -> Dict[str, Optional[str]]:
+def _best_effort_colmap(df: "pd.DataFrame", spec: Dict[str, List[str]]) -> Dict[str, Optional[str]]:
     """
     First pass: strict fuzzy matching via _find_col.
     Second pass: if the required amount/name columns are still missing, scan
@@ -391,7 +391,7 @@ def _best_effort_colmap(df: pd.DataFrame, spec: Dict[str, List[str]]) -> Dict[st
     return colmap
 
 
-def _parse_register(df: pd.DataFrame, doc_type: str) -> List[Dict[str, Any]]:
+def _parse_register(df: "pd.DataFrame", doc_type: str) -> List[Dict[str, Any]]:
     if df is None or df.empty:
         return []
     colmap = _best_effort_colmap(df, SALES_PURCHASE_COLS)
@@ -443,7 +443,7 @@ def _parse_register(df: pd.DataFrame, doc_type: str) -> List[Dict[str, Any]]:
     return rows
 
 
-def _parse_bank(df: pd.DataFrame) -> List[Dict[str, Any]]:
+def _parse_bank(df: "pd.DataFrame") -> List[Dict[str, Any]]:
     if df is None or df.empty:
         return []
     colmap = {k: _find_col(df.columns, v) for k, v in BANK_COLS.items()}

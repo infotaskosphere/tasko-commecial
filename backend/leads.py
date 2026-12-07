@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from bson import ObjectId
 import uuid
 import logging
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 from io import BytesIO
 
 from backend.dependencies import (

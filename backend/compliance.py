@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Optional, List, Any, Dict
 from zoneinfo import ZoneInfo
 
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -886,7 +886,7 @@ async def delete_assignment(
 # EXCEL / CSV IMPORT
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _read_file(contents: bytes, filename: str) -> pd.DataFrame:
+def _read_file(contents: bytes, filename: str) -> "pd.DataFrame":
     try:
         if filename.lower().endswith(".csv"):
             return pd.read_csv(io.BytesIO(contents))

@@ -7,7 +7,7 @@ and forecasts 30, 60, and 90-day cash balance projections.
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 
 from backend.bank_ai.bank_storage import BankStorage
 
@@ -118,7 +118,7 @@ class CashflowEngine:
         return summary
 
     @staticmethod
-    def _detect_recurring_txns(df_debit: pd.DataFrame) -> List[Dict[str, Any]]:
+    def _detect_recurring_txns(df_debit: "pd.DataFrame") -> List[Dict[str, Any]]:
         """
         Heuristic algorithm to group debit transactions by narration & amount,
         spotting recurring patterns (intervals approx 30 days).

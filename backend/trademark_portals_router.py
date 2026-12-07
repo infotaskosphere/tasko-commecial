@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
@@ -44,12 +45,34 @@ logger = logging.getLogger("trademark.portals")
 router = APIRouter(prefix="/api/trademark-sphere/portals", tags=["Trademark Portals"])
 
 _pool = ThreadPoolExecutor(max_workers=4)
+# Playwright's sync API only works from the thread that started it, and only one eFiling browser may run at a
+# time on this server, so every eFiling step runs on this single thread.
+_agent_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="efiling-browser")
 
 
 def _run(fn, *args, **kwargs):
     """Run a blocking scraper call in the shared thread pool."""
     loop = asyncio.get_event_loop()
     return loop.run_in_executor(_pool, lambda: fn(*args, **kwargs))
+
+
+def _run_agent(fn, *args, **kwargs):
+    loop = asyncio.get_event_loop()
+    return loop.run_in_executor(_agent_thread, lambda: fn(*args, **kwargs))
+
+
+def _close_idle_agent_sessions():
+    """Close an eFiling browser nobody finished signing in with (runs on the browser's own thread)."""
+    try:
+        _agent_thread.submit(agent_efiling_portal._gc)
+    except RuntimeError:
+        pass
+    timer = threading.Timer(60, _close_idle_agent_sessions)
+    timer.daemon = True
+    timer.start()
+
+
+_close_idle_agent_sessions()
 
 
 # ── request models ──────────────────────────────────────────────────────────
@@ -125,7 +148,7 @@ async def estatus_verify_otp(body: EstatusVerifyBody, user: User = Depends(get_c
 @router.post("/agent/captcha", response_model=CaptchaResponse)
 async def agent_captcha(user: User = Depends(get_current_user)):
     try:
-        return await _run(agent_efiling_portal.open)
+        return await _run_agent(agent_efiling_portal.open)
     except Exception as exc:
         logger.exception("agent portal open failed")
         raise HTTPException(502, f"agent: {exc}")
@@ -134,7 +157,7 @@ async def agent_captcha(user: User = Depends(get_current_user)):
 @router.post("/agent/login")
 async def agent_login(body: AgentLoginBody, user: User = Depends(get_current_user)):
     try:
-        return await _run(
+        return await _run_agent(
             agent_efiling_portal.login_and_list,
             body.session_id, body.user_id, body.password, body.captcha,
         )

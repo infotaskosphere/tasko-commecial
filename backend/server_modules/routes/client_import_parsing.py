@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from fastapi import UploadFile
 from io import BytesIO
 import httpx
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 import re
 from backend.server import MCA_API_KEY, api_router, logger  # created in backend/server.py before route modules load
 
@@ -3321,7 +3321,7 @@ async def parse_client_excel_row(
     # ── Detect layout: vertical KV vs horizontal header ───────────────────
     # Heuristic: if col-0 of row-0 looks like a section header and col-1
     # of row-1 looks like a value (not a typical column name), it's KV.
-    def is_kv_sheet(df: pd.DataFrame) -> bool:
+    def is_kv_sheet(df: "pd.DataFrame") -> bool:
         if df.shape[1] < 2 or df.shape[0] < 3:
             return False
         col0_vals = [

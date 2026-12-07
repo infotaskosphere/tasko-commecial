@@ -7,8 +7,8 @@ Ensures pristine bookkeeping accuracy and enterprise security audits.
 import logging
 from datetime import datetime
 from typing import Dict, Any, List, Optional
-import pandas as pd
-import numpy as np
+from backend.lazy_modules import pd  # loads pandas on first use
+from backend.lazy_modules import np  # loads numpy on first use
 
 logger = logging.getLogger("fraud_detector")
 

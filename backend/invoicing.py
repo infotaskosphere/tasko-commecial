@@ -55,12 +55,7 @@ from backend.google_drive_service import (
 # OPTIONAL LIBRARIES (AUTO-INSTALL)
 # ═══════════════════════════════════════════════════════════
 
-try:
-    from fpdf import FPDF
-except ImportError:
-    import subprocess, sys
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "fpdf2"])
-    from fpdf import FPDF
+from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
 
 try:
     import openpyxl
@@ -1536,7 +1531,7 @@ def _build_invoice_pdf(inv: dict, company: dict) -> BytesIO:
     _inv  = inv
     _MUTED = MUTED
 
-    class PDF(FPDF):
+    class PDF(_fpdf.FPDF):
         def header(self): pass
         def footer(self):
             self.set_y(-12)

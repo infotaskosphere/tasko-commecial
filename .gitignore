@@ -86,3 +86,6 @@ backend/uploads/_dev_file_store/
 
 # GST Sphere Connector download served by the frontend (built by extensions/package_connector.py)
 !frontend/public/downloads/gst-sphere-connector.zip
+
+# Chromium for the eFiling sign-in (installed by build.sh)
+.playwright-browsers/

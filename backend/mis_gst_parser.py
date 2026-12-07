@@ -21,7 +21,7 @@ import re
 import logging
 from typing import List, Dict, Any, Optional
 
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 
 logger = logging.getLogger(__name__)
 

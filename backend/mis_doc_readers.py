@@ -32,7 +32,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 
-import pandas as pd
+from backend.lazy_modules import pd  # loads pandas on first use
 
 logger = logging.getLogger(__name__)
 
