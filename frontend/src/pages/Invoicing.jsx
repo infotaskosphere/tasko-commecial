@@ -37,7 +37,8 @@ import {
   IndianRupee, CalendarDays, FileCheck, ArrowRightLeft, Layers,
   Upload, Database, FileUp, CheckSquare, AlertTriangle, Phone, Mail,
   FileSpreadsheet, Briefcase, PieChart, Settings, Table, FileDown, BookOpen,
-  ExternalLink, GripVertical, MessageCircle, Square, Share2} from 'lucide-react';
+  ExternalLink, GripVertical, MessageCircle, Square, Share2,
+  ArrowUpDown, ArrowUp, ArrowDown} from 'lucide-react';
 import InvoiceSettings, { getInvSettings } from './InvoiceSettings';
 import { COLOR_THEMES, INVOICE_TEMPLATES, generateInvoiceHTML } from './InvoiceTemplates';
 import PartyLedger from './PartyLedger';
@@ -6202,6 +6203,20 @@ function Invoicing() {
   const [bulkDeleteProgress, setBulkDeleteProgress] = useState(null); // { done, total, current }
   const bulkDeleteStopRef = useRef(false);
   const [listPage, setListPage] = useState(1);
+  // Column sort for the invoice list: { key: 'date' | 'client' | 'amount', dir: 'asc' | 'desc' }.
+  // null = the list's normal order.
+  const [listSort, setListSort] = useState(null);
+  const toggleListSort = useCallback((key) => {
+    // Date & amount start with newest / biggest first; client starts A → Z.
+    const first = key === 'client' ? 'asc' : 'desc';
+    const second = first === 'asc' ? 'desc' : 'asc';
+    setListSort(prev => {
+      if (!prev || prev.key !== key) return { key, dir: first };
+      if (prev.dir === first) return { key, dir: second };
+      return null; // third click → back to the normal order
+    });
+    setListPage(1);
+  }, []);
   const [outstandingPage, setOutstandingPage] = useState(1);
   const [receivedPage, setReceivedPage] = useState(1);
   const [listViewFilter, setListViewFilter] = useState('all'); // 'all' | 'outstanding' | 'received'
@@ -6414,10 +6429,27 @@ function Invoicing() {
   }, [unpreparedIncomes, companyFilter, fromDate, toDate, yearFilter, searchTerm]);
 
   // ── paginatedFiltered: client-side page slice of enrichedFiltered ──────────
+  // Sort the WHOLE filtered list (not just the current page) so page 1 holds
+  // the true newest / A-first / biggest invoices.
+  const sortedFiltered = useMemo(() => {
+    if (!listSort) return enrichedFiltered;
+    const sign = listSort.dir === 'asc' ? 1 : -1;
+    const keyOf = {
+      date:   (i) => `${i.invoice_date || ''}|${i.invoice_no || ''}`,
+      client: (i) => (i.client_name || '').trim().toLowerCase(),
+      amount: (i) => Number(i.grand_total) || 0,
+    }[listSort.key];
+    return [...enrichedFiltered].sort((a, b) => {
+      const x = keyOf(a), y = keyOf(b);
+      const c = typeof x === 'number' ? x - y : x.localeCompare(y, 'en', { numeric: true });
+      return c * sign;
+    });
+  }, [enrichedFiltered, listSort]);
+
   const paginatedFiltered = useMemo(() => {
     const start = (listPage - 1) * LIST_PAGE_SIZE;
-    return enrichedFiltered.slice(start, start + LIST_PAGE_SIZE);
-  }, [enrichedFiltered, listPage]);
+    return sortedFiltered.slice(start, start + LIST_PAGE_SIZE);
+  }, [sortedFiltered, listPage]);
 
   const totalListPages = useMemo(
     () => Math.max(1, Math.ceil(enrichedFiltered.length / LIST_PAGE_SIZE)),
@@ -6846,7 +6878,7 @@ const fetchAll = useCallback(async () => {
     const tid = toast.loading(`Exporting ${enrichedFiltered.length} invoices…`);
     try {
       const resp = await api.post('/invoices/export-full',
-        { invoice_ids: enrichedFiltered.map(inv => inv.id).filter(Boolean) },
+        { invoice_ids: sortedFiltered.map(inv => inv.id).filter(Boolean) },  // same order as on screen
         { responseType: 'blob', timeout: 300_000 });
       const url = URL.createObjectURL(new Blob([resp.data], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
@@ -6861,7 +6893,7 @@ const fetchAll = useCallback(async () => {
       try { const t = await err.response?.data?.text?.(); if (t) msg = JSON.parse(t).detail || msg; } catch { /* keep msg */ }
       toast.error(`Export failed: ${msg}`, { id: tid });
     }
-  }, [enrichedFiltered]);
+  }, [enrichedFiltered, sortedFiltered]);
 
   // ── H. ALL useEffect ──────────────────────────────────────────────────────
 
@@ -7201,9 +7233,27 @@ const fetchAll = useCallback(async () => {
                       onChange={toggleSelectAll}
                     />
                   </th>
-                  {['Invoice', 'Client', 'Date', 'Type', 'Amount', 'Status', 'Actions'].map(h => (
-                    <th key={h} className={`px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{h}</th>
-                  ))}
+                  {['Invoice', 'Client', 'Date', 'Type', 'Amount', 'Status', 'Actions'].map(h => {
+                    const sortKey = { Client: 'client', Date: 'date', Amount: 'amount' }[h];
+                    const thCls = `px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`;
+                    if (!sortKey) return <th key={h} className={thCls}>{h}</th>;
+                    const active = listSort?.key === sortKey;
+                    const Icon = !active ? ArrowUpDown : listSort.dir === 'asc' ? ArrowUp : ArrowDown;
+                    const hint = sortKey === 'client'
+                      ? (active && listSort.dir === 'asc' ? 'Sorted A → Z (click for Z → A)' : active ? 'Sorted Z → A (click to reset)' : 'Sort A → Z')
+                      : sortKey === 'date'
+                        ? (active && listSort.dir === 'desc' ? 'Newest first (click for oldest first)' : active ? 'Oldest first (click to reset)' : 'Sort newest first')
+                        : (active && listSort.dir === 'desc' ? 'Biggest first (click for smallest first)' : active ? 'Smallest first (click to reset)' : 'Sort biggest first');
+                    return (
+                      <th key={h} className={thCls} aria-sort={active ? (listSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); toggleListSort(sortKey); }} title={hint}
+                          className={`inline-flex items-center gap-1 uppercase tracking-wider font-bold transition-colors ${active ? (isDark ? 'text-blue-300' : 'text-blue-700') : (isDark ? 'hover:text-slate-200' : 'hover:text-slate-800')}`}>
+                          {h}
+                          <Icon className={`h-3.5 w-3.5 ${active ? '' : 'opacity-60'}`} />
+                        </button>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
