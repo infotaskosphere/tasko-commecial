@@ -34,6 +34,49 @@ const BANDS = [
   { id: '5to10', label: '₹5–10 crore (e-invoice, no 30-day block)' },
   { id: '10plus', label: '₹10 crore and above (30-day limit)' },
 ];
+/** Person pulling a door — "pull details from the GSTIN registry". */
+function PullIcon({ className = 'h-4 w-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="15" y="2.5" width="6.5" height="19" />
+      <circle cx="16.8" cy="12" r="0.6" fill="currentColor" />
+      <circle cx="6" cy="4.6" r="1.7" />
+      <path d="M6.8 7.2 4.6 13.2" />
+      <path d="M6.4 8.6 16.2 12" />
+      <path d="M4.6 13.2 8.8 19.8" />
+      <path d="M4.6 13.2 3.4 20.4" />
+    </svg>
+  );
+}
+const CLEARTAX = 'https://cleartax.in/gst-number-search/';
+async function openClearTax(gstin) {
+  try { await navigator.clipboard.writeText(gstin); toast.info(`${gstin} copied — paste it in the ClearTax search box`); } catch { toast.info(`Search ${gstin} on ClearTax`); }
+  window.open(CLEARTAX, '_blank', 'noopener,noreferrer');
+}
+/** Pull registered name / address / pincode for these buyer GSTINs (50 per request), report the outcome. */
+async function pullParties(gstins, onDone) {
+  const list = [...new Set(gstins.filter(Boolean))];
+  if (!list.length) { toast.info('Select buyers with a GSTIN first.'); return null; }
+  const id = toast.loading(`Pulling details for ${list.length} GSTIN(s)…`);
+  let saved = 0, updated = 0, failed = [], stopped = '';
+  const all = [];
+  for (let i = 0; i < list.length; i += 50) {
+    try {
+      const { data } = await api.post(`${API}/parties/pull`, { gstins: list.slice(i, i + 50) }, { timeout: 600000 });
+      saved += data.saved; updated += data.invoices_updated; all.push(...data.results);
+      failed.push(...data.results.filter((r) => !r.ok || !r.saved));
+      if (data.not_done) { stopped = data.results[data.results.length - 1]?.message || 'Lookup stopped.'; break; }
+      toast.loading(`Pulling details… ${Math.min(i + 50, list.length)}/${list.length}`, { id });
+    } catch (e) { stopped = errText(e, 'Lookup failed'); break; }
+  }
+  toast.dismiss(id);
+  if (saved) toast.success(`${saved} part(ies) saved to the party master — ${updated} invoice(s) updated`, { duration: 8000 });
+  if (stopped) toast.error(stopped, { duration: 12000, action: list.length === 1 ? { label: 'Open ClearTax', onClick: () => openClearTax(list[0]) } : undefined });
+  else if (failed.length) toast.warning(`${failed.length} not completed: ${failed.slice(0, 3).map((f) => `${f.gstin} — ${f.message}`).join('; ')}${failed.length > 3 ? '…' : ''}`, { duration: 12000 });
+  onDone?.(all);
+  return all;
+}
+
 const GOODS_UNITS = [['NOS', 'NOS — numbers'], ['PCS', 'PCS — pieces'], ['BOX', 'BOX — boxes'], ['BTL', 'BTL — bottles'],
   ['PAC', 'PAC — packs'], ['TBS', 'TBS — tablets'], ['UNT', 'UNT — units'], ['KGS', 'KGS — kilograms'], ['LTR', 'LTR — litres'], ['OTH', 'OTH — others']];
 const fmt = (n) => (n === null || n === undefined || n === '' ? '—' : `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
@@ -203,6 +246,11 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
             <input className={`${inputCls} w-full pl-9`} placeholder="Search invoice no., buyer, GSTIN, IRN…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <Button variant="outline" onClick={load} className="h-9 gap-1.5"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh</Button>
+          <Button variant="outline" className="h-9 gap-1.5" title="Re-read supplier details from Clients / Companies and buyer details from the party master, then re-check every open invoice"
+            onClick={async () => {
+              try { const { data } = await api.post(`${API}/recheck`, { seller_gstin: gstin }, { timeout: 300000 }); toast.success(`${data.rechecked} invoice(s) re-checked with the latest client and party details`); load(); }
+              catch (e) { toast.error(errText(e, 'Re-check failed')); }
+            }}><ShieldCheck className="h-4 w-4" />Re-check</Button>
         </div>
         <div className="flex flex-wrap gap-1.5 mt-3">
           {[['', `All (${total})`], ...Object.keys(STATUS).filter((k) => k !== 'not_created').map((k) => [k, `${STATUS[k].label} (${counts[k] || 0})`])].map(([k, label]) => (
@@ -216,6 +264,12 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
 
       <Card title={`E-invoices${sel.size ? ` · ${sel.size} selected` : ''}`} icon={ListChecks}
         actions={<>
+          {sel.size > 0 && (
+            <Button variant="outline" className="h-9 gap-1.5 text-[#1F6FB2]" title="Pull buyer details for the selected invoices"
+              onClick={() => pullParties(docs.filter((d) => sel.has(d.id) && !['registered', 'cancelled'].includes(d.status)).map((d) => d.buyer?.gstin), () => load())}>
+              <PullIcon />Pull buyer details ({new Set(docs.filter((d) => sel.has(d.id)).map((d) => d.buyer?.gstin)).size})
+            </Button>
+          )}
           <Button variant="outline" className="h-9 gap-1.5" onClick={() => go?.('create')}><FileUp className="h-4 w-4" />Create</Button>
           <Button variant="outline" className="h-9 gap-1.5" onClick={() => go?.('results')}><Upload className="h-4 w-4" />Import portal results</Button>
           <Button className="h-9 gap-1.5 bg-[#0D3B66] hover:bg-[#1F6FB2] text-white" disabled={busy} onClick={exportJson}>
@@ -277,6 +331,10 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
                     </td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap">
                       <Button size="sm" variant="ghost" className="h-8 px-2" title="Open" onClick={() => setOpen(d.id)}><Pencil className="h-4 w-4" /></Button>
+                      {!['registered', 'cancelled'].includes(d.status) && d.buyer?.gstin && (
+                        <Button size="sm" variant="ghost" className="h-8 px-2 text-[#1F6FB2]" title="Pull buyer details from the GSTIN registry"
+                          onClick={() => pullParties([d.buyer.gstin], () => load())}><PullIcon /></Button>
+                      )}
                       {!['registered', 'cancelled'].includes(d.status) && (
                         <Button size="sm" variant="ghost" className="h-8 px-2 text-red-600" title="Delete"
                           onClick={async () => {
@@ -524,7 +582,7 @@ function CreateView({ sellers, seller, setSeller, go }) {
           {result.parties_missing > 0 && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border border-blue-200 bg-blue-50 text-sm text-blue-900">
               <span><b>{result.parties_missing} buyer(s)</b> need an address and pincode before their invoices can go to the portal. Fill each one once — every invoice for that buyer updates, now and in later months.
-                {result.lookups_deferred > 0 && ' (The free GSTIN lookup was used for the first few; the rest are waiting.)'}</span>
+                {result.lookup_available === false ? ' Tip: add a GSTIN lookup key (Live Portal Sync & API Hub → API Settings) and press Pull all to fetch them automatically.' : ' Press Pull all there to fetch them from the GSTIN registry.'}</span>
               <Button className="bg-[#0D3B66] text-white gap-1.5" onClick={() => go?.('parties')}><Users className="h-4 w-4" />Fill party details</Button>
             </div>
           )}
@@ -763,9 +821,20 @@ function VerifyView() {
 }
 
 /* ── party master ───────────────────────────────────────────── */
-function PartyRow({ row, onSaved }) {
+function PartyRow({ row, onSaved, checked, onCheck }) {
   const [f, setF] = useState({ lgl_nm: row.lgl_nm || '', addr1: row.addr1 || '', loc: row.loc || '', pin: row.pin || '' });
   const [busy, setBusy] = useState(false);
+  const [pulling, setPulling] = useState(false);
+  const pull = async () => {
+    setPulling(true);
+    const res = await pullParties([row.gstin]);
+    setPulling(false);
+    const r = res?.[0];
+    if (r?.ok && r.saved) { onSaved?.(); return; }
+    if (r?.ok && r.party) {  // found but incomplete: put what came back in the boxes to finish by hand
+      setF((cur) => ({ lgl_nm: r.party.lgl_nm || cur.lgl_nm, addr1: r.party.addr1 || cur.addr1, loc: r.party.loc || cur.loc, pin: r.party.pin || cur.pin }));
+    }
+  };
   const save = async () => {
     setBusy(true);
     try {
@@ -776,12 +845,19 @@ function PartyRow({ row, onSaved }) {
   const inp = (k, ph, cls) => <input className={`${inputCls} h-8 ${cls}`} placeholder={ph} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} />;
   return (
     <tr className="border-t border-slate-100 dark:border-slate-700 align-top">
-      <td className="px-3 py-2"><div className="font-mono text-xs">{row.gstin}</div><div className="text-[11px] text-slate-400">{row.invoices} invoice(s) · {row.doc_nos.join(', ')}{row.invoices > row.doc_nos.length ? '…' : ''}</div></td>
+      <td className="pl-4 pr-1 py-3"><input type="checkbox" checked={checked} onChange={onCheck} aria-label={`Select ${row.gstin}`} /></td>
+      <td className="px-3 py-2"><div className="font-mono text-xs flex items-center gap-1.5">{row.gstin}
+        <button className="text-slate-400 hover:text-[#1F6FB2]" title="Look it up on ClearTax yourself (copies the GSTIN)" onClick={() => openClearTax(row.gstin)}><ExternalLink className="h-3.5 w-3.5" /></button></div><div className="text-[11px] text-slate-400">{row.invoices} invoice(s) · {row.doc_nos.join(', ')}{row.invoices > row.doc_nos.length ? '…' : ''}</div></td>
       <td className="px-2 py-2">{inp('lgl_nm', 'Legal name', 'w-48')}</td>
       <td className="px-2 py-2">{inp('addr1', 'Address', 'w-64')}</td>
       <td className="px-2 py-2">{inp('loc', 'City', 'w-32')}</td>
       <td className="px-2 py-2">{inp('pin', 'Pincode', 'w-24')}</td>
-      <td className="px-3 py-2 text-right"><Button size="sm" className="h-8 bg-[#0D3B66] text-white gap-1" disabled={busy} onClick={save}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}Save</Button></td>
+      <td className="px-3 py-2 text-right whitespace-nowrap">
+        <Button size="sm" className="h-8 bg-[#0D3B66] text-white gap-1" disabled={busy} onClick={save}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}Save</Button>
+        <Button size="sm" variant="outline" className="h-8 ml-1.5 gap-1 text-[#1F6FB2]" disabled={pulling} title="Pull name, address and pincode from the GSTIN registry and save" onClick={pull}>
+          {pulling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PullIcon className="h-3.5 w-3.5" />}Pull
+        </Button>
+      </td>
     </tr>
   );
 }
@@ -807,6 +883,12 @@ function PartiesView() {
     } catch (e) { toast.error(errText(e, 'Import failed')); } finally { setBusy(false); }
   };
   const needs = data?.needs_details || [];
+  const [picked, setPicked] = useState(new Set());
+  useEffect(() => { setPicked((cur) => new Set([...cur].filter((g) => needs.some((r) => r.gstin === g)))); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = needs.slice(0, 200);
+  const allPicked = shown.length > 0 && shown.every((r) => picked.has(r.gstin));
+  const [pulling, setPulling] = useState(false);
+  const pullPicked = async (list) => { setPulling(true); await pullParties(list, () => load()); setPulling(false); setPicked(new Set()); };
   return (
     <>
       {data && <PageStatCards stats={[
@@ -817,19 +899,27 @@ function PartiesView() {
       <Card title="Fill buyer details once" icon={Users}
         actions={<>
           <input className={inputCls} placeholder="Search GSTIN or name…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Button variant="outline" className="h-9 gap-1.5 text-[#1F6FB2]" disabled={pulling || !needs.length}
+            title="Pull name, address and pincode for the selected buyers (or all listed when none is selected)"
+            onClick={() => pullPicked(picked.size ? [...picked] : shown.map((r) => r.gstin))}>
+            {pulling ? <Loader2 className="h-4 w-4 animate-spin" /> : <PullIcon />}{picked.size ? `Pull selected (${picked.size})` : `Pull all (${shown.length})`}
+          </Button>
           <Button variant="outline" className="h-9 gap-1.5" onClick={template}><Download className="h-4 w-4" />Excel of missing parties</Button>
           <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}Import party list</Button>
           <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f); }} />
         </>}>
-        <p className="text-xs text-slate-500 mb-3">The e-invoice portal needs each buyer's address and pincode, which a GSTR-1 report does not have. Fill them here, or import your billing software's party list (columns GSTIN, Name, Address, City, Pincode) — or download the missing ones, fill them in Excel and import. Saved parties are reused every month.</p>
+        <p className="text-xs text-slate-500 mb-3">The e-invoice portal needs each buyer's address and pincode, which a GSTR-1 report does not have. <b>Pull</b> fetches the registered name, address and pincode from the GSTIN registry (tick buyers, or Pull all) using the GSTIN lookup key in Live Portal Sync &amp; API Hub → API Settings. Or fill them here, import your billing software's party list (GSTIN, Name, Address, City, Pincode), or use <ExternalLink className="inline h-3 w-3" /> to look one up on ClearTax yourself. Saved parties are reused every month.</p>
         {!data ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : !needs.length ? (
           <div className="py-8 text-center text-sm text-emerald-700"><CheckCircle2 className="h-6 w-6 mx-auto mb-2" />Every buyer on your open e-invoices has full details.</div>
         ) : (
           <div className="overflow-x-auto -mx-4"><table className="w-full text-sm" style={{ minWidth: 980 }}>
             <thead><tr className="text-[10px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-700/40">
+              <th className="pl-4 pr-1 py-2.5 w-8"><input type="checkbox" checked={allPicked} aria-label="Select all"
+                onChange={() => setPicked(allPicked ? new Set() : new Set(shown.map((r) => r.gstin)))} /></th>
               {['Buyer GSTIN', 'Legal name', 'Address', 'City', 'Pincode', ''].map((h) => <th key={h} className="px-3 py-2.5 text-left">{h}</th>)}
             </tr></thead>
-            <tbody>{needs.slice(0, 200).map((r) => <PartyRow key={r.gstin} row={r} onSaved={load} />)}</tbody>
+            <tbody>{shown.map((r) => <PartyRow key={r.gstin} row={r} onSaved={load} checked={picked.has(r.gstin)}
+              onCheck={() => setPicked((cur) => { const n = new Set(cur); n.has(r.gstin) ? n.delete(r.gstin) : n.add(r.gstin); return n; })} />)}</tbody>
           </table></div>
         )}
       </Card>
@@ -939,7 +1029,7 @@ const SETUP_STEPS = [
   { title: 'Set the turnover band',
     body: <>On the <b>Invoices</b> tab pick the client, then set <b>Turnover (AATO)</b>. At ₹10 crore and above the portal refuses invoices older than 30 days, and the app warns you before that happens.</>, to: 'invoices', cta: 'Open Invoices' },
   { title: 'Load the party master once',
-    body: <>The portal needs every buyer's address and pincode, which a GSTR-1 report does not carry. Import your billing software's party list (GSTIN, Name, Address, City, Pincode), or fill the buyers after your first upload. Saved parties are reused every month.</>, to: 'parties', cta: 'Open Party Master' },
+    body: <>The portal needs every buyer's address and pincode, which a GSTR-1 report does not carry. After the first upload, tick the buyers (or Pull all) and press <b>Pull</b> to fetch the registered name, address and pincode from the GSTIN registry — or import your billing software's party list. Saved parties are reused every month.</>, to: 'parties', cta: 'Open Party Master' },
 ];
 
 const MONTH_STEPS = [
@@ -973,6 +1063,7 @@ const FAQ = [
   ['What if I upload the same invoice twice?', 'The portal gives only one IRN per supplier GSTIN, document type and invoice number — a repeat is rejected as a duplicate, never registered twice.'],
   ['Why are B2C invoices missing?', 'E-invoicing applies to B2B supplies, exports and credit/debit notes to registered buyers. B2C sales are not reported to the e-invoice portal.'],
   ['The file has no unit / description — is that a problem?', 'Description is optional and left out. Goods need a GST unit code, so choose the unit (NOS, PCS, BOX…) when you upload; you can change it per invoice.'],
+  ['How does Pull get buyer details?', 'It asks the GSTIN lookup service set in Live Portal Sync & API Hub → API Settings (GSTINCheck) for the registered name and principal address, and saves complete answers to the party master. ClearTax and GSTZen do not allow automated use of their sites, so the ClearTax link opens their search for you to use by hand.'],
   ['Do I need a GSP or any paid service?', 'No. This route uses only the free e-invoice portal with the client\'s own login. A GSP would only remove the manual upload step.'],
   ['Where do the IRN and QR show?', 'On each e-invoice here (with a downloadable QR image), on the Finix invoice PDF (IRN, Ack No, Ack Date), and in the Client GST Status board.'],
 ];

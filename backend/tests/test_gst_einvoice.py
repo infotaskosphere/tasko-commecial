@@ -405,3 +405,65 @@ def test_export_is_one_file_and_refuses_over_the_portal_limit(env, monkeypatch):
     r = client.post(f"{API}/export", headers=h, json={"doc_ids": ids})
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
     assert len(json.loads(r.content)) == 2 and b"\n" not in r.content
+
+
+
+REGISTRY_SAMPLE = {"flag": True, "data": {
+    "lgnm": "NOVA MEDICALS PRIVATE LIMITED", "tradeNam": "NOVA MEDICALS", "sts": "Active",
+    "pradr": {"addr": {"bno": "4", "flno": "Ground Floor", "bnm": "Station Plaza", "st": "Station Road",
+                       "loc": "Nagpur", "dst": "Nagpur", "pncd": "440001", "stcd": "Maharashtra"}}}}
+
+
+def test_supplier_one_line_address_gives_city_and_recheck_refreshes(env):
+    client, raw, h = env
+    run(raw.clients.insert_one({"id": "cl-s", "company_name": "Surat Pharma Pvt Ltd", "gstin": "24ABICS8968B1Z1",
+                                "address": "1 B, CITY SQUARE COMPLEX, NR. NAROTTAMNAGAR, ADAJAN, Surat, SURAT, "
+                                           "Gujarat, India, 395009, Gujarat, India", "pincode": "395009",
+                                "company_id": "co-a"}))
+    r = client.post(f"{API}/import-excel", headers=h, data={"seller_kind": "client", "seller_id": "cl-s"},
+                    files={"file": ("g1.xlsx", _g1_report(seller="24ABICS8968B1Z1"))})
+    assert r.status_code == 200, r.text
+    assert r.json()["lookup_available"] is False and r.json()["lookups_deferred"] == 0
+    d = client.get(f"{API}/docs", headers=h).json()["docs"][0]
+    assert d["seller"]["loc"] == "Surat" and d["seller"]["pin"] == "395009"
+    assert d["seller"]["addr1"] == "1 B, CITY SQUARE COMPLEX, NR. NAROTTAMNAGAR, ADAJAN"
+    assert not any("Supplier" in e for e in d["errors"])
+    # the client is corrected later → re-check refreshes the supplier on open invoices
+    run(raw.clients.update_one({"id": "cl-s"}, {"$set": {"gst_city": "Surat City", "gst_address": "Plot 9, Ring Road",
+                                                         "gst_pin": "395002"}}))
+    r = client.post(f"{API}/recheck", headers=h, json={"seller_gstin": "24ABICS8968B1Z1"})
+    assert r.status_code == 200 and r.json()["rechecked"] == 4
+    d = client.get(f"{API}/docs", headers=h).json()["docs"][0]
+    assert d["seller"]["loc"] == "Surat City" and d["seller"]["pin"] == "395002"
+
+
+def test_pull_party_details_from_lookup(env, monkeypatch):
+    client, raw, h = env
+    from backend.gst_annual import einvoice as E
+
+    client.post(f"{API}/import-excel", headers=h, data={"seller_kind": "company", "seller_id": "co-a"},
+                files={"file": ("g1.xlsx", _g1_report())})
+    # no lookup key configured → clear message, nothing changes
+    r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_NEW]})
+    assert r.status_code == 400 and "lookup key" in r.json()["detail"]
+
+    calls = []
+
+    async def fake_lookup(g):
+        calls.append(g)
+        if g == BUYER_NEW:
+            return {"ok": True, "party": E._party_from_registry(REGISTRY_SAMPLE["data"]), "status": "Active"}
+        return {"ok": False, "reason": "not_found", "message": "GSTIN not found."}
+
+    monkeypatch.setattr(E, "_lookup_party", fake_lookup)
+    r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_NEW, BUYER_KA, "bad"]})
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert calls == [BUYER_NEW, BUYER_KA] and res["saved"] == 1 and res["invoices_updated"] == 1
+    p = next(x for x in res["results"] if x["gstin"] == BUYER_NEW)["party"]
+    assert p["lgl_nm"] == "NOVA MEDICALS PRIVATE LIMITED" and p["pin"] == "440001" and p["loc"] == "Nagpur"
+    assert p["addr1"] == "4, Ground Floor, Station Plaza" and p["addr2"] == "Station Road"
+    docs = {d["doc_no"]: d for d in client.get(f"{API}/docs", headers=h).json()["docs"]}
+    assert docs["A004060"]["status"] == "ready" and docs["A004061"]["status"] == "invalid"
+    need = {n["gstin"] for n in client.get(f"{API}/parties", headers=h).json()["needs_details"]}
+    assert need == {BUYER_KA}

@@ -73,6 +73,37 @@ def state_of_gstin(g: str) -> str:
     return g[:2] if len(g) >= 2 and g[:2].isdigit() else ""
 
 
+def split_address(text: Any, state_code: str = "") -> Dict[str, str]:
+    """One-line address ('1 B, City Square, Adajan, Surat, SURAT, Gujarat, India, 395009, Gujarat') ->
+    addr1/addr2 (≤100 chars each, as the IRP allows), city (the last place before state/country/pincode)
+    and the pincode written in it. Repeats, state names and 'India' are dropped."""
+    states = {v.lower() for v in P.STATE_CODES.values()}
+    parts = [p.strip(" .") for p in re.split(r"[,\n]+", str(text or "")) if p.strip(" .")]
+    pin = ""
+    keep: List[str] = []
+    for p in parts:
+        low = p.lower()
+        if re.fullmatch(r"\d{6}", p.replace(" ", "")):
+            pin = pin or p.replace(" ", "")
+            continue
+        if low in states or low in ("india", "bharat"):
+            continue
+        if keep and keep[-1].lower() == low:
+            continue
+        keep.append(p)
+    city = ""
+    if len(keep) >= 2 and len(keep[-1]) <= 40 and not re.search(r"\d", keep[-1]):
+        city = keep.pop()
+    line = ", ".join(keep)
+    if len(line) <= 100:
+        a1, a2 = line, ""
+    else:
+        cut = line.rfind(", ", 0, 100)
+        cut = cut if cut > 0 else 100
+        a1, a2 = line[:cut], line[cut:].lstrip(", ")[:100]
+    return {"addr1": a1, "addr2": a2, "loc": city, "pin": pin}
+
+
 def pin_str(v: Any) -> str:
     s = re.sub(r"\D", "", str(v or "").split(".")[0])
     return s if len(s) == 6 else ""

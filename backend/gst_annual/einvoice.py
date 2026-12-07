@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gst-annual/einvoice", tags=["GST Sphere — E-Invoice"])
 MAX_FILE = 30 * 1024 * 1024
 BANDS = ("below5", "5to10", "10plus")
-OPEN_STATUSES = ("invalid", "ready", "exported", "failed")
+OPEN_STATUSES = ["draft", "invalid", "ready", "failed", "exported"]
 
 
 def _now() -> str:
@@ -68,22 +68,38 @@ def _public(doc: dict, full: bool = False) -> dict:
 # ── sellers (own companies + clients with a GSTIN) ───────────────────────────
 
 
+def _tidy_address(s: dict) -> dict:
+    """Masters often keep the whole address in one field. Take city / pincode out of it when they are not
+    filled separately, and keep each address line within the IRP's 100 characters."""
+    a = str(s.get("addr1") or "").strip()
+    if a and (not str(s.get("loc") or "").strip() or len(a) > 100 or not s.get("pin")):
+        sp = C.split_address(a, s.get("stcd") or "")
+        if not str(s.get("loc") or "").strip() and sp["loc"]:
+            s["loc"] = sp["loc"]
+            s["addr1"], s["addr2"] = sp["addr1"] or a, sp["addr2"]
+        elif len(a) > 100:
+            s["addr1"], s["addr2"] = sp["addr1"] or a[:100], sp["addr2"]
+        if not s.get("pin") and sp["pin"]:
+            s["pin"] = sp["pin"]
+    return s
+
+
 def _seller_from_company(c: dict) -> dict:
     g = P.clean_gstin(c.get("gstin"))
-    return {"kind": "company", "ref_id": c.get("id"), "gstin": g, "lgl_nm": c.get("name") or "",
+    return _tidy_address({"kind": "company", "ref_id": c.get("id"), "gstin": g, "lgl_nm": c.get("name") or "",
             "trd_nm": c.get("name") or "", "addr1": c.get("address") or "", "loc": c.get("city") or "",
             "pin": C.pin_str(c.get("pincode")), "stcd": (c.get("state_code") or C.state_of_gstin(g))[:2],
-            "ph": c.get("phone") or "", "em": c.get("email") or ""}
+            "ph": c.get("phone") or "", "em": c.get("email") or ""})
 
 
 def _seller_from_client(c: dict) -> dict:
     g = P.clean_gstin(c.get("gstin"))
-    return {"kind": "client", "ref_id": c.get("id"), "gstin": g,
+    return _tidy_address({"kind": "client", "ref_id": c.get("id"), "gstin": g,
             "lgl_nm": c.get("legal_name") or c.get("company_name") or "",
             "trd_nm": c.get("trade_name") or c.get("company_name") or "",
             "addr1": c.get("gst_address") or c.get("address") or "", "loc": c.get("gst_city") or c.get("city") or "",
             "pin": C.pin_str(c.get("gst_pin") or c.get("pincode")), "stcd": C.state_of_gstin(g),
-            "ph": c.get("phone") or "", "em": c.get("email") or ""}
+            "ph": c.get("phone") or "", "em": c.get("email") or ""})
 
 
 async def _seller(kind: str, ref_id: str) -> dict:
@@ -195,11 +211,11 @@ async def _enrich_buyer(b: dict, use_lookup: bool = True, budget: Optional[dict]
     cl = await db.clients.find_one({"gstin": {"$in": [g, g.lower()]}}, {"_id": 0})
     if cl:
         s = _seller_from_client(cl)
-        fill({k: s[k] for k in ("lgl_nm", "trd_nm", "addr1", "loc", "pin", "ph", "em")}, "Clients")
+        fill({k: s.get(k, "") for k in ("lgl_nm", "trd_nm", "addr1", "addr2", "loc", "pin", "ph", "em")}, "Clients")
     co = None if cl else await db.companies.find_one({"gstin": g}, {"_id": 0, "logo_base64": 0, "signature_base64": 0})
     if co:
         s = _seller_from_company(co)
-        fill({k: s[k] for k in ("lgl_nm", "trd_nm", "addr1", "loc", "pin", "ph", "em")}, "Companies")
+        fill({k: s.get(k, "") for k in ("lgl_nm", "trd_nm", "addr1", "addr2", "loc", "pin", "ph", "em")}, "Companies")
     missing = [k for k in ("lgl_nm", "addr1", "loc", "pin") if not str(b.get(k) or "").strip()]
     if missing and use_lookup and budget is not None:
         if budget.get("left", 0) <= 0:
@@ -208,25 +224,62 @@ async def _enrich_buyer(b: dict, use_lookup: bool = True, budget: Optional[dict]
         else:
             budget["left"] -= 1
     if missing and use_lookup:
-        try:
-            from backend.free_gst_api import lookup_gstin_details
-
-            info = await lookup_gstin_details(g)
-        except Exception:
-            info = {}
-        if info.get("status_confirmed"):
-            addr = ((info.get("principal_place_of_business") or {}).get("address") or "").strip()
-            fill({"lgl_nm": info.get("legal_name") or "", "trd_nm": info.get("trade_name") or "",
-                  "addr1": addr if addr and not addr.startswith("Registered Principal Place") else ""},
-                  "the GSTIN lookup")
-            st = str(info.get("status") or "")
+        res = await _lookup_party(g)
+        if res.get("ok"):
+            fill({k: res["party"].get(k) or "" for k in PARTY_FIELDS}, "the GSTIN lookup")
+            st = res.get("status") or ""
             if st and st.lower() not in ("active", "act"):
                 notes.append(f"GSTIN status on the portal: {st}.")
             await _remember_party(b, "gstin_lookup")
     return notes
 
 
-OPEN_STATUSES = ["draft", "invalid", "ready", "failed", "exported"]
+async def _lookup_key() -> str:
+    cfg = await db.gst_api_config.find_one({"id": "global_config"}, {"_id": 0}) or {}
+    return (str(cfg.get("api_key") or "").strip() or os.environ.get("GSTINCHECK_API_KEY", "").strip()
+            or os.environ.get("GST_API_KEY", "").strip() or os.environ.get("SHEETGST_API_KEY", "").strip())
+
+
+def _party_from_registry(data: dict) -> dict:
+    """GST registry record (as GSTINCheck returns it: lgnm, tradeNam, sts, pradr.addr{bno, flno, bnm, st, loc,
+    city, dst, pncd}) -> party fields."""
+    pr = data.get("pradr") if isinstance(data.get("pradr"), dict) else {}
+    ad = pr.get("addr") if isinstance(pr.get("addr"), dict) else {}
+    line1 = ", ".join(x for x in (str(ad.get(k) or "").strip() for k in ("bno", "flno", "bnm")) if x)
+    line2 = ", ".join(x for x in (str(ad.get(k) or "").strip() for k in ("st", "locality", "landMark")) if x)
+    if not line1:
+        line1, line2 = line2, ""
+    if not line1 and pr.get("adr"):  # some responses only carry the joined address
+        sp = C.split_address(pr.get("adr"))
+        return {"lgl_nm": str(data.get("lgnm") or "").strip(), "trd_nm": str(data.get("tradeNam") or "").strip(),
+                "addr1": sp["addr1"], "addr2": sp["addr2"], "loc": sp["loc"], "pin": sp["pin"], "ph": "", "em": ""}
+    return {"lgl_nm": str(data.get("lgnm") or "").strip(), "trd_nm": str(data.get("tradeNam") or "").strip(),
+            "addr1": line1[:100], "addr2": line2[:100],
+            "loc": str(ad.get("loc") or ad.get("city") or ad.get("dst") or "").strip()[:100],
+            "pin": C.pin_str(ad.get("pncd")), "ph": "", "em": ""}
+
+
+async def _lookup_party(gstin: str) -> dict:
+    """Registered name and principal address of a GSTIN from the GSTIN lookup service set in GST settings
+    (GSTINCheck). {'ok': True, 'party': {...}, 'status': 'Active'} or {'ok': False, 'reason': ..., 'message': ...}."""
+    key = await _lookup_key()
+    if not key:
+        return {"ok": False, "reason": "no_key",
+                "message": "No GSTIN lookup key is set. Ask an admin to add the GSTINCheck key in GST Sphere → Live Portal Sync & API Hub → API Settings."}
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            r = await client.get(f"https://sheet.gstincheck.co.in/check/{key}/{gstin}")
+        body = r.json() if r.status_code == 200 else {}
+    except Exception:
+        return {"ok": False, "reason": "network", "message": "The GSTIN lookup service did not answer. Try again."}
+    data = body.get("data") if isinstance(body.get("data"), dict) else None
+    if not (body.get("flag") is True and data):
+        msg = str(body.get("message") or "GSTIN not found.")
+        reason = "quota" if re.search(r"credit|limit|quota|expired|invalid api|key", msg, re.I) else "not_found"
+        return {"ok": False, "reason": reason, "message": msg}
+    return {"ok": True, "party": _party_from_registry(data), "status": str(data.get("sts") or "")}
 
 
 async def _refill_open_docs(gstin: str, skip_id: str = "") -> int:
@@ -268,7 +321,8 @@ LOOKUPS_PER_IMPORT = 15  # the free GSTIN lookup has a small daily quota — the
 async def _ingest(docs: List[dict], seller: dict, user: User, source: str) -> Dict[str, Any]:
     band = await _band(seller["gstin"])
     created, updated, skipped = [], [], []
-    budget = {"left": LOOKUPS_PER_IMPORT, "deferred": 0}
+    has_key = bool(await _lookup_key())
+    budget = {"left": LOOKUPS_PER_IMPORT if has_key else 0, "deferred": 0}
     seen: Dict[str, Tuple[dict, List[str]]] = {}  # one enrichment per buyer GSTIN per file
     for d in docs:
         for k in [k for k in d if k.startswith("file_")]:
@@ -301,7 +355,8 @@ async def _ingest(docs: List[dict], seller: dict, user: User, source: str) -> Di
     missing = len({P.clean_gstin(d["buyer"].get("gstin")) for d in docs
                    if not _party_complete(d["buyer"]) and P.gstin_ok(P.clean_gstin(d["buyer"].get("gstin")))})
     return {"created": len(created), "updated": len(updated), "skipped": skipped,
-            "ids": created + updated, "parties_missing": missing, "lookups_deferred": budget.get("deferred", 0)}
+            "ids": created + updated, "parties_missing": missing,
+            "lookups_deferred": budget.get("deferred", 0) if has_key else 0, "lookup_available": has_key}
 
 
 # ── create ───────────────────────────────────────────────────────────────────
@@ -517,6 +572,73 @@ async def save_party(gstin: str, body: dict = Body(...), current_user: User = De
 async def delete_party(gstin: str, current_user: User = Depends(get_current_user)):
     res = await db.gst_einvoice_parties.delete_one({"gstin": P.clean_gstin(gstin)})
     return {"deleted": res.deleted_count}
+
+
+@router.post("/parties/pull")
+async def pull_parties(body: dict = Body(...), current_user: User = Depends(get_current_user)):
+    """Fetch registered name + address + pincode for the given buyer GSTINs, save complete ones to the party
+    master and re-check every open invoice for them. Stops early when the lookup key is missing or used up."""
+    gstins = list(dict.fromkeys(P.clean_gstin(g) for g in (body.get("gstins") or [])))
+    gstins = [g for g in gstins if P.gstin_ok(g)][:50]
+    if not gstins:
+        raise HTTPException(400, "Select at least one valid GSTIN.")
+    results, saved, invoices = [], 0, 0
+    for g in gstins:
+        res = await _lookup_party(g)
+        if not res.get("ok"):
+            if res.get("reason") in ("no_key", "quota"):
+                if not results:
+                    raise HTTPException(400, res["message"])
+                results.append({"gstin": g, "ok": False, "message": res["message"]})
+                break
+            results.append({"gstin": g, "ok": False, "message": res["message"]})
+            continue
+        party = {"gstin": g, **res["party"]}
+        existing = await db.gst_einvoice_parties.find_one({"gstin": g}, {"_id": 0}) or {}
+        for f in PARTY_FIELDS:
+            if not party.get(f) and existing.get(f):
+                party[f] = existing[f]
+        ok = await _remember_party(party, "gstin_lookup")
+        n = await _refill_open_docs(g) if ok else 0
+        saved += int(ok)
+        invoices += n
+        results.append({"gstin": g, "ok": True, "saved": ok, "party": party, "status": res.get("status"),
+                        "invoices_updated": n,
+                        "message": "" if ok else "Found, but the registry has no full address / pincode — complete it by hand."})
+    return {"results": results, "saved": saved, "invoices_updated": invoices,
+            "not_done": len(gstins) - len(results)}
+
+
+@router.post("/recheck")
+async def recheck(body: dict = Body(default={}), current_user: User = Depends(get_current_user)):
+    """Re-read supplier details from Clients / Companies and buyer details from the party master, then re-check
+    every open invoice (after fixing a client's address, for example)."""
+    flt: Dict[str, Any] = {"status": {"$in": OPEN_STATUSES}}
+    if body.get("seller_gstin"):
+        flt["seller.gstin"] = P.clean_gstin(body["seller_gstin"])
+    sellers: Dict[Tuple[str, str], Optional[dict]] = {}
+    bands: Dict[str, str] = {}
+    n = 0
+    async for d in db.gst_einvoice_docs.find(flt, {"_id": 0}):
+        sk = (d["seller"].get("kind") or "", d["seller"].get("ref_id") or "")
+        if sk not in sellers:
+            try:
+                sellers[sk] = await _seller(*sk)
+            except HTTPException:
+                sellers[sk] = None
+        if sellers[sk]:
+            d["seller"] = dict(sellers[sk])
+        await _enrich_buyer(d["buyer"], use_lookup=False)
+        _tidy_address(d["buyer"])
+        g = d["seller"]["gstin"]
+        if g not in bands:
+            bands[g] = await _band(g)
+        if d.get("status") != "exported":
+            d["status"] = "draft"
+        C.prepare(d, aato_band=bands[g])
+        await _save(d)
+        n += 1
+    return {"rechecked": n}
 
 
 @router.get("/parties/template")
