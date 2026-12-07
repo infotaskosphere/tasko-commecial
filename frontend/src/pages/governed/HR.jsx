@@ -157,16 +157,9 @@ export default function HR() {
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6" style={{ color: isDark ? D.text : undefined }}>
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-black flex items-center gap-2">
-            <Users className="w-6 h-6" style={{ color: COLORS.mediumBlue }} />
-            HR
-          </h1>
-          <p className="text-sm mt-1" style={{ color: isDark ? D.muted : '#64748b' }}>
-            Live headcount, attendance and leave — pulled straight from the Attendance system.
-          </p>
-        </div>
+      {/* Title/subtitle come from the People Matrix page header above;
+          only the month switcher stays here. */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-4">
         <div className="flex items-center gap-2">
           <Button variant="outline" size="icon" onClick={() => setMonth((m) => subMonths(m, 1))}>
             <ChevronLeft className="w-4 h-4" />

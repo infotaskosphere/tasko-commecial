@@ -1,3 +1,4 @@
+import { PageStatCards } from '@/components/layout/PageHeader';
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getXLSX, getJsPDF, getAutoTable } from '@/lib/lazyLibs';
@@ -7056,75 +7057,64 @@ export default function GSTReconciliation() {
     <div className="min-h-full bg-slate-50 dark:bg-slate-900">
       <div className="w-full">
 
-        {/* ── GST Sphere header ── */}
+        {/* ── GST Sphere header — standard page header ── */}
         <motion.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          className="relative rounded-2xl mb-4 overflow-hidden shadow-lg shadow-blue-950/10 ring-1 ring-black/5"
-          style={{ background: 'linear-gradient(120deg, #07152f 0%, #0f2a5c 45%, #1d4ed8 100%)' }}
+          className="app-page-header relative rounded-2xl mb-4 overflow-hidden border border-slate-200/80 shadow-sm"
+          style={{ background: 'linear-gradient(135deg, #0D3B66 0%, #1F6FB2 60%, #1a8fcc 100%)' }}
         >
-          <div aria-hidden className="pointer-events-none absolute inset-0 opacity-[0.06]"
-            style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)', backgroundSize: '28px 28px' }} />
-          <div aria-hidden className="pointer-events-none absolute -right-20 -top-28 h-72 w-72 rounded-full bg-sky-400/25 blur-3xl" />
-          <div className="relative flex flex-col tablet:flex-row tablet:items-center tablet:justify-between gap-4 p-5">
-            <div className="flex items-center gap-4 min-w-0">
-              <div className="h-12 w-12 rounded-2xl bg-white/10 ring-1 ring-white/20 flex items-center justify-center flex-shrink-0">
-                <ShieldCheck className="h-6 w-6 text-white"/>
+          <div aria-hidden className="pointer-events-none absolute inset-0 opacity-10" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
+          <div className="relative flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 px-4 sm:px-6 pt-4 sm:pt-5 pb-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center flex-shrink-0">
+                <ShieldCheck className="h-5 w-5 text-white"/>
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h1 className="text-xl tablet:text-2xl font-bold text-white tracking-tight leading-tight">GST Sphere</h1>
-                  <span className="px-2 py-0.5 rounded-full bg-white/10 ring-1 ring-white/15 text-[10px] font-semibold uppercase tracking-wider text-sky-100">CompliGenie</span>
-                </div>
-                <p className="text-white/70 text-xs tablet:text-[13px] mt-0.5">{(SPHERE_MODULES.find(m => m.id === sphereModule) || SPHERE_MODULES[0]).sub}</p>
+                <p className="text-[10px] font-semibold uppercase tracking-widest text-white/60 mb-0.5">CompliGenie</p>
+                <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">GST Sphere</h1>
+                <p className="text-blue-200 text-sm mt-0.5">{(SPHERE_MODULES.find(m => m.id === sphereModule) || SPHERE_MODULES[0]).sub}</p>
               </div>
             </div>
-            {/* Metric tiles — shown once results are loaded */}
-            {results ? (
-              <div className="flex flex-wrap gap-3 sm:gap-4">
-                {[
-                  { label: 'Matched', value: results.matched?.length || 0, icon: CheckCircle2, color: 'text-emerald-300', bg: 'bg-emerald-500/20' },
-                  { label: 'Mismatch', value: results.mismatch?.length || 0, icon: AlertTriangle, color: 'text-amber-300', bg: 'bg-amber-500/20' },
-                  { label: 'Portal Only', value: results.portalOnly?.length || 0, icon: Globe, color: 'text-sky-300', bg: 'bg-sky-500/20' },
-                  { label: 'Books Only', value: results.booksOnly?.length || 0, icon: BookOpen, color: 'text-violet-300', bg: 'bg-violet-500/20' },
-                ].map(m => (
-                  <div key={m.label} className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl ${m.bg} border border-white/10`}>
-                    <m.icon className={`h-4 w-4 ${m.color} flex-shrink-0`} />
-                    <div>
-                      <p className="text-white font-bold text-lg leading-none">{m.value}</p>
-                      <p className={`text-[10px] font-medium mt-0.5 ${m.color}`}>{m.label}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="self-start tablet:self-auto flex flex-wrap gap-2">
+            {!results && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full sm:w-[440px]">
                 <button
                   onClick={() => setConnectOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-sky-50 text-xs font-semibold shadow-sm transition-all whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 h-[38px] px-3 rounded-xl bg-white/10 border border-white/25 hover:bg-white/20 text-white text-sm font-semibold transition-all whitespace-nowrap"
                 >
-                  <Globe className="h-3.5 w-3.5 text-indigo-600" /> Portal Connect
+                  <Globe className="h-4 w-4" /> Portal Connect
                 </button>
                 <Link
                   to="/gst-portal-sync"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 ring-1 ring-white/20 text-white text-xs font-semibold transition-all whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 h-[38px] px-3 rounded-xl bg-white/10 border border-white/25 hover:bg-white/20 text-white text-sm font-semibold transition-all whitespace-nowrap"
                 >
                   Live Portal Sync &amp; API Hub <ChevronRight className="h-3.5 w-3.5 opacity-70" />
                 </Link>
               </div>
             )}
           </div>
+        </motion.div>
+
+        {/* Reconciliation counters — below the header, like every page */}
+        {results && (
+          <PageStatCards className="mb-4" stats={[
+            { label: 'Matched',     value: results.matched?.length || 0,    icon: CheckCircle2,  color: '#059669' },
+            { label: 'Mismatch',    value: results.mismatch?.length || 0,   icon: AlertTriangle, color: '#d97706' },
+            { label: 'Portal Only', value: results.portalOnly?.length || 0, icon: Globe,         color: '#0284c7' },
+            { label: 'Books Only',  value: results.booksOnly?.length || 0,  icon: BookOpen,      color: '#7c3aed' },
+          ]} />
+        )}
           {/* Export buttons strip when results exist */}
           {results && (
-            <div className="flex flex-wrap items-center gap-2 px-5 py-3 bg-black/20 border-t border-white/10">
+            <div className="flex flex-wrap items-center gap-2 px-4 py-3 mb-4 rounded-2xl border shadow-sm bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700">
               {/* Back navigation */}
-              <button onClick={() => { setResults(null); setPageView('clients'); setClientDetail(null); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-medium rounded-lg border border-white/20 transition-colors">
+              <button onClick={() => { setResults(null); setPageView('clients'); setClientDetail(null); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-600 transition-colors">
                 <ArrowLeft className="h-3.5 w-3.5"/> Clients
               </button>
-              <button onClick={() => { setResults(null); setPageView('history'); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-medium rounded-lg border border-white/20 transition-colors">
+              <button onClick={() => { setResults(null); setPageView('history'); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-600 transition-colors">
                 <ArrowLeft className="h-3.5 w-3.5"/> History
               </button>
-              <span className="w-px h-5 bg-white/20"/>
+              <span className="w-px h-5 bg-slate-200 dark:bg-slate-600"/>
               <button onClick={()=>exportPDF(results, company, period, manualTradeNames, invoiceComments)} className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium rounded-lg shadow-sm transition-colors">
                 <FileText className="h-3.5 w-3.5"/> PDF
               </button>
@@ -7155,31 +7145,29 @@ export default function GSTReconciliation() {
                   <CalendarClock className="h-3.5 w-3.5"/> Date Log ({dateLog.length})
                 </button>
               )}
-              <button onClick={handleNewSession} className={`${(loadedSessionId || dateLog.length > 0) ? '' : 'ml-auto '}flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-medium rounded-lg border border-white/20 transition-colors`}>
+              <button onClick={handleNewSession} className={`${(loadedSessionId || dateLog.length > 0) ? '' : 'ml-auto '}flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-600 transition-colors`}>
                 <Plus className="h-3.5 w-3.5"/> New Session
               </button>
-              <button onClick={handleReset} className="flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-medium rounded-lg border border-white/10 transition-colors">
+              <button onClick={handleReset} className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-600 transition-colors">
                 <RefreshCw className="h-3.5 w-3.5"/> Reset
               </button>
             </div>
           )}
           {!results && (
-            <div className="relative flex gap-1 px-2 tablet:px-3 overflow-x-auto no-scrollbar border-t border-white/10 bg-black/10">
+            <div className="mb-4 grid grid-flow-col auto-cols-fr overflow-x-auto no-scrollbar rounded-2xl border shadow-sm bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700">
               {SPHERE_MODULES.map(m => (
                 <button
                   key={m.id}
                   onClick={() => { setSphereModule(m.id); setClientDetail(null); setAnnualNav(n => n + 1); }}
-                  className={`relative flex-shrink-0 flex items-center gap-2 px-3.5 py-3 text-[13px] font-semibold whitespace-nowrap transition-colors ${sphereModule === m.id ? 'text-white' : 'text-white/55 hover:text-white/90'}`}
+                  className={`relative flex-shrink-0 flex items-center justify-center gap-2 h-11 px-3.5 text-[13px] font-semibold whitespace-nowrap transition-colors border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${sphereModule === m.id ? 'text-white bg-[#0D3B66]' : 'text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700'}`}
                 >
                   <m.icon className="h-4 w-4" />
                   <span className="hidden tablet-md:inline">{m.label}</span><span className="tablet-md:hidden">{m.short}</span>
-                  {m.badge && <span className="px-1.5 py-px rounded bg-emerald-400/20 text-emerald-200 text-[9px] font-bold uppercase tracking-wide">{m.badge}</span>}
-                  {sphereModule === m.id && <span className="absolute left-2 right-2 bottom-0 h-[3px] rounded-t-full bg-white" />}
-                </button>
+                  {m.badge && <span className="px-1.5 py-px rounded bg-emerald-500/15 text-emerald-600 text-[9px] font-bold uppercase tracking-wide">{m.badge}</span>}
+                                  </button>
               ))}
             </div>
           )}
-        </motion.div>
 
         {/* ── Module sub-navigation ── */}
         {!results && (

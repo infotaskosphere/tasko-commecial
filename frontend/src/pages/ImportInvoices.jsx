@@ -1,3 +1,4 @@
+import { PageHeader } from '@/components/layout/PageHeader';
 import React, { useState, useRef, useCallback } from 'react';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -210,25 +211,21 @@ export default function ImportInvoices() {
   // RENDER
   // ══════════════════════════════════════════════════════════════════════
   return (
-    <div className="min-h-full" style={{ background: dark ? '#0f172a' : '#f1f5f9' }}>
+    <div className="min-h-full" style={{ background: dark ? '#0f172a' : undefined }}>
 
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <Database size={22} style={{ color: COLORS.blue }} /> Import Invoices
-          </h1>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-            Import historical invoices from KhataBook, Tally, Excel, or JSON
-          </p>
-        </div>
-        {step !== STEP.IDLE && (
-          <button onClick={reset}
-                  className="flex items-center gap-1 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">
+      {/* Header — standard page header */}
+      <PageHeader
+        className="mb-5"
+        icon={Database}
+        eyebrow="Finix"
+        title="Import Invoices"
+        subtitle="Import historical invoices from KhataBook, Tally, Excel, or JSON"
+        actions={step !== STEP.IDLE ? [
+          <button key="reset" onClick={reset} className="inline-flex items-center gap-1.5">
             <X size={14} /> Start over
-          </button>
-        )}
-      </div>
+          </button>,
+        ] : null}
+      />
 
       {/* ── STEP: IDLE — drop zone + format guide ── */}
       {step === STEP.IDLE && (

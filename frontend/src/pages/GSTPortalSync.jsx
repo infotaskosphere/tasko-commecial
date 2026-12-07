@@ -345,8 +345,9 @@ function GSTPortalSyncInner() {
   if (loading) return <ContentLoader />;
 
   return (
-    <div className={`min-h-screen ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
-      <div className="p-4 md:p-6 space-y-6 max-w-[1240px] mx-auto">
+    <div className={`min-h-full ${isDark ? 'bg-slate-900 text-slate-100' : 'text-slate-900'}`}>
+      {/* Full content width, same edges as every other page. */}
+      <div className="space-y-5 w-full min-w-0">
 
         {/* ── Banner Header ── */}
         <div

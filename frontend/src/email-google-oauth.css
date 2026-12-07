@@ -53,7 +53,7 @@ body:has(a[href="https://myaccount.google.com/apppasswords"]) .space-y-6:has(a[h
    ──────────────────────────────────────────────────────────────────────────── */
 
 [class*="bg-white"]:has(a[href="https://myaccount.google.com/apppasswords"]) > .p-5.space-y-4 > .rounded-2xl.border.overflow-hidden {
-  border-radius: 18px !important;
+  border-radius: 0 !important;
   border-width: 1px !important;
   border-color: #dbe7f3 !important;
   box-shadow: 0 12px 32px rgba(13, 59, 102, 0.08) !important;
@@ -81,7 +81,7 @@ body:has(a[href="https://myaccount.google.com/apppasswords"]) .space-y-6:has(a[h
 [class*="bg-white"]:has(a[href="https://myaccount.google.com/apppasswords"]) > .p-5.space-y-4 > .rounded-2xl.border.overflow-hidden button {
   min-width: 205px !important;
   min-height: 46px !important;
-  border-radius: 10px !important;
+  border-radius: 0 !important;
   box-shadow: 0 8px 18px rgba(31, 111, 178, 0.18) !important;
   font-weight: 700 !important;
   transition: transform .18s ease, box-shadow .18s ease !important;
@@ -115,7 +115,7 @@ body:has(a[href="https://myaccount.google.com/apppasswords"]) .space-y-6:has(a[h
 }
 
 body:has(a[href="https://myaccount.google.com/apppasswords"]) .space-y-6:has(a[href="https://myaccount.google.com/apppasswords"]) .grid > * {
-  border-radius: 14px !important;
+  border-radius: 0 !important;
   min-height: 92px;
   transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease !important;
 }
@@ -127,7 +127,7 @@ body:has(a[href="https://myaccount.google.com/apppasswords"]) .space-y-6:has(a[h
 
 /* Empty-state panel: less vertical space and clearer CTA hierarchy. */
 body:has(a[href="https://myaccount.google.com/apppasswords"]) .space-y-6:has(a[href="https://myaccount.google.com/apppasswords"]) > :first-child {
-  border-radius: 18px !important;
+  border-radius: 0 !important;
   box-shadow: 0 8px 24px rgba(13, 59, 102, 0.06) !important;
 }
 

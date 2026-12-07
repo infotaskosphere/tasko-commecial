@@ -722,7 +722,7 @@ main .wa-automation-hero {
   max-width: 100% !important;
   box-sizing: border-box !important;
   padding: 14px 16px 16px !important;
-  border-radius: 2px !important;
+  border-radius: 0 !important;
   box-shadow: 0 2px 8px rgba(18, 140, 126, 0.16) !important;
 }
 
@@ -747,7 +747,7 @@ main .wa-automation-hero > div.relative {
   box-sizing: border-box !important;
   overflow: hidden !important;
   border: 1px solid rgba(18, 140, 126, 0.22) !important;
-  border-radius: 2px !important;
+  border-radius: 0 !important;
   background: #128c7e !important;
 }
 
@@ -893,7 +893,7 @@ main .wa-automation-hero > div.relative {
   overflow: hidden !important;
   position: relative !important;
   border: 1px solid #94a3b8 !important;
-  border-radius: 3px !important;
+  border-radius: 0 !important;
   background: #ffffff !important;
   color: #ffffff !important;
   box-shadow: none !important;

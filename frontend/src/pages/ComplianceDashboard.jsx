@@ -177,11 +177,13 @@ export default function ComplianceDashboard() {
         title="CompliGenie Dashboard"
         subtitle="A single hub for statutory tracking, GST reconciliation and trademark monitoring."
         isDark={isDark}
-        stats={stats}
       />
 
-      {/* KPI row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
+      {/* KPI row — the header's old counters (types / overall filed) live
+          here too, so there's a single row of stat cards under the header. */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 mb-8">
+        <StatCard icon={Layers} label="Compliance Types" value={stats[0].value} loading={loading} color={HUB_COLORS.deepBlue} isDark={isDark} />
+        <StatCard icon={FileBarChart2} label="Overall Filed" value={stats[1].value} loading={loading} color={HUB_COLORS.emeraldGreen} isDark={isDark} />
         <StatCard icon={ListChecks} label="Assignments" value={summary?.total_assignments ?? '—'} loading={loading} color={HUB_COLORS.mediumBlue} isDark={isDark} />
         <StatCard icon={CheckCircle2} label="Completed / Filed" value={summary?.completed_or_filed ?? '—'} loading={loading} color={HUB_COLORS.emeraldGreen} isDark={isDark} />
         <StatCard icon={AlertTriangle} label="Overdue" value={summary?.overdue ?? '—'} loading={loading} color="#EF4444" isDark={isDark} />

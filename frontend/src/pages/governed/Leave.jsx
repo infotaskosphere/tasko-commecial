@@ -388,16 +388,9 @@ export default function Leave() {
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6" style={{ color: isDark ? D.text : undefined }}>
       {/* ── Header ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-black flex items-center gap-2">
-            <CalendarOff className="w-6 h-6" style={{ color: COLORS.mediumBlue }} />
-            Leave
-          </h1>
-          <p className="text-sm mt-1" style={{ color: isDark ? D.muted : '#64748b' }}>
-            Applied leave and absence records — past, present and upcoming.
-          </p>
-        </div>
+      {/* Title/subtitle come from the People Matrix page header above;
+          only the viewer picker and Apply Leave stay here. */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-4">
         <div className="flex items-center gap-2">
           {canViewTeam && allUsers.length > 0 && (
             <Select value={viewUserId} onValueChange={setViewUserId}>

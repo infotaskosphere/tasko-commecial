@@ -10,33 +10,35 @@
 .people-matrix-page-hero {
   position: relative;
   overflow: hidden;
-  margin: 0 0 14px;
-  min-height: 118px;
+  margin: 0 0 16px;
+  min-height: 0;
   border-radius: 0;
-  background: linear-gradient(135deg, #0D3B66 0%, #1F6FB2 62%, #2A9BD0 100%);
-  box-shadow: 0 8px 26px rgba(13, 59, 102, 0.18);
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  background: linear-gradient(135deg, #0D3B66 0%, #1F6FB2 60%, #1a8fcc 100%);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .people-matrix-page-hero-content {
   position: relative;
   z-index: 2;
-  min-height: 118px;
+  min-height: 0;
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 24px 26px;
+  gap: 12px;
+  padding: 20px 24px 16px;
   color: #fff;
 }
 
 .people-matrix-page-hero-icon {
-  width: 48px;
-  height: 48px;
-  flex: 0 0 48px;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(255,255,255,.48);
-  background: rgba(255,255,255,.10);
+  border-radius: 0;
+  border: 1px solid rgba(255,255,255,.2);
+  background: rgba(255,255,255,.15);
   color: #fff;
 }
 
@@ -52,16 +54,16 @@
 .people-matrix-page-hero h1 {
   margin: 0;
   color: #fff;
-  font-size: clamp(24px, 2vw, 31px);
-  line-height: 1.05;
-  font-weight: 800;
+  font-size: 24px;
+  line-height: 1.15;
+  font-weight: 700;
   letter-spacing: -.02em;
 }
 
 .people-matrix-page-hero-content > div:nth-child(2) > p:last-child {
-  margin: 5px 0 0;
-  color: rgba(255,255,255,.76);
-  font-size: 13px;
+  margin: 2px 0 0;
+  color: #bfdbfe;
+  font-size: 14px;
   line-height: 1.45;
   font-weight: 500;
 }
@@ -69,7 +71,18 @@
 .people-matrix-page-action { margin-left: auto; }
 .people-matrix-page-action > * { white-space: nowrap; }
 
+/* Same soft highlight as the standard page header instead of glow circles. */
+.people-matrix-page-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: .1;
+  background-image: radial-gradient(circle at 80% 20%, white 0%, transparent 60%);
+}
 .people-matrix-page-hero-glow {
+  display: none !important;
   position: absolute;
   z-index: 1;
   border-radius: 999px;

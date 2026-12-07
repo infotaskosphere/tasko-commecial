@@ -2536,14 +2536,13 @@ export default function ClientPortalManagerPage() {
                 size="sm"
                 variant="ghost"
                 onClick={() => navigate('/client-portal-manager/password-reset')}
-                className="text-white/80 hover:text-white hover:bg-white/15 border border-white/20 text-xs"
                 title="Bulk reset client portal passwords"
               >
-                <KeyRound className="h-3.5 w-3.5 mr-1.5" /> Password Reset
+                <KeyRound className="h-4 w-4 mr-1.5" /> Password Reset
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={loadUsers} className="text-white/70 hover:text-white hover:bg-white/15 border border-white/20">
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <Button size="sm" variant="ghost" onClick={loadUsers}>
+              <RefreshCw className={`h-4 w-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
             </Button>
           </>
         }

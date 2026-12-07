@@ -1,0 +1,39 @@
+/* Square corners everywhere — the app's design is non-curvy.
+ *
+ * commercial-business-ui.css already squares Tailwind's rounded-* utility
+ * classes, but corners set any other way still slipped through: arbitrary
+ * child variants (e.g. [&>button]:rounded-xl), page stylesheets with their
+ * own border-radius, and inline style={{ borderRadius: … }}. This sheet is
+ * the catch-all: nothing inside the page area, dialogs, dropdowns or popovers
+ * may be rounded. `!important` here also beats inline styles.
+ *
+ * Kept round on purpose (more specific rules in commercial-business-ui.css):
+ * profile photos / avatars and the tiny status dots.
+ */
+#root main *,
+#root main *::before,
+#root main *::after,
+#root header *,
+[role="dialog"],
+[role="dialog"] *,
+[role="alertdialog"],
+[role="alertdialog"] *,
+[role="menu"],
+[role="menu"] *,
+[role="listbox"],
+[role="listbox"] *,
+[data-radix-popper-content-wrapper] *,
+[data-radix-select-viewport] * {
+  border-radius: 0 !important;
+}
+
+/* Exceptions — photos and status dots stay circular. */
+#root main img.rounded-full,
+#root main .rounded-full img,
+#root main .avatar.rounded-full,
+#root main [data-avatar].rounded-full,
+#root main [data-status-dot].rounded-full,
+#root header img.rounded-full,
+#root header [data-avatar].rounded-full {
+  border-radius: 9999px !important;
+}

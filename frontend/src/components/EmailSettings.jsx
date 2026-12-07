@@ -3713,23 +3713,29 @@ export default function EmailSettings() {
   return (
     <TooltipProvider>
 
-      <motion.div className="min-h-screen p-5 md:p-6 lg:p-8 space-y-5"
-        style={{ background: isDark ? D.bg : "#f8fafc" }}
+      {/* Full content width — same edges as every other page. */}
+      <motion.div className="min-h-full w-full min-w-0 space-y-5"
+        style={{ background: isDark ? D.bg : undefined }}
         variants={containerVariants} initial="hidden" animate="visible">
 
         {/* ══ PAGE HEADER ══ */}
         <motion.div variants={itemVariants}>
-          <div className="relative overflow-hidden rounded-2xl px-6 py-5"
-            style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 100%)`, boxShadow: "0 8px 32px rgba(13,59,102,0.25)" }}>
-            <div className="absolute right-0 top-0 w-64 h-64 rounded-full -mr-20 -mt-20 opacity-10"
-              style={{ background: "radial-gradient(circle, white 0%, transparent 70%)" }} />
+          <div className="app-page-header relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
+            style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)` }}>
+            <div className="absolute inset-0 opacity-10 pointer-events-none"
+              style={{ backgroundImage: "radial-gradient(circle at 80% 20%, white 0%, transparent 60%)" }} />
             <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <p className="text-white/60 text-xs font-medium uppercase tracking-widest mb-1">Integrations</p>
-                <h1 className="text-2xl font-bold text-white tracking-tight">Email Integration</h1>
-                <p className="text-white/60 text-sm mt-1">
+              <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-white/15 border border-white/20 flex-shrink-0">
+                <Mail className="h-5 w-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mb-0.5">Integrations</p>
+                <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">Email Integration</h1>
+                <p className="text-blue-200 text-sm mt-0.5">
                   Connect accounts · preview before saving · past dates filtered · no duplicates
                 </p>
+              </div>
               </div>
               <div className="flex gap-2 flex-wrap items-center">
                 {connections.length > 0 && (

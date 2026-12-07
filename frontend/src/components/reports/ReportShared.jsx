@@ -42,31 +42,36 @@ export function currentFYLabel() {
 export function PageHeader({ icon: Icon, title, subtitle, isDark, onRefresh, refreshing, extra }) {
   const navigate = useNavigate();
   return (
-    <div className="rounded-3xl overflow-hidden shadow-xl" style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}>
-      <div className="p-5 md:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-white">
-        <div className="flex items-start gap-4">
+    // Same banner as every other page (see components/layout/PageHeader.jsx).
+    <div className="app-page-header relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm"
+      style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)` }}>
+      <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
+      <div className="relative px-4 sm:px-6 pt-4 sm:pt-5 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-white">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={() => navigate('/accounting-reports')}
-            className="h-9 w-9 shrink-0 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center hover:bg-white/20 transition"
+            className="h-10 w-10 shrink-0 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center hover:bg-white/20 transition"
             aria-label="Back to Accounting Reports"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
           {Icon && (
-            <div className="h-12 w-12 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center shadow-lg shrink-0">
-              <Icon className="h-6 w-6" />
+            <div className="h-10 w-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+              <Icon className="h-5 w-5" />
             </div>
           )}
-          <div>
-            <p className="text-xs uppercase tracking-[0.25em] text-blue-100 font-bold">Accounts · Extended Report</p>
-            <h1 className="text-xl md:text-2xl font-bold tracking-tight mt-1">{title}</h1>
-            {subtitle && <p className="text-sm text-blue-100 mt-1 max-w-2xl">{subtitle}</p>}
+          <div className="min-w-0">
+            <p className="text-[10px] uppercase tracking-widest text-white/60 font-semibold mb-0.5">Accounts · Extended Report</p>
+            <h1 className="text-2xl font-bold tracking-tight leading-tight">{title}</h1>
+            {subtitle && <p className="text-sm text-blue-200 mt-0.5">{subtitle}</p>}
           </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-flow-col auto-cols-[minmax(140px,1fr)] gap-2
+          [&>button]:h-[38px] [&>button]:justify-center [&>button]:rounded-none [&>button]:bg-white/10
+          [&>button]:border [&>button]:border-white/25 [&>button]:text-white [&>button]:font-semibold [&>button:hover]:bg-white/20">
           {extra}
           {onRefresh && (
-            <Button onClick={onRefresh} variant="outline" className="bg-white/10 border-white/25 text-white hover:bg-white/20" disabled={refreshing}>
+            <Button onClick={onRefresh} variant="outline" disabled={refreshing}>
               <RefreshCw className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} /> Refresh
             </Button>
           )}

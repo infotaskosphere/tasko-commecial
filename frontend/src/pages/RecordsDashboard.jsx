@@ -256,7 +256,8 @@ export default function RecordsDashboard() {
         title="ClientSync Dashboard"
         subtitle="Everything you keep on file — clients, DSCs, documents and credentials — with the items that need attention first."
         isDark={isDark}
-        stats={stats}
+        /* No header counters: the stat cards below already show clients,
+           DSCs, documents and pending approvals. */
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">

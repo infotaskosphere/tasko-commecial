@@ -21,6 +21,7 @@ import "./header-tabs-canonical.css";
 import "./ui-layout-fixes.css";
 import "./module-switcher-commercial.css";
 import "./people-matrix-page-frame.css";
+import "./square-corners.css"; // keep last: catch-all for non-curvy design
 
 const BottomLoadingBar = memo(function BottomLoadingBar() {
   const loading = useLoading();

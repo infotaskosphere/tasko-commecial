@@ -118,7 +118,7 @@ body .master-console-page .mc-registry-table {
     width: calc(100vw - 24px) !important;
     height: calc(100vh - 24px) !important;
     max-height: calc(100vh - 24px) !important;
-    border-radius: 20px !important;
+    border-radius: 0 !important;
   }
 }
 

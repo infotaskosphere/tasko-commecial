@@ -21,12 +21,12 @@ body:not(.website-surface) #root main:has(#general-settings-tab-profile) {
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) .general-settings-banner {
   padding-top: 14px !important;
   padding-bottom: 14px !important;
-  border-radius: 2px !important;
+  border-radius: 0 !important;
   box-shadow: 0 2px 8px rgba(13, 59, 102, 0.14) !important;
 }
 
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) .general-settings-banner * {
-  border-radius: 2px !important;
+  border-radius: 0 !important;
 }
 
 /*
@@ -47,7 +47,7 @@ body:not(.website-surface) #root main:has(#general-settings-tab-profile) [role="
   overflow: hidden !important;
   box-sizing: border-box !important;
   border: 1px solid var(--gs-border) !important;
-  border-radius: 2px !important;
+  border-radius: 0 !important;
   background: #eef3f8 !important;
 }
 
@@ -102,19 +102,19 @@ body:not(.website-surface) #root main:has(#general-settings-tab-profile) .rounde
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) .rounded-lg,
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) .rounded-md,
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) .rounded-full {
-  border-radius: 2px !important;
+  border-radius: 0 !important;
 }
 
 /* Keep the actual profile image square rather than circular/pill-shaped. */
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) img {
-  border-radius: 2px !important;
+  border-radius: 0 !important;
 }
 
 /* Rectangular controls and panels give the screen a cleaner enterprise look. */
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) input,
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) button,
 body:not(.website-surface) #root main:has(#general-settings-tab-profile) [role="button"] {
-  border-radius: 2px !important;
+  border-radius: 0 !important;
 }
 
 /* Prevent long tab labels from ever forcing horizontal overflow. */

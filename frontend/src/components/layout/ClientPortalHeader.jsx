@@ -12,7 +12,7 @@ const COLORS = {
   lightGreen:   '#5CCB5F',
 };
 
-const GRADIENT = `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 100%)`;
+const GRADIENT = `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)`;
 
 const NAV_ITEMS = [
   { path: '/client-portal-manager',                icon: Building2,          label: 'Overview'            },
@@ -35,7 +35,7 @@ const springSnap = { type: 'spring', stiffness: 500, damping: 28 };
 const ClientPortalHeader = ({ title, subtitle, actions }) => {
   const navigate  = useNavigate();
   const location  = useLocation();
-  const { isDark } = useDark();
+  const isDark = useDark();
   const { items: uploadItems } = useDocumentUploads();
   const activeUploadCount = uploadItems.filter((i) => i.status === 'queued' || i.status === 'uploading').length;
 
@@ -43,20 +43,12 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
     <div className="mb-6 -mx-0">
       {/* ── Banner ──────────────────────────────────────────────────────── */}
       <div
-        className="relative rounded-2xl overflow-hidden mb-4"
+        className="app-page-header relative rounded-2xl overflow-hidden mb-4 border border-slate-200/80 shadow-sm"
         style={{ background: GRADIENT }}
       >
-        {/* decorative circles */}
-        <div
-          className="absolute -right-10 -top-10 w-48 h-48 rounded-full opacity-10"
-          style={{ background: 'radial-gradient(circle, white 0%, transparent 70%)' }}
-        />
-        <div
-          className="absolute right-24 bottom-0 w-28 h-28 rounded-full opacity-5"
-          style={{ background: 'radial-gradient(circle, white 0%, transparent 70%)' }}
-        />
+        <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
 
-        <div className="relative px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="relative px-4 sm:px-6 pt-4 sm:pt-5 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           {/* Left: back + icon + text */}
           <div className="flex items-center gap-3 sm:gap-4 min-w-0 w-full sm:w-auto">
             <motion.button
@@ -66,12 +58,12 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
               whileTap={{ scale: 0.95 }}
               transition={springSnap}
               title="Back"
-              className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center flex-shrink-0 shadow-sm border border-white/20 hover:border-white/40 transition-all"
+              className="w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center flex-shrink-0 shadow-sm border border-white/20 hover:border-white/40 transition-all"
             >
               <ArrowLeft className="h-4 w-4 text-white" />
             </motion.button>
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-white/15 flex items-center justify-center flex-shrink-0 shadow-sm">
-              <Building2 className="h-5 sm:h-6 w-5 sm:w-6 text-white" />
+            <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center flex-shrink-0">
+              <Building2 className="h-5 w-5 text-white" />
             </div>
             <div className="min-w-0 flex-1">
               {/* breadcrumb */}
@@ -80,17 +72,19 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
                 <ChevronRight className="h-3 w-3 text-white/30" />
                 <span className="text-white/70 text-[10px] font-bold uppercase tracking-widest">Client Portal</span>
               </div>
-              <h1 className="text-lg sm:text-xl font-bold text-white leading-snug tracking-tight truncate">
+              <h1 className="text-2xl font-bold text-white leading-tight tracking-tight truncate">
                 {title || 'Client Portal Manager'}
               </h1>
               {subtitle && (
-                <p className="text-white/55 text-xs sm:text-sm mt-0.5 truncate">{subtitle}</p>
+                <p className="text-blue-200 text-sm mt-0.5 truncate">{subtitle}</p>
               )}
             </div>
           </div>
 
           {/* Right: actions + live portal link */}
-          <div className="flex items-center gap-2.5 flex-shrink-0 w-full sm:w-auto justify-end sm:justify-start">
+          <div className="grid grid-flow-col auto-cols-[minmax(0,1fr)] gap-2 w-full sm:w-auto sm:min-w-[440px]
+            [&>*]:h-[38px] [&>*]:justify-center [&>*]:rounded-none [&>*]:bg-white/10 [&>*]:border [&>*]:border-white/25
+            [&>*]:text-white [&>*]:text-sm [&>*]:font-semibold [&>*:hover]:bg-white/20">
             {actions}
             <motion.a
               href="/client-portal"
@@ -99,7 +93,7 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
               whileHover={{ scale: 1.03 }}
               whileTap={{ scale: 0.97 }}
               transition={springSnap}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-all border border-white/20 hover:border-white/40 shadow-sm"
+              className="flex items-center gap-1.5 px-3.5 transition-all"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               <span>View Live Portal</span>
@@ -107,9 +101,11 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
           </div>
         </div>
 
-        {/* ── Sub-nav inside banner ── */}
+      </div>
+
+      {/* ── Sub-nav — below the header, same tab bar as the rest of the app ── */}
         <div
-          className="flex items-center gap-1 px-6 pb-3 overflow-x-auto"
+          className={`grid grid-flow-col auto-cols-fr overflow-x-auto rounded-2xl border shadow-sm ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}
           style={{ scrollbarWidth: 'none' }}
         >
           {NAV_ITEMS.map((item) => {
@@ -123,14 +119,14 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
               <motion.button
                 key={item.path}
                 onClick={() => navigate(item.path)}
-                whileHover={{ y: -1 }}
                 whileTap={{ scale: 0.96 }}
                 transition={springSnap}
-                className={`relative flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
+                className={`relative flex items-center justify-center gap-1.5 h-11 px-3 text-xs font-semibold whitespace-nowrap transition-colors border-r last:border-r-0 ${isDark ? 'border-slate-700' : 'border-slate-200'} ${
                   isActive
-                    ? 'bg-white text-slate-800 shadow-md'
-                    : 'text-white/70 hover:text-white hover:bg-white/15'
+                    ? 'text-white'
+                    : isDark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-50'
                 }`}
+                style={isActive ? { background: COLORS.deepBlue } : undefined}
               >
                 <Icon className="h-3.5 w-3.5 flex-shrink-0" />
                 {item.label}
@@ -138,7 +134,7 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
                   <span
                     title={`${activeUploadCount} file(s) uploading in the background`}
                     className={`ml-0.5 inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
-                      isActive ? 'bg-blue-100 text-blue-700' : 'bg-white/20 text-white'
+                      isActive ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-700'
                     }`}
                   >
                     <Loader2 className="h-2.5 w-2.5 animate-spin" /> {activeUploadCount}
@@ -148,7 +144,6 @@ const ClientPortalHeader = ({ title, subtitle, actions }) => {
             );
           })}
         </div>
-      </div>
     </div>
   );
 };

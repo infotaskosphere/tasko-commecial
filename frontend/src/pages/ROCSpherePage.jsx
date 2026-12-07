@@ -328,10 +328,9 @@ export default function ROCSpherePage() {
 
   return (
     <div className={`min-h-screen ${isDark ? 'bg-slate-950' : 'bg-slate-50'}`}>
-      {/* Banner and the card grid below now share the same horizontal
-          padding (px-4 sm:px-6) and no max-width cap, so their left/right
-          edges line up and the cards use the full width available. */}
-      <div className="px-4 sm:px-6 pt-6">
+      {/* Banner and the card grid use the layout's own edges (no extra
+          gutter), the same as every other page. */}
+      <div>
         <HubBanner
           icon={Landmark}
           eyebrow="Compliance"
@@ -347,7 +346,7 @@ export default function ROCSpherePage() {
         />
       </div>
 
-      <div className="px-4 sm:px-6 pb-8 pt-4 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5">
+      <div className="pb-8 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5">
         {/* ── Company list / picker ───────────────────────────────────── */}
         <aside className={`lg:sticky lg:top-4 self-start rounded-xl border ${card} p-3 h-fit`}>
           <div className="flex items-center justify-between mb-3">

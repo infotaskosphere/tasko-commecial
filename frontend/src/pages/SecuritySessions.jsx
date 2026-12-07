@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Monitor, Smartphone, ShieldCheck, LogOut, RefreshCw } from "lucide-react";
 import api from "@/lib/api";
+import { PageHeader } from "@/components/layout/PageHeader";
 import { toast } from "sonner";
 
 export default function SecuritySessions() {
@@ -57,35 +58,33 @@ export default function SecuritySessions() {
   };
 
   return (
-    <div className="p-4 md:p-6 space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">Security & Sessions</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Review active browser and device sessions for your account.
-          </p>
-        </div>
-        <div className="flex gap-2">
+    <div className="w-full min-w-0 space-y-5">
+      <PageHeader
+        icon={ShieldCheck}
+        eyebrow="Security"
+        title="Security & Sessions"
+        subtitle="Review active browser and device sessions for your account."
+        actions={[
           <button
             type="button"
             onClick={loadSessions}
             disabled={loading || revoking}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50"
+            key="refresh" className="inline-flex items-center gap-2"
           >
             <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
             Refresh
-          </button>
+          </button>,
           <button
             type="button"
             onClick={revokeAll}
             disabled={loading || revoking || sessions.length === 0}
-            className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            key="revoke" className="inline-flex items-center gap-2"
           >
             <LogOut size={16} />
             Revoke all
           </button>
-        </div>
-      </div>
+        ]}
+      />
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
         {loading ? (

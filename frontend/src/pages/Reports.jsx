@@ -1123,29 +1123,26 @@ export default function Reports() {
       {/* ══ HEADER — Dashboard-style banner ══ */}
       <motion.div variants={iV}>
         <div
-          className="relative overflow-hidden rounded-2xl px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
-          style={{
-            background: `linear-gradient(135deg, ${C.deepBlue} 0%, ${C.mediumBlue} 60%, #1a8fcc 100%)`,
-            boxShadow: `0 8px 32px rgba(13,59,102,0.28)`,
-          }}
+          className="app-page-header relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
+          style={{ background: `linear-gradient(135deg, ${C.deepBlue} 0%, ${C.mediumBlue} 60%, #1a8fcc 100%)` }}
         >
-          {/* decorative circles */}
-          <div className="absolute right-0 top-0 w-72 h-72 rounded-full -mr-24 -mt-24 opacity-10"
-            style={{ background: 'radial-gradient(circle, white 0%, transparent 70%)' }} />
-          <div className="absolute left-0 bottom-0 w-48 h-48 rounded-full -ml-20 -mb-20 opacity-5"
-            style={{ background: 'white' }} />
+          <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
 
           <div className="relative">
             {/* Title + action row */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
-              <div>
-                <p className="text-white/50 text-[10px] font-semibold uppercase tracking-widest mb-1 flex items-center gap-1.5">
-                  <Activity className="h-3 w-3" /> Analytics
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-white/15 border border-white/20 flex-shrink-0">
+                <Activity className="h-5 w-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mb-0.5">
+                  Analytics
                 </p>
                 <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">
                   Reports &amp; Analytics
                 </h1>
-                <p className="text-white/60 text-sm mt-1 flex flex-wrap items-center gap-2">
+                <p className="text-blue-200 text-sm mt-0.5 flex flex-wrap items-center gap-2">
                   Live metrics from tasks, attendance &amp; performance
                   {fTasks.length>0&&(
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full"
@@ -1156,7 +1153,10 @@ export default function Reports() {
                   )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+              </div>
+              {/* Uniform action tiles */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 w-full sm:w-[min(660px,100%)]
+                [&>*]:h-[38px] [&>*]:w-full [&>*]:min-w-0 [&>*]:justify-center [&>*]:rounded-none [&>*]:text-sm">
                 {isAdmin && companies.length > 0 && (
                   <select value={selCompany} onChange={e => { setSelCompany(e.target.value); setSelUser('all'); }}
                     className="h-8 px-3 text-xs rounded-xl font-semibold focus:outline-none focus:ring-2 focus:ring-white/50"
@@ -1203,19 +1203,19 @@ export default function Reports() {
               </div>
             </div>
 
-            {/* Tabs — styled for banner background */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" style={{scrollbarWidth:'none',WebkitOverflowScrolling:'touch'}}>
-              {tabs.map(tb=>(
-                <button key={tb.id} onClick={()=>setTab(tb.id)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap flex-shrink-0 active:scale-95"
-                  style={tab===tb.id
-                    ?{background:'white',color:C.deepBlue,boxShadow:'0 2px 8px rgba(0,0,0,0.15)'}
-                    :{background:'rgba(255,255,255,0.12)',color:'rgba(255,255,255,0.75)',border:'1px solid rgba(255,255,255,0.18)'}}>
-                  <tb.icon className="w-3.5 h-3.5"/>{tb.label}
-                </button>
-              ))}
-            </div>
           </div>
+        </div>
+
+        {/* Tabs — below the header, same tab bar as the rest of the app */}
+        <div className={`mt-4 grid grid-flow-col auto-cols-fr rounded-2xl border overflow-hidden shadow-sm ${dark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+          {tabs.map(tb=>(
+            <button key={tb.id} onClick={()=>setTab(tb.id)}
+              className={`flex items-center justify-center gap-2 h-11 px-3 text-sm font-semibold whitespace-nowrap transition-colors border-r last:border-r-0 ${dark ? 'border-slate-700' : 'border-slate-200'} ${
+                tab===tb.id ? 'text-white' : dark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-50'}`}
+              style={tab===tb.id ? { background: C.deepBlue } : {}}>
+              <tb.icon className="w-4 h-4"/>{tb.label}
+            </button>
+          ))}
         </div>
       </motion.div>
 

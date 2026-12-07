@@ -999,20 +999,19 @@ export default function WhatsAppSettings() {
       >
         {/* The green title banner and the tabs are deliberately separate full-width rows. */}
         <div
-          className="wa-automation-hero relative overflow-hidden rounded-2xl px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
-          style={{ background: GRADIENT, boxShadow: "0 8px 32px rgba(18,140,126,0.25)" }}
+          className="wa-automation-hero app-page-header relative overflow-hidden rounded-2xl px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
+          style={{ background: "linear-gradient(135deg, #0D3B66 0%, #1F6FB2 60%, #1a8fcc 100%)" }}
         >
-          <div
-            className="absolute right-0 top-0 w-48 h-48 rounded-full -mr-16 -mt-16 opacity-10"
-            style={{ background: "radial-gradient(circle, white 0%, transparent 70%)" }}
-          />
+          <div className="absolute inset-0 opacity-10 pointer-events-none"
+            style={{ backgroundImage: "radial-gradient(circle at 80% 20%, white 0%, transparent 60%)" }} />
           <div className="relative flex min-w-0 items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center flex-shrink-0">
               <MessageCircle className="h-5 w-5 text-white" />
             </div>
             <div className="min-w-0">
+              <p className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mb-0.5">Settings</p>
               <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">Message Automation</h1>
-              <p className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mt-0.5">
+              <p className="text-blue-200 text-sm mt-0.5">
                 {isAdmin ? "WhatsApp connection · Templates · Birthday & festival automation" : "Message templates · Shared across all pages"}
               </p>
             </div>

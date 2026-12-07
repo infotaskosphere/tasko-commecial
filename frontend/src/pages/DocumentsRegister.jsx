@@ -1,3 +1,4 @@
+import { PageStatCards } from '@/components/layout/PageHeader';
 import React, { useState, useEffect, useRef } from 'react';
 import GifLoader, { MiniLoader } from "@/components/ui/GifLoader.jsx";
 import { useDark } from '@/hooks/useDark';
@@ -606,29 +607,28 @@ export default function DocumentRegister() {
       </div>
 
       {/* ── Dashboard-style Banner Header ── */}
-      <div className="relative overflow-hidden rounded-2xl"
-        style={{ background: 'linear-gradient(135deg, #0D3B66 0%, #1F6FB2 60%, #1a8fcc 100%)', boxShadow: '0 8px 32px rgba(13,59,102,0.28)' }}>
-        <div className="absolute right-0 top-0 w-72 h-72 rounded-full -mr-24 -mt-24 opacity-10"
-          style={{ background: 'radial-gradient(circle, white 0%, transparent 70%)' }} />
-        <div className="absolute right-28 bottom-0 w-40 h-40 rounded-full mb-[-40px] opacity-5"
-          style={{ background: 'white' }} />
-        <div className="absolute left-0 bottom-0 w-48 h-48 rounded-full -ml-20 -mb-20 opacity-5"
-          style={{ background: 'white' }} />
+      <div className="app-page-header relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm"
+        style={{ background: 'linear-gradient(135deg, #0D3B66 0%, #1F6FB2 60%, #1a8fcc 100%)' }}>
+        <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
 
         <div className="relative px-4 sm:px-6 pt-4 sm:pt-5 pb-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/15 backdrop-blur-sm flex items-center justify-center flex-shrink-0 mt-0.5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/15 backdrop-blur-sm border border-white/20 flex items-center justify-center flex-shrink-0">
               <FileText className="h-5 w-5 text-white" />
             </div>
             <div>
-              <p className="text-white/50 text-[10px] font-semibold uppercase tracking-widest mb-1">Registers</p>
-              <h1 className="text-2xl font-bold text-white leading-tight">Document Register</h1>
-              <p className="text-white/60 text-sm mt-0.5">Manage documents with IN/OUT tracking</p>
+              <p className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mb-0.5">Registers</p>
+              <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">Document Register</h1>
+              <p className="text-blue-200 text-sm mt-0.5">Manage documents with IN/OUT tracking</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
+          {/* Uniform action tiles — same as every other page header. */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full sm:w-[min(660px,100%)]
+            [&>button]:h-[38px] [&>button]:w-full [&>button]:min-w-0 [&>button]:justify-center [&>button]:rounded-none
+            [&>button]:bg-white/10 [&>button]:border [&>button]:border-white/25 [&>button]:text-white
+            [&>button]:font-semibold [&>button]:text-sm [&>button]:px-3 [&>button]:shadow-none [&>button:hover]:bg-white/20">
             <Button variant="outline" onClick={handlePrint}
-              className="h-9 px-4 gap-2 rounded-xl text-sm bg-white/10 border-white/25 text-white hover:bg-white/20 backdrop-blur-sm">
+              className="gap-2">
               <Printer className="h-4 w-4" />Print
             </Button>
             {/* ── AI Duplicate Detector ── */}
@@ -637,7 +637,6 @@ export default function DocumentRegister() {
               onClick={handleDetectDocumentDuplicates}
               disabled={detectingDups || documentList.length === 0}
               className="h-9 px-4 gap-2 rounded-xl text-sm backdrop-blur-sm font-semibold transition-all disabled:opacity-40"
-              style={{ backgroundColor: 'rgba(139,92,246,0.25)', borderColor: 'rgba(167,139,250,0.6)', color: '#ede9fe' }}
             >
               {detectingDups
                 ? <><Loader2 className="h-3.5 w-3.5 animate-spin" />Scanning…</>
@@ -645,8 +644,8 @@ export default function DocumentRegister() {
             </Button>
             <Dialog open={dialogOpen} onOpenChange={open => { setDialogOpen(open); if (!open) resetForm(); }}>
               <DialogTrigger asChild>
-                <Button className="bg-white text-emerald-700 hover:bg-green-50 font-semibold rounded-xl px-5 shadow-lg transition-all hover:scale-105 active:scale-95" data-testid="add-document-btn">
-                  <Plus className="mr-2 h-4 w-4" />Add Document
+                <Button className="gap-2 h-[38px] w-full justify-center rounded-xl bg-white/10 border border-white/25 text-white font-semibold text-sm hover:bg-white/20 shadow-none" data-testid="add-document-btn">
+                  <Plus className="h-4 w-4" />Add Document
                 </Button>
               </DialogTrigger>
               <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -899,34 +898,18 @@ export default function DocumentRegister() {
           </div>
         </div>
 
-        {/* ── Stats strip inside banner ── */}
-        <div className="relative px-6 pb-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {[
-            { label: 'Total IN',      value: statsIn,      icon: ArrowDownCircle, color: '#10b981' },
-            { label: 'Total OUT',     value: statsOut,     icon: ArrowUpCircle,   color: '#ef4444' },
-            { label: 'Total Records', value: statsTotal,   icon: FileText,        color: '#6366f1' },
-            { label: 'Out > 30 days', value: statsLongOut, icon: Clock,           color: '#f97316' },
-          ].map(stat => {
-            const Icon = stat.icon;
-            return (
-              <div key={stat.label}
-                className="rounded-xl backdrop-blur-sm px-4 py-3 flex items-center gap-3 cursor-default transition-all hover:scale-[1.03]"
-                style={{ background: 'rgba(255,255,255,0.10)', border: '1px solid rgba(255,255,255,0.18)', backdropFilter: 'blur(8px)' }}>
-                <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0" style={{ background: `${stat.color}30` }}>
-                  <Icon className="h-4 w-4" style={{ color: stat.color }} />
-                </div>
-                <div>
-                  <p className="text-white/50 text-[10px] font-semibold uppercase tracking-widest leading-none">{stat.label}</p>
-                  <p className="text-white text-2xl font-black tabular-nums leading-tight mt-0.5" style={{ fontFamily: "'Roboto Mono', monospace" }}>{stat.value}</p>
-                </div>
-              </div>
-            );
-          })}
-        </div>
       </div>
 
+      {/* ── Stats — below the header ── */}
+      <PageStatCards className="my-4" stats={[
+        { label: 'Total IN',      value: statsIn,      icon: ArrowDownCircle, color: '#10b981' },
+        { label: 'Total OUT',     value: statsOut,     icon: ArrowUpCircle,   color: '#ef4444' },
+        { label: 'Total Records', value: statsTotal,   icon: FileText,        color: '#1F6FB2' },
+        { label: 'Out > 30 days', value: statsLongOut, icon: Clock,           color: '#f97316' },
+      ]} />
+
       {/* ── Page body ── */}
-      <div className="px-6 py-6 space-y-5">
+      <div className="space-y-5">
 
         {/* ── Controls bar ── */}
         <div className="flex flex-col sm:flex-row gap-3 flex-wrap items-center">

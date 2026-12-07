@@ -1,3 +1,4 @@
+import { PageHeader } from '@/components/layout/PageHeader';
 /**
  * TrademarkSphere.jsx — v3 (Dashboard-aligned design + persistent branding)
  *
@@ -2028,50 +2029,32 @@ export default function TrademarkSphere() {
         * { box-sizing: border-box; }
       `}</style>
 
-      <div style={{ minHeight: "100vh", background: T.bg, color: T.text, fontFamily: "'Inter', -apple-system, sans-serif", padding: "24px 24px 48px", overflowX: "hidden" }}>
-        <div style={{ maxWidth: 1400, margin: "0 auto", width: "100%" }}>
+      {/* Full content width — same edges as every other page. */}
+      <div style={{ minHeight: "100%", background: T.bg, color: T.text, fontFamily: "'Inter', -apple-system, sans-serif", paddingBottom: 48, overflowX: "hidden" }}>
+        <div style={{ width: "100%" }}>
 
-          {/* ── Page header — aligned with Dashboard layout ── */}
-          <div style={{ marginBottom: 20 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                <div style={{ width: 44, height: 44, borderRadius: 14, background: "linear-gradient(135deg, #0D3B66, #1F6FB2)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, boxShadow: "0 4px 14px rgba(31,111,178,0.35)" }}>
-                  <Shield size={22} style={{ color: "#fff" }} />
-                </div>
-                <div>
-                  <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: T.text, letterSpacing: "-0.4px" }}>Trademark Sphere</h1>
-                  <p style={{ margin: 0, fontSize: 12, color: T.dimmer, marginTop: 2 }}>Data source: quickcompany.in/trademarks</p>
-                </div>
-              </div>
-              {/* Quick stats strip + page refresh */}
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                {report && (
-                  <>
-                    <VerdictBadge status={report.overall_status} large />
-                    <div style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, padding: "6px 14px", display: "flex", alignItems: "center", gap: 6 }}>
-                      <BarChart3 size={13} style={{ color: T.blueL }} />
-                      <span style={{ fontSize: 12, fontWeight: 700, color: T.text, fontFamily: "'JetBrains Mono', monospace" }}>Risk {report.risk_score}/100</span>
-                    </div>
-                  </>
-                )}
-                <button
-                  type="button"
-                  title="Refresh page"
-                  aria-label="Refresh page"
-                  onClick={() => window.location.reload()}
-                  onMouseEnter={e => { e.currentTarget.style.background = T.raised; e.currentTarget.style.transform = "rotate(90deg)"; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.transform = "rotate(0deg)"; }}
-                  style={{
-                    width: 36, height: 36, borderRadius: 10, border: `1px solid ${T.border}`,
-                    background: "transparent", display: "flex", alignItems: "center", justifyContent: "center",
-                    cursor: "pointer", color: T.muted, flexShrink: 0, transition: "transform 0.35s ease, background 0.15s ease",
-                  }}
-                >
-                  <RefreshCw size={15} />
-                </button>
+          {/* ── Page header — standard blue header; report verdict below it ── */}
+          <PageHeader
+            className="mb-4"
+            icon={Shield}
+            eyebrow="CompliGenie"
+            title="Trademark Sphere"
+            subtitle="Search trademark classes, see verdicts and build ready-to-share reports · data: quickcompany.in"
+            actions={[
+              <button key="refresh" type="button" onClick={() => window.location.reload()} className="inline-flex items-center gap-2">
+                <RefreshCw size={15} /> Refresh
+              </button>,
+            ]}
+          />
+          {report && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
+              <VerdictBadge status={report.overall_status} large />
+              <div style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, padding: "6px 14px", display: "flex", alignItems: "center", gap: 6 }}>
+                <BarChart3 size={13} style={{ color: T.blueL }} />
+                <span style={{ fontSize: 12, fontWeight: 700, color: T.text, fontFamily: "'JetBrains Mono', monospace" }}>Risk {report.risk_score}/100</span>
               </div>
             </div>
-          </div>
+          )}
 
           {/* ── Configuration row: client + branding ── */}
           <div style={{ display: "grid", gridTemplateColumns: "minmax(260px, 360px) 1fr", gap: 16, marginBottom: 16, alignItems: "stretch" }}>

@@ -356,7 +356,7 @@ body:not(.website-surface) #root .roles-nav-tab-btn {
   font-weight: 600 !important;
   line-height: 38px !important;
   white-space: nowrap !important;
-  border-radius: 6px !important;
+  border-radius: 0 !important;
   cursor: pointer !important;
   transition: all 150ms ease !important;
 }
@@ -460,7 +460,7 @@ select.roles-role-select {
   font-size: 13px !important;
   font-weight: 600 !important;
   line-height: 36px !important;
-  border-radius: 6px !important;
+  border-radius: 0 !important;
   border: 1px solid #cbd5e1 !important;
   background-color: #ffffff !important;
   color: #0f172a !important;
@@ -503,7 +503,7 @@ body:not(.website-surface) #root select.roles-user-role-select {
   min-height: 36px !important;
   max-height: 36px !important;
   padding: 0 28px 0 10px !important;
-  border-radius: 6px !important;
+  border-radius: 0 !important;
   font-size: 13px !important;
   font-weight: 500 !important;
   border: 1px solid #cbd5e1 !important;

@@ -43,14 +43,7 @@ export default function Payroll() {
 
   return (
     <div className="p-6 max-w-[1400px] mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Payroll</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Salary processing with EPF, EPS, EDLI, ESI, professional tax and TDS — including ready-to-upload
-          ECR and ESIC return files.
-        </p>
-      </div>
-
+      {/* Title/subtitle come from the People Matrix page header above. */}
       <Tabs defaultValue="run">
         <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="employees"><Users className="w-4 h-4 mr-2" />Employees</TabsTrigger>

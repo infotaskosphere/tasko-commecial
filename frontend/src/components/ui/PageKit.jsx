@@ -24,12 +24,16 @@ import { MiniLoader } from '@/components/ui/GifLoader.jsx';
 
 export { HUB_COLORS };
 
-/** Page wrapper — consistent padding, max width and vertical rhythm. */
+/** Page wrapper — vertical rhythm only.
+ *
+ * Every page uses the full content width with the same edges as the rest of
+ * the app (the layout's <main> already supplies the padding and the overall
+ * max width). The old narrow/medium/wide caps centred some pages in a
+ * thinner column than others, so `width` is accepted but no longer narrows. */
+// eslint-disable-next-line no-unused-vars
 export function PageShell({ children, width = 'wide', className = '' }) {
-  const max =
-    width === 'narrow' ? 'max-w-3xl' : width === 'medium' ? 'max-w-5xl' : 'max-w-7xl';
   return (
-    <div className={`p-4 sm:p-6 ${max} mx-auto space-y-5 ${className}`}>{children}</div>
+    <div className={`w-full min-w-0 space-y-5 ${className}`}>{children}</div>
   );
 }
 

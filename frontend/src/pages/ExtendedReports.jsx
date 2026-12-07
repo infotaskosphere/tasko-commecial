@@ -1185,8 +1185,9 @@ function ExtendedReportsInner() {
   };
 
   return (
-    <div className={`min-h-screen ${isDark ? 'bg-slate-900' : 'bg-slate-50'}`}>
-      <div className="p-4 md:p-6 space-y-5 max-w-[1200px] mx-auto">
+    <div className={`min-h-full ${isDark ? 'bg-slate-900' : ''}`}>
+      {/* Full content width, same edges as every other page. */}
+      <div className="space-y-5 w-full min-w-0">
         <PageHeader
           icon={BarChart3}
           title="Extended Accounting Reports"

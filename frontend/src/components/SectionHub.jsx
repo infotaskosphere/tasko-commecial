@@ -2,6 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { ArrowRight, Loader2 } from 'lucide-react';
+import { PageHeader, PageStatCards } from '@/components/layout/PageHeader';
 
 // Shared brand palette — mirrors DashboardLayout.jsx COLORS so every
 // section hub page (Compliance / Records / Client Proposals) reads as
@@ -26,40 +27,21 @@ export function HubBanner({ icon: Icon, eyebrow, title, subtitle, isDark, stats 
   const hiddenStats = duplicateHeaderStats[eyebrow] || new Set();
   const visibleStats = stats.filter((s) => !hiddenStats.has(s.label));
 
+  // Standard page header (same as PageHeader): nothing but the title block
+  // inside the blue card. Any headline counters render BELOW it as normal
+  // stat cards, like every other page.
   return (
-    <div
-      className="relative overflow-hidden rounded-3xl p-6 sm:p-8 mb-6 shadow-lg"
-      style={{ background: `linear-gradient(135deg, ${HUB_COLORS.deepBlue} 0%, ${HUB_COLORS.mediumBlue} 100%)` }}
-    >
-      <div className="absolute -right-10 -top-10 w-56 h-56 rounded-full bg-white/5" />
-      <div className="absolute -right-4 bottom-0 w-32 h-32 rounded-full bg-white/5" />
-      <div className="relative flex flex-col lg:flex-col xl:flex-row lg:items-start xl:items-center lg:justify-between gap-5 xl:gap-6 min-w-0">
-        <div>
-          {eyebrow && (
-            <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-blue-200 mb-2">
-              {Icon && <Icon className="h-3.5 w-3.5" />} {eyebrow}
-            </p>
-          )}
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">{title}</h1>
-          {subtitle && <p className="text-blue-100/80 text-sm mt-1.5 max-w-xl">{subtitle}</p>}
-        </div>
-
-        {visibleStats.length > 0 && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 w-full xl:w-auto min-w-0">
-            {visibleStats.map((s, i) => (
-              <div
-                key={i}
-                className="min-w-0 w-full xl:min-w-[110px] rounded-xl px-3 sm:px-4 py-3 bg-white/12 backdrop-blur-sm overflow-hidden shadow-sm border-0"
-              >
-                <p className="text-[10px] font-bold uppercase tracking-wider text-blue-100/70 truncate">{s.label}</p>
-                <p className="text-xl font-extrabold text-white mt-0.5">
-                  {s.loading ? <Loader2 className="h-4 w-4 animate-spin" /> : s.value}
-                </p>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+    <div className="mb-6 space-y-4">
+      <PageHeader icon={Icon} eyebrow={eyebrow} title={title} subtitle={subtitle} />
+      {visibleStats.length > 0 && (
+        <PageStatCards
+          stats={visibleStats.map((s) => ({
+            label: s.label,
+            value: s.loading ? <Loader2 className="h-4 w-4 animate-spin text-slate-400" /> : s.value,
+            color: HUB_COLORS.mediumBlue,
+          }))}
+        />
+      )}
     </div>
   );
 }

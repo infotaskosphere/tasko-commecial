@@ -1,3 +1,4 @@
+import { PageHeader } from '@/components/layout/PageHeader';
 import React, { useState, useEffect, useCallback } from 'react';
 import { MiniLoader } from '@/components/ui/GifLoader.jsx';
 import { useDark } from '@/hooks/useDark';
@@ -501,8 +502,15 @@ export default function StaffActivity() {
   if (loading) return <MiniLoader height={400} />;
 
   return (
+    <div className="w-full min-w-0 space-y-4">
+    <PageHeader
+      icon={Users}
+      eyebrow="Taskosphere"
+      title="Staff Activity"
+      subtitle="Login sessions, apps, web and device activity for each team member — pick a person on the left."
+    />
     <motion.div variants={cV} initial="hidden" animate="visible"
-      className="flex min-h-screen" style={{ background: t.pageBg }}>
+      className="flex min-h-[70vh] rounded-2xl border overflow-hidden" style={{ background: t.pageBg, borderColor: t.border }}>
 
       {/* ══ LEFT SIDEBAR ══ */}
       <div className="w-72 flex-shrink-0 flex flex-col border-r"
@@ -1265,5 +1273,6 @@ export default function StaffActivity() {
         </div>
       </div>
     </motion.div>
+    </div>
   );
 }
