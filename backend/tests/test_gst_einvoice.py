@@ -464,6 +464,13 @@ def test_pull_chain_cashfree_then_gstincheck_then_portal(env, monkeypatch):
 
     monkeypatch.setattr(S, "cashfree_lookup", cashfree)
     monkeypatch.setattr(S, "gstincheck_lookup", gstincheck)
+    # only sources that are set up are offered / tried
+    st = client.get(f"{API}/lookup-settings", headers=h).json()["sources"]
+    assert [n for n, v in st.items() if v["working"]] == ["gst_portal"]
+    r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_NEW], "source": "cashfree"})
+    assert r.status_code == 400 and "not set up" in r.json()["detail"]
+    client.put(f"{API}/lookup-settings", headers=h, json={"cashfree_client_id": "CF1", "cashfree_client_secret": "s",
+                                                         "gstincheck_key": "k"})
     r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_NEW, BUYER_KA, "bad"]})
     assert r.status_code == 200, r.text
     res = r.json()
@@ -471,6 +478,24 @@ def test_pull_chain_cashfree_then_gstincheck_then_portal(env, monkeypatch):
     assert calls == [("cashfree", BUYER_NEW), ("gstincheck", BUYER_NEW), ("gstincheck", BUYER_KA)]
     assert res["saved"] == 1 and res["invoices_updated"] == 1 and res["portal_queue"] == [BUYER_KA]
     assert res["sources_used_up"] == ["cashfree"]
+    st = client.get(f"{API}/lookup-settings", headers=h).json()["sources"]
+    assert st["cashfree"]["working"] is False and "whitelisted" in st["cashfree"]["last_message"]
+    assert st["gstincheck"]["working"] is True and st["gstincheck"]["last_ok"] is True
+    # a failing source drops out of Auto until it is fixed: the next pull goes straight to GSTINCheck
+    calls.clear()
+    client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_KA]})
+    assert calls == [("gstincheck", BUYER_KA)]
+    # choosing one source uses only that one; misses are reported, not sent to the portal
+    calls.clear()
+    r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_KA], "source": "gstincheck"}).json()
+    assert calls == [("gstincheck", BUYER_KA)] and r["portal_queue"] == [] and r["results"][0]["ok"] is False
+    # choosing the GST portal queues everything for the captcha search
+    calls.clear()
+    r = client.post(f"{API}/parties/pull", headers=h, json={"gstins": [BUYER_KA], "source": "gst_portal"}).json()
+    assert calls == [] and r["portal_queue"] == [BUYER_KA]
+    # saving new Cashfree keys clears the failure
+    st = client.put(f"{API}/lookup-settings", headers=h, json={"cashfree_client_secret": "new"}).json()["sources"]
+    assert st["cashfree"]["working"] is True and st["cashfree"]["last_ok"] is None
     p = next(x for x in res["results"] if x["gstin"] == BUYER_NEW)["party"]
     assert p["lgl_nm"] == "NOVA MEDICALS PRIVATE LIMITED" and p["pin"] == "440001" and p["loc"] == "Nagpur"
     assert p["addr1"] == "4, Ground Floor, Station Plaza" and p["addr2"] == "Station Road"
@@ -481,13 +506,18 @@ def test_pull_chain_cashfree_then_gstincheck_then_portal(env, monkeypatch):
     def portal(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/searchtp"):
             return httpx.Response(200, text="<html>search</html>", headers={"set-cookie": "CaptchaCookie=abc; Path=/"})
+        if "taxpayerDetails" in request.url.path:  # like the live portal: one cookie name on two paths
+            assert "CaptchaCookie=abc" in request.headers.get("cookie", "")
+            extra = [("set-cookie", "TS01=a; Path=/"), ("set-cookie", "TS01=b; Path=/services")]
+        else:
+            extra = []
         if request.url.path.endswith("/captcha"):
             return httpx.Response(200, content=b"\x89PNG fake", headers={"content-type": "image/png"})
         body = json.loads(request.content)
         attempts.append(body["captcha"])
         if body["captcha"] != "7Kq2p":
-            return httpx.Response(200, json={"errorCode": "SWEB_9000", "message": "Invalid Captcha"})
-        return httpx.Response(200, json={"lgnm": "KARNATAKA PHARMA LLP", "tradeNam": "KARNATAKA PHARMA", "sts": "Active",
+            return httpx.Response(200, json={"errorCode": "SWEB_9000", "message": "Invalid Captcha"}, headers=extra)
+        return httpx.Response(200, headers=extra, json={"lgnm": "KARNATAKA PHARMA LLP", "tradeNam": "KARNATAKA PHARMA", "sts": "Active",
                                          "pradr": {"addr": {"bno": "22", "bnm": "MG Towers", "st": "MG Road",
                                                             "loc": "Bengaluru", "dst": "Bengaluru Urban",
                                                             "pncd": "560001"}}})
@@ -513,6 +543,8 @@ def test_pull_chain_cashfree_then_gstincheck_then_portal(env, monkeypatch):
         transport=httpx.MockTransport(lambda r: httpx.Response(403, text="Access Denied")), headers=kw.get("headers")))
     blocked = client.post(f"{API}/lookup/portal/captcha", headers=h, json={"gstin": BUYER_KA}).json()
     assert blocked["ok"] is False and blocked["reason"] == "refused" and "India" in blocked["message"]
+    st = client.get(f"{API}/lookup-settings", headers=h).json()["sources"]
+    assert st["gst_portal"]["working"] is False
 
 
 def test_cashfree_signature_and_mapping():

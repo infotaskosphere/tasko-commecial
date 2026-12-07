@@ -262,25 +262,56 @@ async def _lookup_ready() -> bool:
 _party_from_registry = S.party_from_registry
 
 
-async def _lookup_party(gstin: str, skip: Optional[set] = None) -> dict:
-    """Cashfree, then GSTINCheck. Sources that are not set up are passed over; one that refuses or runs out of
-    credit is added to `skip` so the rest of a batch does not keep asking it. When neither finds the GSTIN the
-    answer says so ('needs_portal'); the GST portal search with a typed captcha is the last step."""
+SOURCES = ("cashfree", "gstincheck", "gst_portal")
+SOURCE_LABELS = {"cashfree": "Cashfree", "gstincheck": "GSTINCheck", "gst_portal": "GST portal (captcha)"}
+
+
+async def _note_health(name: str, ok: bool, message: str = "") -> None:
+    """Remember whether a source last worked from this server, so Pull only offers working ones."""
+    await db.gst_einvoice_settings.update_one(
+        {"type": "lookup"}, {"$set": {f"health.{name}": {"ok": ok, "message": message[:300], "at": _now()}}},
+        upsert=True)
+
+
+async def _sources_state() -> Dict[str, dict]:
+    cfg = await _lookup_cfg()
+    health = cfg.get("health") or {}
+    configured = {"cashfree": bool(cfg.get("cashfree_client_id") and cfg.get("cashfree_client_secret")),
+                  "gstincheck": bool(await _lookup_key()), "gst_portal": True}
+    out = {}
+    for n in SOURCES:
+        h = health.get(n) or {}
+        working = configured[n] and h.get("ok") is not False
+        out[n] = {"label": SOURCE_LABELS[n], "configured": configured[n], "working": working,
+                  "last_ok": h.get("ok"), "last_message": h.get("message") or "", "last_at": h.get("at") or ""}
+    return out
+
+
+async def _lookup_party(gstin: str, skip: Optional[set] = None, only: Optional[List[str]] = None) -> dict:
+    """Cashfree, then GSTINCheck — only sources that are set up and not known to be failing (or just `only`).
+    One that refuses or runs out of credit is marked failing and added to `skip` for the rest of the batch.
+    When none finds the GSTIN the answer says so ('needs_portal'); the GST portal captcha search comes last."""
     skip = skip if skip is not None else set()
+    state = await _sources_state()
     cfg = await _lookup_cfg()
     tried: List[str] = []
     for name in ("cashfree", "gstincheck"):
-        if name in skip:
+        if name in skip or (only is not None and name not in only):
+            continue
+        if not state[name]["configured"] or (only is None and not state[name]["working"]):
             continue
         res = (await S.cashfree_lookup(gstin, cfg) if name == "cashfree"
                else await S.gstincheck_lookup(gstin, await _lookup_key()))
         if res.get("ok"):
+            if state[name]["last_ok"] is not True:
+                await _note_health(name, True)
             return res
         if res.get("reason") == "not_set":
             continue
         tried.append(res.get("message") or name)
         if res.get("reason") in ("refused", "quota"):
             skip.add(name)
+            await _note_health(name, False, res.get("message") or "")
     return {"ok": False, "reason": "needs_portal", "tried": tried,
             "message": (" ".join(tried) + " " if tried else "") + "Search it on the GST portal (type the captcha)."}
 
@@ -596,13 +627,26 @@ async def pull_parties(body: dict = Body(...), current_user: User = Depends(get_
     gstins = [g for g in gstins if P.gstin_ok(g)][:50]
     if not gstins:
         raise HTTPException(400, "Select at least one valid GSTIN.")
+    source = str(body.get("source") or "auto")
+    if source not in ("auto", *SOURCES):
+        raise HTTPException(400, "Unknown source.")
+    state = await _sources_state()
+    if source != "auto" and not state[source]["configured"]:
+        raise HTTPException(400, f"{SOURCE_LABELS[source]} is not set up. Choose another source.")
     results, saved, invoices, queue = [], 0, 0, []
     skip: set = set()
     for g in gstins:
-        res = await _lookup_party(g, skip)
-        if not res.get("ok"):
+        if source == "gst_portal" or (source == "auto" and not (state["cashfree"]["working"] or state["gstincheck"]["working"])):
             queue.append(g)
-            results.append({"gstin": g, "ok": False, "needs_portal": True, "message": res["message"]})
+            results.append({"gstin": g, "ok": False, "needs_portal": True, "message": "Search on the GST portal."})
+            continue
+        res = await _lookup_party(g, skip, only=None if source == "auto" else [source])
+        if not res.get("ok"):
+            if source == "auto" and state["gst_portal"]["working"]:
+                queue.append(g)
+                results.append({"gstin": g, "ok": False, "needs_portal": True, "message": res["message"]})
+            else:
+                results.append({"gstin": g, "ok": False, "message": res["message"]})
             continue
         party, ok, n = await _save_pulled(g, res)
         saved += int(ok)
@@ -611,7 +655,7 @@ async def pull_parties(body: dict = Body(...), current_user: User = Depends(get_
                         "source": res.get("source"), "invoices_updated": n,
                         "message": "" if ok else "Found, but the registry has no full address / pincode — complete it by hand."})
     return {"results": results, "saved": saved, "invoices_updated": invoices, "portal_queue": queue,
-            "sources_used_up": sorted(skip)}
+            "sources_used_up": sorted(skip), "source": source}
 
 
 @router.post("/lookup/portal/captcha")
@@ -619,7 +663,10 @@ async def portal_captcha(body: dict = Body(...), current_user: User = Depends(ge
     g = P.clean_gstin(body.get("gstin"))
     if not P.gstin_ok(g):
         raise HTTPException(400, "Not a valid GSTIN.")
-    return await S.portal_captcha(g, str(body.get("sid") or ""))
+    res = await S.portal_captcha(g, str(body.get("sid") or ""))
+    if res.get("ok") or res.get("reason") == "refused":
+        await _note_health("gst_portal", bool(res.get("ok")), res.get("message") or "")
+    return res
 
 
 @router.post("/lookup/portal/search")
@@ -629,8 +676,11 @@ async def portal_search(body: dict = Body(...), current_user: User = Depends(get
     if not P.gstin_ok(g) or not cap:
         raise HTTPException(400, "GSTIN and the captcha text are needed.")
     res = await S.portal_search(str(body.get("sid") or ""), g, cap)
+    if res.get("reason") == "refused":
+        await _note_health("gst_portal", False, res.get("message") or "")
     if not res.get("ok"):
         return res
+    await _note_health("gst_portal", True)
     party, ok, n = await _save_pulled(g, res)
     return {"ok": True, "party": party, "saved": ok, "invoices_updated": n, "status": res.get("status"),
             "message": "" if ok else "Found, but the portal shows no full address / pincode — complete it by hand."}
@@ -656,6 +706,7 @@ async def get_lookup_settings(current_user: User = Depends(get_current_user)):
                          "env": cfg.get("cashfree_env") or "production"},
             "gstincheck": {"configured": bool(key), "key": _mask(key)},
             "gst_portal": {"configured": True},
+            "sources": await _sources_state(),
             "can_edit": current_user.role == "admin"}
 
 
@@ -673,6 +724,10 @@ async def put_lookup_settings(body: dict = Body(...), current_user: User = Depen
             upd[f] = ""
     if body.get("cashfree_env") in ("production", "sandbox"):
         upd["cashfree_env"] = body["cashfree_env"]
+    if any(k.startswith("cashfree") for k in upd):
+        upd["health.cashfree"] = {}
+    if "gstincheck_key" in upd:
+        upd["health.gstincheck"] = {}
     if upd.get("cashfree_public_key"):
         try:
             S.cashfree_signature("check", upd["cashfree_public_key"], now=0)
@@ -698,7 +753,11 @@ async def test_lookup(body: dict = Body(default={}), current_user: User = Depend
                else await S.gstincheck_lookup(g, await _lookup_key()))
         out[name] = {"ok": bool(res.get("ok")), "name": (res.get("party") or {}).get("lgl_nm"),
                      "message": "Works" if res.get("ok") else res.get("message")}
+        if res.get("reason") != "not_set":
+            # a GSTIN the source simply doesn't know still means the source works
+            await _note_health(name, bool(res.get("ok")) or res.get("reason") == "not_found", out[name]["message"] or "")
     cap = await S.portal_captcha(g)
+    await _note_health("gst_portal", bool(cap.get("ok")), cap.get("message") or "")
     out["gst_portal"] = {"ok": bool(cap.get("ok")),
                          "message": "Captcha received — the GST portal answers this server" if cap.get("ok")
                          else cap.get("message")}

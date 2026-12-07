@@ -8,7 +8,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CheckCircle2, Clock, Download, ExternalLink, FileSpreadsheet, FileUp, Loader2, Pencil, QrCode,
-  RefreshCw, Search, ShieldAlert, ShieldCheck, Trash2, Upload, X, Ban, Building2, ListChecks, Info, Users, Save, BookOpen, ChevronDown, ArrowRight,
+  RefreshCw, Search, ShieldAlert, ShieldCheck, Trash2, Upload, X, Ban, Building2, ListChecks, Info, Users, Save, BookOpen, ChevronDown, ArrowRight, Plus,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { saveAs } from 'file-saver';
@@ -53,9 +53,41 @@ async function openClearTax(gstin) {
   try { await navigator.clipboard.writeText(gstin); toast.info(`${gstin} copied — paste it in the ClearTax search box`); } catch { toast.info(`Search ${gstin} on ClearTax`); }
   window.open(CLEARTAX, '_blank', 'noopener,noreferrer');
 }
+const SOURCE_KEY = 'einv-pull-source';
+const getPullSource = () => { try { return localStorage.getItem(SOURCE_KEY) || 'auto'; } catch { return 'auto'; } };
+const setPullSource = (v) => { try { localStorage.setItem(SOURCE_KEY, v); } catch { /* ignore */ } window.dispatchEvent(new Event('einv-sources-changed')); };
+
+/** Lookup sources and whether each works right now (set up, and not refused / out of credit last time). */
+function useSources() {
+  const [st, setSt] = useState(null);
+  const load = useCallback(async () => { try { setSt((await api.get(`${API}/lookup-settings`)).data); } catch { setSt(null); } }, []);
+  useEffect(() => {
+    load();
+    window.addEventListener('einv-sources-changed', load);
+    return () => window.removeEventListener('einv-sources-changed', load);
+  }, [load]);
+  return [st, load];
+}
+
+/** "Pull from" — Auto (working sources in order) or one working source. */
+function SourcePicker({ className = '' }) {
+  const [st] = useSources();
+  const [val, setVal] = useState(getPullSource);
+  const working = st ? Object.entries(st.sources).filter(([, v]) => v.working) : [];
+  useEffect(() => { if (st && val !== 'auto' && !working.some(([k]) => k === val)) { setVal('auto'); setPullSource('auto'); } }, [st]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!st) return null;
+  return (
+    <select className={`${inputCls} ${className}`} value={val} title="Which source Pull uses — only working sources are listed"
+      onChange={(e) => { setVal(e.target.value); setPullSource(e.target.value); }}>
+      <option value="auto">Pull from: Auto ({working.map(([, v]) => v.label.replace(' (captcha)', '')).join(' → ') || 'none'})</option>
+      {working.map(([k, v]) => <option key={k} value={k}>Pull from: {v.label} only</option>)}
+    </select>
+  );
+}
+
 /** Pull registered name / address / pincode for these buyer GSTINs: Cashfree → GSTINCheck on the server (50 per
  *  request); whatever they can't answer opens the GST portal search, where the person types each captcha. */
-async function pullParties(gstins, onDone) {
+async function pullParties(gstins, onDone, source = getPullSource()) {
   const list = [...new Set(gstins.filter(Boolean))];
   if (!list.length) { toast.info('Select buyers with a GSTIN first.'); return null; }
   const id = toast.loading(`Pulling details for ${list.length} GSTIN(s)…`);
@@ -63,7 +95,7 @@ async function pullParties(gstins, onDone) {
   const all = [], queue = [], incomplete = [];
   for (let i = 0; i < list.length; i += 50) {
     try {
-      const { data } = await api.post(`${API}/parties/pull`, { gstins: list.slice(i, i + 50) }, { timeout: 600000 });
+      const { data } = await api.post(`${API}/parties/pull`, { gstins: list.slice(i, i + 50), source }, { timeout: 600000 });
       saved += data.saved; updated += data.invoices_updated; all.push(...data.results);
       queue.push(...(data.portal_queue || []));
       incomplete.push(...data.results.filter((r) => r.ok && !r.saved));
@@ -71,6 +103,9 @@ async function pullParties(gstins, onDone) {
     } catch (e) { toast.error(errText(e, 'Lookup failed'), { duration: 10000 }); break; }
   }
   toast.dismiss(id);
+  window.dispatchEvent(new Event('einv-sources-changed')); // a source may have just failed or started working
+  const missed = all.filter((r) => !r.ok && !r.needs_portal);
+  if (missed.length) toast.warning(`${missed.length} not found: ${missed.slice(0, 3).map((m) => `${m.gstin} — ${m.message}`).join('; ')}${missed.length > 3 ? '…' : ''}`, { duration: 10000 });
   if (saved) toast.success(`${saved} part(ies) saved to the party master — ${updated} invoice(s) updated`, { duration: 8000 });
   if (incomplete.length) toast.warning(`${incomplete.length} found without a full address / pincode — finish them on Party Master.`, { duration: 10000 });
   if (queue.length) {
@@ -116,6 +151,7 @@ function PortalSearchHost() {
   const close = (n = saved) => {
     if (queue.length) toast.info(`GST portal search finished — ${n} part(ies) saved.`);
     setQueue([]); setCap(null); setMsg('');
+    window.dispatchEvent(new Event('einv-sources-changed'));
     doneRef.current?.(); doneRef.current = null;
   };
   const next = (n = saved) => {
@@ -176,6 +212,7 @@ function PortalSearchHost() {
 /** Party Master → which sources Pull uses, in order, and their keys (admin). */
 function LookupSourcesCard() {
   const [st, setSt] = useState(null);
+  const [setup, setSetup] = useState({});
   const [f, setF] = useState({ cashfree_client_id: '', cashfree_client_secret: '', cashfree_public_key: '', cashfree_env: 'production', gstincheck_key: '' });
   const [busy, setBusy] = useState('');
   const [testG, setTestG] = useState('');
@@ -183,30 +220,49 @@ function LookupSourcesCard() {
   const load = useCallback(async () => {
     try { const { data } = await api.get(`${API}/lookup-settings`); setSt(data); setF((x) => ({ ...x, cashfree_env: data.cashfree.env })); } catch { setSt(null); }
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    window.addEventListener('einv-sources-changed', load);
+    return () => window.removeEventListener('einv-sources-changed', load);
+  }, [load]);
   if (!st) return null;
   const save = async (extra = {}) => {
     setBusy('save');
     try {
       const { data } = await api.put(`${API}/lookup-settings`, { ...f, ...extra });
       setSt(data); setF({ cashfree_client_id: '', cashfree_client_secret: '', cashfree_public_key: '', cashfree_env: data.cashfree.env, gstincheck_key: '' });
-      toast.success('Lookup sources saved');
+      setSetup({}); window.dispatchEvent(new Event('einv-sources-changed'));
+      toast.success('Lookup sources saved — use Test all sources to confirm they work');
     } catch (e) { toast.error(errText(e, 'Could not save')); } finally { setBusy(''); }
   };
   const runTest = async () => {
     setBusy('test'); setTest(null);
-    try { setTest((await api.post(`${API}/lookup-settings/test`, { gstin: testG }, { timeout: 120000 })).data); }
+    try { setTest((await api.post(`${API}/lookup-settings/test`, { gstin: testG }, { timeout: 120000 })).data); window.dispatchEvent(new Event('einv-sources-changed')); }
     catch (e) { toast.error(errText(e, 'Test failed')); } finally { setBusy(''); }
   };
+  const health = (k) => {
+    const v = st.sources?.[k] || {};
+    if (!v.configured) return chip(false, 'Not set up');
+    if (v.last_ok === false) return <span title={v.last_message} className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 border bg-red-50 text-red-700 border-red-200">Failed — not used</span>;
+    if (v.last_ok === true) return chip(true, 'Working');
+    return <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 border bg-amber-50 text-amber-700 border-amber-200">Not tested yet</span>;
+  };
+  const lastMsg = (k) => { const v = st.sources?.[k] || {}; return v.last_ok === false && v.last_message ? <p className="text-[11px] text-red-600">Last error: {v.last_message}</p> : null; };
+  const open = (k) => st.sources?.[k]?.configured || setup[k];
+  const setupBtn = (k, label) => st.can_edit
+    ? <Button variant="outline" className="h-8 gap-1.5 w-full" onClick={() => setSetup({ ...setup, [k]: true })}><Plus className="h-3.5 w-3.5" />Set up {label}</Button>
+    : <p className="text-[11px] text-slate-400">Not set up — an admin can add it.</p>;
   const chip = (ok, label = ok ? 'Set up' : 'Not set') => <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 border ${ok ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-500 border-slate-200'}`}>{label}</span>;
   const inp = (k, ph, type = 'text') => <input type={type} className={`${inputCls} w-full`} placeholder={ph} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} autoComplete="off" disabled={!st.can_edit} />;
   return (
-    <Card title="Where Pull looks (tried in this order)" icon={PullIcon}
-      actions={st.can_edit ? <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy === 'save'} onClick={() => save()}>{busy === 'save' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}Save</Button> : <span className="text-xs text-slate-500">Only an admin can change these.</span>}>
+    <Card title="Where Pull looks (tried in this order — failed or unset sources are skipped)" icon={PullIcon}
+      actions={st.can_edit && (st.cashfree.configured || st.gstincheck.configured || Object.values(setup).some(Boolean)) ? <Button className="h-9 bg-[#0D3B66] text-white gap-1.5" disabled={busy === 'save'} onClick={() => save()}>{busy === 'save' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}Save</Button> : <span className="text-xs text-slate-500">Only an admin can change these.</span>}>
       <div className="grid lg:grid-cols-3 gap-3">
         <div className="border border-slate-200 dark:border-slate-700 p-3 space-y-2">
-          <div className="flex items-center justify-between"><b className="text-sm">1 · Cashfree</b>{chip(st.cashfree.configured)}</div>
+          <div className="flex items-center justify-between"><b className="text-sm">1 · Cashfree</b>{health('cashfree')}</div>
           <p className="text-[11px] text-slate-500">Paid per GSTIN, instant, works for bulk. Cashfree only accepts whitelisted IPs: add the backend's outbound IPs (Render dashboard → the backend service → Connect → Outbound) in Cashfree Secure ID, and optionally the 2FA public key.</p>
+          {lastMsg('cashfree')}
+          {!open('cashfree') ? setupBtn('cashfree', 'Cashfree') : <>
           {inp('cashfree_client_id', st.cashfree.client_id ? `Client ID ${st.cashfree.client_id}` : 'Client ID')}
           {inp('cashfree_client_secret', st.cashfree.has_secret ? 'Client secret saved — type to replace' : 'Client secret', 'password')}
           <textarea className={`${inputCls} w-full h-16 py-1.5 font-mono text-[11px]`} placeholder={st.cashfree.has_public_key ? 'Public key saved — paste to replace' : '2FA public key (optional) — -----BEGIN PUBLIC KEY-----'} value={f.cashfree_public_key} onChange={(e) => setF({ ...f, cashfree_public_key: e.target.value })} disabled={!st.can_edit} />
@@ -214,16 +270,21 @@ function LookupSourcesCard() {
             <option value="production">Production</option><option value="sandbox">Sandbox (test data only)</option>
           </select>
           {st.can_edit && st.cashfree.configured && <button className="text-[11px] text-red-600 hover:underline" onClick={() => save({ clear: ['cashfree_client_id', 'cashfree_client_secret', 'cashfree_public_key'] })}>Remove Cashfree</button>}
+          </>}
         </div>
         <div className="border border-slate-200 dark:border-slate-700 p-3 space-y-2">
-          <div className="flex items-center justify-between"><b className="text-sm">2 · GSTINCheck</b>{chip(st.gstincheck.configured)}</div>
+          <div className="flex items-center justify-between"><b className="text-sm">2 · GSTINCheck</b>{health('gstincheck')}</div>
           <p className="text-[11px] text-slate-500">Used when Cashfree is not set up, refuses, runs out of balance or doesn't find the GSTIN. Key from gstincheck.co.in (small free tier, then paid).</p>
+          {lastMsg('gstincheck')}
+          {!open('gstincheck') ? setupBtn('gstincheck', 'GSTINCheck') : <>
           {inp('gstincheck_key', st.gstincheck.key ? `Key ${st.gstincheck.key} — type to replace` : 'GSTINCheck API key', 'password')}
           {st.can_edit && st.gstincheck.configured && <button className="text-[11px] text-red-600 hover:underline" onClick={() => save({ clear: ['gstincheck_key'] })}>Remove key</button>}
+          </>}
         </div>
         <div className="border border-slate-200 dark:border-slate-700 p-3 space-y-2">
-          <div className="flex items-center justify-between"><b className="text-sm">3 · GST portal</b>{chip(true, 'Always on')}</div>
-          <p className="text-[11px] text-slate-500">Free. For GSTINs the first two can't answer, the GST portal's Search Taxpayer captcha opens here and you type it — one per GSTIN. The portal may refuse servers outside India; use Test to check.</p>
+          <div className="flex items-center justify-between"><b className="text-sm">3 · GST portal</b>{health('gst_portal')}</div>
+          <p className="text-[11px] text-slate-500">Free. For GSTINs the first two can't answer, the GST portal's Search Taxpayer captcha opens here and you type it — one per GSTIN.</p>
+          {lastMsg('gst_portal')}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 mt-3">
@@ -1070,6 +1131,7 @@ function PartiesView() {
       <Card title="Fill buyer details once" icon={Users}
         actions={<>
           <input className={inputCls} placeholder="Search GSTIN or name…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <SourcePicker />
           <Button variant="outline" className="h-9 gap-1.5 text-[#1F6FB2]" disabled={pulling || !needs.length}
             title="Pull name, address and pincode for the selected buyers (or all listed when none is selected)"
             onClick={() => pullPicked(picked.size ? [...picked] : shown.map((r) => r.gstin))}>

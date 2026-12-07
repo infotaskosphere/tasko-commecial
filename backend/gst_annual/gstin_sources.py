@@ -13,6 +13,7 @@ Every source returns {"ok": True, "party": {...}, "status": "Active", "source": 
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import secrets
 import time
@@ -136,7 +137,22 @@ async def gstincheck_lookup(gstin: str, key: str) -> dict:
 
 # ── 3. GST portal search, captcha typed by the person ───────────────────────
 
+logger = logging.getLogger(__name__)
+
 _SESSIONS: Dict[str, dict] = {}
+
+
+def _dump_cookies(jar: httpx.Cookies) -> list:
+    """Keep every cookie with its domain and path — the portal sets the same name on several paths, so a plain
+    name→value dict would raise CookieConflict."""
+    return [{"name": c.name, "value": c.value, "domain": c.domain, "path": c.path} for c in jar.jar]
+
+
+def _load_cookies(items: Optional[list]) -> httpx.Cookies:
+    jar = httpx.Cookies()
+    for c in items or []:
+        jar.set(c["name"], c["value"], domain=c.get("domain") or "", path=c.get("path") or "/")
+    return jar
 SESSION_TTL = 600
 
 
@@ -161,14 +177,15 @@ async def portal_captcha(gstin: str, sid: str = "") -> dict:
     _prune()
     sess = _SESSIONS.get(sid) if sid else None
     try:
-        async with _client(headers=BROWSER_HEADERS, cookies=(sess or {}).get("cookies")) as cl:
+        async with _client(headers=BROWSER_HEADERS, cookies=_load_cookies((sess or {}).get("cookies"))) as cl:
             if not sess:
                 page = await cl.get(PORTAL_PAGE)
                 if _blocked(page):
                     return {"ok": False, "reason": "refused", "message": BLOCKED_MSG}
             img = await cl.get(PORTAL_CAPTCHA, params={"rnd": str(time.time())}, headers={"Referer": PORTAL_PAGE})
-            cookies = dict(cl.cookies)
-    except Exception:
+            cookies = _dump_cookies(cl.cookies)
+    except Exception as exc:
+        logger.warning("GST portal captcha failed: %s: %s", type(exc).__name__, exc)
         return {"ok": False, "reason": "network", "message": "The GST portal did not answer. Try again in a minute."}
     if _blocked(img):
         return {"ok": False, "reason": "refused", "message": BLOCKED_MSG}
@@ -189,11 +206,12 @@ async def portal_search(sid: str, gstin: str, captcha: str) -> dict:
         return {**fresh, "ok": False, "reason": "captcha", "message": "The captcha expired — type the new one.",
                 "retry": fresh.get("ok", False)}
     try:
-        async with _client(headers=BROWSER_HEADERS, cookies=sess["cookies"]) as cl:
+        async with _client(headers=BROWSER_HEADERS, cookies=_load_cookies(sess["cookies"])) as cl:
             r = await cl.post(PORTAL_SEARCH, json={"gstin": gstin, "captcha": captcha.strip()},
                               headers={"Referer": PORTAL_PAGE, "Origin": PORTAL, "Content-Type": "application/json"})
-            sess["cookies"] = dict(cl.cookies)
-    except Exception:
+            sess["cookies"] = _dump_cookies(cl.cookies)
+    except Exception as exc:
+        logger.warning("GST portal search failed: %s: %s", type(exc).__name__, exc)
         return {"ok": False, "reason": "network", "message": "The GST portal did not answer. Try again."}
     if _blocked(r):
         return {"ok": False, "reason": "refused", "message": BLOCKED_MSG}
@@ -216,4 +234,5 @@ async def portal_search(sid: str, gstin: str, captcha: str) -> dict:
         _SESSIONS.pop(sid, None)
         return {"ok": False, "reason": "not_found", "message": "The GST portal has no taxpayer with this GSTIN."}
     _SESSIONS.pop(sid, None)
+    logger.warning("GST portal search: unexpected answer %s %s", r.status_code, r.text[:300])
     return {"ok": False, "reason": "network", "message": f"The GST portal answered unexpectedly{(': ' + msg) if msg else ''}."}
