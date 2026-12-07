@@ -11,7 +11,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { PopupHeader } from '@/components/ui/popup-header';
 import api from '@/lib/api';
 import {
-  Upload, CheckCircle2, AlertTriangle, Download, Search, ArrowLeft, RefreshCw, ArrowLeftRight, Info, X, Globe, BookOpen, FileText, FileSpreadsheet, Building2, Hash, MapPin, Phone, Mail, Calendar, ChevronRight, ScanSearch, Filter, Tag, ArrowUpDown, ChevronsUpDown, History, Clock, Trash2, ChevronDown, User, Loader2, FolderOpen, Edit3, MessageSquare, Sparkles, Layers, Plus, BarChart3, TrendingUp, ShieldCheck, Save, CalendarClock
+  Upload, CheckCircle2, AlertTriangle, Download, Search, ArrowLeft, RefreshCw, ArrowLeftRight, Info, X, Globe, BookOpen, FileText, FileSpreadsheet, Building2, Hash, MapPin, Phone, Mail, Calendar, ChevronRight, ScanSearch, Filter, Tag, ArrowUpDown, ChevronsUpDown, History, Clock, Trash2, ChevronDown, User, Loader2, FolderOpen, Edit3, MessageSquare, Sparkles, Layers, Plus, BarChart3, TrendingUp, ShieldCheck, Save, CalendarClock, Receipt, LayoutDashboard, ListChecks, QrCode, Users
 } from 'lucide-react';
 import { toast } from 'sonner';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
@@ -21,6 +21,8 @@ const GSTAnnualReturns = React.lazy(() => import('./GSTAnnualReturns.jsx'));
 const GSTBulkReco = React.lazy(() => import('./GSTBulkReco.jsx'));
 const PortalConnect = React.lazy(() => import('./GSTPortalConnect.jsx'));
 const GspFetchLazy = React.lazy(() => import('./GSTPortalConnect.jsx').then((m) => ({ default: m.GspFetch })));
+const GSTEInvoiceLazy = React.lazy(() => import('./GSTEInvoice.jsx'));
+const GSTStatusBoardLazy = React.lazy(() => import('./GSTEInvoice.jsx').then((m) => ({ default: m.GSTStatusBoard })));
 
 // GST Sphere modules: each has its own sub-navigation under the header.
 const SPHERE_MODULES = [
@@ -30,6 +32,21 @@ const SPHERE_MODULES = [
     sub: 'Prepare the GSTR-9 annual return from portal returns and books, with every table reconciled.' },
   { id: 'gstr9c', label: 'GSTR-9C Reconciliation', short: 'GSTR-9C', icon: FileSpreadsheet, badge: 'New',
     sub: 'Reconcile audited financials with GSTR-9 and draft the reasons for every difference.' },
+  { id: 'einvoice', label: 'E-Invoice', short: 'E-Invoice', icon: Receipt, badge: 'New',
+    sub: 'Create e-invoices from Excel or Finix, check them, upload on the free e-invoice portal and bring back IRN & QR.' },
+  { id: 'board',  label: 'Client GST Status',     short: 'Status', icon: LayoutDashboard,
+    sub: 'Every client at a glance — e-invoices, 2B reconciliation, GSTR-9/9C and GSTIN health.' },
+];
+const EINV_VIEWS = [
+  { id: 'invoices', label: 'Invoices',          icon: ListChecks },
+  { id: 'create',   label: 'Create',            icon: Plus },
+  { id: 'parties',  label: 'Party Master',      icon: Users },
+  { id: 'results',  label: 'Import Results',    icon: Upload },
+  { id: 'tracker',  label: '30-Day Tracker',    icon: CalendarClock },
+  { id: 'gstr1',    label: 'GSTR-1 Check',      icon: ArrowLeftRight },
+  { id: 'verify',   label: 'Verify Supplier QR', icon: QrCode },
+  { id: 'monitor',  label: 'GSTIN Monitor',     icon: ShieldCheck },
+  { id: 'guide',    label: 'Guide',             icon: BookOpen },
 ];
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -6160,8 +6177,9 @@ export default function GSTReconciliation() {
   const [pageView,        setPageView]        = useState('new');   // 2B module: 'new' | 'history' | 'clients'
   const [sphereModule,    setSphereModule]    = useState(() => {   // '2b' | 'gstr9' | 'gstr9c'
     const v = new URLSearchParams(window.location.search).get('view');
-    return v === 'gstr9' || v === 'gstr9c' ? v : '2b';
+    return ['gstr9', 'gstr9c', 'einvoice', 'board'].includes(v) ? v : '2b';
   });
+  const [einvView,        setEinvView]        = useState('invoices'); // E-Invoice module sub-page
   const [annualView,      setAnnualView]      = useState(() => (new URLSearchParams(window.location.search).get('return') ? 'history' : 'new'));
   const [annualNav,       setAnnualNav]       = useState(0);       // bumps to close an open annual return when the sub-nav is used
   const [connectOpen,     setConnectOpen]     = useState(false);   // Portal Connect drawer
@@ -7170,10 +7188,10 @@ export default function GSTReconciliation() {
           )}
 
         {/* ── Module sub-navigation ── */}
-        {!results && (
+        {!results && sphereModule !== 'board' && (
           <div className="mb-5 flex">
             <div className="flex gap-1 overflow-x-auto no-scrollbar bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-1 shadow-sm max-w-full">
-              {(sphereModule === '2b'
+              {(sphereModule === 'einvoice' ? EINV_VIEWS : sphereModule === '2b'
                 ? [
                     { id: 'new',     label: 'New Reconciliation', icon: Plus },
                     { id: 'clients', label: 'Clients',            icon: Building2 },
@@ -7186,12 +7204,13 @@ export default function GSTReconciliation() {
                     { id: 'bulk',    label: 'Bulk (CA firm)', icon: Layers },
                   ]
               ).map(v => {
-                const active = sphereModule === '2b' ? pageView === v.id : annualView === v.id;
+                const active = sphereModule === 'einvoice' ? einvView === v.id : sphereModule === '2b' ? pageView === v.id : annualView === v.id;
                 return (
                   <button
                     key={v.id}
                     onClick={() => {
-                      if (sphereModule === '2b') { setPageView(v.id); setClientDetail(null); }
+                      if (sphereModule === 'einvoice') { setEinvView(v.id); }
+                      else if (sphereModule === '2b') { setPageView(v.id); setClientDetail(null); }
                       else { setAnnualView(v.id); setAnnualNav(n => n + 1); }
                     }}
                     className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-all ${
@@ -7209,8 +7228,23 @@ export default function GSTReconciliation() {
           </div>
         )}
 
+        {/* ── E-Invoice (free bulk-upload route) & client status board ── */}
+        {sphereModule === 'einvoice' && !results && (
+          <React.Suspense fallback={<div className="flex justify-center p-16"><Loader2 className="h-6 w-6 animate-spin text-indigo-500" /></div>}>
+            <GSTEInvoiceLazy view={einvView} onViewChange={setEinvView} />
+          </React.Suspense>
+        )}
+        {sphereModule === 'board' && !results && (
+          <React.Suspense fallback={<div className="flex justify-center p-16"><Loader2 className="h-6 w-6 animate-spin text-indigo-500" /></div>}>
+            <GSTStatusBoardLazy onOpen={(target) => {
+              if (target === 'einvoice') { setSphereModule('einvoice'); setEinvView('invoices'); }
+              else { setSphereModule('gstr9'); setAnnualView('history'); setAnnualNav(n => n + 1); }
+            }} />
+          </React.Suspense>
+        )}
+
         {/* ── GSTR-9 / GSTR-9C ── */}
-        {sphereModule !== '2b' && !results && (
+        {(sphereModule === 'gstr9' || sphereModule === 'gstr9c') && !results && (
           <React.Suspense fallback={<div className="flex justify-center p-16"><Loader2 className="h-6 w-6 animate-spin text-indigo-500" /></div>}>
             <GSTAnnualReturns
               key={`${sphereModule}-${annualNav}`}

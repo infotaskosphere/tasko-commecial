@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
 import uuid
-import hashlib
+
 import logging
 
 logger = logging.getLogger("einvoice_engine")
@@ -28,39 +28,18 @@ class NICGovEInvoiceAdapter(EInvoiceAdapter):
     """
     Government National Informatics Centre (NIC) production API implementation.
     """
+    # An IRN is only real when the Invoice Registration Portal issues it. This adapter used to make one up
+    # (SHA-256 of GSTIN + FY + number with a random Ack No) — never do that: a fabricated IRN on an invoice is
+    # worse than none. Real IRNs come from GST Sphere → E-Invoice (portal bulk upload, results imported back)
+    # in backend/gst_annual/einvoice.py.
     async def generate_irn(self, invoice_data: Dict[str, Any]) -> Dict[str, Any]:
-        # Future live Government production API call. For now, simulates compliant signature generation.
-        logger.info("Generating IRN via NIC Government API adapter.")
-        
-        # In e-Invoicing, IRN is a SHA-256 hash of (Supplier GSTIN + FY + Doc Type + Doc Number)
-        sgstin = invoice_data.get("supplier_gstin", "00XXXXX0000X0Z0").strip().upper()
-        doc_no = invoice_data.get("invoice_no", "").strip()
-        doc_type = "INV"
-        fy = "2026-27"
-        
-        raw_str = f"{sgstin}{fy}{doc_type}{doc_no}"
-        irn = hashlib.sha256(raw_str.encode()).hexdigest()
-        
-        ack_no = int(uuid.uuid4().int >> 96) # Mock 15 digit acknowledgement number
-        
-        return {
-            "status": "SUCCESS",
-            "irn": irn,
-            "ack_no": ack_no,
-            "ack_date": invoice_data.get("invoice_date", "2026-07-19"),
-            "qr_code_data": f"GSTIN:{sgstin}|IRN:{irn[:10]}...|AckNo:{ack_no}",
-            "cancellation_status": "ACTIVE"
-        }
+        raise NotImplementedError(
+            "IRNs are issued only by the e-invoice portal. Use GST Sphere → E-Invoice: download the bulk JSON, "
+            "upload it on einvoice1.gst.gov.in and import the result here.")
 
     async def cancel_irn(self, irn: str, cancel_reason: int, remarks: str) -> Dict[str, Any]:
-        logger.info(f"Cancelling IRN {irn} via NIC Government API adapter.")
-        return {
-            "status": "CANCELLED",
-            "irn": irn,
-            "cancel_date": "2026-07-19",
-            "reason_code": cancel_reason,
-            "remarks": remarks
-        }
+        raise NotImplementedError(
+            "Cancel the IRN on einvoice1.gst.gov.in (within 24 hours), then mark it cancelled in GST Sphere → E-Invoice.")
 
     async def validate_einvoice(self, einvoice_data: Dict[str, Any]) -> Dict[str, Any]:
         irn = einvoice_data.get("irn")

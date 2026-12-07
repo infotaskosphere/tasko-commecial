@@ -1681,6 +1681,21 @@ def _build_invoice_pdf(inv: dict, company: dict) -> BytesIO:
     pdf.set_x(due_x)
     _cell(pdf, due_w, 5, _s(supply_label), align="R", nl=True)
 
+    # E-invoice (IRN from GST Sphere → E-Invoice). The scannable signed QR is shown/downloaded in GST Sphere.
+    _einv = inv.get("einvoice") or {}
+    if _einv.get("irn") and _einv.get("status") == "registered":
+        pdf.set_x(due_x)
+        pdf.set_font("Helvetica", "B", 7)
+        pdf.set_text_color(*DARK)
+        _cell(pdf, due_w, 4, _s(f"IRN: {_einv['irn'][:32]}"), align="R", nl=True)
+        pdf.set_x(due_x)
+        _cell(pdf, due_w, 4, _s(_einv["irn"][32:]), align="R", nl=True)
+        pdf.set_x(due_x)
+        pdf.set_font("Helvetica", "", 7)
+        pdf.set_text_color(*MUTED)
+        _cell(pdf, due_w, 4, _s(f"Ack No: {_einv.get('ack_no', '')}  ·  Ack Dt: {str(_einv.get('ack_dt', ''))[:16]}"),
+              align="R", nl=True)
+
     # Divider
     div_y = max(pdf.get_y(), info_y + 30) + 2
     pdf.set_draw_color(*_lighten(BRAND, 0.70))

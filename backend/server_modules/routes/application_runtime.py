@@ -696,10 +696,12 @@ from backend.gst_annual.vendors import router as gst_annual_vendors_router  # no
 from backend.gst_annual.bulk import router as gst_annual_bulk_router  # noqa: E402
 from backend.gst_annual.connector import router as gst_annual_connector_router  # noqa: E402
 from backend.gst_annual.gsp import router as gst_annual_gsp_router  # noqa: E402
+from backend.gst_annual.einvoice import router as gst_annual_einvoice_router  # noqa: E402
 api_router.include_router(gst_annual_vendors_router)    # supplier follow-up
 api_router.include_router(gst_annual_bulk_router)       # bulk GSTR-9 for CA firms
 api_router.include_router(gst_annual_connector_router)  # portal inbox + browser connector
 api_router.include_router(gst_annual_gsp_router)        # GSTN API through a GSP
+api_router.include_router(gst_annual_einvoice_router)   # E-invoice: free bulk-upload route (no GSP)
 from backend.gst_annual.credentials import router as gst_annual_credentials_router  # noqa: E402
 api_router.include_router(gst_annual_credentials_router)  # GST portal logins in the Password Vault
 api_router.include_router(invoicing_router)
