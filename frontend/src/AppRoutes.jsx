@@ -61,10 +61,9 @@ const TaxRules = lazy(() => import('./pages/TaxRules.jsx'));
 const ExtendedReports = lazy(() => import('./pages/ExtendedReports.jsx'));
 const DueDates = lazy(() => import('./pages/DueDates.jsx'));
 const ImportInvoices = lazy(() => import('./pages/ImportInvoices.jsx'));
-const Reports = lazy(() => import('./pages/Reports.jsx'));
 const TaskAudit = lazy(() => import('./pages/TaskAudit.jsx'));
 const Users = lazy(() => import('./pages/Users.jsx'));
-const StaffActivity = lazy(() => import('./pages/StaffActivity.jsx'));
+const ActivityTracker = lazy(() => import('./pages/ActivityTracker.jsx'));
 const ClientPortalManagerPage = lazy(() => import('./pages/ClientPortalManagerPage.jsx'));
 const WhatsAppHub = lazy(() => import('./pages/WhatsAppHub.jsx'));
 const Leave = lazy(() => import('./pages/governed/Leave.jsx'));
@@ -215,9 +214,23 @@ function LinkedAdminPageGate({ module, page, children }) {
   const { user, isPlatformOwner } = useAuth();
   if (!user) return <Navigate to="/login" replace />;
   if (isPlatformOwner || !isCommercialTenant(user)) return children;
-  const allowed = Boolean(user?.permissions?.[page]);
+  const allowed = (Array.isArray(page) ? page : [page]).some((p) => Boolean(user?.permissions?.[p]));
   if (!hasModuleAccess(user, module) || !allowed) return <Navigate to={firstAccessiblePath(user)} replace />;
   return children;
+}
+
+// Activity Tracker: admins, and users their admin granted Team Activity or Reports. Licensee workspaces also need
+// Taskosphere on the licence (the pages come with it).
+function ActivityTrackerGate({ children }) {
+  const { user, isPlatformOwner } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+  if (isPlatformOwner) return children;
+  if (isCommercialTenant(user)) {
+    return canAccessPath(user, '/activity-tracker') ? children : <Navigate to={firstAccessiblePath(user)} replace />;
+  }
+  const isAdmin = String(user.role || '').toLowerCase() === 'admin';
+  const granted = ['can_view_staff_activity', 'can_view_reports'].some((p) => user.permissions?.[p] === true);
+  return isAdmin || granted ? children : <Navigate to="/dashboard" replace />;
 }
 
 function BackupPermission({ children }) {
@@ -326,10 +339,12 @@ export default function AppRoutes() {
           <Route path="/import-invoices" element={<ModuleGate module="finix"><ImportInvoices /></ModuleGate>} />
 
           <Route path="/people-matrix" element={<ModuleGate module="peopleMatrix"><PeopleMatrixDashboard /></ModuleGate>} />
-          <Route path="/reports" element={<AdminOnly><LinkedAdminPageGate module="taskosphere" page="can_view_reports"><Reports /></LinkedAdminPageGate></AdminOnly>} />
+          {/* Team Activity and Reports live together in Taskosphere → Activity Tracker */}
+          <Route path="/activity-tracker" element={<ActivityTrackerGate><ActivityTracker /></ActivityTrackerGate>} />
+          <Route path="/reports" element={<Navigate to="/activity-tracker?tab=reports" replace />} />
           <Route path="/task-audit" element={<AdminOnly><LinkedAdminPageGate module="taskosphere" page="can_view_audit_logs"><TaskAudit /></LinkedAdminPageGate></AdminOnly>} />
           <Route path="/users" element={<AdminOnly><PeopleMatrixPageFrame page="users"><Users /></PeopleMatrixPageFrame></AdminOnly>} />
-          <Route path="/staff-activity" element={<AdminOnly><LinkedAdminPageGate module="taskosphere" page="can_view_staff_activity"><StaffActivity /></LinkedAdminPageGate></AdminOnly>} />
+          <Route path="/staff-activity" element={<Navigate to="/activity-tracker?tab=team" replace />} />
           <Route path="/whatsapp-hub" element={<AdminOnly><LinkedAdminPageGate module="records" page="can_access_whatsapp_hub"><WhatsAppHub /></LinkedAdminPageGate></AdminOnly>} />
           <Route path="/leave" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_leave"><PeopleMatrixPageFrame page="leave"><Leave /></PeopleMatrixPageFrame></PageGuard></ModuleGate>} />
           <Route path="/payroll" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_payroll"><PeopleMatrixPageFrame page="payroll"><Payroll /></PeopleMatrixPageFrame></PageGuard></ModuleGate>} />

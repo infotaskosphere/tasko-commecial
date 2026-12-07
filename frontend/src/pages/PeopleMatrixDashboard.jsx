@@ -12,12 +12,12 @@ import { listRuns } from '@/lib/payroll/store';
 
 const MODULES = [
   { path: '/users', icon: Users, label: 'Users', description: 'Manage staff accounts, roles and permissions.', color: '#1F6FB2', permission: 'can_view_user_page', countKey: 'users' },
-  { path: '/staff-activity', icon: Activity, label: 'Team Activity', description: 'Monitor login sessions, productivity and desktop activity.', color: '#1FAF5A', adminOnly: true, countKey: 'activityToday' },
+  { path: '/activity-tracker?tab=team', icon: Activity, label: 'Team Activity', description: 'Monitor login sessions, productivity and desktop activity.', color: '#1FAF5A', adminOnly: true, countKey: 'activityToday' },
   { path: '/leave', icon: CalendarDays, label: 'Leave', description: 'Applied leave, absences and the team leave calendar.', color: '#F59E0B', permission: 'can_view_leave', countKey: 'onLeaveToday' },
   { path: '/payroll', icon: Wallet, label: 'Payroll', description: 'Run monthly payroll, statutory deductions and payslips.', color: '#0EA5E9', permission: 'can_view_payroll', countKey: 'payrollRuns' },
   { path: '/hr', icon: IdCard, label: 'HR', description: 'Staff attendance trends and roster overview at a glance.', color: '#EC4899', permission: 'can_view_hr' },
   { path: '/recruitment', icon: Briefcase, label: 'Recruitment', description: 'Track candidates, resumes and the hiring pipeline end-to-end.', color: '#7C3AED', permission: 'can_view_recruitment', countKey: 'recruitment' },
-  { path: '/reports', icon: BarChart3, label: 'Reports', description: 'Performance rankings, attendance and workforce reports.', color: '#F97316', adminOnly: true },
+  { path: '/activity-tracker?tab=reports', icon: BarChart3, label: 'Reports', description: 'Performance rankings, attendance and workforce reports.', color: '#F97316', adminOnly: true },
 ];
 
 const QUICK_ACTIONS = [
@@ -26,7 +26,7 @@ const QUICK_ACTIONS = [
   { path: '/attendance', icon: CheckCircle2, label: 'Attendance', permission: 'can_view_attendance' },
   { path: '/recruitment', icon: ClipboardList, label: 'Recruitment', permission: 'can_view_recruitment' },
   { path: '/payroll', icon: Wallet, label: 'Payroll', permission: 'can_view_payroll' },
-  { path: '/reports', icon: BarChart3, label: 'Generate Report', adminOnly: true },
+  { path: '/activity-tracker?tab=reports', icon: BarChart3, label: 'Generate Report', adminOnly: true },
 ];
 
 function extractCount(data) {
@@ -228,7 +228,7 @@ export default function PeopleMatrixDashboard() {
           </div>
         </Panel>
 
-        <Panel title="Today's Activity" subtitle="Live activity records where available." action={<button type="button" onClick={() => navigate('/staff-activity')} className="text-[11px] font-bold text-blue-600">Open activity</button>} isDark={isDark}>
+        <Panel title="Today's Activity" subtitle="Live activity records where available." action={<button type="button" onClick={() => navigate('/activity-tracker?tab=team')} className="text-[11px] font-bold text-blue-600">Open activity</button>} isDark={isDark}>
           <div className="px-5">
             {activityRows.length ? activityRows.map((row, index) => { const name = row.user_name || row.full_name || row.email || 'Staff member'; const active = Number(row.total_active_seconds || row.active_time || 0); return <div className="pm-list-row py-3 flex items-center gap-3" key={row.user_id || row.id || index}><Activity className="h-4 w-4 text-[#1FAF5A] shrink-0" /><div className="min-w-0 flex-1"><p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">{name}</p><p className="text-[10px] text-slate-400">{active > 0 ? 'Activity recorded today' : 'No active time recorded'}</p></div>{active > 0 ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : <XCircle className="h-4 w-4 text-slate-300" />}</div>; }) : <div className="py-8 text-center text-xs text-slate-400">No activity data available.</div>}
           </div>

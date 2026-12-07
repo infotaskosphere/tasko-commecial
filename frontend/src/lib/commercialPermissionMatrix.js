@@ -37,6 +37,7 @@ export const COMMERCIAL_ADMIN_GLOBAL_PATHS = Object.freeze([
   "/admin-dashboard","/settings/backup","/permission-matrix","/master-data","/roles","/contact-details","/departments","/settings","/settings/general","/settings/email","/settings/whatsapp",
 ]);
 export const COMMERCIAL_ADMIN_LINKED_PAGES = Object.freeze({
+  "/activity-tracker": { module: "taskosphere", flags: ["can_view_staff_activity", "can_view_reports"] },
   "/staff-activity": { module: "taskosphere", flag: "can_view_staff_activity" },
   "/reports": { module: "taskosphere", flag: "can_view_reports" },
   "/task-audit": { module: "taskosphere", flag: "can_view_audit_logs" },
@@ -48,7 +49,7 @@ export const PAGE_MATRIX = Object.freeze([
   ["core", "can_manage_settings", "/settings"],
   ["core", "can_view_security_sessions", "/security/sessions"],
   ["taskosphere", "can_view_dashboard", "/dashboard"], ["taskosphere", "can_view_tasks", "/tasks"], ["taskosphere", "can_view_todo_dashboard", "/todos"], ["taskosphere", "can_view_attendance", "/attendance"], ["taskosphere", "can_view_reminders", "/reminders"], ["taskosphere", "can_view_action_center", "/action-center"], ["taskosphere", "can_view_client_visits", "/visits"], ["taskosphere", "can_view_client_portal", "/client-portal-manager"], ["taskosphere", "can_reset_client_passwords", "/client-portal-manager/password"], ["taskosphere", "can_reset_client_passwords", "/client-portal-manager/reset"],
-  ["taskosphere", "can_view_staff_activity", "/staff-activity"], ["taskosphere", "can_view_reports", "/reports"], ["taskosphere", "can_view_reports", "/reports/efficiency"], ["taskosphere", "can_view_reports", "/reports/performance-rankings"], ["taskosphere", "can_download_reports", "/reports/export"], ["taskosphere", "can_view_audit_logs", "/task-audit"], ["taskosphere", "can_view_audit_logs", "/audit-logs"],
+  ["taskosphere", "can_view_staff_activity", "/staff-activity"], ["taskosphere", "can_view_staff_activity", "/activity-tracker"], ["taskosphere", "can_view_reports", "/activity-tracker"], ["taskosphere", "can_view_reports", "/reports"], ["taskosphere", "can_view_reports", "/reports/efficiency"], ["taskosphere", "can_view_reports", "/reports/performance-rankings"], ["taskosphere", "can_download_reports", "/reports/export"], ["taskosphere", "can_view_audit_logs", "/task-audit"], ["taskosphere", "can_view_audit_logs", "/audit-logs"],
   ["finix", "can_view_finix_dashboard", "/finix-dashboard"],
   ["finix", "can_view_extended_accounts_reports", "/reports/day-book"],
   ["finix", "can_view_accounting_reports", "/reports/journal-register"],
@@ -256,6 +257,12 @@ export function hasModuleAccess(user, moduleId) {
   return allFlags.some((flag) => user.permissions?.[flag] === true);
 }
 
+// Taskosphere → Activity Tracker (Team Activity + Reports, with report downloads) comes with every Taskosphere
+// licence — not a page the Platform Owner ticks (mirrors backend TASKOSPHERE_INCLUDED_PAGES).
+export const TASKOSPHERE_INCLUDED_PAGES = Object.freeze(["can_view_staff_activity", "can_view_reports", "can_download_reports"]);
+// Pages opened by any one of several permissions.
+const ANY_OF_PATH_FLAGS = Object.freeze({ "/activity-tracker": ["can_view_staff_activity", "can_view_reports"] });
+
 export function hasPageLicense(user, pageFlag, moduleId = null) {
   if (!user || !pageFlag) return false;
   if (isPlatformOwner(user)) return true;
@@ -286,6 +293,10 @@ export function hasPageLicense(user, pageFlag, moduleId = null) {
   // Hard ceiling: company must have the module on the commercial license
   const modules = normalizeModules(user);
   if (modules.size > 0 && !modules.has(module)) return false;
+
+  if (module === "taskosphere" && TASKOSPHERE_INCLUDED_PAGES.includes(pageFlag)) {
+    return modules.size > 0 ? modules.has("taskosphere") : (normalizedSelectedFeatures(user).taskosphere?.size || 0) > 0;
+  }
 
   // Page access is still governed by the Platform Owner's explicit
   // selected_features grant. A licensed module alone is never sufficient.
@@ -395,12 +406,15 @@ export function canAccessPath(user, pathname) {
       normalizedPath === prefix || normalizedPath.startsWith(prefix + "/")
     )?.[1];
     if (linked) {
-      return hasModuleAccess(user, linked.module) && hasEffectivePermission(user, linked.flag);
+      return hasModuleAccess(user, linked.module) &&
+        (linked.flags || [linked.flag]).some((flag) => hasEffectivePermission(user, flag));
     }
   }
 
   const moduleId = moduleForPath(normalizedPath);
   if (!moduleId) return true;
+  const anyOf = ANY_OF_PATH_FLAGS[normalizedPath];
+  if (anyOf) return anyOf.some((f) => hasEffectivePermission(user, f));
   const flag = pageFlagForPath(normalizedPath);
   if (!flag) return false;
   return hasEffectivePermission(user, flag);

@@ -889,3 +889,90 @@ def test_a_manager_cannot_change_permissions_of_a_user_in_another_company(client
     assert r.status_code in (403, 404), r.text
     stored = _run(env[1].users.find_one({"id": "other_co-staff"}))
     assert not (stored.get("permissions") or {}).get("can_view_tasks")
+
+
+# --------------------------------------------------------------------------- #
+# Activity Tracker (Team Activity + Reports) comes with every Taskosphere licence
+# --------------------------------------------------------------------------- #
+
+ACTIVITY_APIS = ["/api/activity/summary", "/api/desktop/agents", "/api/desktop/activity",
+                 "/api/reports/performance-rankings"]
+
+
+def test_activity_tracker_is_included_with_taskosphere(client, env):
+    app, raw, dep = env
+    # a licence whose Taskosphere page list does not mention Team Activity / Reports at all
+    _run(_seed(raw, "tasks_pages", ["taskosphere"], {"taskosphere": ["can_view_tasks", "can_view_attendance"]}))
+    admin = _auth(env, "tasks_pages-admin")
+    for path in ACTIVITY_APIS:
+        assert client.get(path, headers=admin).status_code == 200, path
+
+    # users see it only when their admin grants it
+    staff = _auth(env, "tasks_pages-staff")
+    perms = _full_permissions(client, env, "tasks_pages-admin", "tasks_pages-staff")
+    perms.update({"can_access_taskosphere": True, "can_view_staff_activity": False, "can_view_reports": False})
+    assert client.put("/api/users/tasks_pages-staff/permissions", json=perms,
+                      headers=_auth(env, "tasks_pages-admin")).status_code == 200
+    for path in ACTIVITY_APIS:
+        assert client.get(path, headers=staff).status_code == 403, path
+    perms.update({"can_view_staff_activity": True, "can_view_reports": True})
+    assert client.put("/api/users/tasks_pages-staff/permissions", json=perms,
+                      headers=_auth(env, "tasks_pages-admin")).status_code == 200
+    granted = client.get("/api/auth/me", headers=staff).json()["permissions"]
+    assert granted["can_view_staff_activity"] is True and granted["can_view_reports"] is True
+    for path in ACTIVITY_APIS:
+        assert client.get(path, headers=staff).status_code == 200, path
+
+    # switching one off closes just that part
+    perms.update({"can_view_staff_activity": False})
+    client.put("/api/users/tasks_pages-staff/permissions", json=perms, headers=_auth(env, "tasks_pages-admin"))
+    assert client.get("/api/desktop/activity", headers=staff).status_code == 403
+    assert client.get("/api/activity/summary", headers=staff).status_code == 403
+    assert client.get("/api/reports/performance-rankings", headers=staff).status_code == 200
+
+
+def test_activity_tracker_needs_the_taskosphere_licence(client, env):
+    admin = _auth(env, "only_finix-admin")
+    perms = _full_permissions(client, env, "only_finix-admin", "only_finix-staff")
+    perms.update({"can_view_staff_activity": True, "can_view_reports": True})
+    client.put("/api/users/only_finix-staff/permissions", json=perms, headers=admin)
+    staff = _auth(env, "only_finix-staff")
+    for path in ACTIVITY_APIS:
+        assert client.get(path, headers=staff).status_code == 403, path
+
+
+def test_a_granted_user_sees_themselves_and_the_people_listed_for_them(client, env):
+    app, raw, dep = env
+    _run(_seed(raw, "act_scope", ["taskosphere"], {"taskosphere": ["can_view_tasks"]}))
+    base = {"company_id": "act_scope", "license_id": "lic-act_scope", "commercial_customer_id": "act_scope",
+            "is_active": True, "hashed_password": "x", "role": "staff", "permissions": {}}
+    for uid in ("act_scope-listed", "act_scope-other"):
+        _run(raw.users.replace_one({"id": uid}, {**base, "id": uid, "email": f"{uid}@t.test", "full_name": uid},
+                                   upsert=True))
+    today = dt.date.today().isoformat()
+    for uid in ("act_scope-staff", "act_scope-listed", "act_scope-other"):
+        _run(raw.desktop_activity.insert_one({"company_id": "act_scope", "user_id": uid, "agent_id": f"pc-{uid}",
+                                              "date": today, "apps": []}))
+    perms = _full_permissions(client, env, "act_scope-admin", "act_scope-staff")
+    perms.update({"can_access_taskosphere": True, "can_view_staff_activity": True,
+                  "view_other_activity": ["act_scope-listed"]})
+    assert client.put("/api/users/act_scope-staff/permissions", json=perms,
+                      headers=_auth(env, "act_scope-admin")).status_code == 200
+    staff = _auth(env, "act_scope-staff")
+
+    people = client.get("/api/activity/people", headers=staff)
+    assert people.status_code == 200, people.text
+    assert {p["id"] for p in people.json()} == {"act_scope-staff", "act_scope-listed"}
+    seen = {r["user_id"] for r in client.get("/api/desktop/activity", headers=staff).json()["reports"]}
+    assert seen == {"act_scope-staff", "act_scope-listed"}
+    assert client.get("/api/desktop/activity", params={"user_id": "act_scope-listed"}, headers=staff).status_code == 200
+    assert client.get("/api/desktop/activity", params={"user_id": "act_scope-other"}, headers=staff).status_code == 403
+    assert client.get("/api/desktop/summary", headers=staff).status_code == 403  # firm-wide summary stays admin-only
+
+    admin = _auth(env, "act_scope-admin")
+    everyone = {p["id"] for p in client.get("/api/activity/people", headers=admin).json()}
+    assert {"act_scope-admin", "act_scope-staff", "act_scope-listed", "act_scope-other"} <= everyone
+    assert {r["user_id"] for r in client.get("/api/desktop/activity", headers=admin).json()["reports"]} >= {
+        "act_scope-staff", "act_scope-listed", "act_scope-other"}
+    # nobody from another firm
+    assert not any(pid.startswith("tasks_pages") or pid.startswith("only_") for pid in everyone)

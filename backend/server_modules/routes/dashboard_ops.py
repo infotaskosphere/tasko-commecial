@@ -357,6 +357,28 @@ async def _get_dashboard_stats_impl(current_user: User = Depends(get_current_use
 # STAFF ACTIVITY ROUTES
 # Activity ingestion is owned by backend.activity_log_ingestion.
 
+@api_router.get("/activity/people")
+async def get_activity_people(
+    current_user: User = Depends(check_permission("can_view_staff_activity")),
+):
+    """The people listed on Team Activity: everyone in the firm for an admin; for a user granted Team Activity,
+    themselves plus the people their admin listed for them (view_other_activity) — the same rule as the activity
+    data itself, so the list never shows someone whose activity they cannot open."""
+    from backend.server_modules.routes.users_todos_admin import _scope_users_query_by_company
+
+    base = {}
+    if current_user.role != "admin":
+        permissions = get_user_permissions(current_user)
+        visible = sorted({current_user.id, *[str(x) for x in (permissions.get("view_other_activity") or []) if x]})
+        base = {"id": {"$in": visible}}
+    query = await _scope_users_query_by_company(current_user, base)
+    return await db.users.find(
+        query,
+        {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1, "departments": 1, "profile_picture": 1,
+         "is_active": 1},
+    ).sort("full_name", 1).to_list(2000)
+
+
 @api_router.get("/activity/summary")
 async def get_activity_summary(
     user_id: Optional[str] = None,

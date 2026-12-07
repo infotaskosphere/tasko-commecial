@@ -59,6 +59,7 @@ export const useActivityTracker = (enabled = true) => {
       '/duedates': 'Due Dates',
       '/attendance': 'Attendance',
       '/reports': 'Reports',
+      '/activity-tracker': 'Activity Tracker',
       '/users': 'User Management'
     };
     return pageNames[path] || 'Taskosphere';

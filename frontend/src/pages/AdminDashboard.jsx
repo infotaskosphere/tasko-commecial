@@ -80,8 +80,8 @@ export default function AdminDashboard() {
 
     // Pages related to Taskosphere
     ...(canAccessTaskosphere ? [
-      { path: '/staff-activity', icon: Activity, label: 'Team Activity', description: 'Monitor login sessions, productivity and desktop activity.', color: HUB_COLORS.lightGreen },
-      { path: '/reports', icon: BarChart3, label: 'Reports', description: 'Performance rankings, attendance and workforce reports.', color: '#F59E0B' },
+      { path: '/activity-tracker?tab=team', icon: Activity, label: 'Team Activity', description: 'Monitor login sessions, productivity and desktop activity.', color: HUB_COLORS.lightGreen },
+      { path: '/activity-tracker?tab=reports', icon: BarChart3, label: 'Reports', description: 'Performance rankings, attendance and workforce reports.', color: '#F59E0B' },
       { path: '/task-audit', icon: ScrollText, label: 'Audit Logs', description: 'Review recorded changes and administrative activity.', color: '#F59E0B' },
     ] : []),
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import GifLoader, { MiniLoader } from '@/components/ui/GifLoader.jsx';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -206,7 +207,7 @@ const TabBtn = ({ id, label, icon:Icon, active, onClick, dark }) => {
 // ════════════════════════════════════════════════════════════════════════════
 // MAIN
 // ════════════════════════════════════════════════════════════════════════════
-export default function Reports() {
+export default function Reports({ actionsTarget = null }) {
   const { user, hasPermission } = useAuth();
   const dark = useDark();
   const t    = tok(dark);
@@ -1104,56 +1105,9 @@ export default function Reports() {
   // This fixes React error #310 when loading changes after API data arrives.
   if (loading) return <MiniLoader height={400} />;
 
-  // ── JSX ───────────────────────────────────────────────────────────────────
-  return (
-   <>
-    <LayoutCustomizer
-      isOpen={showCustomize}
-      onClose={() => setShowCustomize(false)}
-      order={rptOrder}
-      sectionLabels={RPT_LABELS}
-      onDragEnd={rptMove}
-      onReset={rptReset}
-      isDark={dark}
-    />
-    <motion.div variants={cV} initial="hidden" animate="visible"
-      className="space-y-4 min-h-full"
-      style={{background:t.pageBg}}>
-
-      {/* ══ HEADER — Dashboard-style banner ══ */}
-      <motion.div variants={iV}>
-        <div
-          className="app-page-header relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
-          style={{ background: `linear-gradient(135deg, ${C.deepBlue} 0%, ${C.mediumBlue} 60%, #1a8fcc 100%)` }}
-        >
-          <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
-
-          <div className="relative">
-            {/* Title + action row */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-white/15 border border-white/20 flex-shrink-0">
-                <Activity className="h-5 w-5 text-white" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mb-0.5">
-                  Analytics
-                </p>
-                <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">
-                  Reports &amp; Analytics
-                </h1>
-                <p className="text-blue-200 text-sm mt-0.5 flex flex-wrap items-center gap-2">
-                  Live metrics from tasks, attendance &amp; performance
-                  {fTasks.length>0&&(
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full"
-                      style={{background:'rgba(31,175,90,0.25)',color:'#6ee7b7'}}>
-                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse"/>
-                      {fTasks.length} tasks
-                    </span>
-                  )}
-                </p>
-              </div>
-              </div>
+  // Header controls: in the Reports banner, or in the Activity Tracker header when embedded there.
+  const headerActions = (
+    <>
               {/* Uniform action tiles */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 w-full sm:w-[min(660px,100%)]
                 [&>*]:h-[38px] [&>*]:w-full [&>*]:min-w-0 [&>*]:justify-center [&>*]:rounded-none [&>*]:text-sm">
@@ -1201,10 +1155,66 @@ export default function Reports() {
                   <Settings2 size={13}/> Customize
                 </button>
               </div>
+    </>
+  );
+
+  // ── JSX ───────────────────────────────────────────────────────────────────
+  return (
+   <>
+    <LayoutCustomizer
+      isOpen={showCustomize}
+      onClose={() => setShowCustomize(false)}
+      order={rptOrder}
+      sectionLabels={RPT_LABELS}
+      onDragEnd={rptMove}
+      onReset={rptReset}
+      isDark={dark}
+    />
+    <motion.div variants={cV} initial="hidden" animate="visible"
+      className="space-y-4 min-h-full"
+      style={{background:t.pageBg}}>
+
+      {/* ══ HEADER — Dashboard-style banner ══ */}
+      <motion.div variants={iV}>
+        {actionsTarget ? createPortal(headerActions, actionsTarget) : (
+        <div
+          className="app-page-header relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm px-4 sm:px-6 pt-4 sm:pt-5 pb-4"
+          style={{ background: `linear-gradient(135deg, ${C.deepBlue} 0%, ${C.mediumBlue} 60%, #1a8fcc 100%)` }}
+        >
+          <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 80% 20%, white 0%, transparent 60%)' }} />
+
+          <div className="relative">
+            {/* Title + action row */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-white/15 border border-white/20 flex-shrink-0">
+                <Activity className="h-5 w-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mb-0.5">
+                  Analytics
+                </p>
+                <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">
+                  Reports &amp; Analytics
+                </h1>
+                <p className="text-blue-200 text-sm mt-0.5 flex flex-wrap items-center gap-2">
+                  Live metrics from tasks, attendance &amp; performance
+                  {fTasks.length>0&&(
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full"
+                      style={{background:'rgba(31,175,90,0.25)',color:'#6ee7b7'}}>
+                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse"/>
+                      {fTasks.length} tasks
+                    </span>
+                  )}
+                </p>
+              </div>
+              </div>
+              {headerActions}
             </div>
 
           </div>
         </div>
+        )}
 
         {/* Tabs — below the header, same tab bar as the rest of the app */}
         <div className={`mt-4 grid grid-flow-col auto-cols-fr rounded-2xl border overflow-hidden shadow-sm ${dark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>

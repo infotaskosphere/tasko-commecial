@@ -19,6 +19,7 @@ from backend.commercial_licensee_admin import (
     get_all_admin_permissions,
     normalize_license_selected_features,
     effective_license_module_names,
+    TASKOSPHERE_INCLUDED_PAGES,
 )
 from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY
 from backend.commercial_shared_master_data import (
@@ -872,6 +873,17 @@ def _licensed_module(module: str, license_doc: dict) -> bool:
 
 
 def _selected_license_features(
+    license_doc: dict,
+    module: str,
+) -> set[str]:
+    """Selected page flags, plus the Activity Tracker pages every Taskosphere licence includes."""
+    selected = _selected_license_pages(license_doc, module)
+    if module in ("taskosphere", "core") and _licensed_module("taskosphere", license_doc):
+        selected |= set(TASKOSPHERE_INCLUDED_PAGES) & set(FEATURE_PREFIXES.get(module, {}).keys())
+    return selected
+
+
+def _selected_license_pages(
     license_doc: dict,
     module: str,
 ) -> set[str]:

@@ -208,18 +208,20 @@ const StaffCard = ({ staff, selected, onClick, data, dark }) => {
 // ══════════════════════════════════════════════════════════════════════════════
 // MAIN
 // ══════════════════════════════════════════════════════════════════════════════
-export default function StaffActivity() {
+export default function StaffActivity({ embedded = false }) {
   const { user } = useAuth();
   const dark = useDark();
   const t = tok(dark);
   const isAdmin = user?.role === 'admin';
+  // Admins, and users their admin granted Team Activity (they see themselves + the people listed for them).
+  const canView = isAdmin || user?.permissions?.can_view_staff_activity === true;
 
-  if (!isAdmin) {
+  if (!canView) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen gap-4" style={{ background: t.pageBg }}>
         <ShieldAlert className="w-16 h-16" style={{ color: t.textMute }} />
-        <p className="text-lg font-bold" style={{ color: t.text }}>Admin Access Only</p>
-        <p className="text-sm" style={{ color: t.textSub }}>This page is restricted to administrators.</p>
+        <p className="text-lg font-bold" style={{ color: t.text }}>No access to Team Activity</p>
+        <p className="text-sm" style={{ color: t.textSub }}>Ask your admin to turn on Team Activity for you.</p>
       </div>
     );
   }
@@ -246,13 +248,13 @@ export default function StaffActivity() {
 
   const fetchStaff = useCallback(async () => {
     try {
-      const res = await api.get('/users');
+      const res = await api.get(isAdmin ? '/users' : '/activity/people');
       // Include ALL users (staff + admin) so admin activity is also visible
       const list = (res.data || []);
       setStaffList(list);
       if (list.length > 0) setSelectedId(id => id || (list[0].id || list[0]._id));
     } catch { toast.error('Failed to load staff list'); }
-  }, []);
+  }, [isAdmin]);
 
   const fetchSummaries = useCallback(async () => {
     try {
@@ -503,12 +505,14 @@ export default function StaffActivity() {
 
   return (
     <div className="w-full min-w-0 space-y-4">
+    {!embedded && (
     <PageHeader
       icon={Users}
       eyebrow="Taskosphere"
       title="Staff Activity"
       subtitle="Login sessions, apps, web and device activity for each team member — pick a person on the left."
     />
+    )}
     <motion.div variants={cV} initial="hidden" animate="visible"
       className="flex min-h-[70vh] rounded-2xl border overflow-hidden" style={{ background: t.pageBg, borderColor: t.border }}>
 

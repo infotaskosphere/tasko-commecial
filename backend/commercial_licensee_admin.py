@@ -94,6 +94,11 @@ def effective_license_module_names(license_doc: Optional[Dict[str, Any]]) -> lis
 # permission such as can_manage_invoices can accidentally keep an unselected
 # commercial page visible. The commercial license is the cap; role=admin must
 # never restore one of these flags after the cap is applied.
+# Taskosphere → Activity Tracker (Team Activity + Reports, with report downloads) comes with every Taskosphere
+# licence: the licensee admin always has it, and can grant it to users in the Permission Matrix. It is not a
+# page the Platform Owner ticks.
+TASKOSPHERE_INCLUDED_PAGES = ("can_view_staff_activity", "can_view_reports", "can_download_reports")
+
 COMMERCIAL_LEGACY_PAGE_FLAGS = {
     "can_manage_invoices",
     "can_create_quotations",
@@ -367,8 +372,9 @@ def license_capped_admin_permissions(license_doc: Optional[Dict[str, Any]] = Non
         # still consume them and user-level permissions may further restrict them.
         if module_id == "taskosphere":
             permissions["can_reset_client_passwords"] = bool(module_allowed and "can_view_client_portal" in selected)
-            for flag in ("can_view_staff_activity", "can_view_reports", "can_download_reports", "can_view_audit_logs"):
-                permissions[flag] = bool(module_allowed and flag in selected)
+            for flag in TASKOSPHERE_INCLUDED_PAGES:
+                permissions[flag] = bool(module_allowed)
+            permissions["can_view_audit_logs"] = bool(module_allowed and "can_view_audit_logs" in selected)
         elif module_id == "finix":
             permissions["can_manage_invoices"] = bool(module_allowed and "can_view_sale" in selected)
             permissions["can_manage_chart_of_accounts"] = bool(module_allowed and "can_view_chart_of_accounts" in selected)
@@ -519,6 +525,10 @@ def get_tenant_user_permissions(
         base[flag] = bool(admin_on and (user_on if has_existing else True))
 
     base["governance_matrix"] = matrix
+    # Whose activity a user granted Team Activity may see is the licensee admin's own choice (Cross Visibility →
+    # Activity), not a licence page: keep it instead of resetting it to the role default.
+    if has_existing and isinstance(current.get("view_other_activity"), list):
+        base["view_other_activity"] = [str(x) for x in current["view_other_activity"] if x]
     return base
 
 

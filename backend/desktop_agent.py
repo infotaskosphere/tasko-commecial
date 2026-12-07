@@ -60,6 +60,51 @@ def _admin_or_self(current_user: User, target_user_id: str) -> bool:
     return own_id == target_user_id
 
 
+def _is_admin(current_user: User) -> bool:
+    role = current_user.role
+    return (role.value if hasattr(role, "value") else str(role)) == "admin"
+
+
+def _perms(current_user: User) -> dict:
+    perms = getattr(current_user, "permissions", None)
+    if hasattr(perms, "model_dump"):
+        perms = perms.model_dump()
+    return perms if isinstance(perms, dict) else {}
+
+
+def _can_view_staff(current_user: User) -> bool:
+    """Admins, and users their admin granted Team Activity (can_view_staff_activity)."""
+    return _is_admin(current_user) or _perms(current_user).get("can_view_staff_activity") is True
+
+
+def _visible_user_ids(current_user: User) -> Optional[List[str]]:
+    """Whose desktop activity this user may read: None = everyone (admin). A user granted Team Activity sees
+    themselves plus the people their admin listed for them (view_other_activity) — the same rule as the login
+    activity; anyone else only themselves."""
+    if _is_admin(current_user):
+        return None
+    own = str(getattr(current_user, "id", "") or getattr(current_user, "_id", ""))
+    perms = _perms(current_user)
+    if perms.get("can_view_staff_activity") is True:
+        others = [str(x) for x in (perms.get("view_other_activity") or []) if x]
+        return sorted({own, *others})
+    return [own]
+
+
+def _filter_users(query: dict, current_user: User, user_id: Optional[str]) -> None:
+    visible = _visible_user_ids(current_user)
+    if visible is None:
+        if user_id:
+            query["user_id"] = user_id
+        return
+    if user_id:
+        if user_id not in visible:
+            raise HTTPException(status_code=403, detail="Not authorised to view this user's activity")
+        query["user_id"] = user_id
+    else:
+        query["user_id"] = {"$in": visible}
+
+
 async def _desktop_scope_query(current_user: User, extra: Optional[dict] = None) -> dict:
     """Scope desktop-agent data to the authenticated tenant; preserve legacy rows by user."""
     base = dict(extra or {})
@@ -655,14 +700,13 @@ async def get_connected_agents(
 ):
     """
     Returns list of all registered desktop agents with their current status.
-    Admin only.
+    Admins, and users granted Team Activity (limited to the people they may see).
     """
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    if role_str != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    if not _can_view_staff(current_user):
+        raise HTTPException(status_code=403, detail="Permission required: can_view_staff_activity")
 
     query = await _desktop_scope_query(current_user)
+    _filter_users(query, current_user, user_id)
 
     if status == "online":
         # Online = heartbeat within last 2 minutes
@@ -671,9 +715,6 @@ async def get_connected_agents(
     elif status == "offline":
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
         query["last_heartbeat"] = {"$lt": cutoff}
-
-    if user_id:
-        query["user_id"] = user_id
 
     if search:
         search_query = {
@@ -706,14 +747,14 @@ async def get_agent_detail(
     current_user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Returns detailed info for a single agent. Admin only."""
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    if role_str != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    """Returns detailed info for a single agent. Admins, and users granted Team Activity (limited to the people they may see)."""
+    if not _can_view_staff(current_user):
+        raise HTTPException(status_code=403, detail="Permission required: can_view_staff_activity")
 
+    visible = _visible_user_ids(current_user)
     agent = await db.desktop_agents.find_one(
-        {"$and": [await _desktop_scope_query(current_user), {"agent_id": agent_id}]}
+        {"$and": [await _desktop_scope_query(current_user), {"agent_id": agent_id},
+                  *([{"user_id": {"$in": visible}}] if visible is not None else [])]}
     )
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -734,12 +775,9 @@ async def get_activity_reports(
     current_user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Returns activity reports. Admin sees all; staff sees own."""
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    own_id = str(getattr(current_user, "id", "") or getattr(current_user, "_id", ""))
+    """Returns activity reports. Admins see everyone; users granted Team Activity see themselves and the people listed for them; others see their own."""
 
-    if role_str != "admin":
+    if not _can_view_staff(current_user):
         # Staff Activity is a licensed, permissioned page: non-admins need the
         # page flag even to read their own reports.
         perms = getattr(current_user, "permissions", None)
@@ -752,10 +790,7 @@ async def get_activity_reports(
 
     query = await _desktop_scope_query(current_user)
 
-    if role_str != "admin":
-        query["user_id"] = own_id
-    elif user_id:
-        query["user_id"] = user_id
+    _filter_users(query, current_user, user_id)
 
     if agent_id:
         query["agent_id"] = agent_id
@@ -793,17 +828,11 @@ async def get_browser_reports(
     current_user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Returns browser tracking reports. Admin sees all; staff sees own."""
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    own_id = str(getattr(current_user, "id", "") or getattr(current_user, "_id", ""))
+    """Returns browser tracking reports. Admins see everyone; users granted Team Activity see themselves and the people listed for them; others see their own."""
 
     query = await _desktop_scope_query(current_user)
 
-    if role_str != "admin":
-        query["user_id"] = own_id
-    elif user_id:
-        query["user_id"] = user_id
+    _filter_users(query, current_user, user_id)
     if agent_id:
         query["agent_id"] = agent_id
     if date_from or date_to:
@@ -836,13 +865,12 @@ async def get_dsc_status(
     current_user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Returns DSC status events. Admin only."""
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    if role_str != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    """Returns DSC status events. Admins, and users granted Team Activity (limited to the people they may see)."""
+    if not _can_view_staff(current_user):
+        raise HTTPException(status_code=403, detail="Permission required: can_view_staff_activity")
 
     query = await _desktop_scope_query(current_user)
+    _filter_users(query, current_user, None)
 
     if agent_id:
         query["agent_id"] = agent_id
@@ -869,13 +897,12 @@ async def get_usb_events(
     current_user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Returns USB device events. Admin only."""
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    if role_str != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    """Returns USB device events. Admins, and users granted Team Activity (limited to the people they may see)."""
+    if not _can_view_staff(current_user):
+        raise HTTPException(status_code=403, detail="Permission required: can_view_staff_activity")
 
     query = await _desktop_scope_query(current_user)
+    _filter_users(query, current_user, None)
 
     if agent_id:
         query["agent_id"] = agent_id
@@ -905,17 +932,11 @@ async def get_productivity_reports(
     current_user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Returns productivity reports. Admin sees all; staff sees own."""
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    own_id = str(getattr(current_user, "id", "") or getattr(current_user, "_id", ""))
+    """Returns productivity reports. Admins see everyone; users granted Team Activity see themselves and the people listed for them; others see their own."""
 
     query = await _desktop_scope_query(current_user)
 
-    if role_str != "admin":
-        query["user_id"] = own_id
-    elif user_id:
-        query["user_id"] = user_id
+    _filter_users(query, current_user, user_id)
     if agent_id:
         query["agent_id"] = agent_id
     if date_from or date_to:
@@ -949,9 +970,7 @@ async def get_agent_health(
     db=Depends(get_db),
 ):
     """Returns health history for an agent over the specified hours."""
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    if role_str != "admin":
+    if not _is_admin(current_user):
         raise HTTPException(status_code=403, detail="Admin access required")
 
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
@@ -991,9 +1010,7 @@ async def get_desktop_summary(
     - USB events today
     Admin only.
     """
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    if role_str != "admin":
+    if not _is_admin(current_user):
         raise HTTPException(status_code=403, detail="Admin access required")
 
     today = _today()
@@ -1051,9 +1068,7 @@ async def export_reports(
     Supported: activity, browser, productivity, dsc, usb
     Admin only.
     """
-    role = current_user.role
-    role_str = role.value if hasattr(role, "value") else str(role)
-    if role_str != "admin":
+    if not _is_admin(current_user):
         raise HTTPException(status_code=403, detail="Admin access required")
 
     collection_map = {
