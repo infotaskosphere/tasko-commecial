@@ -36,6 +36,7 @@ import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useFormMinimizer } from '@/contexts/MinimizedFormsContext';
 import AccessGovernancePanel from '@/components/governance/AccessGovernancePanel';
+import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/ActivityScopePicker';
 import { DEFAULT_ROLE_PERMISSIONS, EMPTY_PERMISSIONS } from '@/lib/permissionTemplates';
 import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, permTabs, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
 import { isCommercialTenant, isPlatformOwner as checkIsPlatformOwner } from '@/lib/commercialPermissionMatrix';
@@ -4165,6 +4166,7 @@ export default function Users() {
             </div>
             {activePermTab === 'modules' && (
               <AccessGovernancePanel
+                userId={selectedUserForPerms?.id}
                 value={permissions}
                 onChange={setPermissions}
                 isAdminUser={selectedUserForPerms?.role === 'admin'}
@@ -4203,7 +4205,23 @@ export default function Users() {
                   { key: 'view_other_visits',     label: 'Visits',     icon: MapPin,      color: '#0F766E' },
                 ].map(section => {
                   const SIcon = section.icon;
-                  const selectedCount = (permissions[section.key] || []).length;
+                  const everyone = (permissions[section.key] || []).includes(ALL_PEOPLE);
+                  const selectedCount = (permissions[section.key] || []).filter(id => id !== ALL_PEOPLE).length;
+                  if (section.key === 'view_other_activity') {
+                    return (
+                      <SectionCard key={section.key}>
+                        <CardHeaderRow iconBg={isDark ? 'bg-slate-700' : 'bg-slate-50'} icon={<SIcon className="h-4 w-4" style={{ color: section.color }} />}
+                          title="Activity Tracker"
+                          subtitle={!permissions.can_view_staff_activity ? 'Team Activity is off — they see nothing until it is ticked in Modules' : everyone ? 'Everyone in the firm' : `${selectedCount} member${selectedCount !== 1 ? 's' : ''} selected`}
+                          badge={everyone ? 'All' : (selectedCount || undefined)} />
+                        <div className="p-4">
+                          <ActivityScopePicker compact value={permissions.view_other_activity} users={users}
+                            excludeId={selectedUserForPerms?.id} disabled={!canManagePermissions}
+                            onChange={list => setPermissions(prev => ({ ...prev, view_other_activity: list }))} />
+                        </div>
+                      </SectionCard>
+                    );
+                  }
                   return (
                     <SectionCard key={section.key}>
                       <CardHeaderRow iconBg={isDark ? 'bg-slate-700' : 'bg-slate-50'} icon={<SIcon className="h-4 w-4" style={{ color: section.color }} />}

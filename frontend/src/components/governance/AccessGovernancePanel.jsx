@@ -45,6 +45,7 @@ import { toast } from 'sonner';
 import useDark from '@/hooks/useDark';
 import { GuidanceNote, LoadingState, HUB_COLORS } from '@/components/ui/PageKit';
 import { moduleNote, pageNote, actionNote, isHighRisk } from '@/lib/permissionGuidance';
+import ActivityScopePicker from '@/components/governance/ActivityScopePicker';
 
 const MODULE_COLOR = {
   taskosphere: HUB_COLORS.mediumBlue,
@@ -236,7 +237,10 @@ export default function AccessGovernancePanel({
       } else {
         // Module ON: enable pages beneath the module so the user gets access
         // to the permitted module (admin can still deselect individual pages).
+        // "default_off" pages (Activity Tracker) are never switched on this way —
+        // the admin ticks them for each person on purpose.
         (mod.pages || []).forEach((p) => {
+          if (p.default_off) return;
           next[p.flag] = true;
           if (!Array.isArray(matrix[`${mod.module}.${p.flag}`])) {
             matrix[`${mod.module}.${p.flag}`] = [...(p.actions || [])];
@@ -613,6 +617,11 @@ export default function AccessGovernancePanel({
                                   <ShieldAlert className="w-3 h-3" /> High risk
                                 </Chip>
                               )}
+                              {page.included && (
+                                <Chip tone="slate" title="Comes with the module licence; tick it for each person who needs it">
+                                  Included
+                                </Chip>
+                              )}
                             </div>
                             <p style={TXT} className={`text-[11px] mt-1 leading-relaxed ${muted}`}>
                               {pageNote(page.flag, page.label)}
@@ -626,6 +635,14 @@ export default function AccessGovernancePanel({
                                   </Chip>
                                 ))}
                               </div>
+                            )}
+                            {page.flag === 'can_view_staff_activity' && moduleOn && !!permissions[page.flag] && (
+                              <ActivityScopePicker
+                                value={permissions.view_other_activity}
+                                onChange={(list) => setPermissions((prev) => ({ ...prev, view_other_activity: list }))}
+                                excludeId={userId}
+                                disabled={locked}
+                              />
                             )}
                           </div>
                         </div>

@@ -13,6 +13,7 @@ import {
 import { toast } from 'sonner';
 import { saveAs } from 'file-saver';
 import api from '@/lib/api';
+import PullIcon from '@/components/icons/PullIcon';
 import { useDark } from '@/hooks/useDark';
 import { PageStatCards } from '@/components/layout/PageHeader';
 import { Button } from '@/components/ui/button';
@@ -34,20 +35,11 @@ const BANDS = [
   { id: '5to10', label: '₹5–10 crore (e-invoice, no 30-day block)' },
   { id: '10plus', label: '₹10 crore and above (30-day limit)' },
 ];
-/** Person pulling a door — "pull details from the GSTIN registry". */
-function PullIcon({ className = 'h-4 w-4' }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <rect x="15" y="2.5" width="6.5" height="19" />
-      <circle cx="16.8" cy="12" r="0.6" fill="currentColor" />
-      <circle cx="6" cy="4.6" r="1.7" />
-      <path d="M6.8 7.2 4.6 13.2" />
-      <path d="M6.4 8.6 16.2 12" />
-      <path d="M4.6 13.2 8.8 19.8" />
-      <path d="M4.6 13.2 3.4 20.4" />
-    </svg>
-  );
-}
+/** Buyer has everything the portal needs (name, address, city, 6-digit pincode) — e.g. filled from the party master. */
+const buyerComplete = (b) => Boolean(b?.lgl_nm && String(b?.addr1 || '').trim().length >= 3 && String(b?.loc || '').trim()
+  && /^\d{6}$/.test(String(b?.pin || '').trim()));
+const needsPull = (d) => !['registered', 'cancelled'].includes(d.status) && d.buyer?.gstin && !buyerComplete(d.buyer);
+
 const CLEARTAX = 'https://cleartax.in/gst-number-search/';
 async function openClearTax(gstin) {
   try { await navigator.clipboard.writeText(gstin); toast.info(`${gstin} copied — paste it in the ClearTax search box`); } catch { toast.info(`Search ${gstin} on ClearTax`); }
@@ -127,7 +119,7 @@ async function runPool(items, size, fn) {
 /** GST portal "Search Taxpayer" for GSTINs no paid source answered. Each GSTIN has its own portal session and
  *  captcha; the person types every captcha. Batch: up to 20 on screen, typed and searched together.
  *  One by one: a single captcha at a time. */
-function PortalSearchHost() {
+export function PortalSearchHost() {
   const [queue, setQueue] = useState([]);
   const [handled, setHandled] = useState(() => new Set());
   const [mode, setModeState] = useState(() => { try { return localStorage.getItem(CAPTCHA_MODE_KEY) || 'batch'; } catch { return 'batch'; } });
@@ -135,6 +127,7 @@ function PortalSearchHost() {
   const [fatal, setFatal] = useState('');
   const doneRef = useRef(null);
   const savedRef = useRef(0);
+  const foundRef = useRef({}); // gstin → party found on the portal (handed back to whoever asked)
   // one by one
   const [cap, setCap] = useState(null);
   const [text, setText] = useState('');
@@ -180,6 +173,7 @@ function PortalSearchHost() {
     const data = await search(gstin, cap.sid, text);
     setBusy(false);
     if (data.ok) {
+      foundRef.current[gstin] = data.party;
       toast.success(`${data.party?.lgl_nm || gstin}: ${data.saved ? `saved — ${data.invoices_updated} invoice(s) updated` : data.message}`);
       markDone(gstin, data.saved); setCap(null); return;
     }
@@ -216,6 +210,7 @@ function PortalSearchHost() {
     await runPool(todo, PARALLEL, async (r) => {
       const data = await search(r.gstin, r.sid, r.text);
       if (data.ok) {
+        foundRef.current[r.gstin] = data.party;
         patchRow(r.gstin, { state: 'done', msg: data.saved ? `${data.party?.lgl_nm || ''} — saved${data.invoices_updated ? `, ${data.invoices_updated} invoice(s) updated` : ''}` : data.message });
         markDone(r.gstin, data.saved);
       } else if (data.reason === 'captcha' && data.image) {
@@ -235,7 +230,7 @@ function PortalSearchHost() {
     const on = (e) => {
       const list = e.detail?.gstins || [];
       if (!list.length) return;
-      doneRef.current = e.detail?.onDone; savedRef.current = 0;
+      doneRef.current = e.detail?.onDone; savedRef.current = 0; foundRef.current = {};
       setQueue(list); setHandled(new Set()); setSaved(0); setFatal(''); setRows([]); setCap(null);
     };
     window.addEventListener('einv-portal-search', on);
@@ -255,7 +250,7 @@ function PortalSearchHost() {
     if (queue.length) toast.info(`GST portal search finished — ${savedRef.current} part(ies) saved.`);
     setQueue([]); setRows([]); setCap(null); setMsg(''); setFatal('');
     window.dispatchEvent(new Event('einv-sources-changed'));
-    doneRef.current?.(); doneRef.current = null;
+    doneRef.current?.(null, foundRef.current); doneRef.current = null;
   };
   const switchMode = (m) => {
     if (m === mode) return;
@@ -543,7 +538,6 @@ export default function GSTEInvoice({ view = 'invoices', onViewChange }) {
   const props = { sellers, seller, setSeller, reloadSellers, go: onViewChange };
   return (
     <div className="space-y-4">
-      <PortalSearchHost />
       {view === 'invoices' && <InvoicesView {...props} />}
       {view === 'create' && <CreateView {...props} />}
       {view === 'results' && <ResultsView {...props} />}
@@ -640,12 +634,15 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
 
       <Card title={`E-invoices${sel.size ? ` · ${sel.size} selected` : ''}`} icon={ListChecks}
         actions={<>
-          {sel.size > 0 && (
-            <Button variant="outline" className="h-9 gap-1.5 text-[#1F6FB2]" title="Pull buyer details for the selected invoices"
-              onClick={() => pullParties(docs.filter((d) => sel.has(d.id) && !['registered', 'cancelled'].includes(d.status)).map((d) => d.buyer?.gstin), () => load())}>
-              <PullIcon />Pull buyer details ({new Set(docs.filter((d) => sel.has(d.id)).map((d) => d.buyer?.gstin)).size})
-            </Button>
-          )}
+          {(() => {
+            const missing = [...new Set(docs.filter((d) => sel.has(d.id) && needsPull(d)).map((d) => d.buyer.gstin))];
+            return sel.size > 0 && missing.length > 0 && (
+              <Button variant="outline" className="h-9 gap-1.5 text-[#1F6FB2]" title="Pull details for the selected invoices' buyers that are still missing them"
+                onClick={() => pullParties(missing, () => load())}>
+                <PullIcon />Pull missing buyers ({missing.length})
+              </Button>
+            );
+          })()}
           <Button variant="outline" className="h-9 gap-1.5" onClick={() => go?.('create')}><FileUp className="h-4 w-4" />Create</Button>
           <Button variant="outline" className="h-9 gap-1.5" onClick={() => go?.('results')}><Upload className="h-4 w-4" />Import portal results</Button>
           <Button className="h-9 gap-1.5 bg-[#0D3B66] hover:bg-[#1F6FB2] text-white" disabled={busy} onClick={exportJson}>
@@ -707,8 +704,8 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
                     </td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap">
                       <Button size="sm" variant="ghost" className="h-8 px-2" title="Open" onClick={() => setOpen(d.id)}><Pencil className="h-4 w-4" /></Button>
-                      {!['registered', 'cancelled'].includes(d.status) && d.buyer?.gstin && (
-                        <Button size="sm" variant="ghost" className="h-8 px-2 text-[#1F6FB2]" title="Pull buyer details from the GSTIN registry"
+                      {needsPull(d) && (
+                        <Button size="sm" variant="ghost" className="h-8 px-2 text-[#1F6FB2]" title="Buyer details missing — pull them (saved to the party master for every invoice of this buyer)"
                           onClick={() => pullParties([d.buyer.gstin], () => load())}><PullIcon /></Button>
                       )}
                       {!['registered', 'cancelled'].includes(d.status) && (

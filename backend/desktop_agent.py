@@ -81,14 +81,9 @@ def _visible_user_ids(current_user: User) -> Optional[List[str]]:
     """Whose desktop activity this user may read: None = everyone (admin). A user granted Team Activity sees
     themselves plus the people their admin listed for them (view_other_activity) — the same rule as the login
     activity; anyone else only themselves."""
-    if _is_admin(current_user):
-        return None
-    own = str(getattr(current_user, "id", "") or getattr(current_user, "_id", ""))
-    perms = _perms(current_user)
-    if perms.get("can_view_staff_activity") is True:
-        others = [str(x) for x in (perms.get("view_other_activity") or []) if x]
-        return sorted({own, *others})
-    return [own]
+    from backend.dependencies import activity_visible_ids
+
+    return activity_visible_ids(current_user)
 
 
 def _filter_users(query: dict, current_user: User, user_id: Optional[str]) -> None:

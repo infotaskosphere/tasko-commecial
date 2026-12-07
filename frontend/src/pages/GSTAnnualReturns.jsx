@@ -17,6 +17,8 @@ import {
   Search, Send, Settings2, ShieldAlert, ShieldCheck, Sparkles, Trash2, Upload, User, X, Inbox, Zap,
 } from 'lucide-react';
 import api from '@/lib/api';
+import PullIcon from '@/components/icons/PullIcon';
+import { pullGstinDetails, partyAddress } from '@/lib/gstinPull';
 import VendorFollowup from './GSTVendorFollowup.jsx';
 import AnnualBulk from './GSTAnnualBulk.jsx';
 import { GspFetch } from './GSTPortalConnect.jsx';
@@ -373,6 +375,26 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
       setLookup(r.legalName || r.tradeName ? 'ok' : 'valid');
     } catch { setLookup(''); }
   }, [lookupGstin]);
+  // Pull: registered legal name + full address from Cashfree → GSTINCheck → GST portal (captcha), like Party Master.
+  const [pulling, setPulling] = useState(false);
+  const pullGstin = async (e) => {
+    e?.preventDefault();
+    const g = (co.gstin || '').trim().toUpperCase();
+    setPulling(true);
+    try {
+      const res = await pullGstinDetails(g);
+      if (!res?.party) { toast.info('No details found for this GSTIN.'); return; }
+      const p = res.party;
+      const address = partyAddress(p);
+      setCo((c) => ({ ...c, legal_name: p.lgl_nm || p.trd_nm || c.legal_name, pan: c.pan || g.slice(2, 12), address: address || c.address }));
+      setLookup('ok');
+      toast.success(`Pulled ${p.lgl_nm || p.trd_nm || g}${address ? ' with address' : ''}`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setPulling(false);
+    }
+  };
   const setGstin = (v) => {
     const g = v.toUpperCase().replace(/\s/g, '');
     set('gstin', g);
@@ -507,8 +529,17 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
           )}
           <div className="grid grid-cols-1 tablet:grid-cols-2 lg:grid-cols-3 gap-3">
             <Field label="GSTIN" required right={
-              lookup === 'busy' ? <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
-                : gstinOk ? <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600"><CheckCircle2 className="h-3 w-3" />{lookup === 'ok' ? 'Verified' : 'Valid'}</span> : null}>
+              <span className="inline-flex items-center gap-2">
+                {lookup === 'busy' ? <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                  : gstinOk ? <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600"><CheckCircle2 className="h-3 w-3" />{lookup === 'ok' ? 'Verified' : 'Valid'}</span> : null}
+                {gstinOk && (
+                  <button type="button" onClick={pullGstin} disabled={pulling}
+                    title="Pull legal name and full address (Cashfree → GSTINCheck → GST portal)"
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1F6FB2] hover:text-[#0D3B66] disabled:opacity-50">
+                    {pulling ? <Loader2 className="h-3 w-3 animate-spin" /> : <PullIcon className="h-3 w-3" />}{pulling ? 'Pulling…' : 'Pull'}
+                  </button>
+                )}
+              </span>}>
               <input className={`${input} font-mono uppercase`} maxLength={15} value={co.gstin} onChange={(e) => setGstin(e.target.value)} placeholder="24AAACX1234B1Z2" />
             </Field>
             <Field label="Legal name" required>

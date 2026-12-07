@@ -21,6 +21,7 @@ from backend.platform_owner import is_platform_owner
 from backend.identity_hierarchy import ensure_licensee_uid, ensure_license_uid, ensure_user_uid, ensure_identity_email_link
 from backend.models import DEFAULT_ROLE_PERMISSIONS, User
 from backend.modules.people_matrix.permissions.catalog import (
+    INCLUDED_PAGE_FLAGS,
     LEGACY_HIDDEN_LICENSE_FLAGS,
     LEGACY_PAGE_SELECTION_ALIASES,
     MODULE_HIERARCHY,
@@ -296,6 +297,10 @@ def normalize_license_selected_features(
 
         normalized[module_id] = selected
 
+    # Pages that come with the module (Activity Tracker for Taskosphere) are never ticked on a licence.
+    for module_id, flags in normalized.items():
+        if flags:
+            normalized[module_id] = list(flags) + [f for f in INCLUDED_PAGE_FLAGS.get(module_id, ()) if f not in flags]
     return normalized
 
 

@@ -977,6 +977,44 @@ def test_a_granted_user_sees_themselves_and_the_people_listed_for_them(client, e
     # nobody from another firm
     assert not any(pid.startswith("tasks_pages") or pid.startswith("only_") for pid in everyone)
 
+    # "Everyone in the firm" — still only this firm
+    perms.update({"view_other_activity": ["*"]})
+    assert client.put("/api/users/act_scope-staff/permissions", json=perms,
+                      headers=_auth(env, "act_scope-admin")).status_code == 200
+    wide = {p["id"] for p in client.get("/api/activity/people", headers=staff).json()}
+    assert {"act_scope-staff", "act_scope-listed", "act_scope-other"} <= wide
+    assert not any(not pid.startswith("act_scope") for pid in wide)
+    assert client.get("/api/desktop/activity", params={"user_id": "act_scope-other"}, headers=staff).status_code == 200
+
+    # Team Activity switched off → back to nothing (the people list alone grants nothing)
+    perms.update({"can_view_staff_activity": False})
+    assert client.put("/api/users/act_scope-staff/permissions", json=perms,
+                      headers=_auth(env, "act_scope-admin")).status_code == 200
+    assert client.get("/api/activity/people", headers=staff).status_code == 403
+
+
+def test_activity_tracker_sits_in_taskosphere_and_is_not_sold_on_the_licence():
+    from backend.modules.people_matrix.permissions.catalog import INCLUDED_PAGE_FLAGS, MODULE_HIERARCHY
+    from backend.commercial_onboarding import _feature_defs
+    from backend.dependencies import activity_visible_ids
+    from types import SimpleNamespace
+
+    task_pages = {p["flag"]: p for p in MODULE_HIERARCHY["taskosphere"]["pages"]}
+    for flag in ("can_view_staff_activity", "can_view_reports", "can_download_reports"):
+        assert task_pages[flag]["included"] and task_pages[flag]["default_off"], flag
+        assert "Activity Tracker" in task_pages[flag]["label"]
+        assert flag not in {p["flag"] for p in MODULE_HIERARCHY["admin"]["pages"]}
+        assert flag not in {d["id"] for d in _feature_defs("taskosphere")}
+    assert set(INCLUDED_PAGE_FLAGS["taskosphere"]) == {"can_view_staff_activity", "can_view_reports", "can_download_reports"}
+
+    def user(**perms):
+        return SimpleNamespace(id="u1", role="staff", permissions=perms)
+    assert activity_visible_ids(user()) == ["u1"]
+    assert activity_visible_ids(user(can_view_staff_activity=True)) == ["u1"]
+    assert activity_visible_ids(user(can_view_staff_activity=True, view_other_activity=["u2"])) == ["u1", "u2"]
+    assert activity_visible_ids(user(can_view_staff_activity=True, view_other_activity=["*"])) is None
+    assert activity_visible_ids(user(can_view_staff_activity=False, view_other_activity=["*"])) == ["u1"]
+
 
 ADMIN_SET_LISTS = ("view_other_tasks", "view_other_todos", "view_other_attendance", "view_other_visits",
                    "view_other_reports", "view_other_activity", "assigned_clients", "view_password_departments")

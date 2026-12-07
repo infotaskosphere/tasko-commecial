@@ -229,6 +229,7 @@ def _feature_defs(module_id: str) -> List[Dict[str, Any]]:
             "actions": list(page.get("actions") or []),
         }
         for page in module.get("pages", [])
+        if not page.get("included")  # comes with the module; not a page to sell or tick on a licence
     ]
 
 

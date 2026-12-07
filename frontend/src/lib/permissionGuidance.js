@@ -89,7 +89,8 @@ export const PAGE_GUIDANCE = {
   can_manage_master_data: 'Add/edit/delete company profiles, bank details, SMTP and reference lists used across quotations, invoicing and trademark documents.',
   can_view_roles: 'Read custom role definitions.',
   can_manage_roles: 'Create and change roles — indirectly changes many users at once.',
-  can_view_staff_activity: 'Live activity feed of what staff are doing.',
+  can_view_staff_activity: 'Activity Tracker team view — desktop app use, websites, DSC and USB activity. Once ticked, choose whose activity they see: only their own, picked people, or everyone.',
+  can_view_reports: 'Activity Tracker reports — attendance, task and productivity reports for the people they can see.',
 
   // ── Cross-cutting / legacy flags also shown in Users dialog ──
   can_view_all_tasks: 'Removes the "only my tasks" restriction across the app.',

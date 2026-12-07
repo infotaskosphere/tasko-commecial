@@ -22,6 +22,7 @@ import {
   PageShell, PageBanner, StatRow, LoadingState, EmptyState, HUB_COLORS,
 } from '@/components/ui/PageKit';
 import AccessGovernancePanel, { GovCard } from '@/components/governance/AccessGovernancePanel';
+import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/ActivityScopePicker';
 import { DEFAULT_ROLE_PERMISSIONS, PERMISSION_TEMPLATE_ROLES } from '@/lib/permissionTemplates';
 import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, permTabs as PERM_TABS, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
 
@@ -133,6 +134,17 @@ function CrossUserTab({ permissions, users, selectedUserId, setPermissions, isDa
       {sections.map((section) => {
         const Icon = section.icon;
         const selected = permissions?.[section.key] || [];
+        if (section.key === 'view_other_activity') {
+          const everyone = selected.includes(ALL_PEOPLE);
+          return (
+            <GovCard key={section.key} icon={Icon} title="Activity Tracker" badge={everyone ? 'All' : selected.length} color={HUB_COLORS.emeraldGreen}>
+              <div className="p-3">
+                <ActivityScopePicker compact value={selected} users={users} excludeId={selectedUserId} disabled={disabled}
+                  onChange={(list) => setPermissions((prev) => ({ ...prev, view_other_activity: list }))} />
+              </div>
+            </GovCard>
+          );
+        }
         return (
           <GovCard key={section.key} icon={Icon} title={section.label} badge={selected.length} color={HUB_COLORS.emeraldGreen}>
             <div className="p-3 flex flex-wrap gap-2">

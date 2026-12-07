@@ -15,7 +15,7 @@ def _require_platform_owner(current_user: User) -> None:
 def _public(value: Dict[str, Any]) -> Dict[str, Any]:
     result = dict(value or {}); result.pop("_id", None); return result
 def _feature_flags(module_id: str) -> List[str]:
-    return [str(page.get("flag")) for page in MODULE_HIERARCHY.get(module_id, {}).get("pages", []) if page.get("flag")]
+    return [str(page.get("flag")) for page in MODULE_HIERARCHY.get(module_id, {}).get("pages", []) if page.get("flag") and not page.get("included")]
 @router.put("/customers/{customer_id}")
 async def update_commercial_customer(customer_id: str, payload: Dict[str, Any], current_user: User = Depends(get_current_user)):
     require_platform_owner_action(current_user, "can_view_platform_licensees", "edit")

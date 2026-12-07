@@ -366,11 +366,10 @@ async def get_activity_people(
     data itself, so the list never shows someone whose activity they cannot open."""
     from backend.server_modules.routes.users_todos_admin import _scope_users_query_by_company
 
-    base = {}
-    if current_user.role != "admin":
-        permissions = get_user_permissions(current_user)
-        visible = sorted({current_user.id, *[str(x) for x in (permissions.get("view_other_activity") or []) if x]})
-        base = {"id": {"$in": visible}}
+    from backend.dependencies import activity_visible_ids
+
+    visible = activity_visible_ids(current_user)
+    base = {} if visible is None else {"id": {"$in": visible}}
     query = await _scope_users_query_by_company(current_user, base)
     return await db.users.find(
         query,
@@ -391,22 +390,22 @@ async def get_activity_summary(
     # Manager → own activity only + explicitly granted via view_other_activity list
     # Staff   → own activity only + explicitly granted via view_other_activity list
     # (Manager does NOT get automatic team access — must be granted by admin)
-    query = {}
-    if current_user.role != "admin":
-        permissions = get_user_permissions(current_user)
-        allowed_others = permissions.get("view_other_activity", []) or []
-        # All non-admin roles use the same rule: own + explicit cross-vis list
-        visible_ids = list(set(allowed_others + [current_user.id]))
+    from backend.dependencies import activity_visible_ids
 
+    query = {}
+    visible_ids = activity_visible_ids(current_user)  # None = everyone (admin, or granted "Everyone")
+    if visible_ids is None:
         if user_id:
-            if user_id != current_user.id and user_id not in visible_ids:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Not authorised to view this user's activity",
-                )
             query["user_id"] = user_id
-        else:
-            query["user_id"] = {"$in": visible_ids}
+    elif user_id:
+        if user_id not in visible_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Not authorised to view this user's activity",
+            )
+        query["user_id"] = user_id
+    else:
+        query["user_id"] = {"$in": visible_ids}
     if date_from or date_to:
         query["timestamp"] = {}
     if date_from:
@@ -519,15 +518,13 @@ async def get_user_activity(
     # Admin   → any user's activity
     # Manager → own activity + explicitly granted via view_other_activity (no auto team)
     # Staff   → own activity + explicitly granted via view_other_activity
-    if current_user.role != "admin":
-        permissions = get_user_permissions(current_user)
-        allowed_others = permissions.get("view_other_activity", []) or []
-        visible_ids = list(set(allowed_others + [current_user.id]))
-        if user_id != current_user.id and user_id not in visible_ids:
-            raise HTTPException(
-                status_code=403,
-                detail="You are not authorised to view this user's activity",
-            )
+    from backend.dependencies import can_view_activity
+
+    if not can_view_activity(current_user, user_id):
+        raise HTTPException(
+            status_code=403,
+            detail="You are not authorised to view this user's activity",
+        )
     activities = (
         await db.staff_activity.find({"user_id": user_id}, {"_id": 0})
         .sort("timestamp", -1)

@@ -1026,6 +1026,10 @@ def _commercial_permission_allows(user, permission):
     if module_id not in licensed:
         return False
 
+    # Pages that come with the module (e.g. Taskosphere → Activity Tracker) are never on the licence's page list.
+    if any(page.get("flag") == flag and page.get("included") for page in MODULE_HIERARCHY[module_id].get("pages", []) or []):
+        return True
+
     raw = getattr(user, "selected_features", {}) or {}
     if not isinstance(raw, dict):
         return False
@@ -1076,7 +1080,19 @@ def can_delete_client(u):return u.role=="admin" or _get_perm(u,"can_edit_clients
 def can_view_report(u,target):return u.role=="admin" or _get_perm(u,"can_view_reports") or target in(_get_perm(u,"view_other_reports",[]) or []) or target==u.id
 def can_download_report(u):return u.role=="admin" or _get_perm(u,"can_download_reports")
 def can_view_attendance(u,target):return u.role=="admin" or _get_perm(u,"can_view_attendance") or target in(_get_perm(u,"view_other_attendance",[]) or []) or target==u.id
-def can_view_activity(u,target):return u.role=="admin" or _get_perm(u,"can_view_staff_activity") or target in(_get_perm(u,"view_other_activity",[]) or [])
+ALL_PEOPLE="*"  # in view_other_activity: "everyone in the firm"
+def activity_visible_ids(u):
+    """Whose activity (login sessions, desktop agent) this user may see. None = everyone: admins, and users granted
+    Team Activity whose admin chose "Everyone". A user granted Team Activity otherwise sees themselves plus the
+    people their admin picked (view_other_activity); anyone else only themselves."""
+    if u.role=="admin":return None
+    own=str(u.id)
+    if _get_perm(u,"can_view_staff_activity",False) is not True:return [own]
+    others=[str(x) for x in(_get_perm(u,"view_other_activity",[]) or []) if x]
+    if ALL_PEOPLE in others:return None
+    return sorted({own,*others})
+def can_view_activity(u,target):
+    ids=activity_visible_ids(u);return ids is None or str(target) in ids
 def can_view_lead(u,l):return u.role=="admin" or _get_perm(u,"can_view_all_leads") or l.get("assigned_to")==u.id or l.get("created_by")==u.id
 def can_edit_lead(u,l):return u.role=="admin" or l.get("assigned_to")==u.id or l.get("created_by")==u.id
 def can_delete_lead(u):return u.role=="admin" or _get_perm(u,"can_manage_users")

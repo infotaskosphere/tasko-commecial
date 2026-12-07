@@ -16,12 +16,15 @@ import {
 import { toast } from 'sonner';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
 import { lookupGSTIN, decodeGSTIN } from '@/lib/gstApi';
+import PullIcon from '@/components/icons/PullIcon';
+import { pullGstinDetails, partyAddress } from '@/lib/gstinPull';
 // GSTR-9 / GSTR-9C workspaces load only when one of those views is opened.
 const GSTAnnualReturns = React.lazy(() => import('./GSTAnnualReturns.jsx'));
 const GSTBulkReco = React.lazy(() => import('./GSTBulkReco.jsx'));
 const PortalConnect = React.lazy(() => import('./GSTPortalConnect.jsx'));
 const GspFetchLazy = React.lazy(() => import('./GSTPortalConnect.jsx').then((m) => ({ default: m.GspFetch })));
 const GSTEInvoiceLazy = React.lazy(() => import('./GSTEInvoice.jsx'));
+const PortalSearchHostLazy = React.lazy(() => import('./GSTEInvoice.jsx').then((m) => ({ default: m.PortalSearchHost })));
 const GSTStatusBoardLazy = React.lazy(() => import('./GSTEInvoice.jsx').then((m) => ({ default: m.GSTStatusBoard })));
 
 // GST Sphere modules: each has its own sub-navigation under the header.
@@ -3332,6 +3335,19 @@ const TradeNameCell = React.memo(({ gstin, manualTradeNames, onSave }) => {
     setOpen(false);
   };
 
+  // Registered name from Cashfree → GSTINCheck → GST portal (captcha), like Party Master's Pull.
+  const handlePull = async (e) => {
+    e?.stopPropagation();
+    setBusy(true);
+    try {
+      const res = await pullGstinDetails(gstin);
+      const name = res?.party?.trd_nm || res?.party?.lgl_nm || '';
+      if (name) { setDraft(name); toast.success(`Pulled: ${name}`); } else toast.info('No name found for this GSTIN.');
+    } catch (err) { toast.error(err.message); }
+    setBusy(false);
+    setTimeout(() => inputRef.current?.focus(), 50);
+  };
+
   const handleKeyDown = (e) => {
     e.stopPropagation(); // prevent row clicks while typing
     if (e.key === 'Enter') { e.preventDefault(); handleSave(); }
@@ -3378,6 +3394,17 @@ const TradeNameCell = React.memo(({ gstin, manualTradeNames, onSave }) => {
           />
           {busy && <Loader2 className="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 animate-spin text-indigo-400"/>}
         </div>
+        {GSTIN_PATTERN.test(gstin) && (
+          <button
+            onMouseDown={e => e.preventDefault()}
+            onClick={handlePull}
+            disabled={busy}
+            title="Pull the registered name (Cashfree → GSTINCheck → GST portal)"
+            className="flex-shrink-0 p-1 rounded hover:bg-indigo-50 dark:hover:bg-slate-600 text-indigo-600 dark:text-indigo-300 disabled:opacity-40 transition-colors"
+          >
+            <PullIcon className="h-3.5 w-3.5"/>
+          </button>
+        )}
         <button
           onClick={handleSave}
           disabled={!draft.trim()}
@@ -6514,6 +6541,26 @@ export default function GSTReconciliation() {
     }
   }, [company.gstin, handleAutoRegisterClient]);
 
+  const [gstinPulling, setGstinPulling] = useState(false);
+  const pullCompanyDetails = useCallback(async () => {
+    const g = (company.gstin || '').trim().toUpperCase();
+    setGstinPulling(true);
+    try {
+      const res = await pullGstinDetails(g);
+      if (!res?.party) { toast.info('No details found for this GSTIN.'); return; }
+      const p = res.party;
+      const name = p.trd_nm || p.lgl_nm || '';
+      const address = partyAddress(p);
+      setCompany(prev => ({ ...prev, gstin: g, name: name || prev.name, pan: prev.pan || g.slice(2, 12), address: address || prev.address }));
+      toast.success(`Pulled ${name || g}${address ? ' with address' : ''}`);
+      if (name) await handleAutoRegisterClient(g, name, { pan: g.slice(2, 12), address });
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setGstinPulling(false);
+    }
+  }, [company.gstin, handleAutoRegisterClient]);
+
   const setCo = (k, v) => {
     setCompany(p => ({ ...p, [k]: v }));
     // Auto-fetch company name & add to list when a valid GSTIN is typed
@@ -7073,6 +7120,8 @@ export default function GSTReconciliation() {
 
   return (
     <div className="min-h-full bg-slate-50 dark:bg-slate-900">
+      {/* GST portal captcha search used by Pull in every GST Sphere module */}
+      <React.Suspense fallback={null}><PortalSearchHostLazy /></React.Suspense>
       <div className="w-full">
 
         {/* ── GST Sphere header — standard page header ── */}
@@ -7438,6 +7487,18 @@ export default function GSTReconciliation() {
                               >
                                 <Sparkles className="h-2.5 w-2.5" />
                                 {gstinLookupLoading ? 'Fetching…' : 'Autofetch'}
+                              </button>
+                            )}
+                            {f.k === 'gstin' && GSTIN_PATTERN.test((company.gstin||'').trim().toUpperCase()) && (
+                              <button
+                                type="button"
+                                onClick={pullCompanyDetails}
+                                disabled={gstinPulling}
+                                title="Pull name and full address (Cashfree → GSTINCheck → GST portal)"
+                                className="ml-2 text-[10px] font-semibold text-[#1F6FB2] hover:text-[#0D3B66] flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                              >
+                                {gstinPulling ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <PullIcon className="h-3 w-3" />}
+                                {gstinPulling ? 'Pulling…' : 'Pull'}
                               </button>
                             )}
                           </div>

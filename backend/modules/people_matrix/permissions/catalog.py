@@ -19,6 +19,15 @@ MODULE_HIERARCHY = {
             {"flag": "can_view_action_center", "label": "Action Center", "actions": ["view"]},
             {"flag": "can_view_client_visits", "label": "Client Visits", "actions": ["view", "create", "edit", "delete"]},
             {"flag": "can_view_client_portal", "label": "Client Portal", "actions": ["view", "create", "edit", "delete", "export", "print", "share"]},
+            # Activity Tracker — comes with every Taskosphere licence (never a licence page to sell: "included") and
+            # stays off for a user until their admin ticks it ("default_off": switching the module on does not grant
+            # it). Whose activity a user sees is set with view_other_activity (themselves / picked people / "*").
+            {"flag": "can_view_staff_activity", "label": "Activity Tracker — Team Activity", "actions": ["view"],
+             "included": True, "default_off": True},
+            {"flag": "can_view_reports", "label": "Activity Tracker — Reports", "actions": ["view", "export"],
+             "included": True, "default_off": True},
+            {"flag": "can_download_reports", "label": "Activity Tracker — Report downloads", "actions": ["export"],
+             "included": True, "default_off": True},
         ],
     },
     "finix": {
@@ -114,9 +123,6 @@ MODULE_HIERARCHY = {
         "description": "Tenant administration — Users, Permission Matrix, Settings, Master Data and Roles.",
         "pages": [
             {"flag": "can_view_user_page", "label": "Users", "actions": ["view", "create", "edit", "delete"]},
-            {"flag": "can_view_reports", "label": "Performance Reports", "actions": ["view", "export"]},
-            {"flag": "can_download_reports", "label": "Report Exports", "actions": ["export"]},
-            {"flag": "can_view_staff_activity", "label": "Staff Activity", "actions": ["view"]},
             {"flag": "can_view_audit_logs", "label": "Audit Logs", "actions": ["view"]},
             {"flag": "can_manage_permissions", "label": "Permission Matrix", "actions": ["view", "edit", "approve"]},
             {"flag": "can_manage_settings", "label": "Settings", "actions": ["view", "edit"]},
@@ -137,6 +143,13 @@ LEGACY_PAGE_SELECTION_ALIASES = {
     "records": {"can_view_documents": ["can_view_records_dashboard"], "can_view_all_clients": ["can_view_clients_page"], "can_view_clients": ["can_view_clients_page"], "can_approve_clients": ["can_view_client_approvals"], "can_edit_clients": ["can_view_all_clients"], "can_edit_passwords": ["can_view_passwords"], "can_access_whatsapp_hub": ["can_view_records_dashboard"], "can_view_automation_approvals": ["can_view_records_dashboard"], "can_approve_whatsapp_wishes": ["can_view_records_dashboard"], "can_approve_email_wishes": ["can_view_records_dashboard"]},
     "proposals": {"can_view_all_leads": ["can_view_proposals_dashboard"], "can_create_quotations": ["can_view_quotations"], "can_manage_client_discussion": ["can_view_client_discussion"]},
     "people_matrix": {"can_view_people_matrix": ["can_view_people_matrix_dashboard"], "can_view_user_page": ["can_view_people_matrix_dashboard"], "can_manage_leave": ["can_view_leave"], "can_manage_payroll": ["can_view_payroll"], "can_manage_hr": ["can_view_hr"], "can_manage_recruitment": ["can_view_recruitment"], "can_view_performance": ["can_view_people_matrix_dashboard"], "can_manage_performance": ["can_view_people_matrix_dashboard"]},
+}
+
+# Pages that come with a licensed module instead of being picked on the licence (e.g. Taskosphere's Activity Tracker).
+# Any module that has at least one licensed page also gets these; each user still needs their admin to tick them.
+INCLUDED_PAGE_FLAGS = {
+    module_id: tuple(page["flag"] for page in module.get("pages", []) if page.get("included"))
+    for module_id, module in MODULE_HIERARCHY.items()
 }
 
 LEGACY_HIDDEN_LICENSE_FLAGS = {

@@ -135,7 +135,7 @@ async def _rollback_failed_license_generation(
 
 def _feature_defs(module_id: str) -> List[Dict[str, Any]]:
     module = MODULE_HIERARCHY.get(module_id, {})
-    return [{"id": page["flag"], "label": page["label"], "actions": list(page.get("actions") or [])} for page in module.get("pages", [])]
+    return [{"id": page["flag"], "label": page["label"], "actions": list(page.get("actions") or [])} for page in module.get("pages", []) if not page.get("included")]
 
 
 def _all_feature_flags(module_id: str) -> List[str]:

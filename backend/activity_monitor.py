@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from datetime import datetime, date
 from typing import Optional
 from bson import ObjectId
-from backend.dependencies import get_current_user, get_db, admin_required
+from backend.dependencies import get_current_user, get_db, admin_required, can_view_activity
 
 router = APIRouter(prefix="/activity", tags=["activity"])
 
@@ -86,11 +86,9 @@ async def get_activity_report(
     Returns the stored activity report for a given user on a given date.
     Admin only. Staff can only see their own report.
     """
-    is_admin = getattr(current_user, "role", None) == "admin"
-    own_id   = str(getattr(current_user, "id", "") or getattr(current_user, "_id", ""))
 
-    # Non-admin can only see own data
-    if not is_admin and user_id != own_id:
+    # Admins see everyone; others themselves, plus the people Team Activity lets them see
+    if not can_view_activity(current_user, user_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
     report_date = date or _today()
@@ -137,10 +135,8 @@ async def get_activity_range(
     db=Depends(get_db),
 ):
     """Returns reports for a user across a date range. Admin only."""
-    is_admin = getattr(current_user, "role", None) == "admin"
-    own_id   = str(getattr(current_user, "id", "") or getattr(current_user, "_id", ""))
 
-    if not is_admin and user_id != own_id:
+    if not can_view_activity(current_user, user_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
     query = {"user_id": user_id}
