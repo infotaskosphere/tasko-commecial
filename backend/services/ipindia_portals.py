@@ -279,6 +279,7 @@ class AgentEfilingPortal:
                 "Run: pip install playwright && playwright install chromium"
             )
 
+        pw = browser = None
         try:
             pw = sync_playwright().start()
             browser = pw.chromium.launch(
@@ -327,6 +328,19 @@ class AgentEfilingPortal:
         except Exception as exc:
             logger.exception("AgentEfilingPortal.open() failed")
             self._close_pw(sid)
+            # Stop what was started before it was stored, or this worker thread keeps Playwright's event loop
+            # and every later attempt fails with "Sync API inside the asyncio loop".
+            for obj, action in ((browser, "close"), (pw, "stop")):
+                if obj is not None:
+                    try:
+                        getattr(obj, action)()
+                    except Exception:
+                        pass
+            if "Executable doesn't exist" in str(exc):
+                raise RuntimeError(
+                    "The IP India eFiling login needs a browser that isn't installed on this server. "
+                    "Use Upload list for now."
+                )
             raise RuntimeError(f"Agent eFiling: could not open login page — {exc}")
 
     def _screenshot_captcha(self, page) -> Optional[bytes]:

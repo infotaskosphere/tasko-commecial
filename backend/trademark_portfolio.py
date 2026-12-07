@@ -660,7 +660,9 @@ async def sync_agent(agent_id: str, user: User = Depends(get_current_user)):
             return
         job["total"] = len(numbers)
         if not numbers:
-            job.update(status="done", message="No applications found under this agent code.", finished_at=_now())
+            job.update(status="done", message=(
+                "No applications were found for this agent code. Use IP India eFiling login or Upload list "
+                "to bring them in; the code stays saved to tag them."), finished_at=_now())
         else:
             await _import_many(job, numbers, agent_code=agent["agent_code"], source="agent code", user_id=user.id)
         await db.tm_agents.update_one({"id": agent_id}, {"$set": {"last_synced_at": _now(), "last_found": len(numbers)}})
