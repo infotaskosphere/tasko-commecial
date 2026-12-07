@@ -63,6 +63,10 @@ MODULE_HIERARCHY = {
             {"flag": "can_view_compliance", "label": "Compliance Tracker", "actions": ["view", "create", "edit", "delete", "approve", "export", "print"]},
             {"flag": "can_view_gst_reconciliation", "label": "GST Sphere", "actions": ["view", "export"]},
             {"flag": "can_view_trademark_sphere", "label": "Trademark Sphere", "actions": ["view", "create", "edit", "export", "print"]},
+            # Comes with the licence; off for each user until ticked. Lets them add the firm's TM agent codes,
+            # sync portfolios, upload application lists and run look-alike / journal checks.
+            {"flag": "can_manage_tm_agents", "label": "Trademark Sphere — Agent codes and syncs",
+             "actions": ["create", "edit", "delete"], "included": True, "default_off": True},
             {"flag": "can_view_roc_sphere", "label": "ROC Sphere", "actions": ["view", "create", "edit", "delete", "export", "print"]},
             {"flag": "can_view_mis_report", "label": "MIS Report", "actions": ["view", "create", "edit", "delete", "export", "print"]},
             {"flag": "can_view_salary_slips", "label": "Salary Slip Generator", "actions": ["view", "create", "edit", "delete", "export", "print"]},

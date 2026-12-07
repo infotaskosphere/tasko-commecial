@@ -1,4 +1,6 @@
 import { PageHeader } from '@/components/layout/PageHeader';
+import { useSearchParams } from 'react-router-dom';
+import TrademarkWorkspace, { TM_TABS } from '@/components/trademark/TrademarkWorkspace';
 /**
  * TrademarkSphere.jsx — v3 (Dashboard-aligned design + persistent branding)
  *
@@ -1875,6 +1877,9 @@ function ReportSkeleton({ T }) {
 // Main component
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function TrademarkSphere() {
+  const [tmParams, setTmParams] = useSearchParams();
+  const tsTab = TM_TABS.some((t) => t.id === tmParams.get('tab')) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
+  const setTsTab = (id) => setTmParams((p) => { const n = new URLSearchParams(p); n.set('tab', id); return n; }, { replace: true });
   const isDark = useDark();
   const T = useTokens(isDark);
   const { user } = useAuth();
@@ -2039,13 +2044,17 @@ export default function TrademarkSphere() {
             icon={Shield}
             eyebrow="CompliGenie"
             title="Trademark Sphere"
-            subtitle="Search trademark classes, see verdicts and build ready-to-share reports · data: quickcompany.in"
+            subtitle={tsTab === 'search'
+              ? "Search trademark classes, see verdicts and build ready-to-share reports · data: quickcompany.in"
+              : "Your firm's agent portfolio, look-alike marks and journal alerts · data: TradeMarx"}
             actions={[
               <button key="refresh" type="button" onClick={() => window.location.reload()} className="inline-flex items-center gap-2">
                 <RefreshCw size={15} /> Refresh
               </button>,
             ]}
           />
+          <TrademarkWorkspace tab={tsTab} onTab={setTsTab}>
+          <>
           {report && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
               <VerdictBadge status={report.overall_status} large />
@@ -2188,6 +2197,8 @@ export default function TrademarkSphere() {
             <span>Data source: quickcompany.in/trademarks</span>
             <span>For informational purposes only — not legal advice</span>
           </div>
+          </>
+          </TrademarkWorkspace>
         </div>
       </div>
     </>

@@ -71,6 +71,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_manage_compliance": True,     # Create / edit / delete compliance masters
           "can_view_gst_reconciliation": True,  # GST Reconciliation — admin always has access
           "can_view_trademark_sphere": True,    # Trademark Sphere — admin always has access
+          "can_manage_tm_agents": True,         # Trademark Sphere — firm agent codes and syncs
           "can_view_mis_report": True,        # MIS Report — admin always has access
           "can_manage_mis_report": True,      # MIS Report — upload / create / delete data
           "can_view_salary_slips": True,        # Salary Slip Generator — admin always has access
@@ -450,6 +451,8 @@ class UserPermissions(BaseModel):
     # can_view_trademark_sphere → access the Trademark Sphere page
     #   Admin always has access regardless of this flag.
     can_view_trademark_sphere: bool = False
+    # can_manage_tm_agents → add/remove the firm's TM agent codes, sync portfolios, run checks
+    can_manage_tm_agents: bool = False
     # ── Finix / Records pages sold as separate license checkboxes ─────────────
     # These page flags are part of the commercial catalog but were missing from
     # this model. The model ignores unknown keys, so a licensee administrator

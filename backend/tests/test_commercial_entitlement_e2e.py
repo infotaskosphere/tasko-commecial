@@ -1033,3 +1033,86 @@ def test_people_lists_set_by_the_admin_survive_sign_in(client, env):
     me = client.get("/api/auth/me", headers=_auth(env, "lists_co-staff")).json()["permissions"]
     for key, value in chosen.items():
         assert me.get(key) == value, key
+
+
+# --------------------------------------------------------------------------- #
+# Trademark Sphere — firm agent codes, portfolio, look-alikes
+# --------------------------------------------------------------------------- #
+
+def _wait_job(client, headers, job):
+    import time
+    for _ in range(50):
+        j = client.get(f"/api/trademark-sphere/portfolio/jobs/{job['id']}", headers=headers).json()
+        if j.get("status") != "running":
+            return j
+        time.sleep(0.05)
+    return j
+
+
+def test_trademark_agent_codes_are_firm_wide_and_permission_based(client, env, monkeypatch):
+    from backend import trademark_portfolio as tp
+
+    app, raw, dep = env
+    _run(_seed(raw, "tm_firm", ["compliance"], {"compliance": ["can_view_trademark_sphere"]}))
+    admin, staff = _auth(env, "tm_firm-admin"), _auth(env, "tm_firm-staff")
+    base = "/api/trademark-sphere/portfolio"
+
+    ov = client.get(f"{base}/overview", headers=admin)
+    assert ov.status_code == 200, ov.text
+    assert ov.json()["can_manage"] is True
+    added = client.post(f"{base}/agents", json={"agent_code": " ag 123 ", "name": "R Shah"}, headers=admin)
+    assert added.status_code == 200 and added.json()["agent_code"] == "AG123"
+    assert client.post(f"{base}/agents", json={"agent_code": "AG123"}, headers=admin).status_code == 409
+
+    # staff with Trademark Sphere can look, but not add codes until the admin ticks the new page
+    perms = _full_permissions(client, env, "tm_firm-admin", "tm_firm-staff")
+    assert perms.get("can_manage_tm_agents") is False  # new pages that are "default_off" start off
+    perms.update({"can_access_compliance": True, "can_view_trademark_sphere": True, "can_manage_tm_agents": False})
+    assert client.put("/api/users/tm_firm-staff/permissions", json=perms, headers=admin).status_code == 200
+    seen = client.get(f"{base}/overview", headers=staff).json()
+    assert seen["can_manage"] is False and [a["agent_code"] for a in seen["agents"]] == ["AG123"]
+    assert client.post(f"{base}/agents", json={"agent_code": "ZZ9"}, headers=staff).status_code == 403
+    assert client.post(f"{base}/import", json={"application_numbers": ["1"]}, headers=staff).status_code == 403
+
+    perms["can_manage_tm_agents"] = True
+    assert client.put("/api/users/tm_firm-staff/permissions", json=perms, headers=admin).status_code == 200
+    assert client.post(f"{base}/agents", json={"agent_code": "ZZ9"}, headers=staff).status_code == 200
+
+    # an uploaded list imports through TradeMarx (stubbed) and is tagged with the agent code
+    async def fake_details(num, prefetched=None):
+        return {"application_number": num, "word_mark": f"MARK{num[-2:]}", "class_number": "9",
+                "tm_status": "Objected", "scrape_source": "trademarx"}
+    monkeypatch.setattr(tp, "_fetch_details", fake_details)
+    job = client.post(f"{base}/import", json={"application_numbers": ["5786788", "57-86789", "x"],
+                                             "agent_code": "AG123"}, headers=staff)
+    assert job.status_code == 200 and job.json()["total"] == 2
+    assert _wait_job(client, staff, job.json())["added"] == 2
+    items = client.get(f"{base}/items", params={"agent": "AG123"}, headers=admin).json()
+    assert {i["application_number"] for i in items["items"]} == {"5786788", "5786789"}
+    assert client.get(f"{base}/overview", headers=admin).json()["stats"]["objected"] == 2
+
+    # another firm sees none of it
+    _run(_seed(raw, "tm_other", ["compliance"], {"compliance": ["can_view_trademark_sphere"]}))
+    other = client.get(f"{base}/overview", headers=_auth(env, "tm_other-admin")).json()
+    assert other["agents"] == [] and other["stats"]["applications"] == 0
+    # a firm without CompliGenie can't reach it at all
+    assert client.get(f"{base}/overview", headers=_auth(env, "only_finix-admin")).status_code == 403
+
+
+def test_trademark_lookalike_rules_and_trademarx_mapping():
+    from backend.trademark_portfolio import classify, tmx_fields
+
+    assert classify("SPECTEVO", "SPECTEVO") == "exact"
+    assert classify("SPECTEVO", "SPEKTEVO") == "phonetic"
+    assert classify("SPECTEVO", "SPECTEVO LABS") == "contains"
+    assert classify("ABC", "ABCDEF") is None          # short words inside others are noise
+    assert classify("SPECTEVO", "BANANA") is None
+
+    rec = {"applicationNo": 5786788, "name": "TATA", "tmClass": "35", "trademarkStatus": "Registered",
+           "proprietorName": "Tata Sons", "applicationDate": "01/02/2020", "imgUrl": "i", "url": "u", "type": "Word",
+           "details": [{"label": "Valid Upto", "value": "01/02/2030"}, {"label": "Agent Name", "value": "X & Co"},
+                       {"label": "Journal No", "value": "2001"}]}
+    f = tmx_fields(rec)
+    assert f["application_number"] == "5786788" and f["word_mark"] == "TATA" and f["class_number"] == "35"
+    assert f["valid_upto"] == "01/02/2030" and f["attorney"] == "X & Co" and f["journal_no"] == "2001"
+    assert tmx_fields({"applicationNo": "1", "details": {"validUpto": "2031-01-01"}})["valid_upto"] == "2031-01-01"

@@ -510,7 +510,8 @@ def get_tenant_user_permissions(
             if not flag:
                 continue
             admin_page_on = bool(admin_perms.get(flag, False))
-            user_page_on = bool(current.get(flag, False)) if has_existing else admin_page_on
+            # A new user starts without "default_off" pages (Activity Tracker, TM agent codes) until ticked.
+            user_page_on = bool(current.get(flag, False)) if has_existing else (admin_page_on and not page.get("default_off"))
             base[flag] = bool(effective_module_on and admin_page_on and (user_page_on if has_existing else True))
 
             key = f"{module_id}.{flag}"

@@ -71,6 +71,7 @@ from backend.server_modules.startup_orchestrator import run_startup_orchestratio
 from backend.telegram import router as telegram_router
 from backend.trademark_portals_router import router as trademark_portals_router
 from backend.trademarx_router import router as trademarx_router, startup_self_test as trademarx_startup_self_test
+from backend.trademark_portfolio import router as trademark_portfolio_router
 from backend.trademark_sphere import router as trademark_sphere_router
 from backend.visits import router as visits_router
 from backend.website_tracking import router as website_tracking_router
@@ -731,6 +732,7 @@ app.include_router(aiweave_router, prefix="/api")
 api_router.include_router(trademark_sphere_router)
 app.include_router(trademark_portals_router)  # already has /api/... prefix
 app.include_router(trademarx_router)  # TradeMarx API — already has /api/trademark-sphere/trademarx prefix
+app.include_router(trademark_portfolio_router)  # firm TM agent portfolio, look-alikes, journal watch
 app.include_router(salary_slip_router)        # already has /api/compliance/salary-slips prefix
 api_router.include_router(compliance_router)
 api_router.include_router(roc_sphere_router)  # already has /roc-sphere prefix -> /api/roc-sphere

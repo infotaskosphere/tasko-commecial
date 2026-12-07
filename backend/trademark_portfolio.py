@@ -1,0 +1,743 @@
+"""Trademark Sphere — the firm's TM agent portfolio, look-alike marks and journal watch.
+
+Everything here is per firm (tenant collections). Anyone with Trademark Sphere can look; adding agent codes,
+syncing, uploading lists and running checks needs "Trademark Sphere — Agent codes and syncs"
+(can_manage_tm_agents) or the admin role.
+
+Where data comes from
+  • Which applications an agent has: agent code (QuickCompany attorney pages), the agent's own IP India
+    eFiling login (existing /api/trademark-sphere/portals/agent/* flow), or an uploaded list.
+  • Details and status of each application: TradeMarx status API, falling back to the older scraper.
+  • Look-alike marks: TradeMarx search on each mark's name across all classes.
+  • Journal watch: TradeMarx journal API, matched against every mark in the portfolio.
+
+Weekly (Tuesday morning, after Monday's journal) the checks run by themselves for every firm.
+
+    GET    /api/trademark-sphere/portfolio/overview
+    GET    /api/trademark-sphere/portfolio/items
+    POST   /api/trademark-sphere/portfolio/items/{id}/refresh
+    DELETE /api/trademark-sphere/portfolio/items/{id}
+    GET    /api/trademark-sphere/portfolio/agents
+    POST   /api/trademark-sphere/portfolio/agents
+    DELETE /api/trademark-sphere/portfolio/agents/{id}
+    POST   /api/trademark-sphere/portfolio/agents/{id}/sync
+    POST   /api/trademark-sphere/portfolio/import
+    GET    /api/trademark-sphere/portfolio/jobs/{job_id}
+    GET    /api/trademark-sphere/portfolio/lookalikes
+    PUT    /api/trademark-sphere/portfolio/lookalikes/{id}
+    GET    /api/trademark-sphere/portfolio/journal
+    PUT    /api/trademark-sphere/portfolio/journal
+    POST   /api/trademark-sphere/portfolio/journal/check
+    POST   /api/trademark-sphere/portfolio/check-now
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import uuid
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from backend.dependencies import _get_perm, db, get_current_user
+from backend.models import User
+from backend.services import trademarx_client as tmx
+
+logger = logging.getLogger("trademark.portfolio")
+router = APIRouter(prefix="/api/trademark-sphere/portfolio", tags=["Trademark Portfolio"])
+IST = ZoneInfo("Asia/Kolkata")
+
+MAX_IMPORT = 2000
+_JOBS: Dict[str, Dict[str, Any]] = {}
+_RUNNING: Dict[str, str] = {}   # tenant key → job id of the weekly/manual check in progress
+
+LOOKALIKE_TYPES = ("exact", "phonetic", "contains", "similar")
+LOOKALIKE_STATES = ("new", "watching", "dismissed")
+
+
+# ── permissions ────────────────────────────────────────────────────────────────
+
+def _can_view(user: User) -> bool:
+    return user.role == "admin" or bool(_get_perm(user, "can_view_trademark_sphere", False))
+
+
+def _can_manage(user: User) -> bool:
+    return user.role == "admin" or bool(_get_perm(user, "can_manage_tm_agents", False))
+
+
+def _need_view(user: User):
+    if not _can_view(user):
+        raise HTTPException(403, "You don't have access to Trademark Sphere.")
+
+
+def _need_manage(user: User):
+    if not _can_manage(user):
+        raise HTTPException(403, "Ask your admin for \"Trademark Sphere — Agent codes and syncs\" in the Permission Matrix.")
+
+
+def _tenant_key() -> str:
+    try:
+        from backend.commercial_tenant_scope import authenticated_customer_id
+        return authenticated_customer_id() or "default"
+    except Exception:
+        return "default"
+
+
+def _now() -> str:
+    return datetime.now(IST).isoformat()
+
+
+def _clean(doc: Optional[dict]) -> Optional[dict]:
+    if not doc:
+        return doc
+    return {k: v for k, v in doc.items() if k not in ("_id", "raw_data")}
+
+
+# ── TradeMarx record → Trademark Sphere fields ─────────────────────────────────
+
+def _flatten(value: Any, out: Dict[str, Any], prefix: str = "") -> None:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _flatten(v, out, f"{prefix}{k}".lower() + ".")
+    elif isinstance(value, list) and value and all(isinstance(x, dict) and "label" in x and "value" in x for x in value):
+        for x in value:  # [{label, value}, …]
+            out[f"{prefix}{x['label']}".lower()] = x["value"]
+    elif prefix:
+        out[prefix.rstrip(".")] = value
+
+
+def _find(flat: Dict[str, Any], *needles: str) -> str:
+    for needle in needles:
+        for k, v in flat.items():
+            if needle in k and v not in (None, "", [], {}):
+                return v if isinstance(v, str) else (", ".join(map(str, v)) if isinstance(v, list) else str(v))
+    return ""
+
+
+def tmx_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Map a TradeMarx status/search record onto the fields Trademark Sphere already stores."""
+    rec = rec or {}
+    flat: Dict[str, Any] = {}
+    _flatten(rec.get("details") if isinstance(rec.get("details"), (dict, list)) else {}, flat)
+    out = {
+        "application_number": str(rec.get("applicationNo") or "").strip(),
+        "word_mark": str(rec.get("name") or "").strip(),
+        "class_number": str(rec.get("tmClass") or "").strip(),
+        "tm_status": str(rec.get("trademarkStatus") or "").strip(),
+        "proprietor": str(rec.get("proprietorName") or "").strip(),
+        "filing_date": str(rec.get("applicationDate") or "").strip(),
+        "trademark_image_url": rec.get("imgUrl") or "",
+        "detail_url": rec.get("url") or "",
+        "tm_type": str(rec.get("type") or "").strip(),
+        "valid_upto": _find(flat, "valid", "renewal", "expiry"),
+        "goods_and_services": _find(flat, "goods", "service"),
+        "attorney": _find(flat, "agent", "attorney"),
+        "journal_no": _find(flat, "journal"),
+        "address": _find(flat, "address"),
+    }
+    if isinstance(rec.get("details"), str):
+        out["goods_and_services"] = out["goods_and_services"] or rec["details"][:2000]
+    return out
+
+
+def _records(data: Any) -> List[dict]:
+    return [r for r in tmx._records(data) if isinstance(r, dict)]
+
+
+def _norm_no(value: Any) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+# ── look-alike classifier (same rules as the search report) ────────────────────
+
+def classify(mine: str, theirs: str) -> Optional[str]:
+    from backend.report_engine import _classify_match, _norm
+    a, b = _norm(mine), _norm(theirs)
+    if len(a) < 3 or len(b) < 3:
+        return "exact" if a and a == b else None
+    kind = _classify_match(mine, theirs)
+    if kind == "contains" and min(len(a), len(b)) < 4:
+        return None  # "ABC" inside every other word is noise
+    return kind if kind in LOOKALIKE_TYPES else None
+
+
+# ── import one application ─────────────────────────────────────────────────────
+
+async def _fetch_details(num: str, prefetched: Optional[dict] = None) -> Dict[str, Any]:
+    if tmx.configured():
+        try:
+            fields = tmx_fields(await tmx.status(num))
+            if fields.get("word_mark") or fields.get("tm_status"):
+                return {**fields, "application_number": num, "scrape_source": "trademarx"}
+        except tmx.TradeMarxError as exc:
+            if exc.status not in (404, None):
+                logger.info("TradeMarx status %s: %s", num, exc)
+        except Exception as exc:
+            logger.info("TradeMarx status %s failed: %s", num, exc)
+    if prefetched and (prefetched.get("word_mark") or prefetched.get("tm_status")):
+        return {**prefetched, "application_number": num, "scrape_source": "ipindia-efiling"}
+    try:
+        from backend.trademark_sphere import scrape_trademark
+        raw = await scrape_trademark(num, "")
+        if raw.get("word_mark") or raw.get("tm_status"):
+            return {**raw, "application_number": num, "scrape_source": raw.get("source") or "quickcompany"}
+    except Exception as exc:
+        logger.info("scrape %s failed: %s", num, exc)
+    return {}
+
+
+KEEP_FIELDS = (
+    "application_number", "word_mark", "class_number", "tm_status", "proprietor", "applicant_name",
+    "filing_date", "registration_date", "valid_upto", "goods_and_services", "trademark_image_url", "address",
+    "detail_url", "tm_type", "journal_no",
+)
+
+
+async def upsert_application(num: str, *, agent_code: str = "", source: str, user_id: str = "system",
+                             prefetched: Optional[dict] = None) -> str:
+    """Add or refresh one application. Returns "added", "updated" or "failed"."""
+    from backend.trademark_sphere import _compute_deadlines, _gen_reminders
+    num = _norm_no(num)
+    if not num:
+        return "failed"
+    raw = await _fetch_details(num, prefetched)
+    now = _now()
+    existing = await db.trademark_sphere.find_one({"application_number": num})
+    fields = {k: raw.get(k) for k in KEEP_FIELDS if raw.get(k) not in (None, "")}
+    deadlines = _compute_deadlines({**(existing or {}), **fields})
+    update: Dict[str, Any] = {"$set": {**fields, **deadlines, "last_fetched": now, "updated_at": now}}
+    if raw.get("attorney"):
+        update["$set"]["attorney"] = raw["attorney"]
+    if raw.get("scrape_source"):
+        update["$set"]["scrape_source"] = raw["scrape_source"]
+    if agent_code:
+        update["$addToSet"] = {"agent_codes": agent_code}
+    if existing:
+        await db.trademark_sphere.update_one({"id": existing["id"]}, update)
+        tm_id = existing["id"]
+        status = "updated" if raw else "failed"
+    else:
+        tm_id = str(uuid.uuid4())
+        doc = {
+            "_id": tm_id, "id": tm_id, "application_number": num,
+            **fields, **deadlines,
+            "attorney": raw.get("attorney", ""), "agent_codes": [agent_code] if agent_code else [],
+            "client_id": "", "client_name": "", "reminder_emails": [], "reminders_enabled": True,
+            "notes": f"Added via {source}", "added_via": source,
+            "last_fetched": now, "created_at": now, "updated_at": now, "created_by": user_id,
+            "scrape_source": raw.get("scrape_source", ""),
+        }
+        await db.trademark_sphere.insert_one(doc)
+        status = "added" if raw else "failed"
+    try:
+        await _gen_reminders(tm_id, {**(existing or {}), **fields})
+    except Exception:
+        logger.debug("reminders for %s skipped", num, exc_info=True)
+    return status
+
+
+def _new_job(kind: str, total: int = 0, **extra) -> Dict[str, Any]:
+    job = {"id": str(uuid.uuid4()), "kind": kind, "status": "running", "total": total, "done": 0,
+           "added": 0, "updated": 0, "failed": 0, "message": "", "started_at": _now(), "tenant": _tenant_key(), **extra}
+    _JOBS[job["id"]] = job
+    if len(_JOBS) > 200:  # keep memory small
+        for old in sorted(_JOBS, key=lambda k: _JOBS[k]["started_at"])[:50]:
+            _JOBS.pop(old, None)
+    return job
+
+
+async def _import_many(job: Dict[str, Any], numbers: List[str], *, agent_code: str, source: str, user_id: str,
+                       prefetched: Optional[Dict[str, dict]] = None):
+    sem = asyncio.Semaphore(4)
+
+    async def one(num: str):
+        async with sem:
+            try:
+                result = await upsert_application(num, agent_code=agent_code, source=source, user_id=user_id,
+                                                  prefetched=(prefetched or {}).get(num))
+            except Exception:
+                logger.exception("import %s failed", num)
+                result = "failed"
+            job[result] = job.get(result, 0) + 1
+            job["done"] += 1
+
+    try:
+        await asyncio.gather(*(one(n) for n in numbers))
+        job["status"] = "done"
+        job["message"] = f"{job['added']} added, {job['updated']} updated, {job['failed']} not found"
+    except Exception as exc:
+        job["status"], job["message"] = "error", str(exc)[:300]
+    finally:
+        job["finished_at"] = _now()
+
+
+# ── look-alikes and journal ────────────────────────────────────────────────────
+
+async def _portfolio_marks() -> List[dict]:
+    cur = db.trademark_sphere.find({}, {"_id": 0, "id": 1, "application_number": 1, "word_mark": 1, "class_number": 1})
+    return [d async for d in cur if (d.get("word_mark") or "").strip()]
+
+
+async def lookalikes_for(mark: dict, own_numbers: set) -> int:
+    """Search TradeMarx for marks like this one (all classes); store new look-alikes. Returns how many were new."""
+    data = await tmx.search(mark["word_mark"])
+    new = 0
+    now = _now()
+    for rec in _records(data):
+        f = tmx_fields(rec)
+        their = _norm_no(f["application_number"])
+        if not their or their in own_numbers:
+            continue
+        kind = classify(mark["word_mark"], f["word_mark"])
+        if not kind:
+            continue
+        res = await db.tm_lookalikes.update_one(
+            {"tm_id": mark["id"], "their_application_number": their},
+            {"$set": {
+                "my_application_number": mark.get("application_number"), "my_mark": mark["word_mark"],
+                "my_class": mark.get("class_number", ""),
+                "their_mark": f["word_mark"], "their_class": f["class_number"], "their_status": f["tm_status"],
+                "their_proprietor": f["proprietor"], "their_filing_date": f["filing_date"],
+                "their_url": f["detail_url"], "match_type": kind,
+                "same_class": bool(f["class_number"]) and f["class_number"] == str(mark.get("class_number") or ""),
+                "last_seen": now,
+            }, "$setOnInsert": {"id": str(uuid.uuid4()), "state": "new", "found_at": now}},
+            upsert=True,
+        )
+        if res.upserted_id is not None:
+            new += 1
+    return new
+
+
+async def check_journal(journal_no: str, marks: Optional[List[dict]] = None) -> Dict[str, int]:
+    """Match one Trade Marks Journal against every mark in the portfolio."""
+    journal_no = _norm_no(journal_no)
+    if not journal_no:
+        raise HTTPException(400, "Enter a journal number.")
+    marks = marks if marks is not None else await _portfolio_marks()
+    own = {_norm_no(m.get("application_number")) for m in marks}
+    data = await tmx.journal(journal_no)
+    recs = _records(data)
+    hits = new = 0
+    now = _now()
+    for rec in recs:
+        f = tmx_fields(rec)
+        their = _norm_no(f["application_number"])
+        if not f["word_mark"] or their in own:
+            continue
+        for m in marks:
+            kind = classify(m["word_mark"], f["word_mark"])
+            if not kind:
+                continue
+            hits += 1
+            res = await db.tm_journal_hits.update_one(
+                {"journal_no": journal_no, "tm_id": m["id"], "their_application_number": their},
+                {"$set": {
+                    "my_application_number": m.get("application_number"), "my_mark": m["word_mark"],
+                    "my_class": m.get("class_number", ""), "their_mark": f["word_mark"],
+                    "their_class": f["class_number"], "their_proprietor": f["proprietor"],
+                    "their_status": f["tm_status"], "their_url": f["detail_url"], "match_type": kind,
+                    "same_class": bool(f["class_number"]) and f["class_number"] == str(m.get("class_number") or ""),
+                    "last_seen": now,
+                }, "$setOnInsert": {"id": str(uuid.uuid4()), "state": "new", "found_at": now}},
+                upsert=True,
+            )
+            if res.upserted_id is not None:
+                new += 1
+    current = await db.tm_portfolio_settings.find_one({"type": "journal"}, {"last_checked_no": 1}) or {}
+    latest = max(int(_norm_no(current.get("last_checked_no")) or 0), int(journal_no))  # an older journal checked by hand
+    await db.tm_portfolio_settings.update_one(                                       # doesn't move the weekly check back
+        {"type": "journal"},
+        {"$set": {"type": "journal", "last_checked_no": str(latest), "last_checked_at": now},
+         "$push": {"history": {"$each": [{"journal_no": journal_no, "records": len(recs), "matches": hits,
+                                          "new": new, "at": now}], "$slice": -26}}},
+        upsert=True,
+    )
+    return {"records": len(recs), "matches": hits, "new": new}
+
+
+async def _notify_managers(title: str, message: str):
+    try:
+        from backend.notifications import create_notification
+        users = db.users.find({"is_active": {"$ne": False}}, {"_id": 0, "id": 1, "role": 1, "permissions": 1})
+        async for u in users:
+            perms = u.get("permissions") or {}
+            if u.get("role") == "admin" or perms.get("can_manage_tm_agents") or perms.get("can_view_trademark_sphere"):
+                await create_notification(u["id"], title, message, type="trademark")
+    except Exception:
+        logger.exception("trademark notifications failed")
+
+
+async def run_checks(job: Optional[Dict[str, Any]] = None, *, refresh: bool = True) -> Dict[str, Any]:
+    """Refresh statuses, find look-alikes, and read any new journals — for the current firm."""
+    job = job or _new_job("checks")
+    key = job["tenant"]
+    _RUNNING[key] = job["id"]
+    summary = {"refreshed": 0, "lookalikes_new": 0, "journals": [], "journal_new": 0, "errors": 0}
+    try:
+        if not tmx.configured():
+            job.update(status="error", message="TradeMarx key is not set on the server.")
+            return summary
+        marks = await _portfolio_marks()
+        own = {_norm_no(m.get("application_number")) for m in marks}
+        job["total"] = len(marks) * (2 if refresh else 1)
+
+        if refresh:
+            for m in marks:
+                try:
+                    await upsert_application(m["application_number"], source="weekly check")
+                    summary["refreshed"] += 1
+                except Exception:
+                    summary["errors"] += 1
+                job["done"] += 1
+            marks = await _portfolio_marks()
+
+        for m in marks:
+            try:
+                summary["lookalikes_new"] += await lookalikes_for(m, own)
+            except Exception as exc:
+                summary["errors"] += 1
+                logger.info("look-alike search for %s failed: %s", m.get("word_mark"), exc)
+            job["done"] += 1
+            await asyncio.sleep(0.2)
+
+        settings = await db.tm_portfolio_settings.find_one({"type": "journal"}) or {}
+        last = int(_norm_no(settings.get("last_checked_no")) or 0)
+        if last:
+            for no in range(last + 1, last + 5):  # catch up to four missed weeks
+                try:
+                    res = await check_journal(str(no), marks)
+                except Exception as exc:
+                    logger.info("journal %s not available yet: %s", no, exc)
+                    break
+                if not res["records"]:
+                    break
+                summary["journals"].append(no)
+                summary["journal_new"] += res["new"]
+
+        job.update(status="done", message=(
+            f"{summary['refreshed']} refreshed, {summary['lookalikes_new']} new look-alikes, "
+            f"{summary['journal_new']} new journal matches"))
+        await db.tm_portfolio_settings.update_one(
+            {"type": "checks"}, {"$set": {"type": "checks", "last_run_at": _now(), "summary": summary}}, upsert=True)
+        if summary["lookalikes_new"] or summary["journal_new"]:
+            await _notify_managers(
+                "Trademark Sphere: new marks to review",
+                f"{summary['lookalikes_new']} new look-alike marks and {summary['journal_new']} journal matches "
+                "against your firm's applications.",
+            )
+        return summary
+    except Exception as exc:
+        logger.exception("trademark checks failed")
+        job.update(status="error", message=str(exc)[:300])
+        return summary
+    finally:
+        job["finished_at"] = _now()
+        _RUNNING.pop(key, None)
+
+
+async def weekly_job():
+    """Scheduler entry (runs once per firm)."""
+    if await db.trademark_sphere.count_documents({}, limit=1):
+        await run_checks()
+
+
+# ── routes ─────────────────────────────────────────────────────────────────────
+
+class AgentBody(BaseModel):
+    agent_code: str = Field(..., min_length=1, max_length=20)
+    name: str = Field("", max_length=120)
+
+
+class ImportBody(BaseModel):
+    application_numbers: List[str] = Field(..., min_length=1)
+    agent_code: str = Field("", max_length=20)
+    source: str = Field("upload", max_length=30)
+    full_details: Optional[List[dict]] = None
+
+
+class LookalikeUpdate(BaseModel):
+    state: str
+
+
+class JournalBody(BaseModel):
+    last_checked_no: Optional[str] = Field(None, max_length=8)
+
+
+@router.get("/overview")
+async def overview(user: User = Depends(get_current_user)):
+    _need_view(user)
+    today = date.today()
+    soon = (today + timedelta(days=30)).isoformat()
+    agents = [_clean(a) async for a in db.tm_agents.find({}).sort("created_at", 1)]
+    count = db.trademark_sphere.count_documents
+    regex = lambda word: {"tm_status": {"$regex": word, "$options": "i"}}  # noqa: E731
+    stats = {
+        "applications": await count({}),
+        "registered": await count(regex("registered")),
+        "objected": await count(regex("object")),
+        "opposed": await count(regex("oppos")),
+        "due_30": await count({"renewal_due": {"$gte": today.isoformat(), "$lte": soon}}),
+        "lookalikes_new": await db.tm_lookalikes.count_documents({"state": "new"}),
+        "journal_new": await db.tm_journal_hits.count_documents({"state": "new"}),
+    }
+    checks = await db.tm_portfolio_settings.find_one({"type": "checks"}, {"_id": 0}) or {}
+    journal = await db.tm_portfolio_settings.find_one({"type": "journal"}, {"_id": 0, "history": 0}) or {}
+    running = _RUNNING.get(_tenant_key())
+    return {
+        "agents": agents, "stats": stats, "can_manage": _can_manage(user),
+        "trademarx_ready": tmx.configured(), "last_check": checks, "journal": journal,
+        "running_job": _JOBS.get(running) if running else None,
+    }
+
+
+@router.get("/items")
+async def items(
+    search: Optional[str] = Query(None, max_length=80),
+    status: Optional[str] = Query(None, max_length=40),
+    nice_class: Optional[str] = Query(None, max_length=3),
+    agent: Optional[str] = Query(None, max_length=20),
+    skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    user: User = Depends(get_current_user),
+):
+    _need_view(user)
+    flt: Dict[str, Any] = {}
+    if search:
+        rx = {"$regex": re.escape(search.strip()), "$options": "i"}
+        flt["$or"] = [{"application_number": rx}, {"word_mark": rx}, {"proprietor": rx}, {"client_name": rx}]
+    if status:
+        flt["tm_status"] = {"$regex": re.escape(status), "$options": "i"}
+    if nice_class:
+        flt["class_number"] = str(nice_class)
+    if agent:
+        flt["agent_codes"] = agent
+    total = await db.trademark_sphere.count_documents(flt)
+    rows = [_clean(d) async for d in db.trademark_sphere.find(flt).sort("updated_at", -1).skip(skip).limit(limit)]
+    ids = [r["id"] for r in rows]
+    counts: Dict[str, int] = {}
+    if ids:
+        async for c in db.tm_lookalikes.aggregate([
+            {"$match": {"tm_id": {"$in": ids}, "state": {"$ne": "dismissed"}}},
+            {"$group": {"_id": "$tm_id", "n": {"$sum": 1}}},
+        ]):
+            counts[c["_id"]] = c["n"]
+    for r in rows:
+        r["lookalike_count"] = counts.get(r["id"], 0)
+    return {"items": rows, "total": total}
+
+
+@router.post("/items/{tm_id}/refresh")
+async def refresh_item(tm_id: str, user: User = Depends(get_current_user)):
+    _need_view(user)
+    doc = await db.trademark_sphere.find_one({"id": tm_id})
+    if not doc:
+        raise HTTPException(404, "Application not found.")
+    result = await upsert_application(doc["application_number"], source="refresh", user_id=user.id)
+    if tmx.configured() and (doc.get("word_mark") or "").strip():
+        try:
+            marks = await _portfolio_marks()
+            await lookalikes_for({**doc, **(await db.trademark_sphere.find_one({"id": tm_id}) or {})},
+                                 {_norm_no(m.get("application_number")) for m in marks})
+        except Exception as exc:
+            logger.info("look-alike refresh for %s failed: %s", tm_id, exc)
+    return {"result": result, "item": _clean(await db.trademark_sphere.find_one({"id": tm_id}))}
+
+
+@router.delete("/items/{tm_id}")
+async def delete_item(tm_id: str, user: User = Depends(get_current_user)):
+    _need_manage(user)
+    res = await db.trademark_sphere.delete_one({"id": tm_id})
+    await db.tm_lookalikes.delete_many({"tm_id": tm_id})
+    await db.tm_journal_hits.delete_many({"tm_id": tm_id})
+    await db.trademark_sphere_reminders.delete_many({"trademark_id": tm_id})
+    return {"deleted": res.deleted_count}
+
+
+@router.get("/agents")
+async def list_agents(user: User = Depends(get_current_user)):
+    _need_view(user)
+    rows = [_clean(a) async for a in db.tm_agents.find({}).sort("created_at", 1)]
+    for a in rows:
+        a["applications"] = await db.trademark_sphere.count_documents({"agent_codes": a["agent_code"]})
+    return rows
+
+
+@router.post("/agents")
+async def add_agent(body: AgentBody, user: User = Depends(get_current_user)):
+    _need_manage(user)
+    code = re.sub(r"\s+", "", body.agent_code).upper()
+    if not re.fullmatch(r"[A-Z0-9/\-]{1,20}", code):
+        raise HTTPException(400, "Agent code can have letters, digits, / and - only.")
+    if await db.tm_agents.find_one({"agent_code": code}):
+        raise HTTPException(409, f"Agent code {code} is already added.")
+    aid = str(uuid.uuid4())
+    doc = {"_id": aid, "id": aid, "agent_code": code, "name": body.name.strip(), "added_by": user.id,
+           "added_by_name": getattr(user, "full_name", "") or "", "created_at": _now(), "last_synced_at": None}
+    await db.tm_agents.insert_one(doc)
+    return _clean(doc)
+
+
+@router.delete("/agents/{agent_id}")
+async def remove_agent(agent_id: str, user: User = Depends(get_current_user)):
+    """Removes the code only; the applications stay in the portfolio."""
+    _need_manage(user)
+    agent = await db.tm_agents.find_one({"id": agent_id})
+    if not agent:
+        raise HTTPException(404, "Agent code not found.")
+    await db.tm_agents.delete_one({"id": agent_id})
+    await db.trademark_sphere.update_many({"agent_codes": agent["agent_code"]},
+                                          {"$pull": {"agent_codes": agent["agent_code"]}})
+    return {"deleted": 1}
+
+
+@router.post("/agents/{agent_id}/sync")
+async def sync_agent(agent_id: str, user: User = Depends(get_current_user)):
+    """Find every application under this agent code (QuickCompany attorney pages) and import/refresh each."""
+    _need_manage(user)
+    agent = await db.tm_agents.find_one({"id": agent_id})
+    if not agent:
+        raise HTTPException(404, "Agent code not found.")
+    job = _new_job("agent-sync", agent_code=agent["agent_code"])
+
+    async def go():
+        try:
+            from backend.trademark_sphere import scrape_by_attorney_code
+            numbers = [_norm_no(n) for n in await scrape_by_attorney_code(agent["agent_code"])]
+            numbers = sorted({n for n in numbers if n})[:MAX_IMPORT]
+        except Exception as exc:
+            job.update(status="error", message=f"Couldn't read applications for {agent['agent_code']}: {exc}"[:300],
+                       finished_at=_now())
+            return
+        job["total"] = len(numbers)
+        if not numbers:
+            job.update(status="done", message="No applications found under this agent code.", finished_at=_now())
+        else:
+            await _import_many(job, numbers, agent_code=agent["agent_code"], source="agent code", user_id=user.id)
+        await db.tm_agents.update_one({"id": agent_id}, {"$set": {"last_synced_at": _now(), "last_found": len(numbers)}})
+
+    asyncio.create_task(go())
+    return job
+
+
+@router.post("/import")
+async def import_numbers(body: ImportBody, user: User = Depends(get_current_user)):
+    """Upload a list, or hand over the numbers from the agent's IP India eFiling login."""
+    _need_manage(user)
+    numbers = sorted({_norm_no(n) for n in body.application_numbers if _norm_no(n)})
+    if not numbers:
+        raise HTTPException(400, "No application numbers found. They should be digits, e.g. 5786788.")
+    if len(numbers) > MAX_IMPORT:
+        raise HTTPException(400, f"Up to {MAX_IMPORT} applications at a time.")
+    code = re.sub(r"\s+", "", body.agent_code).upper()
+    if code and not await db.tm_agents.find_one({"agent_code": code}):
+        aid = str(uuid.uuid4())
+        await db.tm_agents.insert_one({"_id": aid, "id": aid, "agent_code": code, "name": "", "added_by": user.id,
+                                       "added_by_name": getattr(user, "full_name", "") or "", "created_at": _now()})
+    prefetched = {_norm_no(d.get("application_number")): d for d in (body.full_details or []) if isinstance(d, dict)}
+    source = body.source if body.source in ("upload", "ipindia-efiling") else "upload"
+    job = _new_job("import", total=len(numbers), agent_code=code)
+    asyncio.create_task(_import_many(job, numbers, agent_code=code, source=source, user_id=user.id,
+                                     prefetched=prefetched))
+    if code:
+        await db.tm_agents.update_one({"agent_code": code}, {"$set": {"last_synced_at": _now()}})
+    return job
+
+
+@router.get("/jobs/{job_id}")
+async def job_status(job_id: str, user: User = Depends(get_current_user)):
+    _need_view(user)
+    job = _JOBS.get(job_id)
+    if not job or job.get("tenant") != _tenant_key():
+        raise HTTPException(404, "This job has finished or the server restarted.")
+    return job
+
+
+@router.get("/lookalikes")
+async def list_lookalikes(
+    state: str = Query("new", max_length=12),
+    tm_id: Optional[str] = Query(None, max_length=40),
+    same_class: Optional[bool] = Query(None),
+    skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+    user: User = Depends(get_current_user),
+):
+    _need_view(user)
+    flt: Dict[str, Any] = {}
+    if state != "all":
+        flt["state"] = state
+    if tm_id:
+        flt["tm_id"] = tm_id
+    if same_class is not None:
+        flt["same_class"] = same_class
+    total = await db.tm_lookalikes.count_documents(flt)
+    rows = [_clean(d) async for d in db.tm_lookalikes.find(flt).sort([("same_class", -1), ("found_at", -1)])
+            .skip(skip).limit(limit)]
+    return {"items": rows, "total": total}
+
+
+@router.put("/lookalikes/{item_id}")
+async def update_lookalike(item_id: str, body: LookalikeUpdate, user: User = Depends(get_current_user)):
+    _need_view(user)
+    if body.state not in LOOKALIKE_STATES:
+        raise HTTPException(400, "State must be new, watching or dismissed.")
+    for coll in (db.tm_lookalikes, db.tm_journal_hits):
+        res = await coll.update_one({"id": item_id}, {"$set": {"state": body.state, "state_by": user.id,
+                                                              "state_at": _now()}})
+        if res.matched_count:
+            return {"ok": True}
+    raise HTTPException(404, "Not found.")
+
+
+@router.get("/journal")
+async def journal_overview(
+    journal_no: Optional[str] = Query(None, max_length=8),
+    state: str = Query("all", max_length=12),
+    user: User = Depends(get_current_user),
+):
+    _need_view(user)
+    settings = await db.tm_portfolio_settings.find_one({"type": "journal"}, {"_id": 0}) or {}
+    flt: Dict[str, Any] = {}
+    no = _norm_no(journal_no) or _norm_no(settings.get("last_checked_no"))
+    if no:
+        flt["journal_no"] = no
+    if state != "all":
+        flt["state"] = state
+    hits = [_clean(d) async for d in db.tm_journal_hits.find(flt).sort([("same_class", -1), ("found_at", -1)]).limit(500)]
+    return {"settings": settings, "journal_no": no, "hits": hits}
+
+
+@router.put("/journal")
+async def set_journal(body: JournalBody, user: User = Depends(get_current_user)):
+    """Set the last journal already reviewed; the weekly check reads the ones after it."""
+    _need_manage(user)
+    no = _norm_no(body.last_checked_no)
+    if not no:
+        raise HTTPException(400, "Enter a journal number, e.g. 2250.")
+    await db.tm_portfolio_settings.update_one({"type": "journal"},
+                                              {"$set": {"type": "journal", "last_checked_no": no}}, upsert=True)
+    return {"ok": True, "last_checked_no": no}
+
+
+@router.post("/journal/check")
+async def journal_check(body: JournalBody, user: User = Depends(get_current_user)):
+    _need_manage(user)
+    if not tmx.configured():
+        raise HTTPException(503, "TradeMarx key is not set on the server.")
+    try:
+        return await check_journal(body.last_checked_no or "")
+    except tmx.TradeMarxError as exc:
+        raise HTTPException(502 if exc.status != 404 else 404, str(exc))
+
+
+@router.post("/check-now")
+async def check_now(user: User = Depends(get_current_user)):
+    _need_manage(user)
+    running = _RUNNING.get(_tenant_key())
+    if running and _JOBS.get(running, {}).get("status") == "running":
+        return _JOBS[running]
+    job = _new_job("checks")
+    asyncio.create_task(run_checks(job))
+    return job

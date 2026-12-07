@@ -1,0 +1,679 @@
+// Trademark Sphere workspace — the firm's TM agent portfolio, look-alike marks, journal watch,
+// and (as the last tab) the existing name search and reports tool passed in as children.
+//
+// Agent codes are firm-wide. Anyone with Trademark Sphere sees everything here; adding codes, syncing,
+// uploading lists and running checks needs "Trademark Sphere — Agent codes and syncs" (can_manage_tm_agents).
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Briefcase, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, IdCard, KeyRound, Loader2, Newspaper,
+  Plus, RefreshCw, Search, ShieldAlert, Trash2, Upload, X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import api from '@/lib/api';
+import useDark from '@/hooks/useDark';
+import { PageStatCards } from '@/components/layout/PageHeader';
+import { extractApplicationNumbers, statusTone } from '@/lib/trademarkPortfolio';
+
+const BLUE = '#1F6FB2';
+const BASE = '/trademark-sphere/portfolio';
+const err = (e, fallback) => e?.response?.data?.detail || fallback;
+
+export const TM_TABS = [
+  { id: 'portfolio', label: 'My portfolio', icon: Briefcase },
+  { id: 'lookalikes', label: 'Look-alike marks', icon: CopyIcon },
+  { id: 'journal', label: 'Journal watch', icon: Newspaper },
+  { id: 'search', label: 'Search and reports', icon: Search },
+];
+
+const MATCH = {
+  exact: { label: 'Same name', tone: 'red' },
+  phonetic: { label: 'Sounds alike', tone: 'red' },
+  contains: { label: 'Contains', tone: 'amber' },
+  similar: { label: 'Similar', tone: 'amber' },
+};
+
+function useTheme() {
+  const dark = useDark();
+  return {
+    dark,
+    card: dark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200',
+    line: dark ? 'border-slate-700' : 'border-slate-200',
+    head: dark ? 'bg-slate-800 text-slate-300' : 'bg-slate-50 text-slate-500',
+    text: dark ? 'text-slate-100' : 'text-slate-800',
+    muted: dark ? 'text-slate-400' : 'text-slate-500',
+    input: `h-9 px-3 text-[13px] border outline-none ${dark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-800'}`,
+    btn: `inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold border transition-colors disabled:opacity-50 ${dark ? 'border-slate-600 text-slate-200 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-50'}`,
+    primary: 'inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold text-white disabled:opacity-50',
+  };
+}
+
+function Pill({ tone = 'slate', children, title }) {
+  const tones = {
+    red: 'bg-red-50 text-red-700 border-red-200', amber: 'bg-amber-50 text-amber-800 border-amber-200',
+    green: 'bg-emerald-50 text-emerald-700 border-emerald-200', blue: 'bg-blue-50 text-blue-700 border-blue-200',
+    slate: 'bg-slate-100 text-slate-600 border-slate-200',
+  };
+  return <span title={title} className={`inline-flex items-center px-1.5 py-0.5 text-[11px] font-semibold border whitespace-nowrap ${tones[tone]}`}>{children}</span>;
+}
+
+
+function fmtDate(v) {
+  if (!v) return '';
+  const m = String(v).match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/); // Indian records are day/month/year
+  const d = m ? new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])) : new Date(v);
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+/* ── job progress ─────────────────────────────────────────────────────────── */
+
+function useJob(onFinished) {
+  const [job, setJob] = useState(null);
+  const timer = useRef(null);
+  const stop = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; };
+  const watch = useCallback((first) => {
+    stop();
+    setJob(first);
+    const poll = async (id) => {
+      try {
+        const { data } = await api.get(`${BASE}/jobs/${id}`);
+        setJob(data);
+        if (data.status === 'running') timer.current = setTimeout(() => poll(id), 1500);
+        else onFinished?.(data);
+      } catch { setJob((j) => (j ? { ...j, status: 'error', message: 'Lost track of this job. Refresh to see the results.' } : j)); }
+    };
+    if (first?.status === 'running') timer.current = setTimeout(() => poll(first.id), 1200);
+    else onFinished?.(first);
+  }, [onFinished]);
+  useEffect(() => stop, []);
+  return [job, watch, () => setJob(null)];
+}
+
+function JobBar({ job, onClose }) {
+  const t = useTheme();
+  if (!job) return null;
+  const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
+  const running = job.status === 'running';
+  return (
+    <div className={`border px-3 py-2 flex items-center gap-3 ${job.status === 'error' ? 'border-red-300 bg-red-50' : t.card}`} data-testid="tm-job">
+      {running ? <Loader2 className="w-4 h-4 animate-spin" style={{ color: BLUE }} /> : <RefreshCw className="w-4 h-4" style={{ color: BLUE }} />}
+      <div className="flex-1 min-w-0">
+        <div className={`text-[12px] font-semibold ${job.status === 'error' ? 'text-red-700' : t.text}`}>
+          {running ? `Working… ${job.done}/${job.total || '?'}` : job.status === 'error' ? 'Stopped' : 'Done'}
+          {job.agent_code ? ` · ${job.agent_code}` : ''}
+        </div>
+        {job.message && <div className={`text-[11px] ${job.status === 'error' ? 'text-red-700' : t.muted}`}>{job.message}</div>}
+        {running && <div className={`h-1 mt-1 ${t.dark ? 'bg-slate-700' : 'bg-slate-200'}`}><div className="h-1" style={{ width: `${pct}%`, background: BLUE }} /></div>}
+      </div>
+      {!running && <button type="button" onClick={onClose} aria-label="Close" className={t.muted}><X className="w-4 h-4" /></button>}
+    </div>
+  );
+}
+
+/* ── connect agent window ─────────────────────────────────────────────────── */
+
+const CONNECT_MODES = [
+  { id: 'code', label: 'Agent code', icon: IdCard },
+  { id: 'efiling', label: 'IP India eFiling login', icon: KeyRound },
+  { id: 'upload', label: 'Upload list', icon: FileSpreadsheet },
+];
+
+
+function ConnectAgentModal({ onClose, onStarted }) {
+  const t = useTheme();
+  const [mode, setMode] = useState('code');
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  // eFiling
+  const [cap, setCap] = useState(null);
+  const [login, setLogin] = useState({ user_id: '', password: '', captcha: '' });
+  const [showPw, setShowPw] = useState(false);
+  // upload
+  const [pasted, setPasted] = useState('');
+  const [fileNums, setFileNums] = useState([]);
+  const [fileName, setFileName] = useState('');
+
+  const loadCaptcha = useCallback(async () => {
+    try {
+      const { data } = await api.post('/trademark-sphere/portals/agent/captcha');
+      setCap(data); setLogin((l) => ({ ...l, captcha: '' }));
+    } catch (e) { toast.error(err(e, "IP India eFiling didn't answer. Try again in a minute.")); }
+  }, []);
+  useEffect(() => { if (mode === 'efiling' && !cap) loadCaptcha(); }, [mode, cap, loadCaptcha]);
+
+  const uploadNums = useMemo(() => [...new Set([...extractApplicationNumbers(pasted), ...fileNums])], [pasted, fileNums]);
+
+  const readFile = async (file) => {
+    if (!file) return;
+    setFileName(file.name);
+    try {
+      let text;
+      if (/\.(xlsx|xls)$/i.test(file.name)) {
+        const XLSX = await import('xlsx');
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        text = wb.SheetNames.map((n) => XLSX.utils.sheet_to_csv(wb.Sheets[n])).join('\n');
+      } else {
+        text = await file.text();
+      }
+      const nums = extractApplicationNumbers(text);
+      setFileNums(nums);
+      if (!nums.length) toast.error('No application numbers found in that file.');
+    } catch { toast.error("Couldn't read that file. Use .xlsx, .csv or .txt."); }
+  };
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      if (mode === 'code') {
+        if (!code.trim()) { toast.error('Enter the agent code.'); return; }
+        let agent;
+        try {
+          ({ data: agent } = await api.post(`${BASE}/agents`, { agent_code: code, name }));
+        } catch (e) {
+          if (e?.response?.status !== 409) throw e;
+          const { data: list } = await api.get(`${BASE}/agents`);
+          agent = list.find((a) => a.agent_code === code.replace(/\s+/g, '').toUpperCase());
+        }
+        const { data: job } = await api.post(`${BASE}/agents/${agent.id}/sync`);
+        onStarted(job);
+      } else if (mode === 'efiling') {
+        if (!login.user_id || !login.password || !login.captcha) { toast.error('Enter user ID, password and the captcha.'); return; }
+        const { data } = await api.post('/trademark-sphere/portals/agent/login', { session_id: cap?.session_id, ...login });
+        const nums = data.application_numbers || [];
+        if (!nums.length) { toast.error('Signed in, but no applications were listed on the dashboard.'); return; }
+        const { data: job } = await api.post(`${BASE}/import`, {
+          application_numbers: nums, full_details: data.full_details || [], agent_code: code, source: 'ipindia-efiling',
+        });
+        onStarted(job);
+      } else {
+        if (!uploadNums.length) { toast.error('Paste application numbers or choose a file.'); return; }
+        const { data: job } = await api.post(`${BASE}/import`, { application_numbers: uploadNums, agent_code: code, source: 'upload' });
+        onStarted(job);
+      }
+    } catch (e) {
+      toast.error(err(e, 'That did not work. Try again.'));
+      if (mode === 'efiling') loadCaptcha();
+    } finally { setBusy(false); }
+  };
+
+  const label = `block text-[11px] font-semibold mb-1 ${t.muted}`;
+  return (
+    <div className="fixed inset-0 z-[1100] flex items-center justify-center p-4 bg-black/45" onMouseDown={onClose}>
+      <div className={`w-full border ${t.card}`} style={{ maxWidth: 560 }} onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Connect your TM agent">
+        <div className="flex items-center justify-between px-4 py-3 text-white" style={{ background: BLUE }}>
+          <div className="text-[14px] font-semibold">Connect your TM agent</div>
+          <button type="button" onClick={onClose} aria-label="Close"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="p-4 space-y-3">
+          <div className={`grid grid-cols-3 border ${t.line}`} role="tablist">
+            {CONNECT_MODES.map((m) => (
+              <button key={m.id} type="button" role="tab" aria-selected={mode === m.id} onClick={() => setMode(m.id)}
+                className={`flex items-center justify-center gap-1.5 h-9 text-[12px] font-semibold border-r last:border-r-0 ${t.line} ${mode === m.id ? 'text-white' : t.muted}`}
+                style={mode === m.id ? { background: BLUE } : undefined}>
+                <m.icon className="w-3.5 h-3.5" />{m.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={label} htmlFor="tm-code">Agent code{mode !== 'code' ? ' (to tag these)' : ''}</label>
+              <input id="tm-code" className={`${t.input} w-full`} value={code} onChange={(e) => setCode(e.target.value)} placeholder="12345" />
+            </div>
+            {mode === 'code' && (
+              <div>
+                <label className={label} htmlFor="tm-name">Agent name</label>
+                <input id="tm-name" className={`${t.input} w-full`} value={name} onChange={(e) => setName(e.target.value)} placeholder="R. Shah" />
+              </div>
+            )}
+          </div>
+
+          {mode === 'code' && (
+            <p className={`text-[12px] ${t.muted}`}>Finds every application filed under this code, then fetches each one's status from TradeMarx. Very new filings can take a few weeks to show up.</p>
+          )}
+
+          {mode === 'efiling' && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={label} htmlFor="tm-uid">eFiling user ID</label>
+                  <input id="tm-uid" className={`${t.input} w-full`} autoComplete="username" value={login.user_id} onChange={(e) => setLogin({ ...login, user_id: e.target.value })} />
+                </div>
+                <div>
+                  <label className={label} htmlFor="tm-pw">Password</label>
+                  <div className="relative">
+                    <input id="tm-pw" type={showPw ? 'text' : 'password'} autoComplete="current-password" className={`${t.input} w-full pr-8`} value={login.password} onChange={(e) => setLogin({ ...login, password: e.target.value })} />
+                    <button type="button" className={`absolute right-2 top-2.5 ${t.muted}`} onClick={() => setShowPw((v) => !v)} aria-label={showPw ? 'Hide password' : 'Show password'}>
+                      {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-end gap-3">
+                <div className={`h-12 w-40 border flex items-center justify-center ${t.line}`}>
+                  {cap?.captcha_image ? <img src={cap.captcha_image} alt="Captcha" className="max-h-11" /> : <Loader2 className="w-4 h-4 animate-spin" />}
+                </div>
+                <button type="button" className={t.btn} onClick={loadCaptcha}><RefreshCw className="w-3.5 h-3.5" />New captcha</button>
+                <div className="flex-1">
+                  <label className={label} htmlFor="tm-cap">Captcha</label>
+                  <input id="tm-cap" className={`${t.input} w-full`} value={login.captcha} onChange={(e) => setLogin({ ...login, captcha: e.target.value })} />
+                </div>
+              </div>
+              <p className={`text-[12px] ${t.muted}`}>Signs in to IP India eFiling once to list every application on the agent's dashboard. The password is used for this sign-in only and isn't saved.</p>
+            </>
+          )}
+
+          {mode === 'upload' && (
+            <>
+              <div>
+                <label className={label} htmlFor="tm-paste">Paste application numbers</label>
+                <textarea id="tm-paste" rows={4} className={`${t.input} w-full h-auto py-2`} value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder={'5786788\n6012230, 4410921'} />
+              </div>
+              <label className={`${t.btn} cursor-pointer w-fit`}>
+                <Upload className="w-3.5 h-3.5" />{fileName || 'Choose Excel, CSV or text file'}
+                <input type="file" accept=".xlsx,.xls,.csv,.txt" className="hidden" onChange={(e) => readFile(e.target.files?.[0])} />
+              </label>
+              <p className={`text-[12px] ${t.muted}`}>{uploadNums.length} application number{uploadNums.length === 1 ? '' : 's'} found. Any column works — we pick out the numbers.</p>
+            </>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" className={t.btn} onClick={onClose}>Cancel</button>
+            <button type="button" className={t.primary} style={{ background: BLUE }} onClick={submit} disabled={busy}>
+              {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {mode === 'efiling' ? 'Sign in and fetch' : mode === 'upload' ? `Import ${uploadNums.length || ''}`.trim() : 'Fetch applications'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── agent bar ────────────────────────────────────────────────────────────── */
+
+function AgentBar({ overview, onAdd, onSync, onRemove, onCheck }) {
+  const t = useTheme();
+  const agents = overview?.agents || [];
+  const manage = overview?.can_manage;
+  const last = overview?.last_check?.last_run_at;
+  return (
+    <div className={`border px-3 py-2.5 flex flex-wrap items-center gap-2 ${t.card}`} data-testid="tm-agent-bar">
+      <IdCard className="w-4 h-4" style={{ color: BLUE }} />
+      <span className={`text-[12px] font-semibold ${t.text}`}>Firm agent codes</span>
+      {agents.length === 0 && <span className={`text-[12px] ${t.muted}`}>None yet.</span>}
+      {agents.map((a) => (
+        <span key={a.id} className={`inline-flex items-center gap-1.5 border px-2 h-7 text-[12px] ${t.line} ${t.text}`} title={a.last_synced_at ? `Last synced ${fmtDate(a.last_synced_at)}` : 'Not synced yet'}>
+          <b>{a.agent_code}</b>{a.name ? <span className={t.muted}>· {a.name}</span> : null}
+          {manage && <button type="button" onClick={() => onSync(a)} aria-label={`Sync ${a.agent_code}`} className={t.muted}><RefreshCw className="w-3.5 h-3.5" /></button>}
+          {manage && <button type="button" onClick={() => onRemove(a)} aria-label={`Remove ${a.agent_code}`} className={t.muted}><X className="w-3.5 h-3.5" /></button>}
+        </span>
+      ))}
+      <span className={`ml-auto text-[11px] ${t.muted}`}>{last ? `Weekly check ran ${fmtDate(last)}` : 'Weekly check runs every Tuesday'}</span>
+      {manage && <button type="button" className={t.btn} onClick={onCheck}><ShieldAlert className="w-3.5 h-3.5" />Run checks now</button>}
+      {manage && <button type="button" className={t.primary} style={{ background: BLUE }} onClick={onAdd}><Plus className="w-3.5 h-3.5" />Add agent</button>}
+    </div>
+  );
+}
+
+/* ── portfolio tab ────────────────────────────────────────────────────────── */
+
+function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd }) {
+  const t = useTheme();
+  const [q, setQ] = useState('');
+  const [status, setStatus] = useState('');
+  const [agent, setAgent] = useState('');
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+
+  const load = useCallback(async (skip = 0) => {
+    setLoading(true);
+    try {
+      const { data } = await api.get(`${BASE}/items`, { params: { search: q || undefined, status: status || undefined, agent: agent || undefined, skip, limit: 50 } });
+      setRows((prev) => (skip ? [...prev, ...data.items] : data.items)); setTotal(data.total);
+    } catch (e) { toast.error(err(e, "Couldn't load the portfolio.")); } finally { setLoading(false); }
+  }, [q, status, agent]);
+  useEffect(() => { const id = setTimeout(() => load(0), 250); return () => clearTimeout(id); }, [load, reloadKey]);
+
+  const refresh = async (r) => {
+    setBusy(r.id);
+    try {
+      const { data } = await api.post(`${BASE}/items/${r.id}/refresh`);
+      setRows((prev) => prev.map((x) => (x.id === r.id ? { ...x, ...data.item } : x)));
+      toast.success(`${r.application_number} refreshed`); onChanged();
+    } catch (e) { toast.error(err(e, 'Refresh failed.')); } finally { setBusy(''); }
+  };
+  const remove = async (r) => {
+    if (!window.confirm(`Remove ${r.application_number} (${r.word_mark || 'no name'}) from the portfolio?`)) return;
+    try { await api.delete(`${BASE}/items/${r.id}`); setRows((p) => p.filter((x) => x.id !== r.id)); onChanged(); } catch (e) { toast.error(err(e, 'Could not remove it.')); }
+  };
+
+  const th = `px-2.5 py-2 text-left text-[11px] font-semibold ${t.head}`;
+  const td = `px-2.5 py-2 text-[12px] align-top ${t.text}`;
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-2">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className={`absolute left-2.5 top-2.5 w-4 h-4 ${t.muted}`} />
+          <input className={`${t.input} w-full pl-8`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search mark, application no., proprietor or client" />
+        </div>
+        <select className={t.input} value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
+          <option value="">All status</option>
+          {['Registered', 'Objected', 'Opposed', 'Advertised', 'Accepted', 'Formalities', 'Refused', 'Abandoned', 'Withdrawn'].map((s) => <option key={s}>{s}</option>)}
+        </select>
+        <select className={t.input} value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent code">
+          <option value="">All agent codes</option>
+          {(overview?.agents || []).map((a) => <option key={a.id} value={a.agent_code}>{a.agent_code}</option>)}
+        </select>
+      </div>
+
+      {!loading && rows.length === 0 ? (
+        <div className={`border p-8 text-center ${t.card}`}>
+          <Briefcase className="w-7 h-7 mx-auto mb-2" style={{ color: BLUE }} />
+          <div className={`text-[14px] font-semibold ${t.text}`}>{q || status || agent ? 'Nothing matches these filters' : "Bring in your firm's applications"}</div>
+          <div className={`text-[12px] mt-1 ${t.muted}`}>Add an agent code, sign in to IP India eFiling, or upload a list of application numbers.</div>
+          {overview?.can_manage && !(q || status || agent) && <button type="button" className={`${t.primary} mt-3`} style={{ background: BLUE }} onClick={onAdd}><Plus className="w-3.5 h-3.5" />Add agent</button>}
+        </div>
+      ) : (
+        <div className={`border overflow-x-auto ${t.card}`}>
+          <table className="w-full border-collapse min-w-[860px]">
+            <thead><tr>
+              <th className={th}>Application</th><th className={th}>Mark</th><th className={th}>Class</th><th className={th}>Status</th>
+              <th className={th}>Proprietor / client</th><th className={th}>Renewal</th><th className={th}>Look-alikes</th><th className={`${th} text-right`}>Actions</th>
+            </tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id} className={`border-t ${t.line}`}>
+                  <td className={td}><div className="font-mono">{r.application_number}</div><div className={`text-[11px] ${t.muted}`}>{fmtDate(r.filing_date)}</div></td>
+                  <td className={td}>
+                    <div className="flex items-center gap-2">
+                      {r.trademark_image_url ? <img src={r.trademark_image_url} alt="" className="w-7 h-7 object-contain border bg-white" loading="lazy" /> : null}
+                      <span className="font-semibold">{r.word_mark || '—'}</span>
+                    </div>
+                    {(r.agent_codes || []).length > 0 && <div className={`text-[11px] ${t.muted}`}>Agent {r.agent_codes.join(', ')}</div>}
+                  </td>
+                  <td className={td}>{r.class_number || '—'}</td>
+                  <td className={td}>{r.tm_status ? <Pill tone={statusTone(r.tm_status)}>{r.tm_status}</Pill> : <span className={t.muted}>Not fetched</span>}</td>
+                  <td className={td}><div className="line-clamp-2">{r.client_name || r.proprietor || '—'}</div></td>
+                  <td className={td}>{r.renewal_due ? <span className={r.renewal_status === 'overdue' || r.renewal_status === 'critical' ? 'text-red-600 font-semibold' : ''}>{fmtDate(r.renewal_due)}</span> : <span className={t.muted}>—</span>}</td>
+                  <td className={td}>
+                    {r.lookalike_count ? (
+                      <button type="button" className="text-red-600 font-semibold underline-offset-2 hover:underline" onClick={() => onShowLookalikes(r)}>{r.lookalike_count} found</button>
+                    ) : <span className={t.muted}>None</span>}
+                  </td>
+                  <td className={`${td} text-right whitespace-nowrap`}>
+                    <button type="button" title="Refresh status and look-alikes" aria-label="Refresh" className={`p-1 ${t.muted}`} onClick={() => refresh(r)} disabled={busy === r.id}>
+                      {busy === r.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                    </button>
+                    {r.detail_url && <a href={r.detail_url} target="_blank" rel="noopener noreferrer" title="Open record" aria-label="Open record" className={`inline-block p-1 ${t.muted}`}><ExternalLink className="w-4 h-4" /></a>}
+                    {overview?.can_manage && <button type="button" title="Remove" aria-label="Remove" className={`p-1 ${t.muted} hover:text-red-600`} onClick={() => remove(r)}><Trash2 className="w-4 h-4" /></button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className={`flex items-center justify-between px-3 py-2 border-t text-[11px] ${t.line} ${t.muted}`}>
+            <span>{loading ? 'Loading…' : `Showing ${rows.length} of ${total}`}</span>
+            {rows.length < total && <button type="button" className={t.btn} onClick={() => load(rows.length)} disabled={loading}>Load more</button>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── look-alike / journal hits table ──────────────────────────────────────── */
+
+function HitsTable({ rows, onState, empty }) {
+  const t = useTheme();
+  if (!rows.length) return <div className={`border p-8 text-center text-[12px] ${t.card} ${t.muted}`}>{empty}</div>;
+  const th = `px-2.5 py-2 text-left text-[11px] font-semibold ${t.head}`;
+  const td = `px-2.5 py-2 text-[12px] align-top ${t.text}`;
+  return (
+    <div className={`border overflow-x-auto ${t.card}`}>
+      <table className="w-full border-collapse min-w-[860px]">
+        <thead><tr>
+          <th className={th}>Your mark</th><th className={th}>Their mark</th><th className={th}>Match</th>
+          <th className={th}>Their status</th><th className={th}>Proprietor</th><th className={`${th} text-right`}>Actions</th>
+        </tr></thead>
+        <tbody>
+          {rows.map((h) => {
+            const m = MATCH[h.match_type] || { label: h.match_type, tone: 'slate' };
+            return (
+              <tr key={h.id} className={`border-t ${t.line}`}>
+                <td className={td}><div className="font-semibold">{h.my_mark}</div><div className={`text-[11px] ${t.muted}`}>{h.my_application_number} · class {h.my_class || '—'}</div></td>
+                <td className={td}><div className="font-semibold">{h.their_mark}</div><div className={`text-[11px] ${t.muted}`}>{h.their_application_number} · class {h.their_class || '—'}{h.their_filing_date ? ` · filed ${fmtDate(h.their_filing_date)}` : ''}</div></td>
+                <td className={td}><div className="flex flex-wrap gap-1"><Pill tone={m.tone}>{m.label}</Pill>{h.same_class ? <Pill tone="red">Same class</Pill> : <Pill>Other class</Pill>}</div></td>
+                <td className={td}>{h.their_status ? <Pill tone={statusTone(h.their_status)}>{h.their_status}</Pill> : '—'}</td>
+                <td className={td}><div className="line-clamp-2">{h.their_proprietor || '—'}</div></td>
+                <td className={`${td} text-right whitespace-nowrap`}>
+                  {h.state !== 'watching' && <button type="button" className={`${t.btn} h-7`} onClick={() => onState(h, 'watching')}>Watch</button>}{' '}
+                  {h.state !== 'dismissed' && <button type="button" className={`${t.btn} h-7`} onClick={() => onState(h, 'dismissed')}>Dismiss</button>}{' '}
+                  {h.state !== 'new' && <button type="button" className={`${t.btn} h-7`} onClick={() => onState(h, 'new')}>Move to new</button>}
+                  {h.their_url && <a href={h.their_url} target="_blank" rel="noopener noreferrer" aria-label="Open their record" className={`inline-block p-1 align-middle ${t.muted}`}><ExternalLink className="w-4 h-4" /></a>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const STATES = [{ id: 'new', label: 'New' }, { id: 'watching', label: 'Watching' }, { id: 'dismissed', label: 'Dismissed' }, { id: 'all', label: 'All' }];
+
+function StateFilter({ value, onChange }) {
+  const t = useTheme();
+  return (
+    <div className={`inline-flex border ${t.line}`}>
+      {STATES.map((s) => (
+        <button key={s.id} type="button" onClick={() => onChange(s.id)} aria-pressed={value === s.id}
+          className={`px-3 h-8 text-[12px] font-semibold border-r last:border-r-0 ${t.line} ${value === s.id ? 'text-white' : t.muted}`}
+          style={value === s.id ? { background: BLUE } : undefined}>{s.label}</button>
+      ))}
+    </div>
+  );
+}
+
+function LookalikesTab({ focus, onClearFocus, reloadKey, onChanged }) {
+  const t = useTheme();
+  const [state, setState] = useState('new');
+  const [sameClass, setSameClass] = useState(false);
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get(`${BASE}/lookalikes`, { params: { state: focus ? 'all' : state, tm_id: focus?.id, same_class: sameClass || undefined } });
+      setRows(data.items); setTotal(data.total);
+    } catch (e) { toast.error(err(e, "Couldn't load look-alike marks.")); }
+  }, [state, focus, sameClass]);
+  useEffect(() => { load(); }, [load, reloadKey]);
+
+  const setRowState = async (h, s) => {
+    try { await api.put(`${BASE}/lookalikes/${h.id}`, { state: s }); load(); onChanged(); } catch (e) { toast.error(err(e, 'Could not update it.')); }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        {!focus && <StateFilter value={state} onChange={setState} />}
+        {focus && (
+          <span className={`inline-flex items-center gap-2 border px-2 h-8 text-[12px] ${t.line} ${t.text}`}>
+            Showing look-alikes of <b>{focus.word_mark}</b> ({focus.application_number})
+            <button type="button" onClick={onClearFocus} aria-label="Show all"><X className="w-3.5 h-3.5" /></button>
+          </span>
+        )}
+        <label className={`inline-flex items-center gap-2 text-[12px] ${t.text}`}>
+          <input type="checkbox" checked={sameClass} onChange={(e) => setSameClass(e.target.checked)} /> Same class only
+        </label>
+        <span className={`ml-auto text-[11px] ${t.muted}`}>{total} mark{total === 1 ? '' : 's'} · checked across all classes</span>
+      </div>
+      <HitsTable rows={rows} onState={setRowState} empty={state === 'new' && !focus ? 'No new look-alike marks. The weekly check adds any it finds here.' : 'Nothing here.'} />
+    </div>
+  );
+}
+
+function JournalTab({ overview, reloadKey, onChanged }) {
+  const t = useTheme();
+  const manage = overview?.can_manage;
+  const [data, setData] = useState({ settings: {}, hits: [] });
+  const [lastNo, setLastNo] = useState('');
+  const [checkNo, setCheckNo] = useState('');
+  const [state, setState] = useState('all');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async (no) => {
+    try {
+      const { data: d } = await api.get(`${BASE}/journal`, { params: { journal_no: no || undefined, state } });
+      setData(d); setLastNo((v) => v || d.settings?.last_checked_no || '');
+    } catch (e) { toast.error(err(e, "Couldn't load journal matches.")); }
+  }, [state]);
+  useEffect(() => { load(); }, [load, reloadKey]);
+
+  const save = async () => {
+    try { await api.put(`${BASE}/journal`, { last_checked_no: lastNo }); toast.success('Saved. The weekly check reads the journals after this one.'); onChanged(); } catch (e) { toast.error(err(e, 'Could not save.')); }
+  };
+  const check = async () => {
+    if (!checkNo.trim()) { toast.error('Enter a journal number.'); return; }
+    setBusy(true);
+    try {
+      const { data: r } = await api.post(`${BASE}/journal/check`, { last_checked_no: checkNo });
+      toast.success(`Journal ${checkNo}: ${r.records} marks read, ${r.matches} match your portfolio (${r.new} new).`);
+      load(checkNo); onChanged();
+    } catch (e) { toast.error(err(e, 'Journal check failed.')); } finally { setBusy(false); }
+  };
+  const setRowState = async (h, s) => {
+    try { await api.put(`${BASE}/lookalikes/${h.id}`, { state: s }); load(data.journal_no); onChanged(); } catch (e) { toast.error(err(e, 'Could not update it.')); }
+  };
+  const history = data.settings?.history || [];
+
+  return (
+    <div className="space-y-3">
+      <div className={`border p-3 grid gap-4 md:grid-cols-3 ${t.card}`}>
+        <div>
+          <div className={`text-[12px] font-semibold ${t.text}`}>Last journal reviewed</div>
+          <div className={`text-[11px] mb-2 ${t.muted}`}>Every Tuesday the check reads each journal published after this one.</div>
+          <div className="flex gap-2">
+            <input className={`${t.input} w-28`} value={lastNo} onChange={(e) => setLastNo(e.target.value)} placeholder="2250" disabled={!manage} aria-label="Last journal reviewed" />
+            {manage && <button type="button" className={t.btn} onClick={save}>Save</button>}
+          </div>
+        </div>
+        <div>
+          <div className={`text-[12px] font-semibold ${t.text}`}>Check a journal now</div>
+          <div className={`text-[11px] mb-2 ${t.muted}`}>Matches every mark in it against your whole portfolio.</div>
+          <div className="flex gap-2">
+            <input className={`${t.input} w-28`} value={checkNo} onChange={(e) => setCheckNo(e.target.value)} placeholder="2251" disabled={!manage} aria-label="Journal number to check" />
+            {manage && <button type="button" className={t.primary} style={{ background: BLUE }} onClick={check} disabled={busy}>{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}Check</button>}
+          </div>
+        </div>
+        <div>
+          <div className={`text-[12px] font-semibold ${t.text}`}>Recent journals</div>
+          {history.length === 0 ? <div className={`text-[11px] mt-1 ${t.muted}`}>None checked yet.</div> : (
+            <div className="mt-1 flex flex-wrap gap-1.5">
+              {history.slice(-8).reverse().map((h) => (
+                <button key={`${h.journal_no}-${h.at}`} type="button" onClick={() => load(h.journal_no)}
+                  className={`border px-2 h-7 text-[11px] ${t.line} ${String(data.journal_no) === String(h.journal_no) ? 'text-white' : t.text}`}
+                  style={String(data.journal_no) === String(h.journal_no) ? { background: BLUE } : undefined}
+                  title={`${h.records} marks read, ${h.matches} matches`}>
+                  {h.journal_no} · {h.matches}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="flex items-center gap-3">
+        <StateFilter value={state} onChange={setState} />
+        <span className={`text-[11px] ${t.muted}`}>{data.journal_no ? `Journal ${data.journal_no}` : 'No journal selected'} · {data.hits.length} match{data.hits.length === 1 ? '' : 'es'}</span>
+      </div>
+      <HitsTable rows={data.hits} onState={setRowState} empty={data.journal_no ? 'No marks in this journal look like yours.' : 'Set the last journal reviewed, or check one now.'} />
+    </div>
+  );
+}
+
+/* ── workspace ────────────────────────────────────────────────────────────── */
+
+export default function TrademarkWorkspace({ tab, onTab, children }) {
+  const t = useTheme();
+  const [overview, setOverview] = useState(null);
+  const [showConnect, setShowConnect] = useState(false);
+  const [focus, setFocus] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const loadOverview = useCallback(async () => {
+    try { const { data } = await api.get(`${BASE}/overview`); setOverview(data); } catch { /* the page still offers search */ }
+  }, []);
+  const changed = useCallback(() => { loadOverview(); }, [loadOverview]);
+  const onFinished = useCallback((j) => {
+    if (j?.status === 'done') toast.success(j.message || 'Done');
+    if (j?.status === 'error') toast.error(j.message || 'Stopped');
+    loadOverview(); setReloadKey((k) => k + 1);
+  }, [loadOverview]);
+  const [job, watch, clearJob] = useJob(onFinished);
+
+  useEffect(() => { loadOverview(); }, [loadOverview]);
+  useEffect(() => { if (overview?.running_job && !job) watch(overview.running_job); }, [overview, job, watch]);
+
+  const sync = async (a) => {
+    try { const { data } = await api.post(`${BASE}/agents/${a.id}/sync`); watch(data); } catch (e) { toast.error(err(e, 'Sync failed to start.')); }
+  };
+  const removeAgent = async (a) => {
+    if (!window.confirm(`Remove agent code ${a.agent_code}? Its applications stay in the portfolio.`)) return;
+    try { await api.delete(`${BASE}/agents/${a.id}`); loadOverview(); } catch (e) { toast.error(err(e, 'Could not remove it.')); }
+  };
+  const checkNow = async () => {
+    try { const { data } = await api.post(`${BASE}/check-now`); watch(data); } catch (e) { toast.error(err(e, 'Checks failed to start.')); }
+  };
+
+  const s = overview?.stats || {};
+  const stats = [
+    { label: 'Applications', value: s.applications ?? '—', color: BLUE, onClick: () => onTab('portfolio') },
+    { label: 'Registered', value: s.registered ?? '—', color: '#15803d' },
+    { label: 'Objected', value: s.objected ?? '—', color: '#b45309' },
+    { label: 'Opposed', value: s.opposed ?? '—', color: '#b91c1c' },
+    { label: 'Renewals in 30 days', value: s.due_30 ?? '—', color: '#7c3aed' },
+    { label: 'New look-alikes', value: (s.lookalikes_new ?? 0) + (s.journal_new ?? 0), color: '#b91c1c', onClick: () => onTab('lookalikes') },
+  ];
+
+  return (
+    <div className="space-y-3 mb-4">
+      {overview && <PageStatCards stats={stats} />}
+
+      <div className={`grid grid-flow-col auto-cols-fr border overflow-hidden ${t.card}`} role="tablist">
+        {TM_TABS.map((x) => {
+          const on = x.id === tab;
+          const badge = x.id === 'lookalikes' ? s.lookalikes_new : x.id === 'journal' ? s.journal_new : 0;
+          return (
+            <button key={x.id} type="button" role="tab" aria-selected={on} onClick={() => onTab(x.id)}
+              className={`flex items-center justify-center gap-2 h-11 px-3 text-sm font-semibold whitespace-nowrap border-r last:border-r-0 ${t.line} ${on ? 'text-white' : t.dark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-50'}`}
+              style={on ? { background: '#0D3B66' } : undefined}>
+              <x.icon className="w-4 h-4" />{x.label}
+              {badge ? <span className="px-1.5 text-[11px] bg-red-600 text-white">{badge}</span> : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab !== 'search' && (
+        <>
+          {overview && !overview.trademarx_ready && (
+            <div className="border border-amber-300 bg-amber-50 text-amber-800 px-3 py-2 text-[12px]">TradeMarx isn't connected on the server, so statuses come from the older lookup and look-alike checks are paused.</div>
+          )}
+          <AgentBar overview={overview} onAdd={() => setShowConnect(true)} onSync={sync} onRemove={removeAgent} onCheck={checkNow} />
+          <JobBar job={job} onClose={clearJob} />
+          {tab === 'portfolio' && <PortfolioTab overview={overview} reloadKey={reloadKey} onChanged={changed} onAdd={() => setShowConnect(true)}
+            onShowLookalikes={(r) => { setFocus(r); onTab('lookalikes'); }} />}
+          {tab === 'lookalikes' && <LookalikesTab focus={focus} onClearFocus={() => setFocus(null)} reloadKey={reloadKey} onChanged={changed} />}
+          {tab === 'journal' && <JournalTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
+        </>
+      )}
+      {tab === 'search' && children}
+
+      {showConnect && <ConnectAgentModal onClose={() => setShowConnect(false)} onStarted={(j) => { setShowConnect(false); watch(j); loadOverview(); }} />}
+    </div>
+  );
+}

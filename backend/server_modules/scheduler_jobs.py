@@ -240,6 +240,21 @@ def register_scheduler_jobs(
         replace_existing=True,
     )
 
+    def _trademark_weekly():
+        from backend.trademark_portfolio import weekly_job
+        return weekly_job()
+    _trademark_weekly.__name__ = "trademark_weekly_checks"
+    scheduler.add_job(
+        _per_tenant(_trademark_weekly),  # after Monday's Trade Marks Journal
+        "cron",
+        day_of_week="tue",
+        hour=6,
+        minute=23,
+        timezone=ist,
+        id="trademark_weekly_checks",
+        replace_existing=True,
+    )
+
     scheduler.add_job(
         wa_bridge_keepalive_job,
         "interval",
