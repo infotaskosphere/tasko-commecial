@@ -9,7 +9,23 @@ import { createReadCache } from "./readCache";
 
 // Commercial deployments can use VITE_API_URL so the frontend
 // can be connected to any self-hosted or cloud backend.
-const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL || "").trim();
+// The backend moved from Render to Railway (December 2026). A build that still
+// carries the old Render address is pointed at Railway, so the switch does not
+// depend on the hosting dashboard's VITE_API_URL being updated first.
+const MOVED_BACKENDS = {
+  "tasko-commercial-backend.onrender.com": "tasko-commercial-backend-production.up.railway.app",
+};
+export function migrateBackendUrl(url) {
+  const value = String(url || "").trim();
+  if (!value) return value;
+  try {
+    const parsed = new URL(value);
+    const moved = MOVED_BACKENDS[parsed.host.toLowerCase()];
+    if (moved) { parsed.host = moved; parsed.protocol = "https:"; return parsed.toString().replace(/\/+$/, ""); }
+  } catch (_e) { /* not a full URL — leave it alone */ }
+  return value;
+}
+const CONFIGURED_API_URL = migrateBackendUrl(import.meta.env.VITE_API_URL);
 
 // Local development backend fallback.
 const LOCAL_API_URL = "http://localhost:7432";

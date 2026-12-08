@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { Copy, Check, Code } from "@phosphor-icons/react";
+import { BACKEND_BASE_URL } from "../../lib/api";
 
 export const ApiDeveloperPanel = ({ query, classFilter }) => {
   const [copied, setCopied] = useState(null);
-  const backend = import.meta.env.VITE_API_URL;
+  const backend = BACKEND_BASE_URL;
   const q = encodeURIComponent(query || "your-brand");
   const cls = classFilter ? `&class=${classFilter}` : "";
   const curl = `curl -X GET "${backend}/api/trademark-qc/check?name=${q}${cls}"`;
