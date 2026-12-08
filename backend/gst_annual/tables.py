@@ -484,11 +484,16 @@ def build_gstr9c(ds: dict, g9: Form, cls: dict, overrides: Dict[str, float]) -> 
     rev = fs_revenue(ds)
 
     # Table 5 — turnover
+    fs = ds["fs"]
+    src = (fs.get("_sources") or {}).get("revenue_from_operations")
     F.row("5A", "5", "Turnover (including exports) as per audited financial statements", CA, None, amt(rev), prefer="books",
-          note="From the financial statements PDF (Revenue from operations) or the trial balance sales ledgers.")
-    F.row("5B", "5", "Unbilled revenue at the beginning of the year (+)", CA, None, None, sign="+")
+          note=(f"From the audited statements: {src}." if src and fs.get("revenue_from_operations")
+                else "From the financial statements PDF (Revenue from operations) or the trial balance sales ledgers."))
+    F.row("5B", "5", "Unbilled revenue at the beginning of the year (+)", CA, None,
+          amt(fs.get("unbilled_revenue_opening")) if fs.get("unbilled_revenue_opening") else None, prefer="books", sign="+")
     F.row("5C", "5", "Unadjusted advances at the end of the year (+)", CA, None,
-          amt(_tb_find(tb, "advance from customer", "advances from customer", "advance received", "customer advance")) if has_tb else None,
+          amt(_tb_find(tb, "advance from customer", "advances from customer", "advance received", "customer advance")) if has_tb
+          else amt(fs.get("advance_from_customers")) if fs.get("advance_from_customers") else None,
           prefer="books", sign="+")
     F.row("5D", "5", "Deemed supply under Schedule I (+)", CA, None, None, sign="+")
     F.row("5E", "5", "Credit notes issued after the end of the year but reflected in the annual return (-)", CA, None, None, sign="-",
@@ -497,7 +502,8 @@ def build_gstr9c(ds: dict, g9: Form, cls: dict, overrides: Dict[str, float]) -> 
     F.row("5F", "5", "Trade discounts accounted in the financial statements but not permissible under GST (+)", CA, None, None, sign="+")
     F.row("5G", "5", "Turnover from April 2017 to June 2017 (-)", CA, None, None, sign="-", note="Not applicable after FY 2017-18.")
     F.row("5H", "5", "Unbilled revenue at the end of the year (-)", CA, None,
-          amt(_tb_find(tb, "unbilled revenue", "unbilled receivable", "accrued revenue")) if has_tb else None, prefer="books", sign="-")
+          amt(_tb_find(tb, "unbilled revenue", "unbilled receivable", "accrued revenue")) if has_tb
+          else amt(fs.get("unbilled_revenue")) if fs.get("unbilled_revenue") else None, prefer="books", sign="-")
     F.row("5I", "5", "Unadjusted advances at the beginning of the year (-)", CA, None, None, sign="-")
     F.row("5J", "5", "Credit notes accounted in the financial statements but not permissible under GST (+)", CA, None, None, sign="+")
     F.row("5K", "5", "Adjustments on account of supply of goods by SEZ units to DTA units (-)", CA, None, None, sign="-")

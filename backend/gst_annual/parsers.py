@@ -687,48 +687,217 @@ def parse_fixed_assets(rows: List[List[Any]], hi: int) -> List[dict]:
 
 # ── PDFs ─────────────────────────────────────────────────────────────────────
 
+# Captions read from the statement of profit and loss / balance sheet (matched at the start of a line).
 _FS_LINES = {
-    "revenue_from_operations": r"revenue\s+from\s+operations",
-    "other_income": r"other\s+income",
-    "unbilled_revenue": r"unbilled\s+revenue",
-    "advance_from_customers": r"advances?\s+(?:received\s+)?from\s+customers",
-    "total_income": r"total\s+(?:revenue|income)",
+    "revenue_from_operations": (r"revenue\s+from\s+operations?", ("pl",)),
+    "other_income": (r"other\s+income", ("pl",)),
+    "total_income": (r"total\s+(?:revenue|income)", ("pl",)),
+    "total_expenses": (r"total\s+expenses", ("pl",)),
+    "profit_before_tax": (r"profit\s*(?:/\s*\(loss\)\s*)?before\s+tax", ("pl",)),
+    "profit_after_tax": (r"profit\s*/?\s*\(?loss\)?\s+for\s+the\s+(?:period|year)", ("pl",)),
+    "trade_receivables": (r"trade\s+receivables?", ("bs",)),
+    "trade_payables": (r"trade\s+payables?", ("bs",)),
+    "inventories": (r"inventor(?:y|ies)", ("bs",)),
+    "unbilled_revenue": (r"unbilled\s+(?:revenue|receivables?)", ("bs", "notes")),
+    "advance_from_customers": (r"advances?\s+(?:received\s+)?from\s+customers?", ("bs", "notes")),
 }
+
+_UNIT_WORDS = (
+    (r"crores?|crs?\.?", 1e7), (r"millions?|mn", 1e6), (r"lakhs?|lacs?", 1e5),
+    (r"thousands?|['’]\s?000|000['’]?s", 1e3), (r"hundreds?", 1e2),
+)
+# The rupee sign often comes out of PDFs as a back-tick (Rupee fonts map ₹ to `), or as "Rs", "INR", "₹".
+_CUR = r"(?:₹|`|rs\.?|inr|rupees|amount|amounts|figures?)"
+
+
+def _unit_on_line(line: str) -> Optional[float]:
+    """The unit a heading line declares ("In ` Hundreds", "(₹ in lakhs)", "Amount in Rs.", "In `"), else None."""
+    t = " " + re.sub(r"\s+", " ", (line or "").lower()) + " "
+    if len(t) > 160:
+        return None
+    for words, mult in _UNIT_WORDS:
+        if re.search(r"(?:\bin\b|" + _CUR + r")\s*(?:" + _CUR + r"\s*)?(?:in\s+)?(?:" + words + r")\b", t) \
+                or re.search(r"\(\s*" + _CUR + r"?\s*(?:in\s+)?(?:" + words + r")\s*\)", t):
+            return mult
+    # a plain rupee declaration: "In `", "(In ₹)", "Amount in Rs.", "Figures in INR"
+    if re.fullmatch(r"\s*\(?\s*(?:(?:amounts?|figures?)\s+)?(?:are\s+)?in\s+(?:₹|`|rs\.?|inr|rupees)\s*\)?\s*(?:except.*)?", t.strip() + " "):
+        return 1.0
+    if re.search(r"^\s*\(?\s*(?:₹|`|rs\.?|inr)\s*\)?\s*$", t):
+        return 1.0
+    return None
 
 
 def _fs_multiplier(text: str) -> float:
-    t = text.lower()
-    cur = r"(?:in\s+)?(?:rs\.?|inr|₹|rupees)?\s*(?:in\s+)?"
-    if re.search(r"(?:amounts?|figures?|rs\.?|inr|₹|rupees)\s*" + cur + r"crores?|in\s+crores?", t):
-        return 1e7
-    if re.search(r"(?:amounts?|figures?|rs\.?|inr|₹|rupees)\s*" + cur + r"(?:lakhs?|lacs?)|in\s+(?:lakhs?|lacs?)", t):
-        return 1e5
-    if re.search(r"(?:amounts?|figures?|rs\.?|inr|₹|rupees)\s*" + cur + r"thousands?|in\s+thousands?|['’]000", t):
-        return 1e3
+    """The first unit declared anywhere in the text (kept for callers that need one number)."""
+    for line in (text or "").splitlines():
+        unit = _unit_on_line(line)
+        if unit and unit != 1.0:
+            return unit
     return 1.0
 
 
+_PAGE_SECTIONS = (
+    ("tax", r"computation\s+of\s+(?:total\s+)?income|computation\s+of\s+tax|statement\s+of\s+total\s+income"),
+    ("pl", r"statement\s+of\s+profit\s+(?:and|&)\s+loss|profit\s+(?:and|&)\s+loss\s+(?:account|a/c|statement)|income\s+(?:and|&)\s+expenditure"),
+    ("bs", r"balance\s+sheet\s+(?:as\s+(?:at|on)|for)"),
+    ("notes", r"notes?\s+(?:no\.?|forming|on|to)\b|schedules?\s+(?:to|forming)"),
+)
+_AMT = r"\(?-?\d[\d,]*(?:\.\d+)?\)?"
+_LINE_RE = re.compile(r"^(?P<cap>.*?[A-Za-z\)\]:%/&].*?)?\s*(?P<nums>(?:(?:" + _AMT + r"|-)\s+)*(?:" + _AMT + r"|-))\s*$")
+_EPS_RE = re.compile(r"\b(?:basic|diluted|earnings?\s+per\s+(?:equity\s+)?share|eps|face\s+value|par\s+value|no\.?\s+of\s+shares|number\s+of\s+(?:equity\s+)?shares)\b", re.I)
+
+
+def _section_of(text: str, previous: str) -> str:
+    t = (text or "").lower()
+    hits = {name: m.start() for name, pat in _PAGE_SECTIONS for m in [re.search(pat, t)] if m}
+    if not hits:
+        return previous
+    # the heading nearest the top of the page wins (a notes page can mention "balance sheet" further down)
+    return min(hits, key=hits.get)
+
+
+def _amount(tok: str) -> Optional[float]:
+    if tok == "-":
+        return 0.0
+    v = num(tok)
+    return v
+
+
+def _statement_lines(pages: List[str]) -> Tuple[List[dict], List[str]]:
+    """Every line that carries amounts, with its page, section, unit and the amounts converted to rupees."""
+    out: List[dict] = []
+    units_seen: List[str] = []
+    unit = 1.0
+    section = "other"
+    for pno, text in enumerate(pages, 1):
+        new_section = _section_of(text, section)
+        if new_section != section:
+            section = new_section
+            if section == "tax":
+                unit = 1.0  # income-tax computations are always in rupees
+        for raw in (text or "").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            declared = _unit_on_line(line)
+            if declared is not None and section != "tax":
+                unit = declared
+                units_seen.append(f"p{pno}: {line[:60]} → ×{int(declared) if declared >= 1 else declared}")
+                continue
+            m = _LINE_RE.match(line)
+            if not m:
+                continue
+            cap = (m.group("cap") or "").strip(" :-")
+            toks = m.group("nums").split()
+            note = ""
+            # "Revenue from operations 16 856881.37 589885.83": a small integer before amounts is the note number
+            if section in ("pl", "bs") and len(toks) >= 2 and re.fullmatch(r"\d{1,2}", toks[0]) and not re.fullmatch(r"\d{1,2}", toks[1]):
+                note = toks.pop(0)
+            if section in ("pl", "bs") and len(toks) == 1 and re.fullmatch(r"\d{1,2}", toks[0]) and cap:
+                continue  # "Tax expense: 24" — a note reference, no amount
+            values = [_amount(t) for t in toks]
+            if not values or all(v is None for v in values):
+                continue
+            # money columns carry decimals or Indian/International grouping; share counts and % do not get scaled
+            # (every amount on the line has decimals or digit grouping, so "189000 47.25" — shares and % — is not money)
+            money_toks = [t for t in toks if t not in ("-", "0", "(0)")]
+            is_money = not _EPS_RE.search(cap) and bool(money_toks) \
+                and all(("." in t or "," in t) for t in money_toks)
+            mult = unit if (is_money and section != "tax") else 1.0
+            out.append({
+                "page": pno, "section": section, "caption": cap, "note": note,
+                "raw": toks, "unit": mult,
+                "current": r2((values[0] or 0) * mult) if values else None,
+                "previous": r2((values[1] or 0) * mult) if len(values) > 1 else None,
+                "values": [r2((v or 0) * mult) for v in values],
+            })
+    return out, units_seen
+
+
+def _pick_line(lines: List[dict], pattern: str, sections: Tuple[str, ...]) -> Optional[dict]:
+    rx = re.compile(r"^\s*" + pattern + r"\b", re.I)
+    for want in sections:
+        for ln in lines:
+            if ln["section"] == want and ln["caption"] and rx.search(ln["caption"]) and ln["current"] is not None:
+                return ln
+    return None
+
+
 def parse_financials_pdf(content: bytes) -> Dict[str, Any]:
-    """Revenue lines from audited statements (first figure after each caption = current year)."""
+    """Audited financial statements: every page and every amount line, read with the unit that applies where it
+    stands ("In ` Hundreds", "₹ in lakhs", … or rupees), then the headline figures GSTR-9C needs, cross-checked."""
     import pdfplumber
-    text_parts = []
+    pages: List[str] = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
-        for page in pdf.pages[:40]:
-            text_parts.append(page.extract_text() or "")
-    text = "\n".join(text_parts)
-    mult = _fs_multiplier(text)
+        for page in pdf.pages[:120]:
+            pages.append(page.extract_text() or "")
+    text = "\n".join(pages)
+    warnings: List[str] = []
+    if not text.strip():
+        return {"figures": {}, "multiplier": 1.0, "text": "", "pages": len(pages), "lines": [],
+                "warnings": ["This PDF has no readable text (a scan). Upload the text PDF of the audited statements, "
+                             "or enter turnover in GSTR-9C Table 5A by hand."]}
+
+    lines, units_seen = _statement_lines(pages)
     found: Dict[str, float] = {}
-    for key, pat in _FS_LINES.items():
-        m = re.search(pat + r"([^\n]*)", text, re.I)
-        if not m:
-            continue
-        tokens = re.findall(r"\(?-?[\d,]+(?:\.\d+)?\)?", m.group(1))
-        # "Revenue from operations  18  1,234.56  1,100.00": the small integer is the note number
-        while len(tokens) >= 2 and re.fullmatch(r"\d{1,2}", tokens[0]):
-            tokens.pop(0)
-        if tokens:
-            found[key] = r2(num(tokens[0]) * mult)
-    return {"figures": found, "multiplier": mult, "text": text[:60000], "pages": len(text_parts)}
+    previous: Dict[str, float] = {}
+    sources: Dict[str, str] = {}
+    for key, (pat, sections) in _FS_LINES.items():
+        ln = _pick_line(lines, pat, sections)
+        if ln:
+            found[key] = ln["current"]
+            if ln["previous"] is not None:
+                previous[key] = ln["previous"]
+            sources[key] = f"page {ln['page']} · {ln['caption'][:60]} · {' '.join(ln['raw'])}" + (
+                f" × {int(ln['unit']):,}" if ln["unit"] and ln["unit"] != 1 else "")
+
+    if previous.get("unbilled_revenue"):
+        found["unbilled_revenue_opening"] = previous["unbilled_revenue"]
+
+    # Cross-check 1: the income-tax computation states profit before tax in rupees.
+    tax_pbt = None
+    for ln in lines:
+        if ln["section"] == "tax" and re.search(r"profit\s+before\s+tax", ln["caption"], re.I) and ln["current"]:
+            tax_pbt = ln["current"]
+            break
+    stmt_pbt = _pick_line(lines, _FS_LINES["profit_before_tax"][0], ("pl",))
+    if tax_pbt and stmt_pbt and stmt_pbt["current"]:
+        ratio = tax_pbt / stmt_pbt["current"]
+        if abs(ratio - 1) > 0.001:
+            fix = next((m for m in (100.0, 1000.0, 1e5, 1e7, 1e6) if abs(ratio - m) / m < 0.001), None)
+            if fix:
+                # the statements' unit heading was missed or absent: scale every statement figure by what the tax
+                # computation proves
+                for ln in lines:
+                    if ln["section"] != "tax" and ln["unit"] != 0 and not _EPS_RE.search(ln["caption"]):
+                        ln["values"] = [r2(v * fix) for v in ln["values"]]
+                        ln["current"] = ln["values"][0] if ln["values"] else None
+                        ln["previous"] = ln["values"][1] if len(ln["values"]) > 1 else None
+                        ln["unit"] = (ln["unit"] or 1) * fix
+                found = {k: r2(v * fix) for k, v in found.items()}
+                previous = {k: r2(v * fix) for k, v in previous.items()}
+                warnings.append(f"No unit heading was found, but profit before tax in the tax computation "
+                                f"(₹{tax_pbt:,.2f}) shows the statements are in units of {int(fix):,}. Figures were scaled.")
+            else:
+                warnings.append(f"Profit before tax differs: statements ₹{stmt_pbt['current']:,.2f}, "
+                                f"tax computation ₹{tax_pbt:,.2f}. Check the turnover figure.")
+
+    # Cross-check 2: total income = revenue from operations + other income.
+    if found.get("total_income") and found.get("revenue_from_operations") is not None:
+        expect = found["revenue_from_operations"] + found.get("other_income", 0.0)
+        if abs(expect - found["total_income"]) > max(1.0, found["total_income"] * 0.0005):
+            warnings.append(f"Total income (₹{found['total_income']:,.2f}) is not revenue from operations plus other "
+                            f"income (₹{expect:,.2f}). Check the statements.")
+    if "revenue_from_operations" not in found:
+        warnings.append("Revenue from operations was not found in the statement of profit and loss. "
+                        "Enter turnover in GSTR-9C Table 5A by hand.")
+
+    mult = next((ln["unit"] for ln in lines if ln["section"] in ("pl", "bs") and ln["unit"] and ln["unit"] != 1), 1.0)
+    keep = [{k: ln[k] for k in ("page", "section", "caption", "note", "current", "previous", "values", "unit")}
+            for ln in lines if ln["section"] in ("pl", "bs", "notes", "tax")][:1500]
+    return {"figures": found, "previous_year": previous, "sources": sources, "multiplier": mult,
+            "units": units_seen[:60], "lines": keep, "warnings": warnings,
+            "text": text[:60000], "pages": len(pages)}
 
 
 def detect_pdf(content: bytes) -> str:
@@ -884,6 +1053,7 @@ def _parse_pdf(doc: Dict[str, Any], content: bytes, hint: Optional[str], PF: Any
         if detected == "AUDITED_FINANCIALS_PDF" or hint == "AUDITED_FINANCIALS_PDF":
             doc["doc_type"] = "AUDITED_FINANCIALS_PDF"
             doc["meta"] = parse_financials_pdf(content)
+            doc["warnings"].extend(doc["meta"].pop("warnings", []) or [])
         else:
             doc["warnings"].append("This PDF is not a GSTR-1, GSTR-3B or GSTR-2B from the GST portal, or audited financial "
                                    "statements. Upload the portal PDF/JSON for returns.")

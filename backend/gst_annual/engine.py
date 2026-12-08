@@ -178,6 +178,7 @@ def build_dataset(docs: List[dict], fy_label: str) -> Dict[str, Any]:
             assets.extend(meta.get("assets") or [])
         elif kind == "AUDITED_FINANCIALS_PDF":
             fs.update({k: v for k, v in (meta.get("figures") or {}).items() if v})
+            fs.setdefault("_sources", {}).update(meta.get("sources") or {})
         elif kind == "SYS_GSTR9_JSON":
             sys_gstr9 = meta.get("gstr9")
     g1 = _dedupe(g1, lambda r: (r["period"], r["cat"], r["doc"], r["gstin"], r["inv_key"] or r["inv_no"], r.get("amended")))

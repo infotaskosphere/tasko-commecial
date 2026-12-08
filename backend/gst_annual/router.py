@@ -178,7 +178,7 @@ async def _store_doc(rid: str, parsed: dict, user: User, source: str = "upload")
         await db.gst_annual_records.insert_one({"id": f"{did}:{i // CHUNK}", "return_id": rid, "doc_id": did, "seq": i // CHUNK,
                                                 "records": records[i:i + CHUNK]})
     doc.pop("_id", None)
-    doc["meta"] = {k: v for k, v in (doc.get("meta") or {}).items() if k in ("periods", "figures", "multiplier", "columns", "nil")}
+    doc["meta"] = {k: v for k, v in (doc.get("meta") or {}).items() if k in ("periods", "figures", "multiplier", "columns", "nil", "sources", "previous_year", "units")}
     return doc
 
 
