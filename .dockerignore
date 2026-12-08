@@ -1,0 +1,12 @@
+.git
+**/__pycache__
+**/*.pyc
+**/node_modules
+.playwright-browsers
+frontend
+wa-bridge
+chrome-extension
+test_reports
+.env
+.env.*
+*.log

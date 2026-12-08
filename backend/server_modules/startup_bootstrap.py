@@ -73,6 +73,11 @@ async def start_bootstrap_tasks(*, db, logger_instance=None):
         await asyncio.sleep(60)  # wait 1 min after boot before starting
         import os as _os
 
+        # Railway keeps services awake, so the self-ping is only for Render.
+        if _os.environ.get("RAILWAY_ENVIRONMENT_NAME") or _os.environ.get("RAILWAY_ENVIRONMENT"):
+            logger.info("Keep-alive ping skipped: running on Railway, which does not sleep")
+            return
+
         _self_url = _os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")
         if not _self_url:
             # fallback: derive from RENDER_SERVICE_NAME or use localhost
