@@ -644,10 +644,16 @@ async def _licensee_company_ids(user: Any, resolved_company_id: str) -> frozense
     """Legal companies of the authenticated licensee, exactly as Master Data lists them."""
     import time
 
+    # The list depends on WHO asks: admins see every legal company of the licensee, managers and staff
+    # only their assigned one. Keying the cache on the licensee alone let one user's list answer another
+    # user's request (an admin got a manager's single company → "Cross-company access" on save).
+    role_value = getattr(user, "role", "")
     key = (
         str(getattr(user, "commercial_customer_id", "") or ""),
         str(getattr(user, "license_id", "") or ""),
         str(resolved_company_id or ""),
+        str(getattr(user, "id", "") or ""),
+        str(getattr(role_value, "value", role_value) or "").lower(),
     )
     cached = _LICENSEE_COMPANY_CACHE.get(key)
     now = time.monotonic()
@@ -666,10 +672,15 @@ async def _licensee_company_ids(user: Any, resolved_company_id: str) -> frozense
     except HTTPException:
         raise
     except Exception:
-        # Fail closed: the licensee keeps only its authenticated company.
-        pass
+        # Fail closed: the licensee keeps only its authenticated company — and the failure is not cached.
+        logging.getLogger("commercial_tenant_scope").warning(
+            "licensee company list could not be read for %s; using the login company only",
+                       getattr(user, "email", None), exc_info=True)
+        return frozenset(value for value in ids if value)
     result = frozenset(value for value in ids if value)
     _LICENSEE_COMPANY_CACHE[key] = (now, result)
+    if len(_LICENSEE_COMPANY_CACHE) > 5000:
+        _LICENSEE_COMPANY_CACHE.clear()
     return result
 
 

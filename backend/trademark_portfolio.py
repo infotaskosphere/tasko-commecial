@@ -48,6 +48,7 @@ from pydantic import BaseModel, Field
 from backend.dependencies import _get_perm, db, get_current_user
 from backend.models import User
 from backend.services import trademarx_client as tmx
+from backend import tm_hearings
 
 logger = logging.getLogger("trademark.portfolio")
 router = APIRouter(prefix="/api/trademark-sphere/portfolio", tags=["Trademark Portfolio"])
@@ -444,6 +445,18 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
     summary = {"refreshed": 0, "lookalikes_checked": 0, "lookalikes_new": 0, "journals": [], "journal_new": 0,
                "waiting": 0, "errors": 0}
     try:
+        # Today's IP India hearing cause list (public, no TradeMarx quota) — before anything else.
+        try:
+            hear = await tm_hearings.check_hearings(db)
+            summary["hearings_today"], summary["hearings_new"] = hear.get("matched", 0), hear.get("new", 0)
+            if hear.get("new"):
+                await _notify_managers(
+                    "Trademark hearing on IP India's cause list",
+                    f"{hear['new']} of your firm's applications are listed for hearing "
+                    f"({', '.join(hear.get('dates') or [])}). Open Trademark Sphere → Hearings & oppositions.",
+                )
+        except Exception:
+            logger.exception("hearing check failed")
         if not tmx.configured():
             job.update(status="error", message="TradeMarx key is not set on the server.")
             return summary
@@ -525,6 +538,7 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
                 summary["journal_new"] += res["new"]
 
         parts = [f"{summary['refreshed']} refreshed ({summary['names_found']} names found)",
+                 f"{summary.get('hearings_today', 0)} on today's hearing list",
                  f"{summary['lookalikes_checked']} searched for look-alikes",
                  f"{summary['lookalikes_new']} new look-alikes", f"{summary['journal_new']} new journal matches"]
         if summary.get("names_waiting"):
@@ -579,6 +593,88 @@ class JournalBody(BaseModel):
     last_checked_no: Optional[str] = Field(None, max_length=8)
 
 
+# Which stored fields each search choice looks in.
+SEARCH_FIELDS = {
+    "number": ["application_number"],
+    "mark": ["word_mark"],
+    "owner": ["proprietor", "applicant_name", "client_name", "company_name"],
+    "status": ["tm_status"],
+}
+
+
+def search_filter(text: str, field: str = "all") -> Dict[str, Any]:
+    """Mongo filter for the portfolio search box.
+
+    Several application numbers (separated by commas, spaces or new lines) match exactly; any other text is
+    a case-insensitive "contains" on the chosen fields (all of them for "all")."""
+    text = (text or "").strip()
+    numbers = re.findall(r"\d{5,9}", text)
+    if numbers and field in ("all", "number") and not re.sub(r"[\d\s,;]+", "", text):
+        return {"application_number": {"$in": list(dict.fromkeys(numbers))}}
+    rx = {"$regex": re.escape(text), "$options": "i"}
+    fields = SEARCH_FIELDS.get(field) or [f for group in SEARCH_FIELDS.values() for f in group]
+    return {"$or": [{f: rx} for f in fields]}
+
+
+class HearingUpdate(BaseModel):
+    state: str
+
+
+class HearingNames(BaseModel):
+    agent_names: List[str] = Field(default_factory=list, max_length=10)
+
+
+@router.get("/hearings")
+async def hearings(
+    scope: str = Query("upcoming", pattern="^(upcoming|past|all)$"),
+    state: str = Query("all", pattern="^(new|done|all)$"),
+    user: User = Depends(get_current_user),
+):
+    _need_view(user)
+    today = datetime.now(IST).date().isoformat()
+    flt: Dict[str, Any] = {}
+    if scope == "upcoming":
+        flt["hearing_date"] = {"$gte": today}
+    elif scope == "past":
+        flt["hearing_date"] = {"$lt": today}
+    if state != "all":
+        flt["state"] = state
+    order = 1 if scope == "upcoming" else -1
+    rows = [_clean(d) async for d in db.tm_hearings.find(flt).sort("hearing_date", order).limit(500)]
+    settings = await db.tm_portfolio_settings.find_one({"type": "hearings"}, {"_id": 0}) or {}
+    return {"items": rows, "total": len(rows), "settings": settings, "cause_list_url": tm_hearings.CAUSE_LIST_URL}
+
+
+@router.put("/hearings/{hearing_id}")
+async def update_hearing(hearing_id: str, body: HearingUpdate, user: User = Depends(get_current_user)):
+    _need_view(user)
+    if body.state not in ("new", "done"):
+        raise HTTPException(400, "State must be new or done.")
+    res = await db.tm_hearings.update_one({"id": hearing_id}, {"$set": {"state": body.state, "updated_at": _now()}})
+    if not res.matched_count:
+        raise HTTPException(404, "Hearing not found.")
+    return {"ok": True}
+
+
+@router.put("/hearings-settings")
+async def hearing_settings(body: HearingNames, user: User = Depends(get_current_user)):
+    if not _can_manage(user):
+        raise HTTPException(403, "You need permission to manage agent codes and syncs.")
+    names = [n.strip()[:80] for n in body.agent_names if n and n.strip()]
+    await db.tm_portfolio_settings.update_one(
+        {"type": "hearings"}, {"$set": {"type": "hearings", "agent_names": names}}, upsert=True)
+    return {"agent_names": names}
+
+
+@router.post("/hearings/check")
+async def hearings_check(user: User = Depends(get_current_user)):
+    _need_view(user)
+    res = await tm_hearings.check_hearings(db, force=True)
+    if not res.get("ok"):
+        raise HTTPException(502, f"IP India's cause list could not be read: {res.get('error')}")
+    return res
+
+
 @router.get("/overview")
 async def overview(user: User = Depends(get_current_user)):
     _need_view(user)
@@ -595,6 +691,8 @@ async def overview(user: User = Depends(get_current_user)):
         "due_30": await count({"renewal_due": {"$gte": today.isoformat(), "$lte": soon}}),
         "lookalikes_new": await db.tm_lookalikes.count_documents({"state": "new"}),
         "journal_new": await db.tm_journal_hits.count_documents({"state": "new"}),
+        "hearings_upcoming": await db.tm_hearings.count_documents({"hearing_date": {"$gte": today.isoformat()}}),
+        "hearings_new": await db.tm_hearings.count_documents({"state": "new"}),
     }
     checks = await db.tm_portfolio_settings.find_one({"type": "checks"}, {"_id": 0}) or {}
     journal = await db.tm_portfolio_settings.find_one({"type": "journal"}, {"_id": 0, "history": 0}) or {}
@@ -608,7 +706,8 @@ async def overview(user: User = Depends(get_current_user)):
 
 @router.get("/items")
 async def items(
-    search: Optional[str] = Query(None, max_length=80),
+    search: Optional[str] = Query(None, max_length=400),
+    field: str = Query("all", pattern="^(all|number|mark|owner|status)$"),
     status: Optional[str] = Query(None, max_length=40),
     nice_class: Optional[str] = Query(None, max_length=3),
     agent: Optional[str] = Query(None, max_length=20),
@@ -617,9 +716,8 @@ async def items(
 ):
     _need_view(user)
     flt: Dict[str, Any] = {}
-    if search:
-        rx = {"$regex": re.escape(search.strip()), "$options": "i"}
-        flt["$or"] = [{"application_number": rx}, {"word_mark": rx}, {"proprietor": rx}, {"client_name": rx}]
+    if search and search.strip():
+        flt.update(search_filter(search, field))
     if status:
         flt["tm_status"] = {"$regex": re.escape(status), "$options": "i"}
     if nice_class:

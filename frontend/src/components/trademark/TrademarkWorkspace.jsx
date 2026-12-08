@@ -5,7 +5,7 @@
 // uploading lists and running checks needs "Trademark Sphere — Agent codes and syncs" (can_manage_tm_agents).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Briefcase, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, IdCard, KeyRound, Loader2, Newspaper,
+  Briefcase, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
   Plus, RefreshCw, Search, ShieldAlert, Trash2, Upload, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -22,6 +22,7 @@ export const TM_TABS = [
   { id: 'portfolio', label: 'My portfolio', icon: Briefcase },
   { id: 'lookalikes', label: 'Look-alike marks', icon: CopyIcon },
   { id: 'journal', label: 'Journal watch', icon: Newspaper },
+  { id: 'hearings', label: 'Hearings & oppositions', icon: Gavel },
   { id: 'search', label: 'Search and reports', icon: Search },
 ];
 
@@ -338,9 +339,18 @@ function AgentBar({ overview, onAdd, onSync, onRemove, onCheck }) {
 
 /* ── portfolio tab ────────────────────────────────────────────────────────── */
 
+const SEARCH_FIELDS = [
+  { id: 'all', label: 'All fields', hint: 'Search brand name, application no., proprietor, company or status' },
+  { id: 'number', label: 'Application no.', hint: 'One or more application numbers, e.g. 4796294, 4779643' },
+  { id: 'mark', label: 'Brand / mark name', hint: 'Brand or mark name' },
+  { id: 'owner', label: 'Proprietor / company', hint: 'Proprietor, applicant, company or client name' },
+  { id: 'status', label: 'Status', hint: 'Status text, e.g. Opposed, Objected, Registered' },
+];
+
 function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd }) {
   const t = useTheme();
   const [q, setQ] = useState('');
+  const [field, setField] = useState('all');
   const [status, setStatus] = useState('');
   const [agent, setAgent] = useState('');
   const [rows, setRows] = useState([]);
@@ -351,10 +361,10 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd 
   const load = useCallback(async (skip = 0) => {
     setLoading(true);
     try {
-      const { data } = await api.get(`${BASE}/items`, { params: { search: q || undefined, status: status || undefined, agent: agent || undefined, skip, limit: 50 } });
+      const { data } = await api.get(`${BASE}/items`, { params: { search: q.trim() || undefined, field, status: status || undefined, agent: agent || undefined, skip, limit: 50 } });
       setRows((prev) => (skip ? [...prev, ...data.items] : data.items)); setTotal(data.total);
     } catch (e) { toast.error(err(e, "Couldn't load the portfolio.")); } finally { setLoading(false); }
-  }, [q, status, agent]);
+  }, [q, field, status, agent]);
   useEffect(() => { const id = setTimeout(() => load(0), 250); return () => clearTimeout(id); }, [load, reloadKey]);
 
   const refresh = async (r) => {
@@ -375,9 +385,13 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
+        <select className={t.input} value={field} onChange={(e) => setField(e.target.value)} aria-label="Search in">
+          {SEARCH_FIELDS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+        </select>
         <div className="relative flex-1 min-w-[220px]">
           <Search className={`absolute left-2.5 top-2.5 w-4 h-4 ${t.muted}`} />
-          <input className={`${t.input} w-full pl-8`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search mark, application no., proprietor or client" />
+          <input className={`${t.input} w-full pl-8`} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search applications"
+            placeholder={(SEARCH_FIELDS.find((f) => f.id === field) || SEARCH_FIELDS[0]).hint} />
         </div>
         <select className={t.input} value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
           <option value="">All status</option>
@@ -617,6 +631,161 @@ function JournalTab({ overview, reloadKey, onChanged }) {
   );
 }
 
+/* ── hearings & oppositions ───────────────────────────────────────────────── */
+
+const KIND = {
+  objection: { label: 'Objection hearing', tone: 'amber' },
+  review: { label: 'Review', tone: 'blue' },
+  opposition: { label: 'Opposition', tone: 'red' },
+  rectification: { label: 'Rectification', tone: 'red' },
+};
+
+function HearingsTab({ overview, reloadKey, onChanged }) {
+  const t = useTheme();
+  const manage = overview?.can_manage;
+  const [scope, setScope] = useState('upcoming');
+  const [data, setData] = useState({ items: [], settings: {} });
+  const [opp, setOpp] = useState({ items: [], total: 0 });
+  const [names, setNames] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [{ data: h }, { data: o }] = await Promise.all([
+        api.get(`${BASE}/hearings`, { params: { scope } }),
+        api.get(`${BASE}/items`, { params: { search: 'oppos', field: 'status', limit: 200 } }),
+      ]);
+      setData(h); setOpp(o); setNames((v) => v || (h.settings?.agent_names || []).join(', '));
+    } catch (e) { toast.error(err(e, "Couldn't load hearings.")); }
+  }, [scope]);
+  useEffect(() => { load(); }, [load, reloadKey]);
+
+  const check = async () => {
+    setBusy(true);
+    try {
+      const { data: r } = await api.post(`${BASE}/hearings/check`, {}, { timeout: 90000 });
+      toast.success(`IP India's list has ${r.listed} hearings (${(r.dates || []).join(', ') || 'no date'}); ${r.matched} are yours${r.new ? `, ${r.new} new` : ''}.`);
+      load(); onChanged();
+    } catch (e) { toast.error(err(e, "Couldn't read IP India's hearing list.")); } finally { setBusy(false); }
+  };
+  const saveNames = async () => {
+    try {
+      const list = names.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+      await api.put(`${BASE}/hearings-settings`, { agent_names: list });
+      toast.success('Saved. Hearings listed under these names are picked up too.');
+    } catch (e) { toast.error(err(e, 'Could not save.')); }
+  };
+  const setState = async (h, state) => {
+    try { await api.put(`${BASE}/hearings/${encodeURIComponent(h.id)}`, { state }); load(); onChanged(); } catch (e) { toast.error(err(e, 'Could not update it.')); }
+  };
+
+  const th = `px-2.5 py-2 text-left text-[11px] font-semibold ${t.head}`;
+  const td = `px-2.5 py-2 text-[12px] align-top ${t.text}`;
+  const st = data.settings || {};
+  return (
+    <div className="space-y-3">
+      <div className={`border p-3 grid gap-4 md:grid-cols-3 ${t.card}`}>
+        <div>
+          <div className={`text-[12px] font-semibold ${t.text}`}>IP India hearing cause list</div>
+          <div className={`text-[11px] mb-2 ${t.muted}`}>
+            Read every morning before hearings start and matched to your applications and agent names.
+            {st.last_checked_at ? ` Last read ${fmtDate(st.last_checked_at)}: ${st.listed ?? 0} hearings listed, ${st.matched ?? 0} yours.` : ' Not read yet.'}
+          </div>
+          <button type="button" className={t.primary} style={{ background: BLUE }} onClick={check} disabled={busy}>
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}Check today's list now
+          </button>
+        </div>
+        <div>
+          <div className={`text-[12px] font-semibold ${t.text}`}>Other dates</div>
+          <div className={`text-[11px] mb-2 ${t.muted}`}>IP India only shows other dates after a captcha, so search them on its page by agent name or application number.</div>
+          <a href={data.cause_list_url || 'https://tmrsearch.ipindia.gov.in/TMRDynamicUtility/CauseListForHearingCase/Index'} target="_blank" rel="noopener noreferrer" className={`${t.btn} inline-flex`}>
+            <ExternalLink className="w-3.5 h-3.5" />Open IP India cause list
+          </a>
+        </div>
+        <div>
+          <div className={`text-[12px] font-semibold ${t.text}`}>Agent names on the list</div>
+          <div className={`text-[11px] mb-2 ${t.muted}`}>Names as IP India prints them (e.g. MANTHAN DESAI), so hearings of applications not yet in the portfolio show up too.</div>
+          <div className="flex gap-2">
+            <input className={`${t.input} flex-1`} value={names} onChange={(e) => setNames(e.target.value)} placeholder="MANTHAN DESAI" disabled={!manage} aria-label="Agent names" />
+            {manage && <button type="button" className={t.btn} onClick={saveNames}>Save</button>}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <div className={`inline-flex border ${t.line}`}>
+          {[['upcoming', 'Today & upcoming'], ['past', 'Past'], ['all', 'All']].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setScope(id)} aria-pressed={scope === id}
+              className={`px-3 h-8 text-[12px] font-semibold border-r last:border-r-0 ${t.line} ${scope === id ? 'text-white' : t.muted}`}
+              style={scope === id ? { background: BLUE } : undefined}>{label}</button>
+          ))}
+        </div>
+        <span className={`text-[11px] ${t.muted}`}>{data.items.length} hearing{data.items.length === 1 ? '' : 's'}</span>
+      </div>
+
+      {data.items.length === 0 ? (
+        <div className={`border p-8 text-center text-[12px] ${t.card} ${t.muted}`}>
+          {scope === 'upcoming' ? "None of your applications are on today's IP India hearing list." : 'No hearings recorded yet.'}
+        </div>
+      ) : (
+        <div className={`border overflow-x-auto ${t.card}`}>
+          <table className="w-full border-collapse min-w-[920px]">
+            <thead><tr>
+              <th className={th}>Hearing</th><th className={th}>Application</th><th className={th}>Applicant</th>
+              <th className={th}>Agent</th><th className={th}>Type</th><th className={th}>Room</th><th className={`${th} text-right`}>Actions</th>
+            </tr></thead>
+            <tbody>
+              {data.items.map((h) => {
+                const k = KIND[h.kind] || { label: h.application_type || 'Hearing', tone: 'slate' };
+                return (
+                  <tr key={h.id} className={`border-t ${t.line} ${h.state === 'done' ? 'opacity-60' : ''}`}>
+                    <td className={td}><div className="font-semibold">{fmtDate(h.hearing_date)}</div><div className={`text-[11px] ${t.muted}`}>{h.slot || '—'}</div></td>
+                    <td className={td}><div className="font-mono">{h.application_number}</div><div className={`text-[11px] ${t.muted}`}>{h.word_mark || (h.matched_by === 'agent name' ? 'Not in portfolio yet' : '—')}</div></td>
+                    <td className={td}><div className="line-clamp-2">{h.applicant_name || '—'}</div></td>
+                    <td className={td}><div className="line-clamp-2">{h.agent_name || '—'}</div></td>
+                    <td className={td}><Pill tone={k.tone} title={h.application_type}>{k.label}</Pill></td>
+                    <td className={td}>{h.room || '—'}</td>
+                    <td className={`${td} text-right whitespace-nowrap`}>
+                      {h.state === 'done'
+                        ? <button type="button" className={`${t.btn} h-7`} onClick={() => setState(h, 'new')}>Reopen</button>
+                        : <button type="button" className={`${t.btn} h-7`} onClick={() => setState(h, 'done')}><CheckCircle2 className="w-3.5 h-3.5" />Done</button>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className={`text-[13px] font-semibold pt-2 ${t.text}`}>Opposed applications ({opp.total})</div>
+      {opp.items.length === 0 ? (
+        <div className={`border p-6 text-center text-[12px] ${t.card} ${t.muted}`}>No application in the portfolio has an opposition status yet. Statuses update with the morning checks.</div>
+      ) : (
+        <div className={`border overflow-x-auto ${t.card}`}>
+          <table className="w-full border-collapse min-w-[760px]">
+            <thead><tr>
+              <th className={th}>Application</th><th className={th}>Mark</th><th className={th}>Class</th><th className={th}>Status</th><th className={th}>Proprietor / client</th><th className={`${th} text-right`}>Record</th>
+            </tr></thead>
+            <tbody>
+              {opp.items.map((r) => (
+                <tr key={r.id} className={`border-t ${t.line}`}>
+                  <td className={td}><div className="font-mono">{r.application_number}</div><div className={`text-[11px] ${t.muted}`}>{fmtDate(r.filing_date)}</div></td>
+                  <td className={td}><span className="font-semibold">{r.word_mark || '—'}</span></td>
+                  <td className={td}>{r.class_number || '—'}</td>
+                  <td className={td}><Pill tone={statusTone(r.tm_status)}>{r.tm_status}</Pill></td>
+                  <td className={td}><div className="line-clamp-2">{r.client_name || r.proprietor || '—'}</div></td>
+                  <td className={`${td} text-right`}>{r.detail_url ? <a href={r.detail_url} target="_blank" rel="noopener noreferrer" aria-label="Open record" className={`inline-block p-1 ${t.muted}`}><ExternalLink className="w-4 h-4" /></a> : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ── workspace ────────────────────────────────────────────────────────────── */
 
 export default function TrademarkWorkspace({ tab, onTab, children }) {
@@ -656,7 +825,8 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
     { label: 'Applications', value: s.applications ?? '—', color: BLUE, onClick: () => onTab('portfolio') },
     { label: 'Registered', value: s.registered ?? '—', color: '#15803d' },
     { label: 'Objected', value: s.objected ?? '—', color: '#b45309' },
-    { label: 'Opposed', value: s.opposed ?? '—', color: '#b91c1c' },
+    { label: 'Opposed', value: s.opposed ?? '—', color: '#b91c1c', onClick: () => onTab('hearings') },
+    { label: 'Hearings', value: s.hearings_upcoming ?? '—', color: '#0D3B66', onClick: () => onTab('hearings') },
     { label: 'Renewals in 30 days', value: s.due_30 ?? '—', color: '#7c3aed' },
     { label: 'New look-alikes', value: (s.lookalikes_new ?? 0) + (s.journal_new ?? 0), color: '#b91c1c', onClick: () => onTab('lookalikes') },
   ];
@@ -668,7 +838,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
       <div className={`grid grid-flow-col auto-cols-fr border overflow-hidden ${t.card}`} role="tablist">
         {TM_TABS.map((x) => {
           const on = x.id === tab;
-          const badge = x.id === 'lookalikes' ? s.lookalikes_new : x.id === 'journal' ? s.journal_new : 0;
+          const badge = x.id === 'lookalikes' ? s.lookalikes_new : x.id === 'journal' ? s.journal_new : x.id === 'hearings' ? s.hearings_new : 0;
           return (
             <button key={x.id} type="button" role="tab" aria-selected={on} onClick={() => onTab(x.id)}
               className={`flex items-center justify-center gap-2 h-11 px-3 text-sm font-semibold whitespace-nowrap border-r last:border-r-0 ${t.line} ${on ? 'text-white' : t.dark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-50'}`}
@@ -691,6 +861,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
             onShowLookalikes={(r) => { setFocus(r); onTab('lookalikes'); }} />}
           {tab === 'lookalikes' && <LookalikesTab focus={focus} onClearFocus={() => setFocus(null)} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'journal' && <JournalTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
+          {tab === 'hearings' && <HearingsTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
         </>
       )}
       {tab === 'search' && children}
