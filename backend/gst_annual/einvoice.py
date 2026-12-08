@@ -353,8 +353,14 @@ LOOKUPS_PER_IMPORT = 15  # the free GSTIN lookup has a small daily quota — the
 
 
 async def _ingest(docs: List[dict], seller: dict, user: User, source: str) -> Dict[str, Any]:
+    """Save documents from a file. Re-uploading the same register is safe: an invoice whose content hasn't changed
+    is left exactly as it is (status, edits, downloaded JSON), a changed one is replaced and re-checked — flagged
+    when its JSON had already been downloaded — and documents of the same months that are no longer in the file
+    are listed so they can be removed."""
     band = await _band(seller["gstin"])
-    created, updated, skipped = [], [], []
+    created, updated, skipped, unchanged, changed_after_export = [], [], [], [], []
+    for d in docs:
+        d["content_hash"] = C.content_fingerprint(d)
     has_key = await _lookup_ready()
     budget = {"left": LOOKUPS_PER_IMPORT if has_key else 0, "deferred": 0}
     seen: Dict[str, Tuple[dict, List[str]]] = {}  # one enrichment per buyer GSTIN per file
@@ -379,8 +385,18 @@ async def _ingest(docs: List[dict], seller: dict, user: User, source: str) -> Di
         if existing and existing.get("status") in ("registered", "cancelled"):
             skipped.append({"doc_no": d["doc_no"], "reason": f"Already {existing['status']} (IRN {existing.get('irn', '')[:12]}…)."})
             continue
+        if existing and (existing.get("content_hash") or C.content_fingerprint(existing)) == d["content_hash"]:
+            unchanged.append(existing["id"])
+            if not existing.get("content_hash"):
+                await db.gst_einvoice_docs.update_one({"id": existing["id"]}, {"$set": {"content_hash": d["content_hash"]}})
+            continue
+        was_downloaded = bool(existing) and existing.get("status") in ("exported", "failed")
+        if was_downloaded:
+            notes = list(notes or []) + ["Changed in the re-uploaded register after its JSON was downloaded — "
+                                         "download it again and upload the new JSON on the portal."]
+            changed_after_export.append({"id": existing["id"], "doc_no": d["doc_no"]})
         d.update({"id": existing["id"] if existing else str(uuid.uuid4()), "fy": _fy(d.get("doc_date") or ""),
-                  "notes": notes, "status": "draft", "source": source,
+                  "notes": notes, "status": "draft", "source": source, "changed_after_export": was_downloaded,
                   "created_at": (existing or {}).get("created_at") or _now(),
                   "created_by": (existing or {}).get("created_by") or _uname(user)})
         C.prepare(d, aato_band=band)
@@ -388,7 +404,20 @@ async def _ingest(docs: List[dict], seller: dict, user: User, source: str) -> Di
         (updated if existing else created).append(d["id"])
     missing = len({P.clean_gstin(d["buyer"].get("gstin")) for d in docs
                    if not _party_complete(d["buyer"]) and P.gstin_ok(P.clean_gstin(d["buyer"].get("gstin")))})
-    return {"created": len(created), "updated": len(updated), "skipped": skipped,
+    # Documents of the same supplier and months that this file no longer has (deleted or renumbered in the register).
+    not_in_file: List[dict] = []
+    months = sorted({(d.get("doc_date") or "")[:7] for d in docs if d.get("doc_date")})
+    if source == "excel" and months:
+        in_file = {(d["doc_type"], d["doc_no"]) for d in docs}
+        async for o in db.gst_einvoice_docs.find(
+                {"seller.gstin": seller["gstin"], "status": {"$nin": ["registered", "cancelled"]},
+                 "doc_date": {"$regex": "^(" + "|".join(re.escape(m) for m in months) + ")"}},
+                {"_id": 0, "id": 1, "doc_type": 1, "doc_no": 1, "doc_date": 1, "status": 1}):
+            if (o.get("doc_type"), o.get("doc_no")) not in in_file:
+                not_in_file.append(o)
+    return {"created": len(created), "updated": len(updated), "unchanged": len(unchanged),
+            "changed_after_export": changed_after_export, "not_in_file": not_in_file, "months": months,
+            "skipped": skipped,
             "ids": created + updated, "parties_missing": missing,
             "lookups_deferred": budget.get("deferred", 0) if has_key else 0, "lookup_available": has_key}
 
@@ -477,12 +506,16 @@ async def list_docs(seller_gstin: str = "", status: str = "", period: str = "", 
     cflt = {k: v for k, v in flt.items() if k != "status"}
     async for row in db.gst_einvoice_docs.aggregate([{"$match": cflt}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}]):
         counts[row["_id"] or ""] = row["n"]
+    type_counts: Dict[str, int] = {}
     for d in docs:
+        d["problem_texts"] = C.problem_texts(d)
+        d["problem_kinds"] = list(d["problem_texts"])
+        type_counts[d.get("doc_type") or ""] = type_counts.get(d.get("doc_type") or "", 0) + 1
         if d.get("status") == "registered":
             d["cancel_hours_left"] = C.cancel_window_left(d.get("ack_dt"))
         dl = C.deadline(d.get("doc_date"))
         d["deadline"] = dl.isoformat() if dl else ""
-    return {"docs": docs, "counts": counts}
+    return {"docs": docs, "counts": counts, "type_counts": type_counts}
 
 
 @router.get("/docs/{did}")
@@ -882,6 +915,99 @@ async def delete_doc(did: str, current_user: User = Depends(get_current_user)):
         raise HTTPException(409, "Documents with an IRN are kept for the record and cannot be deleted.")
     await db.gst_einvoice_docs.delete_one({"id": did})
     return {"deleted": True}
+
+
+@router.post("/docs/bulk-delete")
+async def bulk_delete(body: dict = Body(...), current_user: User = Depends(get_current_user)):
+    """Delete the selected documents; ones with an IRN (registered / cancelled) are always kept."""
+    ids = [str(i) for i in (body.get("doc_ids") or []) if i]
+    if not ids:
+        raise HTTPException(400, "Select the invoices to delete.")
+    res = await db.gst_einvoice_docs.delete_many({"id": {"$in": ids}, "status": {"$nin": ["registered", "cancelled"]}})
+    return {"deleted": res.deleted_count, "kept": len(ids) - res.deleted_count}
+
+
+@router.post("/docs/reset")
+async def reset_docs(body: dict = Body(...), current_user: User = Depends(get_current_user)):
+    """Start a supplier (optionally one month) afresh before uploading a full new register. Documents with an IRN
+    are kept — they are on the government's record and the portal would refuse them again anyway."""
+    gstin = P.clean_gstin(body.get("seller_gstin"))
+    if not P.gstin_ok(gstin):
+        raise HTTPException(400, "Choose the supplier to reset.")
+    flt: Dict[str, Any] = {"seller.gstin": gstin, "status": {"$nin": ["registered", "cancelled"]}}
+    period = str(body.get("period") or "").strip()
+    if period:
+        if not re.fullmatch(r"\d{4}-\d{2}", period):
+            raise HTTPException(400, "Month must look like 2026-11.")
+        flt["doc_date"] = {"$regex": f"^{re.escape(period)}"}
+    expect = body.get("expected_count")
+    count = await db.gst_einvoice_docs.count_documents(flt)
+    if expect is not None and int(expect) != count:
+        raise HTTPException(409, f"The list changed — {count} invoices would be removed now. Refresh and try again.")
+    res = await db.gst_einvoice_docs.delete_many(flt)
+    kept = await db.gst_einvoice_docs.count_documents({**{k: v for k, v in flt.items() if k != "status"},
+                                                       "status": {"$in": ["registered", "cancelled"]}})
+    logger.info("e-invoice reset: %s %s — %d removed by %s", gstin, period or "all months", res.deleted_count,
+                _uname(current_user))
+    return {"deleted": res.deleted_count, "kept_with_irn": kept}
+
+
+EXCEL_COLUMNS = [
+    ("Status", 12), ("Doc type", 9), ("Doc no", 14), ("Doc date", 11), ("Supplier GSTIN", 17), ("Buyer GSTIN", 17),
+    ("Buyer name", 30), ("Buyer address", 34), ("City", 14), ("Pincode", 9), ("State", 6), ("Sl", 4), ("HSN", 10),
+    ("Qty", 9), ("Unit", 6), ("Taxable value", 14), ("GST %", 7), ("CGST", 11), ("SGST", 11), ("IGST", 11),
+    ("Cess", 9), ("Item total", 13), ("Invoice value", 14), ("IRN", 30), ("Ack no", 16), ("Ack date", 18),
+    ("Problems", 60),
+]
+
+
+@router.post("/export-excel")
+async def export_excel(body: dict = Body(...), current_user: User = Depends(get_current_user)):
+    """The same documents as a spreadsheet to check or share — one row per item line. Downloading it changes
+    nothing (only the JSON download moves invoices to "JSON downloaded")."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    ids = [str(i) for i in (body.get("doc_ids") or []) if i]
+    if not ids:
+        raise HTTPException(400, "Nothing to export.")
+    docs = await db.gst_einvoice_docs.find({"id": {"$in": ids}}, {"_id": 0, "signed_invoice": 0}).to_list(len(ids))
+    docs.sort(key=lambda d: (d.get("doc_date") or "", d.get("doc_type") or "", d.get("doc_no") or ""))
+    label = {k: v for k, v in (("invalid", "Needs fixing"), ("ready", "Ready"), ("exported", "JSON downloaded"),
+                                ("registered", "IRN generated"), ("failed", "Portal error"), ("cancelled", "Cancelled"),
+                                ("draft", "Draft"))}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "E-invoices"
+    ws.append([c for c, _ in EXCEL_COLUMNS])
+    for i, (_, w) in enumerate(EXCEL_COLUMNS, 1):
+        ws.column_dimensions[ws.cell(1, i).column_letter].width = w
+        cell = ws.cell(1, i)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0D3B66")
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+    for d in docs:
+        b, t = d.get("buyer") or {}, d.get("totals") or {}
+        problems = "; ".join([str(x) for x in (d.get("errors") or [])] + [str(x) for x in (d.get("warnings") or [])]
+                             + ([str(d["portal_error"])] if d.get("portal_error") else []))
+        items = d.get("items") or [{}]
+        for it in items:
+            ws.append([label.get(d.get("status"), d.get("status")), d.get("doc_type"), d.get("doc_no"), d.get("doc_date"),
+                       (d.get("seller") or {}).get("gstin"), b.get("gstin"), b.get("lgl_nm"),
+                       ", ".join(x for x in (b.get("addr1"), b.get("addr2")) if x), b.get("loc"), b.get("pin"), b.get("stcd"),
+                       it.get("sl"), it.get("hsn"), it.get("qty"), it.get("unit"), it.get("ass_amt"), it.get("gst_rate"),
+                       it.get("cgst"), it.get("sgst"), it.get("igst"), it.get("cess"), it.get("tot_item_val"),
+                       t.get("tot_inv_val"), d.get("irn"), d.get("ack_no"), d.get("ack_dt"), problems])
+    ws.freeze_panes = "D2"
+    ws.auto_filter.ref = ws.dimensions
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    seller = (docs[0].get("seller") or {}).get("gstin") if docs else "einvoice"
+    fname = f"einvoices_{seller}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    return StreamingResponse(out, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"',
+                                      "Access-Control-Expose-Headers": "Content-Disposition"})
 
 
 # ── bulk JSON for the portal ─────────────────────────────────────────────────

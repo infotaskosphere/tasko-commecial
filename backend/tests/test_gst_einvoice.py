@@ -584,3 +584,88 @@ def test_lookup_settings_are_masked_and_admin_only(env):
     assert r.status_code == 400
     r = client.put(f"{API}/lookup-settings", headers=h, json={"clear": ["gstincheck_key"]})
     assert r.json()["gstincheck"]["configured"] is False and r.json()["cashfree"]["configured"] is True
+
+
+def _g1_upload(client, h, content):
+    return client.post(f"{API}/import-excel", headers=h, data={"seller_kind": "company", "seller_id": "co-a"},
+                       files={"file": ("gstr1_detl.xlsx", content)})
+
+
+def test_reupload_keeps_unchanged_invoices_flags_changed_ones_and_lists_missing(env):
+    client, raw, h = env
+    first = _g1_upload(client, h, _g1_report()).json()
+    assert first["created"] == 4 and first["unchanged"] == 0
+    docs = {d["doc_no"]: d for d in client.get(f"{API}/docs", headers=h, params={"seller_gstin": SELLER}).json()["docs"]}
+    # credit notes are their own type, counted apart from invoices
+    listing = client.get(f"{API}/docs", headers=h, params={"seller_gstin": SELLER}).json()
+    assert listing["type_counts"] == {"INV": 3, "CRN": 1}
+    # pretend two were downloaded as JSON already
+    run(raw.gst_einvoice_docs.update_many({"doc_no": {"$in": ["A004059", "A004060"]}}, {"$set": {"status": "exported"}}))
+
+    # same register again: nothing moves
+    again = _g1_upload(client, h, _g1_report()).json()
+    assert again["created"] == 0 and again["updated"] == 0 and again["unchanged"] == 4 and not again["not_in_file"]
+    after = {d["doc_no"]: d for d in client.get(f"{API}/docs", headers=h, params={"seller_gstin": SELLER}).json()["docs"]}
+    assert after["A004059"]["status"] == "exported" and after["A004060"]["status"] == "exported"
+
+    # edited register: A004060's quantity/value changed, A004061 removed
+    wb_bytes = _g1_report()
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(wb_bytes))
+    ws = wb.active
+    for row in ws.iter_rows():
+        if row[5].value == "A004060":
+            row[12].value, row[14].value, row[16].value, row[6].value = 2000.0, 50.0, 50.0, "2100.00"
+    for r in range(ws.max_row, 0, -1):
+        if ws.cell(r, 6).value == "A004061":
+            ws.delete_rows(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    edited = _g1_upload(client, h, buf.getvalue()).json()
+    assert edited["unchanged"] == 2 and edited["updated"] == 1
+    assert [c["doc_no"] for c in edited["changed_after_export"]] == ["A004060"]
+    assert [m["doc_no"] for m in edited["not_in_file"]] == ["A004061"]
+    now = {d["doc_no"]: d for d in client.get(f"{API}/docs", headers=h, params={"seller_gstin": SELLER}).json()["docs"]}
+    assert now["A004059"]["status"] == "exported"                      # untouched
+    assert now["A004060"]["status"] in ("ready", "invalid") and now["A004060"]["changed_after_export"]
+    assert now["A004060"]["totals"]["ass_val"] == 2000.0
+
+
+def test_bulk_delete_reset_and_excel_download_keep_irn_documents(env):
+    client, raw, h = env
+    _g1_upload(client, h, _g1_report())
+    docs = {d["doc_no"]: d for d in client.get(f"{API}/docs", headers=h, params={"seller_gstin": SELLER}).json()["docs"]}
+    run(raw.gst_einvoice_docs.update_one({"doc_no": "A004059"}, {"$set": {"status": "registered", "irn": "x" * 64}}))
+
+    # Excel: one row per item line, problems included; downloading changes nothing
+    r = client.post(f"{API}/export-excel", headers=h, json={"doc_ids": [d["id"] for d in docs.values()]})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.openxmlformats")
+    from openpyxl import load_workbook
+    ws = load_workbook(io.BytesIO(r.content)).active
+    rows = list(ws.iter_rows(values_only=True))
+    assert rows[0][:3] == ("Status", "Doc type", "Doc no") and len(rows) == 1 + 5  # A004059 has 2 lines
+    assert {row[1] for row in rows[1:]} == {"INV", "CRN"}
+
+    # problem kinds come with each document
+    listing = client.get(f"{API}/docs", headers=h, params={"seller_gstin": SELLER}).json()["docs"]
+    assert all("problem_kinds" in d for d in listing)
+
+    # bulk delete never removes an IRN document
+    r = client.post(f"{API}/docs/bulk-delete", headers=h, json={"doc_ids": [docs["A004059"]["id"], docs["A004060"]["id"]]})
+    assert r.json() == {"deleted": 1, "kept": 1}
+
+    # reset needs the count the person saw, and keeps IRN documents
+    assert client.post(f"{API}/docs/reset", headers=h, json={"seller_gstin": SELLER, "expected_count": 99}).status_code == 409
+    r = client.post(f"{API}/docs/reset", headers=h, json={"seller_gstin": SELLER, "expected_count": 2})
+    assert r.json() == {"deleted": 2, "kept_with_irn": 1}
+    left = client.get(f"{API}/docs", headers=h, params={"seller_gstin": SELLER}).json()["docs"]
+    assert [d["doc_no"] for d in left] == ["A004059"]
+
+
+def test_problem_kinds_group_errors_for_the_filter():
+    assert C.problem_kinds({"errors": ["Item 1: HSN/SAC must be 4, 6 or 8 digits."]}) == ["hsn"]
+    assert C.problem_kinds({"warnings": ["Item 2: 6-digit HSN is required once turnover exceeds ₹5 crore."]}) == ["hsn"]
+    assert C.problem_kinds({"errors": ["Buyer pincode must be 6 digits.", "Buyer address is missing."]}) == ["buyer_address"]
+    assert C.problem_kinds({"errors": [], "portal_error": "2150: Duplicate IRN"}) == ["portal"]
+    assert C.problem_kinds({"errors": ["Something new"]}) == ["other"]
+    assert C.problem_kinds({}) == []

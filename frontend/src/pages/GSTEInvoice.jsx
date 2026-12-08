@@ -9,11 +9,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, CheckCircle2, Clock, Download, ExternalLink, FileSpreadsheet, FileUp, Loader2, Pencil, QrCode,
   RefreshCw, Search, ShieldAlert, ShieldCheck, Trash2, Upload, X, Ban, Building2, ListChecks, Info, Users, Save, BookOpen, ChevronDown, ArrowRight, Plus,
+  Filter, RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { saveAs } from 'file-saver';
 import api from '@/lib/api';
 import PullIcon from '@/components/icons/PullIcon';
+import { DOC_TYPES, PROBLEM_KINDS, matchesProblem, problemCounts } from '@/lib/einvoiceProblems';
 import { useDark } from '@/hooks/useDark';
 import { PageStatCards } from '@/components/layout/PageHeader';
 import { Button } from '@/components/ui/button';
@@ -564,6 +566,9 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
   const [sel, setSel] = useState(new Set());
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [docType, setDocType] = useState('');
+  const [allDocs, setAllDocs] = useState([]);
 
   const rechecked = useRef(new Set());
   const load = useCallback(async () => {
@@ -576,12 +581,59 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
         rechecked.current.add(key);
         try { await api.post(`${API}/recheck`, { seller_gstin: gstin }, { timeout: 300000 }); ({ data } = await api.get(`${API}/docs`, { params: { seller_gstin: gstin, status, period, q } })); } catch { /* keep the list */ }
       }
-      setDocs(data.docs || []); setCounts(data.counts || {});
+      setAllDocs(data.docs || []); setCounts(data.counts || {});
     } catch (e) { toast.error(errText(e, 'Could not load e-invoices')); }
     finally { setLoading(false); }
   }, [gstin, status, period, q]);
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
-  useEffect(() => setSel(new Set()), [gstin, status, period]);
+  useEffect(() => setSel(new Set()), [gstin, status, period, problem, docType]);
+  const byType = useMemo(() => allDocs.filter((d) => !docType || d.doc_type === docType), [allDocs, docType]);
+  const probCounts = useMemo(() => problemCounts(byType), [byType]);
+  useEffect(() => { setDocs(byType.filter((d) => matchesProblem(d, problem))); }, [byType, problem]);
+  const typeCounts = useMemo(() => allDocs.reduce((a, d) => ({ ...a, [d.doc_type]: (a[d.doc_type] || 0) + 1 }), {}), [allDocs]);
+
+  const shownIds = () => (sel.size ? [...sel] : docs.map((d) => d.id));
+  const downloadExcel = async () => {
+    const ids = shownIds();
+    if (!ids.length) { toast.info('Nothing to download.'); return; }
+    setBusy(true);
+    try {
+      const res = await api.post(`${API}/export-excel`, { doc_ids: ids }, { responseType: 'blob', timeout: 300000 });
+      const m = (res.headers?.['content-disposition'] || '').match(/filename="?([^"]+)"?/);
+      saveAs(res.data, m ? m[1] : 'einvoices.xlsx');
+      toast.success(`${ids.length} document(s) in the Excel file — one row per item, with any problems in the last column.`);
+    } catch (e) { toast.error((await blobError(e)) || 'Excel download failed'); }
+    finally { setBusy(false); }
+  };
+  const bulkDelete = async () => {
+    const picked = docs.filter((d) => sel.has(d.id));
+    const withIrn = picked.filter((d) => ['registered', 'cancelled'].includes(d.status)).length;
+    if (!picked.length) return;
+    if (!window.confirm(`Delete ${picked.length - withIrn} selected e-invoice(s)?${withIrn ? ` ${withIrn} with an IRN will be kept.` : ''} (Only removes them from this list.)`)) return;
+    setBusy(true);
+    try {
+      const { data } = await api.post(`${API}/docs/bulk-delete`, { doc_ids: picked.map((d) => d.id) });
+      toast.success(`${data.deleted} deleted${data.kept ? `, ${data.kept} with an IRN kept` : ''}.`);
+      setSel(new Set()); load();
+    } catch (e) { toast.error(errText(e, 'Delete failed')); }
+    finally { setBusy(false); }
+  };
+  const resetAll = async () => {
+    if (!gstin) { toast.info('Choose the supplier to reset first.'); return; }
+    const removable = allDocs.filter((d) => !['registered', 'cancelled'].includes(d.status)).length;
+    const name = sellers.find((x) => x.gstin === gstin)?.name || gstin;
+    if (!removable) { toast.info('Nothing to reset — only invoices with an IRN are listed.'); return; }
+    const scope = period ? ` for ${period}` : ' for all months';
+    const typed = window.prompt(`Reset ${name}${scope}?\n\n${removable} e-invoice(s) without an IRN will be removed so you can upload a full new Excel. Invoices with an IRN are kept.\n\nType RESET to confirm.`);
+    if ((typed || '').trim().toUpperCase() !== 'RESET') return;
+    setBusy(true);
+    try {
+      const { data } = await api.post(`${API}/docs/reset`, { seller_gstin: gstin, period, expected_count: removable });
+      toast.success(`${data.deleted} removed${data.kept_with_irn ? `, ${data.kept_with_irn} with an IRN kept` : ''}. Upload the new Excel from Create.`);
+      setSel(new Set()); load();
+    } catch (e) { toast.error(errText(e, 'Reset failed')); }
+    finally { setBusy(false); }
+  };
 
   const readyIds = docs.filter((d) => ['ready', 'exported', 'failed'].includes(d.status) && !(d.errors || []).length).map((d) => d.id);
   const exportJson = async () => {
@@ -621,11 +673,21 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
               try { const { data } = await api.post(`${API}/recheck`, { seller_gstin: gstin }, { timeout: 300000 }); toast.success(`${data.rechecked} invoice(s) re-checked with the latest client and party details`); load(); }
               catch (e) { toast.error(errText(e, 'Re-check failed')); }
             }}><ShieldCheck className="h-4 w-4" />Re-check</Button>
+          <Button variant="outline" className="h-9 gap-1.5 text-red-600 border-red-200 hover:bg-red-50" disabled={busy || !gstin}
+            title={gstin ? 'Remove every invoice without an IRN for this supplier (and month, if chosen) — then upload a full new Excel' : 'Choose a supplier first'}
+            onClick={resetAll}><RotateCcw className="h-4 w-4" />Reset</Button>
         </div>
         <div className="flex flex-wrap gap-1.5 mt-3">
           {[['', `All (${total})`], ...Object.keys(STATUS).filter((k) => k !== 'not_created').map((k) => [k, `${STATUS[k].label} (${counts[k] || 0})`])].map(([k, label]) => (
             <button key={k || 'all'} onClick={() => setStatus(k)}
               className={`h-8 px-3 text-xs font-semibold border ${status === k ? 'bg-[#0D3B66] text-white border-[#0D3B66]' : isDark ? 'bg-slate-800 border-slate-600 text-slate-300' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+              {label}
+            </button>
+          ))}
+          <span className="mx-1 w-px bg-slate-200 dark:bg-slate-600" />
+          {[['', `All types (${allDocs.length})`], ...DOC_TYPES.filter((t) => typeCounts[t.id]).map((t) => [t.id, `${t.label} (${typeCounts[t.id]})`])].map(([k, label]) => (
+            <button key={`t-${k || 'all'}`} onClick={() => setDocType(k)}
+              className={`h-8 px-3 text-xs font-semibold border ${docType === k ? 'bg-[#1F6FB2] text-white border-[#1F6FB2]' : isDark ? 'bg-slate-800 border-slate-600 text-slate-300' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
               {label}
             </button>
           ))}
@@ -643,15 +705,29 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
               </Button>
             );
           })()}
+          {sel.size > 0 && (
+            <Button variant="outline" className="h-9 gap-1.5 text-red-600 border-red-200 hover:bg-red-50" disabled={busy} onClick={bulkDelete}>
+              <Trash2 className="h-4 w-4" />Delete selected ({sel.size})
+            </Button>
+          )}
           <Button variant="outline" className="h-9 gap-1.5" onClick={() => go?.('create')}><FileUp className="h-4 w-4" />Create</Button>
           <Button variant="outline" className="h-9 gap-1.5" onClick={() => go?.('results')}><Upload className="h-4 w-4" />Import portal results</Button>
           <Button className="h-9 gap-1.5 bg-[#0D3B66] hover:bg-[#1F6FB2] text-white" disabled={busy} onClick={exportJson}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
             Download JSON for portal{sel.size ? '' : ` (${readyIds.length} ready)`}
           </Button>
+          <Button variant="outline" className="h-9 gap-1.5 text-emerald-700 border-emerald-200 hover:bg-emerald-50" disabled={busy} onClick={downloadExcel}
+            title="Download the selected invoices (or all listed) as Excel — one row per item with buyer, tax and any problems. Doesn't change their status.">
+            <FileSpreadsheet className="h-4 w-4" />Excel{sel.size ? ` (${sel.size})` : ` (${docs.length})`}
+          </Button>
         </>}>
         {loading && !docs.length ? (
           <div className="py-16 flex justify-center"><Loader2 className="h-6 w-6 animate-spin text-blue-500" /></div>
+        ) : !docs.length && allDocs.length ? (
+          <div className="py-12 text-center text-sm text-slate-500">
+            No documents match this filter.{' '}
+            <button className="text-[#1F6FB2] font-semibold hover:underline" onClick={() => { setProblem(''); setDocType(''); }}>Show all</button>
+          </div>
         ) : !docs.length ? (
           <div className="py-14 text-center">
             <FileSpreadsheet className="h-10 w-10 mx-auto text-slate-300" />
@@ -671,7 +747,22 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
                     onChange={() => setSel(sel.size === docs.length ? new Set() : new Set(docs.map((d) => d.id)))} /></th>
                   <th className="px-3 py-2.5 text-left">Document</th><th className="px-3 py-2.5 text-left">Date</th>
                   <th className="px-3 py-2.5 text-left">Buyer</th><th className="px-3 py-2.5 text-right">Value</th>
-                  <th className="px-3 py-2.5 text-left">Status</th><th className="px-3 py-2.5 text-left">IRN / problems</th>
+                  <th className="px-3 py-2.5 text-left">Status</th>
+                  <th className="px-3 py-2.5 text-left min-w-[250px]">
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      IRN / problems
+                      <span className="relative inline-flex items-center" title="Filter by problem">
+                        <Filter className={`h-3.5 w-3.5 ${problem ? 'text-[#1F6FB2]' : ''}`} />
+                        <select aria-label="Filter by problem" value={problem} onChange={(e) => setProblem(e.target.value)}
+                          className={`ml-1 h-6 px-1 text-[11px] normal-case tracking-normal font-semibold border ${problem ? 'border-[#1F6FB2] text-[#1F6FB2]' : 'border-slate-300 text-slate-600'} bg-white dark:bg-slate-800`}>
+                          <option value="">All</option>
+                          <option value="any">Any problem ({probCounts.any || 0})</option>
+                          <option value="none">No problem ({probCounts.none || 0})</option>
+                          {PROBLEM_KINDS.filter((k) => probCounts[k.id]).map((k) => <option key={k.id} value={k.id}>{k.label} ({probCounts[k.id]})</option>)}
+                        </select>
+                      </span>
+                    </div>
+                  </th>
                   <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -682,7 +773,13 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
                       onChange={() => { const n = new Set(sel); n.has(d.id) ? n.delete(d.id) : n.add(d.id); setSel(n); }} /></td>
                     <td className="px-3 py-2.5">
                       <button className="font-semibold text-[#0D3B66] dark:text-blue-300 hover:underline" onClick={() => setOpen(d.id)}>{d.doc_no}</button>
-                      <div className="text-[11px] text-slate-400">{d.doc_type} · {d.sup_typ} · {d.seller?.lgl_nm}</div>
+                      <div className="text-[11px] text-slate-400">
+                        {d.doc_type !== 'INV' ? <span className="mr-1 px-1 border border-purple-200 bg-purple-50 text-purple-700 font-semibold">{d.doc_type === 'CRN' ? 'Credit note' : 'Debit note'}</span> : 'INV · '}
+                        {d.sup_typ} · {d.seller?.lgl_nm}
+                      </div>
+                      {d.changed_after_export && ['ready', 'invalid'].includes(d.status) && (
+                        <div className="text-[10px] text-amber-700 font-semibold">Changed after JSON download — download again</div>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">{d.doc_date}</td>
                     <td className="px-3 py-2.5"><div className="font-medium">{d.buyer?.lgl_nm || '—'}</div><div className="text-[11px] text-slate-400 font-mono">{d.buyer?.gstin}</div></td>
@@ -693,6 +790,10 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
                         <div className="text-[11px] font-mono text-slate-500 truncate" title={d.irn}>{d.irn.slice(0, 20)}… · Ack {d.ack_no}</div>
                       ) : d.portal_error ? (
                         <div className="text-[11px] text-red-600">{d.portal_error}</div>
+                      ) : problem && !['any', 'none'].includes(problem) && d.problem_texts?.[problem] ? (
+                        <div className={`text-[11px] ${(d.errors || []).includes(d.problem_texts[problem]) ? 'text-red-600' : 'text-amber-600'}`}>
+                          {d.problem_texts[problem]}{(d.errors || []).length + (d.warnings || []).length > 1 ? ` (+${(d.errors || []).length + (d.warnings || []).length - 1})` : ''}
+                        </div>
                       ) : (d.errors || []).length ? (
                         <div className="text-[11px] text-red-600">{d.errors[0]}{d.errors.length > 1 ? ` (+${d.errors.length - 1})` : ''}</div>
                       ) : (d.warnings || []).length ? (
@@ -948,6 +1049,7 @@ function CreateView({ sellers, seller, setSeller, go }) {
           <PageStatCards stats={[
             { label: 'New', value: result.created ?? 0, color: '#1F6FB2' },
             { label: 'Updated', value: result.updated ?? 0, color: '#0D3B66' },
+            { label: 'Unchanged (left as is)', value: result.unchanged ?? 0, color: '#15803d' },
             { label: 'Skipped (already IRN)', value: (result.skipped || []).length, color: '#64748b' },
             { label: 'B2C skipped (not e-invoiced)', value: result.b2c_skipped ?? 0, color: '#64748b' },
           ]} />
@@ -957,6 +1059,24 @@ function CreateView({ sellers, seller, setSeller, go }) {
               <span><b>{result.parties_missing} buyer(s)</b> need an address and pincode before their invoices can go to the portal. Fill each one once — every invoice for that buyer updates, now and in later months.
                 {result.lookup_available === false ? ' Press Pull all there — without Cashfree / GSTINCheck set up, the GST portal search opens and you type a captcha per buyer.' : ' Press Pull all there to fetch them automatically.'}</span>
               <Button className="bg-[#0D3B66] text-white gap-1.5" onClick={() => go?.('parties')}><Users className="h-4 w-4" />Fill party details</Button>
+            </div>
+          )}
+          {(result.changed_after_export || []).length > 0 && (
+            <div className="mt-3 px-3 py-2.5 border border-amber-200 bg-amber-50 text-sm text-amber-900">
+              <b>{result.changed_after_export.length} invoice(s) changed after their JSON was downloaded</b> ({result.changed_after_export.slice(0, 8).map((x) => x.doc_no).join(', ')}{result.changed_after_export.length > 8 ? '…' : ''}).
+              They are back to Ready — download the JSON again for them. If the old JSON was already uploaded on the portal, cancel those IRNs there first.
+            </div>
+          )}
+          {(result.not_in_file || []).length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border border-slate-300 bg-slate-50 text-sm text-slate-700">
+              <span><b>{result.not_in_file.length} invoice(s)</b> of {result.months?.join(', ')} are in the app but not in this Excel ({result.not_in_file.slice(0, 8).map((x) => x.doc_no).join(', ')}{result.not_in_file.length > 8 ? '…' : ''}). Remove them if they were deleted or renumbered in your books.</span>
+              <Button variant="outline" className="gap-1.5 text-red-600 border-red-200" onClick={async () => {
+                if (!window.confirm(`Remove ${result.not_in_file.length} invoice(s) that are not in this Excel?`)) return;
+                try {
+                  const { data } = await api.post(`${API}/docs/bulk-delete`, { doc_ids: result.not_in_file.map((x) => x.id) });
+                  toast.success(`${data.deleted} removed.`); setResult({ ...result, not_in_file: [] });
+                } catch (e) { toast.error(errText(e, 'Could not remove them')); }
+              }}><Trash2 className="h-4 w-4" />Remove {result.not_in_file.length}</Button>
             </div>
           )}
           {(result.skipped || []).length > 0 && (

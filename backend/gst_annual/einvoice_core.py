@@ -712,6 +712,55 @@ def from_finix(inv: dict) -> Optional[dict]:
     }
 
 
+def content_fingerprint(doc: dict) -> str:
+    """What the sales register says about a document — buyer, date, value and every line's HSN, quantity, rate,
+    taxable value and tax. Two uploads with the same fingerprint describe the same invoice, so a re-upload can
+    leave it (and its status) alone."""
+    import hashlib
+
+    def n(v: Any) -> str:
+        try:
+            return f"{float(v):.2f}"
+        except (TypeError, ValueError):
+            return ""
+
+    lines = sorted(
+        "|".join([re.sub(r"\D", "", str(it.get("hsn") or "")), n(it.get("qty")), n(it.get("ass_amt") or it.get("tot_amt")),
+                  n(it.get("gst_rate")), n(it.get("sgst")), n(it.get("cgst")), n(it.get("igst")), n(it.get("cess"))])
+        for it in (doc.get("items") or []))
+    raw = "#".join([str(doc.get("doc_type") or ""), str(doc.get("doc_no") or "").upper(), str(doc.get("doc_date") or ""),
+                    str((doc.get("buyer") or {}).get("gstin") or "").upper(), n(doc.get("inv_total")), *lines])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def problem_kinds(doc: dict) -> List[str]:
+    """Group a document's errors/warnings into the kinds people filter by."""
+    return list(problem_texts(doc))
+
+
+def problem_texts(doc: dict) -> Dict[str, str]:
+    """kind -> the first message of that kind (errors before warnings), so a filtered list can show it."""
+    out: Dict[str, str] = {}
+    texts = [str(x) for x in (doc.get("errors") or []) + (doc.get("warnings") or [])]
+    rules = (
+        ("hsn", ("HSN", "SAC")), ("buyer_address", ("Buyer pincode", "Buyer address", "Buyer city", "Buyer legal",
+                                                     "Buyer location", "Buyer state")),
+        ("buyer_gstin", ("Buyer GSTIN", "Place of supply")), ("supplier", ("Supplier",)),
+        ("amounts", ("GST rate", "taxable", "total amount", "Round-off", "Invoice value", "negative")),
+        ("unit", ("unit is missing",)), ("date_number", ("Document date", "Document number", "days old", "left to report")),
+        ("items", ("no items", "at most")),
+    )
+    for kind, needles in rules:
+        hit = next((t for t in texts if any(nd in t for nd in needles)), None)
+        if hit:
+            out[kind] = hit
+    if doc.get("portal_error"):
+        out["portal"] = str(doc["portal_error"])
+    if texts and not out:
+        out["other"] = texts[0]
+    return out
+
+
 def prepare(doc: dict, today: Optional[date] = None, aato_band: str = "") -> dict:
     """Compute amounts + totals and run the checks; sets status invalid/ready (keeps later statuses)."""
     compute_items(doc)
