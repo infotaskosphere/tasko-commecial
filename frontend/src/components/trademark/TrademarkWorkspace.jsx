@@ -182,7 +182,7 @@ function ConnectAgentModal({ onClose, onStarted }) {
         onStarted(job);
       } else if (mode === 'efiling') {
         if (!login.user_id || !login.password || !login.captcha) { toast.error('Enter user ID, password and the captcha.'); return; }
-        const { data } = await api.post('/trademark-sphere/portals/agent/login', { session_id: cap?.session_id, ...login });
+        const { data } = await api.post('/trademark-sphere/portals/agent/login', { session_id: cap?.session_id, ...login }, { timeout: 240000 });
         const nums = data.application_numbers || [];
         if (!nums.length) { toast.error('Signed in, but no applications were listed on the dashboard.'); return; }
         const { data: job } = await api.post(`${BASE}/import`, {

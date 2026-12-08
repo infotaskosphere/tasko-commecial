@@ -302,7 +302,7 @@ function AgentFlow({ onDone, isDark }) {
         user_id:    form.user_id.trim(),
         password:   form.password,
         captcha:    form.captcha.trim(),
-      });
+      }, { timeout: 240000 });
       const totalFound = data.application_numbers?.length || 0;
       toast.success(`Logged in — found ${totalFound} TM application(s)`);
       setStage('importing');

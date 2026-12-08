@@ -546,23 +546,24 @@ class AgentEfilingPortal:
                 )
 
             # ── Scrape all application numbers ──────────────────────────────
-            all_nums = self._scrape_all_pages(page)
-
-            # Probe known dashboard URLs if still empty
+            # Only an "Application No" column counts; the welcome page first, then the
+            # read-only list pages its own menu links to.
+            self._describe_page(page, "after sign-in")
+            # The agent's filings are listed under Form History → "Filed Applications", searched by receipt date.
+            history = self._read_form_history(page)
+            if history["numbers"]:
+                logger.info("Found %d application numbers in Form History for agent %s",
+                            len(history["numbers"]), user_id)
+                return {
+                    "application_numbers": history["numbers"],
+                    "full_details":        history["details"],
+                    "user_id":             s.user_id,
+                    "total_found":         len(history["numbers"]),
+                    "complete":            history["complete"],
+                }
+            all_nums = self._scrape_all_pages(page, strict=True)
             if not all_nums:
-                for url in self.DASHBOARD_URLS:
-                    try:
-                        page.goto(url, wait_until="networkidle", timeout=25000)
-                        time.sleep(1.5)
-                        found = _scrape_application_numbers(page.content())
-                        if found:
-                            all_nums = found
-                            # Continue scraping pages from here
-                            extra = self._scrape_all_pages(page, skip_first=True)
-                            all_nums = list(dict.fromkeys(all_nums + extra))
-                            break
-                    except Exception as e:
-                        logger.debug("Dashboard probe %s -> %s", url, e)
+                all_nums = self._discover_and_scrape(page)
 
             if not all_nums:
                 logger.info("eFiling signed in at %s but no application list was found", page.url)
@@ -591,6 +592,273 @@ class AgentEfilingPortal:
         finally:
             self._close_pw(session_id)
             self._sessions.pop(session_id, None)
+
+    HISTORY_URL = "https://ipindiaonline.gov.in/trademarkefiling/online/frmFormFilingHistory.aspx"
+    HISTORY_SECONDS = 150   # time allowed for reading the filing history before returning what was found
+
+    def _set_receipt_dates(self, page, start: str, end: str) -> bool:
+        """Fill the From/To receipt-date boxes (dd/mm/yyyy); they may be read-only date pickers."""
+        boxes = []
+        try:
+            for b in page.query_selector_all("input"):
+                key = (b.get_attribute("id") or "") + " " + (b.get_attribute("name") or "")
+                kind = (b.get_attribute("type") or "text").lower()
+                if kind in ("text", "date", "") and b.is_visible() and re.search(r"date|from|to", key, re.I):
+                    boxes.append(b)
+        except Exception:
+            return False
+        if len(boxes) < 2:
+            return False
+        for box, value in ((boxes[0], start), (boxes[1], end)):
+            try:
+                box.evaluate(
+                    "(el, v) => { el.removeAttribute('readonly'); el.value = v;"
+                    " el.dispatchEvent(new Event('input', {bubbles: true}));"
+                    " el.dispatchEvent(new Event('change', {bubbles: true})); }", value)
+            except Exception:
+                return False
+        return True
+
+    def _press_submit(self, page) -> bool:
+        for sel in ["input[type='submit']", "input[type='button']", "button"]:
+            for btn in page.query_selector_all(sel):
+                try:
+                    label = ((btn.get_attribute("value") or "") + " " + (btn.inner_text() or "")).strip().lower()
+                except Exception:
+                    continue
+                if btn.is_visible() and re.search(r"submit|search|show|view|go\b", label) \
+                        and not re.search(r"pay|sign|delete|discard|save|upload|logout", label):
+                    try:
+                        btn.click(timeout=8000)
+                        page.wait_for_load_state("networkidle", timeout=45000)
+                    except Exception:
+                        pass
+                    time.sleep(0.8)
+                    return True
+        return False
+
+    def _history_pages(self, page, deadline: float, rows: Dict[str, Dict[str, Any]], refs: List[str]) -> bool:
+        """Read every page of the history grid currently shown. Returns False if time ran out."""
+        visited = set()
+        for _ in range(400):
+            html = page.content()
+            found, extra_refs = _parse_history_page(html)
+            for no, det in found.items():
+                rows.setdefault(no, det)
+            for r in extra_refs:
+                if r not in refs:
+                    refs.append(r)
+            _, grid_id, page_args = _parse_gridview_page(html)
+            nxt = next((a for a in page_args if a not in visited), None)
+            if not nxt:
+                return True
+            if time.time() > deadline:
+                return False
+            visited.add(nxt)
+            ok = self._aspnet_postback(page, grid_id, nxt) if grid_id else self._click_pager_link(page, nxt)
+            if not ok:
+                return True
+            try:
+                page.wait_for_load_state("networkidle", timeout=30000)
+            except Exception:
+                pass
+            time.sleep(0.5)
+        return True
+
+    def _read_form_history(self, page) -> Dict[str, Any]:
+        """Form History → Filed Applications: search by receipt date and read the grid.
+
+        Tries the whole period at once; if the portal returns nothing (some limit the range), it searches
+        one year at a time, newest first. Applications come from TM-A / APPLICATION rows, plus the
+        applications later forms refer to; transaction numbers are never taken."""
+        from datetime import date
+        out = {"numbers": [], "details": [], "complete": True}
+        try:
+            page.goto(self.HISTORY_URL, wait_until="networkidle", timeout=30000)
+        except Exception as exc:
+            logger.info("Form History did not open: %s", exc)
+            return out
+        self._describe_page(page, "Form History")
+        if "error" in page.url.lower() or not self._set_receipt_dates(page, "01/01/2000", "01/01/2000"):
+            logger.info("Form History page has no receipt-date boxes (%s)", page.url)
+            return out
+
+        deadline = time.time() + self.HISTORY_SECONDS
+        rows: Dict[str, Dict[str, Any]] = {}
+        refs: List[str] = []
+        today = date.today()
+
+        def search(start: date, end: date) -> bool:
+            self._set_receipt_dates(page, start.strftime("%d/%m/%Y"), end.strftime("%d/%m/%Y"))
+            self._press_submit(page)
+            before = len(rows)
+            done = self._history_pages(page, deadline, rows, refs)
+            logger.info("Form History %s → %s: +%d applications (total %d)",
+                        start.isoformat(), end.isoformat(), len(rows) - before, len(rows))
+            return done
+
+        complete = search(date(2000, 1, 1), today)
+        if not rows:
+            self._describe_page(page, "Form History (whole period)")
+            complete = True
+            for year in range(today.year, 1999, -1):
+                if time.time() > deadline:
+                    complete = False
+                    break
+                end = today if year == today.year else date(year, 12, 31)
+                if not search(date(year, 1, 1), end):
+                    complete = False
+                    break
+        numbers = list(rows.keys()) + [r for r in refs if r not in rows]
+        out.update(numbers=numbers, details=list(rows.values()), complete=complete)
+        if not complete:
+            logger.info("Form History: time budget used; returning %d applications found so far", len(numbers))
+        return out
+
+    # Menu entries that only show lists. Anything that files, pays, signs or deletes is skipped.
+    _LIST_WORDS = (
+        ("filed application", 10), ("my application", 10), ("filed form", 9), ("application status", 8),
+        ("view application", 8), ("application history", 8), ("history", 6), ("filed", 5),
+        ("status", 4), ("view details", 4), ("applications", 3), ("report", 2),
+    )
+    _NEVER_WORDS = (
+        "logout", "log out", "sign out", "new application", "new form", "file tm", "form filing", "draft",
+        "discard", "delete", "remove", "make payment", "pay now", "pending transaction", "verify",
+        "change password", "profile", "digital signature", "renew dsc", "upload", "sign document",
+        "esign", "help", "manual", "faq", "download", "home", "contact",
+    )
+
+    def _describe_page(self, page, label: str) -> None:
+        """Log the page address, title and table headings (no row data) for diagnosis."""
+        try:
+            info = page.evaluate(
+                """() => ({
+                    title: document.title,
+                    tables: [...document.querySelectorAll('table')].filter(t => t.rows.length > 1).slice(0, 8)
+                      .map(t => (t.id || '-') + ':' + t.rows.length + ':' +
+                           [...(t.rows[0] ? t.rows[0].cells : [])].map(c => (c.innerText || '').trim().slice(0, 24)).join('/')),
+                    dates: [...document.querySelectorAll('input')].filter(i => /date|from|to/i.test(i.id + i.name) && i.offsetParent).map(i => i.id || i.name).slice(0, 6),
+                })"""
+            )
+            logger.info("eFiling page (%s): %s | title=%r | tables=%s | date fields=%s",
+                        label, page.url, info.get("title"), info.get("tables"), info.get("dates"))
+        except Exception as exc:
+            logger.debug("describe page failed: %s", exc)
+
+    def _menu_links(self, page) -> List[Dict[str, str]]:
+        try:
+            links = page.eval_on_selector_all(
+                "a",
+                "els => els.map(a => ({t: (a.innerText || a.textContent || '').replace(/\\s+/g, ' ').trim(), "
+                "h: a.getAttribute('href') || '', o: a.getAttribute('onclick') || ''}))",
+            )
+        except Exception:
+            return []
+        out, seen = [], set()
+        for link in links:
+            text, href = (link.get("t") or "")[:80], link.get("h") or ""
+            key = (text.lower(), href)
+            if not text or key in seen or href.startswith("mailto:"):
+                continue
+            seen.add(key)
+            out.append({"text": text, "href": href, "onclick": link.get("o") or ""})
+        return out
+
+    def _rank_list_links(self, links: List[Dict[str, str]]) -> List[Dict[str, str]]:
+        ranked = []
+        for link in links:
+            low = link["text"].lower()
+            if any(w in low for w in self._NEVER_WORDS) and "history" not in low:
+                continue
+            score = max((pts for word, pts in self._LIST_WORDS if word in low), default=0)
+            if "payment" in low and "history" not in low:
+                score = 0
+            if score:
+                ranked.append((score, link))
+        ranked.sort(key=lambda pair: -pair[0])
+        return [link for _, link in ranked]
+
+    def _open_link(self, page, link: Dict[str, str]) -> bool:
+        from urllib.parse import urljoin
+        href = link["href"]
+        try:
+            if href.lower().startswith("javascript:"):
+                m = _DOPOSTBACK_RE.search(href)
+                if not m:
+                    return False
+                if not self._aspnet_postback(page, m.group(1), m.group(2)):
+                    return False
+            elif href and href != "#":
+                page.goto(urljoin(page.url, href), wait_until="networkidle", timeout=25000)
+            else:
+                page.get_by_text(link["text"], exact=True).first.click(timeout=8000)
+            try:
+                page.wait_for_load_state("networkidle", timeout=20000)
+            except Exception:
+                pass
+            time.sleep(1.0)
+            return True
+        except Exception as exc:
+            logger.info("eFiling menu %r did not open: %s", link["text"], exc)
+            return False
+
+    def _search_wide_range(self, page) -> bool:
+        """If the list page wants a date range, ask for everything since 2000 and press its search button."""
+        from datetime import date
+        try:
+            boxes = [b for b in page.query_selector_all("input[type='text'], input[type='date'], input:not([type])")
+                     if b.is_visible() and re.search(r"date|from|to", (b.get_attribute("id") or "") + (b.get_attribute("name") or ""), re.I)]
+        except Exception:
+            boxes = []
+        if not boxes:
+            return False
+        today = date.today()
+        for i, box in enumerate(boxes[:2]):
+            kind = (box.get_attribute("type") or "").lower()
+            value = (f"2000-01-01" if i == 0 else today.isoformat()) if kind == "date" else \
+                    ("01/01/2000" if i == 0 else today.strftime("%d/%m/%Y"))
+            try:
+                box.fill(value)
+                box.dispatch_event("change")
+            except Exception:
+                pass
+        for sel in ["input[type='submit']", "input[type='button']", "button"]:
+            for btn in page.query_selector_all(sel):
+                label = ((btn.get_attribute("value") or "") + " " + (btn.inner_text() or "")).strip().lower()
+                if btn.is_visible() and re.search(r"search|show|view|go\b|get|find|submit", label) \
+                        and not re.search(r"pay|sign|delete|discard|save|upload|file|logout", label):
+                    try:
+                        btn.click(timeout=8000)
+                        page.wait_for_load_state("networkidle", timeout=30000)
+                    except Exception:
+                        pass
+                    time.sleep(1.0)
+                    logger.info("eFiling list searched with a wide date range (%r)", label[:30])
+                    return True
+        return False
+
+    def _discover_and_scrape(self, page) -> List[str]:
+        home = page.url
+        links = self._menu_links(page)
+        logger.info("eFiling menu after sign-in: %s",
+                    [f"{l['text']} -> {l['href'][:70]}" for l in links[:60]])
+        for link in self._rank_list_links(links)[:6]:
+            if page.url != home:
+                try:
+                    page.goto(home, wait_until="networkidle", timeout=25000)
+                except Exception:
+                    pass
+            if not self._open_link(page, link):
+                continue
+            self._describe_page(page, link["text"])
+            nums = self._scrape_all_pages(page, strict=True)
+            if not nums and self._search_wide_range(page):
+                self._describe_page(page, link["text"] + " (searched)")
+                nums = self._scrape_all_pages(page, strict=True)
+            if nums:
+                logger.info("eFiling: %d application numbers from %r", len(nums), link["text"])
+                return nums
+        return []
 
     def _choose_login_with(self, page) -> None:
         """Set the "Login With" choice to User ID when nothing usable is selected."""
@@ -666,7 +934,7 @@ class AgentEfilingPortal:
 
     # ── ASP.NET GridView pagination ─────────────────────────────────────────
 
-    def _scrape_all_pages(self, page, skip_first: bool = False) -> List[str]:
+    def _scrape_all_pages(self, page, skip_first: bool = False, strict: bool = False) -> List[str]:
         """
         Paginate through an ASP.NET WebForms GridView and collect all
         TM application numbers.
@@ -694,7 +962,9 @@ class AgentEfilingPortal:
             html = page.content()
 
             # ── Parse rows from the GridView on the current page ────────────
-            new_nums, grid_id, page_args = _parse_gridview_page(html)
+            new_nums, grid_id, page_args = _parse_gridview_page(html, strict=strict)
+            if strict and not new_nums and iteration == 0:
+                break
             for n in new_nums:
                 if n not in seen:
                     seen.add(n)
@@ -843,7 +1113,7 @@ _DOPOSTBACK_RE  = re.compile(
 _APP_NUM_RE     = re.compile(r"\b(\d{6,10})\b")
 
 
-def _parse_gridview_page(html: str):
+def _parse_gridview_page(html: str, strict: bool = False):
     """
     Parse one page of an ASP.NET GridView and return:
       (app_numbers, grid_control_id, pager_page_args)
@@ -892,6 +1162,8 @@ def _parse_gridview_page(html: str):
                 break
 
     if not grid_table:
+        if strict:
+            return [], grid_control_id, []
         # Last resort: scan all tables for 6-10 digit patterns in rows
         return _fallback_number_scan(html), grid_control_id, []
 
@@ -929,14 +1201,17 @@ def _parse_gridview_page(html: str):
                     if not grid_control_id:
                         grid_control_id = m.group(1)  # e.g. "ctl00$...$GridView1"
 
+    if header_row is None and strict and data_rows:
+        header_row = data_rows.pop(0)  # some grids render the heading row with <td>
+
     # ── Determine which column holds the application number ───────────────
     app_col_idx: Optional[int] = None
     if header_row:
         headers = [_clean(th.get_text()) for th in header_row.find_all(["th", "td"])]
         for i, h in enumerate(headers):
             hl = h.lower()
-            if any(kw in hl for kw in ["application no", "app no", "tm no",
-                                         "application number", "tm number"]):
+            if any(kw in hl for kw in ["application no", "app no", "tm no", "appl no", "application num",
+                                         "application number", "tm number", "tm application"]):
                 app_col_idx = i
                 break
 
@@ -953,6 +1228,8 @@ def _parse_gridview_page(html: str):
 
         candidates: List[str] = []
 
+        if strict and app_col_idx is None:
+            break  # no "Application No" column: never guess (transaction numbers look the same)
         if app_col_idx is not None and app_col_idx < len(cells):
             # Prefer the known application-number column
             cell_text = _clean(cells[app_col_idx].get_text())
@@ -973,6 +1250,68 @@ def _parse_gridview_page(html: str):
         len(app_numbers), grid_control_id, pager_page_args,
     )
     return app_numbers, grid_control_id, pager_page_args
+
+
+_FORM_CODE_RE = re.compile(r"^(TM|MIS|SCH)[-A-Z0-9]*$", re.I)
+_DDMMYYYY_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})")
+
+
+def _iso_date(text: str) -> str:
+    m = _DDMMYYYY_RE.match(text or "")
+    return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else (text or "")
+
+
+def _parse_history_page(html: str):
+    """Rows of the eFiling Form History grid: Sr | Form | Transaction no | Application no | Class | Date |
+    APPLICATION/Other Forms | Related application | Status (the same columns as its Excel export).
+
+    Returns ({application_number: details} for TM-A / APPLICATION rows, [related application numbers])."""
+    soup = BeautifulSoup(html, "html.parser")
+    found: Dict[str, Dict[str, Any]] = {}
+    refs: List[str] = []
+    for tbl in soup.find_all("table"):
+        rows = tbl.find_all("tr", recursive=False) or tbl.find_all("tr")
+        head = None
+        for row in rows:
+            cells = [_clean(c.get_text(" ")) for c in row.find_all(["td", "th"], recursive=False)]
+            if len(cells) < 8:
+                continue
+            low = [c.lower() for c in cells]
+            if head is None and any("application" in c for c in low) and any("form" in c for c in low):
+                head = low
+                continue
+            # Column positions: from the heading when it names them, else the export's layout.
+            def col(words, default, avoid=()):
+                if head:
+                    for i, h in enumerate(head):
+                        if any(w in h for w in words) and not any(a in h for a in avoid):
+                            return i
+                return default
+            i_form = col(("form",), 1, ("other",))
+            i_app = col(("application no", "application number", "app no", "appl"), 3, ("related", "other", "type"))
+            i_cls = col(("class",), 4)
+            i_date = col(("date",), 5)
+            i_kind = col(("other form", "type", "application/"), 6)
+            i_rel = col(("related", "ref"), 7)
+            i_status = col(("status",), 8)
+            if max(i_form, i_app) >= len(cells) or not _FORM_CODE_RE.match(cells[i_form] or ""):
+                continue
+            app = cells[i_app].replace(" ", "")
+            if not re.fullmatch(r"\d{5,9}", app or ""):
+                continue
+            kind = cells[i_kind].upper() if i_kind < len(cells) else ""
+            if cells[i_form].upper() == "TM-A" or kind == "APPLICATION":
+                found.setdefault(app, {
+                    "application_number": app,
+                    "class_number": cells[i_cls] if i_cls < len(cells) else "",
+                    "filing_date": _iso_date(cells[i_date]) if i_date < len(cells) else "",
+                    "tm_status": cells[i_status] if i_status < len(cells) else "",
+                    "scrape_source": "ipindia-efiling",
+                })
+            rel = cells[i_rel].replace(" ", "") if i_rel < len(cells) else ""
+            if re.fullmatch(r"\d{5,9}", rel or "") and rel not in refs:
+                refs.append(rel)
+    return found, refs
 
 
 def _fallback_number_scan(html: str) -> List[str]:
