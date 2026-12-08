@@ -476,6 +476,8 @@ function Card({ title, icon: Icon, actions, children, className = '' }) {
   );
 }
 
+// Every chip and small action button in a toolbar row is exactly this size, whatever global styles say.
+const CHIP = { height: 36, minHeight: 36, minWidth: 96, lineHeight: '34px', paddingTop: 0, paddingBottom: 0 };
 const inputCls = 'h-9 px-3 text-sm border border-slate-200 bg-white dark:bg-slate-900 dark:border-slate-600 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-300';
 
 /* ── supplier picker (own companies + clients with GSTIN) ─────────────── */
@@ -488,9 +490,9 @@ function useSellers() {
   return [sellers, load];
 }
 
-function SellerSelect({ sellers, value, onChange, allowAll = false }) {
+function SellerSelect({ sellers, value, onChange, allowAll = false, className = 'min-w-[260px]' }) {
   return (
-    <select className={`${inputCls} min-w-[260px]`} value={value} onChange={(e) => onChange(e.target.value)}>
+    <select className={`${inputCls} ${className}`} value={value} onChange={(e) => onChange(e.target.value)}>
       {allowAll && <option value="">All suppliers</option>}
       {!allowAll && <option value="">Choose supplier…</option>}
       <optgroup label="Your companies">
@@ -508,14 +510,14 @@ function SellerSelect({ sellers, value, onChange, allowAll = false }) {
 }
 const sellerParts = (v) => { const [kind, id, gstin] = (v || '').split(':'); return { kind, id, gstin: gstin || '' }; };
 
-function BandSelect({ sellers, seller, onSaved }) {
+function BandSelect({ sellers, seller, onSaved, block = false }) {
   const { gstin } = sellerParts(seller);
   const current = sellers.find((s) => s.gstin === gstin)?.aato_band || '';
   if (!gstin) return null;
   return (
-    <label className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-      Turnover (AATO)
-      <select className={`${inputCls} h-8 text-xs`} value={current}
+    <label className={`flex items-center gap-2 text-xs font-semibold text-slate-500 ${block ? 'w-full min-w-0' : ''}`}>
+      <span className="whitespace-nowrap">Turnover (AATO)</span>
+      <select className={`${inputCls} ${block ? 'flex-1 min-w-0' : 'h-8'} text-xs`} value={current}
         onChange={async (e) => {
           try { await api.put(`${API}/settings/band`, { seller_gstin: gstin, aato_band: e.target.value }); toast.success('Turnover band saved — invoices re-checked'); onSaved?.(); }
           catch (err) { toast.error(errText(err, 'Could not save')); }
@@ -659,38 +661,43 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
     <>
       <GuideBanner go={go} />
       <Card>
-        <div className="flex flex-wrap items-center gap-2">
-          <SellerSelect sellers={sellers} value={seller} onChange={setSeller} allowAll />
-          <BandSelect sellers={sellers} seller={seller} onSaved={() => { reloadSellers(); load(); }} />
-          <input type="month" className={inputCls} value={period} onChange={(e) => setPeriod(e.target.value)} title="Invoice month" />
-          <div className="relative flex-1 min-w-[200px]">
+        {/* Row 1: what to look at — all 40px controls on one even grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1.2fr)_170px_minmax(0,1fr)] gap-2 items-center">
+          <SellerSelect sellers={sellers} value={seller} onChange={setSeller} allowAll className="w-full min-w-0" />
+          {gstin ? <BandSelect sellers={sellers} seller={seller} block onSaved={() => { reloadSellers(); load(); }} /> : <span className="hidden xl:block" />}
+          <input type="month" className={`${inputCls} w-full`} value={period} onChange={(e) => setPeriod(e.target.value)} title="Invoice month" />
+          <div className="relative w-full min-w-0">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
             <input className={`${inputCls} w-full pl-9`} placeholder="Search invoice no., buyer, GSTIN, IRN…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
-          <Button variant="outline" onClick={load} className="h-9 gap-1.5"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh</Button>
-          <Button variant="outline" className="h-9 gap-1.5" title="Re-read supplier details from Clients / Companies and buyer details from the party master, then re-check every open invoice"
+        </div>
+        {/* Row 2: filters on the left, actions on the right — every chip and button the same 36px height */}
+        {/* Row 2: status chips on an even 7-column grid — every chip the same width */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2 mt-3">
+          {[['', `All (${total})`], ...Object.keys(STATUS).filter((k) => k !== 'not_created').map((k) => [k, `${STATUS[k].label} (${counts[k] || 0})`])].map(([k, label]) => (
+            <button key={k || 'all'} onClick={() => setStatus(k)} style={CHIP}
+              className={`w-full px-2 text-xs font-semibold border whitespace-nowrap truncate ${status === k ? 'bg-[#0D3B66] text-white border-[#0D3B66]' : isDark ? 'bg-slate-800 border-slate-600 text-slate-300' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {/* Row 3: document-type chips on the left, actions on the right — same grid, so columns line up with row 2 */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2 mt-2">
+          {[['', `All types (${allDocs.length})`], ...DOC_TYPES.filter((t) => typeCounts[t.id]).map((t) => [t.id, `${t.label} (${typeCounts[t.id]})`])].map(([k, label]) => (
+            <button key={`t-${k || 'all'}`} onClick={() => setDocType(k)} style={CHIP}
+              className={`w-full px-2 text-xs font-semibold border whitespace-nowrap truncate ${docType === k ? 'bg-[#1F6FB2] text-white border-[#1F6FB2]' : isDark ? 'bg-slate-800 border-slate-600 text-slate-300' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+              {label}
+            </button>
+          ))}
+          <Button variant="outline" onClick={load} style={CHIP} className="w-full gap-1.5 px-2 text-xs font-semibold xl:col-start-5"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh</Button>
+          <Button variant="outline" style={CHIP} className="w-full gap-1.5 px-2 text-xs font-semibold" title="Re-read supplier details from Clients / Companies and buyer details from the party master, then re-check every open invoice"
             onClick={async () => {
               try { const { data } = await api.post(`${API}/recheck`, { seller_gstin: gstin }, { timeout: 300000 }); toast.success(`${data.rechecked} invoice(s) re-checked with the latest client and party details`); load(); }
               catch (e) { toast.error(errText(e, 'Re-check failed')); }
             }}><ShieldCheck className="h-4 w-4" />Re-check</Button>
-          <Button variant="outline" className="h-9 gap-1.5 text-red-600 border-red-200 hover:bg-red-50" disabled={busy || !gstin}
+          <Button variant="outline" style={CHIP} className="w-full gap-1.5 px-2 text-xs font-semibold text-red-600 border-red-200 hover:bg-red-50" disabled={busy || !gstin}
             title={gstin ? 'Remove every invoice without an IRN for this supplier (and month, if chosen) — then upload a full new Excel' : 'Choose a supplier first'}
             onClick={resetAll}><RotateCcw className="h-4 w-4" />Reset</Button>
-        </div>
-        <div className="flex flex-wrap gap-1.5 mt-3">
-          {[['', `All (${total})`], ...Object.keys(STATUS).filter((k) => k !== 'not_created').map((k) => [k, `${STATUS[k].label} (${counts[k] || 0})`])].map(([k, label]) => (
-            <button key={k || 'all'} onClick={() => setStatus(k)}
-              className={`h-8 px-3 text-xs font-semibold border ${status === k ? 'bg-[#0D3B66] text-white border-[#0D3B66]' : isDark ? 'bg-slate-800 border-slate-600 text-slate-300' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
-              {label}
-            </button>
-          ))}
-          <span className="mx-1 w-px bg-slate-200 dark:bg-slate-600" />
-          {[['', `All types (${allDocs.length})`], ...DOC_TYPES.filter((t) => typeCounts[t.id]).map((t) => [t.id, `${t.label} (${typeCounts[t.id]})`])].map(([k, label]) => (
-            <button key={`t-${k || 'all'}`} onClick={() => setDocType(k)}
-              className={`h-8 px-3 text-xs font-semibold border ${docType === k ? 'bg-[#1F6FB2] text-white border-[#1F6FB2]' : isDark ? 'bg-slate-800 border-slate-600 text-slate-300' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
-              {label}
-            </button>
-          ))}
         </div>
       </Card>
 
@@ -706,7 +713,7 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
             );
           })()}
           {sel.size > 0 && (
-            <Button variant="outline" className="h-9 gap-1.5 text-red-600 border-red-200 hover:bg-red-50" disabled={busy} onClick={bulkDelete}>
+            <Button variant="outline" style={CHIP} className="gap-1.5 px-3 text-red-600 border-red-200 hover:bg-red-50" disabled={busy} onClick={bulkDelete}>
               <Trash2 className="h-4 w-4" />Delete selected ({sel.size})
             </Button>
           )}
@@ -754,7 +761,8 @@ function InvoicesView({ sellers, seller, setSeller, reloadSellers, go }) {
                       <span className="relative inline-flex items-center" title="Filter by problem">
                         <Filter className={`h-3.5 w-3.5 ${problem ? 'text-[#1F6FB2]' : ''}`} />
                         <select aria-label="Filter by problem" value={problem} onChange={(e) => setProblem(e.target.value)}
-                          className={`ml-1 h-6 px-1 text-[11px] normal-case tracking-normal font-semibold border ${problem ? 'border-[#1F6FB2] text-[#1F6FB2]' : 'border-slate-300 text-slate-600'} bg-white dark:bg-slate-800`}>
+                          style={{ height: 26, minHeight: 26, paddingTop: 0, paddingBottom: 0, maxWidth: 190 }}
+                          className={`ml-1 px-1 text-[11px] normal-case tracking-normal font-semibold border ${problem ? 'border-[#1F6FB2] text-[#1F6FB2]' : 'border-slate-300 text-slate-600'} bg-white dark:bg-slate-800`}>
                           <option value="">All</option>
                           <option value="any">Any problem ({probCounts.any || 0})</option>
                           <option value="none">No problem ({probCounts.none || 0})</option>
