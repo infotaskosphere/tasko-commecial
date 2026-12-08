@@ -1079,7 +1079,7 @@ def test_trademark_agent_codes_are_firm_wide_and_permission_based(client, env, m
     assert client.post(f"{base}/agents", json={"agent_code": "ZZ9"}, headers=staff).status_code == 200
 
     # an uploaded list imports through TradeMarx (stubbed) and is tagged with the agent code
-    async def fake_details(num, prefetched=None, *, bulk=False):
+    async def fake_details(num, prefetched=None, *, bulk=False, **_):
         return {"application_number": num, "word_mark": f"MARK{num[-2:]}", "class_number": "9",
                 "tm_status": "Objected", "scrape_source": "trademarx"}
     monkeypatch.setattr(tp, "_fetch_details", fake_details)
@@ -1093,7 +1093,7 @@ def test_trademark_agent_codes_are_firm_wide_and_permission_based(client, env, m
 
     # a big uploaded sheet: the sheet's own class/date/status are used, nothing is looked up page by page,
     # and the rows are left for the morning checks to complete
-    async def no_lookups(num, prefetched=None, *, bulk=False):
+    async def no_lookups(num, prefetched=None, *, bulk=False, **_):
         assert bulk, "a 60-row upload is a bulk import"
         return {**prefetched, "application_number": num, "scrape_source": "upload"} if prefetched else {}
     monkeypatch.setattr(tp, "_fetch_details", no_lookups)
@@ -1134,3 +1134,51 @@ def test_trademark_lookalike_rules_and_trademarx_mapping():
     assert f["application_number"] == "5786788" and f["word_mark"] == "TATA" and f["class_number"] == "35"
     assert f["valid_upto"] == "01/02/2030" and f["attorney"] == "X & Co" and f["journal_no"] == "2001"
     assert tmx_fields({"applicationNo": "1", "details": {"validUpto": "2031-01-01"}})["valid_upto"] == "2031-01-01"
+
+
+def test_trademark_checks_spend_lookups_on_live_marks_waiting_for_names(client, env, monkeypatch):
+    """TradeMarx allows ~50 status lookups a day: they go to marks still missing a name, live before dead,
+    newest first; nothing falls back to page lookups; a mark tried today isn't tried again."""
+    from backend import trademark_portfolio as tp
+    from backend.services import trademarx_client as tmx
+
+    app, raw, dep = env
+    _run(_seed(raw, "tm_prio", ["compliance"], {"compliance": ["can_view_trademark_sphere"]}))
+    admin = _auth(env, "tm_prio-admin")
+    base = "/api/trademark-sphere/portfolio"
+    rows = [{"application_number": str(n), "class_number": "9", "filing_date": "2020-01-01", "tm_status": st}
+            for n, st in [(1024709, "Registered"), (4016271, "Abandoned"), (8151875, "Objected"),
+                          (7000001, "Registered")] + [(5000000 + i, "Registered") for i in range(60)]]
+    job = client.post(f"{base}/import", json={"application_numbers": [r["application_number"] for r in rows],
+                                              "full_details": rows}, headers=admin).json()
+    assert _wait_job(client, admin, job)["added"] == 64
+
+    asked = []
+
+    async def fake_status(no):
+        asked.append(no)
+        return {"applicationNo": no, "name": f"MARK{no}", "tmClass": "9", "trademarkStatus": "Registered"}
+    monkeypatch.setenv("TRADEMARX_API_KEY", "k")
+    monkeypatch.setattr(tmx, "status", fake_status)
+    monkeypatch.setattr(tmx, "available", lambda kind, reserve=0: True)
+    monkeypatch.setattr(tmx, "search", lambda *a, **k: _async([]))
+    monkeypatch.setattr(tp, "STATUS_PER_RUN", 3)
+
+    def no_scrape(*a, **k):
+        raise AssertionError("the checks must not fall back to page lookups")
+    import backend.trademark_sphere as tsph
+    monkeypatch.setattr(tsph, "scrape_trademark", no_scrape)
+
+    run = client.post(f"{base}/check-now", headers=admin).json()
+    done = _wait_job(client, admin, run)
+    assert asked == ["8151875", "7000001", "5000059"], asked  # live + newest first; abandoned and old ones later
+    assert "3 names found" in done["message"] and "names wait" in done["message"]
+
+    asked.clear()
+    client.post(f"{base}/check-now", headers=admin)
+    _wait_job(client, admin, {"id": tp._RUNNING.get("tm_prio") or run["id"]})
+    assert not set(asked) & {"8151875", "7000001", "5000059"}  # not retried the same day
+
+
+async def _async(value):
+    return value

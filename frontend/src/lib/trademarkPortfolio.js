@@ -79,7 +79,7 @@ export function parseApplicationSheet(rows) {
   if (headerAt >= 0) {
     const head = data[headerAt].map((c) => String(c || '').toLowerCase());
     const col = (re) => head.findIndex((h) => re.test(h));
-    const ci = { no: head.findIndex((h) => APP_HEADER.test(h)), cls: col(/class/), st: col(/status/), mark: col(/mark|trade\s*mark|name/), date: col(/date/) };
+    const ci = { no: head.findIndex((h) => APP_HEADER.test(h)), cls: col(/class/), st: col(/status/), mark: [/word\s*mark|trade\s*mark|^\s*mark\s*(name)?\s*$/, /mark/, /^(brand|name)$/].map(col).find((i) => i >= 0) ?? -1, date: col(/date/) };
     const details = new Map();
     for (const r of data.slice(headerAt + 1)) {
       const no = digits(r[ci.no]);

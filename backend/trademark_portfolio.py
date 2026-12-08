@@ -174,11 +174,12 @@ def classify(mine: str, theirs: str) -> Optional[str]:
 
 # ── import one application ─────────────────────────────────────────────────────
 
-async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: bool = False) -> Dict[str, Any]:
-    """Details for one application. In a bulk import TradeMarx is used only while today's status lookups last
-    (keeping 10 for people), the uploaded sheet's own class/date/status fill in the rest, and nothing is looked
-    up page by page — the morning checks complete them a few dozen a day."""
-    if tmx.configured() and (not bulk or tmx.available("status", 10)):
+async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: bool = False,
+                         scrape: bool = True) -> Dict[str, Any]:
+    """Details for one application. A bulk import makes no lookups at all: the sheet's own class/date/status are
+    saved and the morning checks fill in names within TradeMarx's daily limit, most useful applications first.
+    scrape=False (the scheduled checks) never falls back to the older page lookup."""
+    if tmx.configured() and not bulk:
         try:
             fields = tmx_fields(await tmx.status(num))
             if fields.get("word_mark") or fields.get("tm_status"):
@@ -191,7 +192,7 @@ async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: b
     if prefetched and any(prefetched.get(k) for k in ("word_mark", "tm_status", "class_number", "filing_date")):
         return {**prefetched, "application_number": num,
                 "scrape_source": prefetched.get("scrape_source") or ("upload" if bulk else "ipindia-efiling")}
-    if bulk:
+    if bulk or not scrape:
         return {}
     try:
         from backend.trademark_sphere import scrape_trademark
@@ -211,14 +212,14 @@ KEEP_FIELDS = (
 
 
 async def upsert_application(num: str, *, agent_code: str = "", source: str, user_id: str = "system",
-                             prefetched: Optional[dict] = None, bulk: bool = False) -> str:
+                             prefetched: Optional[dict] = None, bulk: bool = False, scrape: bool = True) -> str:
     """Add or refresh one application. Returns "added" or "updated" (with "_pending" when the mark name is still
     to come), or "failed" for an unusable number."""
     from backend.trademark_sphere import _compute_deadlines, _gen_reminders
     num = _norm_no(num)
     if not num:
         return "failed"
-    raw = await _fetch_details(num, prefetched, bulk=bulk)
+    raw = await _fetch_details(num, prefetched, bulk=bulk, scrape=scrape)
     now = _now()
     existing = await db.trademark_sphere.find_one({"application_number": num})
     fields = {k: raw.get(k) for k in KEEP_FIELDS if raw.get(k) not in (None, "")}
@@ -242,7 +243,8 @@ async def upsert_application(num: str, *, agent_code: str = "", source: str, use
     # pick this application first.
     complete = bool(raw.get("word_mark") or (existing or {}).get("word_mark"))
     stamp = {"last_fetched": now, "details_pending": False} if complete else {"details_pending": True}
-    update: Dict[str, Any] = {"$set": {**fields, **deadlines, **stamp, "updated_at": now}}
+    update: Dict[str, Any] = {"$set": {**fields, **deadlines, **stamp, "updated_at": now,
+                                        **({} if bulk else {"lookup_at": now})}}
     if raw.get("attorney"):
         update["$set"]["attorney"] = raw["attorney"]
     if raw.get("scrape_source"):
@@ -321,7 +323,8 @@ async def _import_many(job: Dict[str, Any], numbers: List[str], *, agent_code: s
 
 async def _portfolio_marks() -> List[dict]:
     cur = db.trademark_sphere.find({}, {"_id": 0, "id": 1, "application_number": 1, "word_mark": 1, "class_number": 1,
-                                        "last_fetched": 1, "lookalikes_checked_at": 1})
+                                        "last_fetched": 1, "lookalikes_checked_at": 1, "tm_status": 1,
+                                        "details_pending": 1, "filing_date": 1, "lookup_at": 1})
     return [d async for d in cur]
 
 
@@ -448,17 +451,39 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
         own = {_norm_no(m.get("application_number")) for m in marks}
         oldest = lambda field: sorted(  # noqa: E731
             [m for m in marks if _due(m.get(field), every_days)], key=lambda m: m.get(field) or "")
-        to_refresh = oldest("last_fetched")[:STATUS_PER_RUN]
+        # Who gets today's few TradeMarx lookups: marks still waiting for their name first, live ones before
+        # abandoned/refused/withdrawn, then the newest application numbers; after that the stalest refreshes.
+        def refresh_rank(m):
+            from backend.report_engine import status_kind
+            pending = bool(m.get("details_pending")) or not (m.get("word_mark") or "").strip()
+            dead = status_kind(m.get("tm_status")) == "dead"
+            # lookup_at: tried before (e.g. TradeMarx has no word for a logo mark) → behind those never tried
+            return (not pending, dead, m.get("lookup_at") or "", m.get("last_fetched") or "",
+                    -int(_norm_no(m.get("application_number")) or 0))
+        to_refresh = sorted([m for m in marks if _due(m.get("last_fetched"), every_days)
+                             and _due(m.get("lookup_at"), 1)], key=refresh_rank)  # at most one try a day each
         to_search = [m for m in oldest("lookalikes_checked_at") if (m.get("word_mark") or "").strip()]
-        job["total"] = len(to_refresh) + len(to_search)
+        job["total"] = min(len(to_refresh), STATUS_PER_RUN) + len(to_search)
 
-        for m in to_refresh:
+        summary["names_found"] = 0
+        refreshed_ids = []
+        for i, m in enumerate(to_refresh):
+            if summary["refreshed"] >= STATUS_PER_RUN or not tmx.available("status", 10):
+                summary["names_waiting"] = sum(
+                    1 for x in to_refresh[i:] if x.get("details_pending") or not (x.get("word_mark") or "").strip())
+                job["total"] -= len(to_refresh) - i
+                break
             try:
-                await upsert_application(m["application_number"], source="scheduled check")
+                await upsert_application(m["application_number"], source="scheduled check", scrape=False)
+                refreshed_ids.append(m["id"])
                 summary["refreshed"] += 1
             except Exception:
                 summary["errors"] += 1
             job["done"] += 1
+        if refreshed_ids:
+            summary["names_found"] = await db.trademark_sphere.count_documents(
+                {"id": {"$in": [m["id"] for m in to_refresh if m["id"] in refreshed_ids and not (m.get("word_mark") or "").strip()]},
+                 "word_mark": {"$nin": [None, ""]}})
 
         latest = {d["id"]: d async for d in db.trademark_sphere.find(
             {"id": {"$in": [m["id"] for m in to_search]}}, {"_id": 0, "id": 1, "application_number": 1,
@@ -499,10 +524,14 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
                 summary["journals"].append(no)
                 summary["journal_new"] += res["new"]
 
-        parts = [f"{summary['refreshed']} refreshed", f"{summary['lookalikes_checked']} searched for look-alikes",
+        parts = [f"{summary['refreshed']} refreshed ({summary['names_found']} names found)",
+                 f"{summary['lookalikes_checked']} searched for look-alikes",
                  f"{summary['lookalikes_new']} new look-alikes", f"{summary['journal_new']} new journal matches"]
+        if summary.get("names_waiting"):
+            parts.append(f"{summary['names_waiting']} names wait for the next days' TradeMarx lookups "
+                         f"(about {STATUS_PER_RUN} a day)")
         if summary["waiting"]:
-            parts.append(f"{summary['waiting']} marks wait for tomorrow's TradeMarx limit")
+            parts.append(f"{summary['waiting']} marks wait for tomorrow's look-alike searches")
         job.update(status="done", message=", ".join(parts))
         await db.tm_portfolio_settings.update_one(
             {"type": "checks"}, {"$set": {"type": "checks", "last_run_at": _now(), "summary": summary}}, upsert=True)
