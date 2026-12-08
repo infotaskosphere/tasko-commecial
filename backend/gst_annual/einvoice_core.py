@@ -247,6 +247,9 @@ def validate(doc: dict, today: Optional[date] = None, aato_band: str = "") -> Tu
     for key, label in (("lgl_nm", "legal name"), ("addr1", "address"), ("loc", "city/location")):
         if not str(s.get(key) or "").strip():
             err.append(f"Supplier {label} is missing.")
+        elif not party_text("seller", key, s.get(key)):
+            err.append(f"Supplier {label} '{_txt(s.get(key))}' is too short — the IRP needs at least "
+                       f"{PARTY_LIMITS['seller'][key][0]} characters.")
     if not pin_str(s.get("pin")):
         err.append("Supplier pincode must be 6 digits.")
     if s.get("stcd") and s.get("gstin") and s.get("stcd") != state_of_gstin(s.get("gstin")):
@@ -270,6 +273,14 @@ def validate(doc: dict, today: Optional[date] = None, aato_band: str = "") -> Tu
     for key, label in (("lgl_nm", "legal name"), ("addr1", "address"), ("loc", "city/location")):
         if not str(b.get(key) or "").strip():
             err.append(f"Buyer {label} is missing.")
+        elif not party_text("buyer", key, b.get(key)):
+            err.append(f"Buyer {label} '{_txt(b.get(key))}' is too short — the IRP needs at least "
+                       f"{PARTY_LIMITS['buyer'][key][0]} characters.")
+    for party, who, rec in (("seller", "Supplier", s), ("buyer", "Buyer", b)):
+        for key, label in (("trd_nm", "trade name"), ("addr2", "address line 2")):
+            raw = _txt(rec.get(key))
+            if raw and not party_text(party, key, raw):
+                warn.append(f"{who} {label} '{raw}' is shorter than 3 characters, so it is left out of the JSON.")
 
     # items
     items = doc.get("items") or []
@@ -320,6 +331,36 @@ def _clean(d: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in d.items() if v not in (None, "")}
 
 
+# INV-01 v1.1 length rules for party text. Optional fields outside their range are left out (the IRP rejects
+# e.g. a 2-letter Trade Name with "must be a string with a minimum length of 3"); required ones are checked in
+# validate() so the invoice shows "Needs fixing" before any JSON is made.
+PARTY_LIMITS = {
+    "seller": {"lgl_nm": (3, 100), "trd_nm": (3, 100), "addr1": (1, 100), "addr2": (3, 100), "loc": (3, 50),
+               "ph": (6, 12), "em": (6, 100)},
+    "buyer": {"lgl_nm": (3, 100), "trd_nm": (3, 100), "addr1": (1, 100), "addr2": (3, 100), "loc": (3, 100),
+              "ph": (6, 12), "em": (6, 100)},
+}
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _txt(v: Any) -> str:
+    return " ".join(_CTRL.sub(" ", str(v or "")).split())
+
+
+def party_text(party: str, key: str, value: Any) -> str:
+    """The value as the IRP schema accepts it, or "" (left out) when an optional field is too short."""
+    lo, hi = PARTY_LIMITS[party][key]
+    if key == "ph":
+        t = re.sub(r"\D", "", str(value or ""))[:hi]
+    elif key == "em":
+        t = _txt(value).replace(" ", "")[:hi]
+        if t and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", t):
+            return ""
+    else:
+        t = _txt(value)[:hi].strip()
+    return t if len(t) >= lo else ""
+
+
 def to_irp_json(doc: dict) -> dict:
     s = doc.get("seller") or {}
     b = doc.get("buyer") or {}
@@ -331,19 +372,24 @@ def to_irp_json(doc: dict) -> dict:
         "TranDtls": _clean({"TaxSch": "GST", "SupTyp": sup, "RegRev": doc.get("reg_rev") or "N",
                             "IgstOnIntra": doc.get("igst_on_intra") or "N"}),
         "DocDtls": {"Typ": doc["doc_type"], "No": str(doc["doc_no"]).upper(), "Dt": _dmy(doc["doc_date"])},
-        "SellerDtls": _clean({"Gstin": P.clean_gstin(s.get("gstin")), "LglNm": (s.get("lgl_nm") or "")[:100],
-                              "TrdNm": (s.get("trd_nm") or "")[:100], "Addr1": (s.get("addr1") or "")[:100],
-                              "Addr2": (s.get("addr2") or "")[:100], "Loc": (s.get("loc") or "")[:50],
+        "SellerDtls": _clean({"Gstin": P.clean_gstin(s.get("gstin")), "LglNm": party_text("seller", "lgl_nm", s.get("lgl_nm")),
+                              "TrdNm": party_text("seller", "trd_nm", s.get("trd_nm")),
+                              "Addr1": party_text("seller", "addr1", s.get("addr1")),
+                              "Addr2": party_text("seller", "addr2", s.get("addr2")),
+                              "Loc": party_text("seller", "loc", s.get("loc")),
                               "Pin": int(pin_str(s.get("pin")) or 0) or None,
                               "Stcd": s.get("stcd") or state_of_gstin(s.get("gstin")),
-                              "Ph": re.sub(r"\D", "", str(s.get("ph") or ""))[:12], "Em": (s.get("em") or "")[:100]}),
+                              "Ph": party_text("seller", "ph", s.get("ph")), "Em": party_text("seller", "em", s.get("em"))}),
         "BuyerDtls": _clean({"Gstin": "URP" if exp else P.clean_gstin(b.get("gstin")),
-                             "LglNm": (b.get("lgl_nm") or "")[:100], "TrdNm": (b.get("trd_nm") or "")[:100],
-                             "Pos": EXPORT_STATE if exp else b.get("pos"), "Addr1": (b.get("addr1") or "")[:100],
-                             "Addr2": (b.get("addr2") or "")[:100], "Loc": (b.get("loc") or "")[:100],
+                             "LglNm": party_text("buyer", "lgl_nm", b.get("lgl_nm")),
+                             "TrdNm": party_text("buyer", "trd_nm", b.get("trd_nm")),
+                             "Pos": EXPORT_STATE if exp else b.get("pos"),
+                             "Addr1": party_text("buyer", "addr1", b.get("addr1")),
+                             "Addr2": party_text("buyer", "addr2", b.get("addr2")),
+                             "Loc": party_text("buyer", "loc", b.get("loc")),
                              "Pin": 999999 if exp else (int(pin_str(b.get("pin")) or 0) or None),
                              "Stcd": EXPORT_STATE if exp else (b.get("stcd") or state_of_gstin(b.get("gstin"))),
-                             "Ph": re.sub(r"\D", "", str(b.get("ph") or ""))[:12], "Em": (b.get("em") or "")[:100]}),
+                             "Ph": party_text("buyer", "ph", b.get("ph")), "Em": party_text("buyer", "em", b.get("em"))}),
         "ItemList": [],
         "ValDtls": {"AssVal": t["ass_val"], "CgstVal": t["cgst"], "SgstVal": t["sgst"], "IgstVal": t["igst"],
                     "CesVal": t["cess"], "StCesVal": 0, "Discount": t["discount"], "OthChrg": t["oth_chrg"],
@@ -743,7 +789,7 @@ def problem_texts(doc: dict) -> Dict[str, str]:
     out: Dict[str, str] = {}
     texts = [str(x) for x in (doc.get("errors") or []) + (doc.get("warnings") or [])]
     rules = (
-        ("hsn", ("HSN", "SAC")), ("buyer_address", ("Buyer pincode", "Buyer address", "Buyer city", "Buyer legal",
+        ("hsn", ("HSN", "SAC")), ("buyer_address", ("Buyer pincode", "Buyer address", "Buyer city", "Buyer legal", "Buyer trade",
                                                      "Buyer location", "Buyer state")),
         ("buyer_gstin", ("Buyer GSTIN", "Place of supply")), ("supplier", ("Supplier",)),
         ("amounts", ("GST rate", "taxable", "total amount", "Round-off", "Invoice value", "negative")),

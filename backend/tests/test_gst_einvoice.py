@@ -669,3 +669,43 @@ def test_problem_kinds_group_errors_for_the_filter():
     assert C.problem_kinds({"errors": [], "portal_error": "2150: Duplicate IRN"}) == ["portal"]
     assert C.problem_kinds({"errors": ["Something new"]}) == ["other"]
     assert C.problem_kinds({}) == []
+
+
+def test_party_text_follows_irp_lengths_so_the_portal_never_rejects_the_json():
+    """IRP: "The field Trade Name must be a string with a minimum length of 3 and a maximum length of 100"."""
+    docs, _ = C.parse_excel("gstr1_detl.xlsx", _g1_report())
+    d = {x["doc_no"]: x for x in docs}["A004059"]
+    d["seller"] = {"gstin": SELLER, "lgl_nm": "Alpha Traders", "trd_nm": "AT", "addr1": "12 Market Road", "addr2": "B",
+                   "loc": "Pune", "pin": "411001", "stcd": "27", "ph": "12345", "em": "a@b"}
+    d["buyer"].update(trd_nm="NA", addr1="5 Ring Road", addr2="  ", loc="Mumbai", pin="400001",
+                      ph="+91 98250 12345", em="accounts@buyer.in")
+    C.prepare(d, today=date.today(), aato_band="5to10")
+    assert not d["errors"], d["errors"]
+    assert any("trade name 'NA'" in w and "left out" in w for w in d["warnings"])
+    j = C.to_irp_json(d)
+    b, s = j["BuyerDtls"], j["SellerDtls"]
+    assert "TrdNm" not in b and "TrdNm" not in s and "Addr2" not in b and "Addr2" not in s
+    assert b["Ph"] == "919825012345" and b["Em"] == "accounts@buyer.in"
+    assert "Ph" not in s and "Em" not in s                      # too short / not an email: left out
+    # every text field that is sent is inside its INV-01 range
+    for party, block in (("seller", s), ("buyer", b)):
+        for key, field in (("lgl_nm", "LglNm"), ("trd_nm", "TrdNm"), ("addr1", "Addr1"), ("addr2", "Addr2"),
+                           ("loc", "Loc"), ("ph", "Ph"), ("em", "Em")):
+            if field in block:
+                lo, hi = C.PARTY_LIMITS[party][key]
+                assert lo <= len(str(block[field])) <= hi, (party, field, block[field])
+
+    long_name = "X" * 140
+    d["buyer"]["trd_nm"] = long_name
+    assert len(C.to_irp_json(d)["BuyerDtls"]["TrdNm"]) == 100
+
+
+def test_required_party_text_too_short_needs_fixing():
+    docs, _ = C.parse_excel("gstr1_detl.xlsx", _g1_report())
+    d = {x["doc_no"]: x for x in docs}["A004059"]
+    d["seller"] = {"gstin": SELLER, "lgl_nm": "Alpha", "addr1": "12 Market Road", "loc": "Pune", "pin": "411001", "stcd": "27"}
+    d["buyer"].update(lgl_nm="AB", addr1="5 Ring Road", loc="Mu", pin="400001")
+    C.prepare(d, today=date.today(), aato_band="5to10")
+    assert any("Buyer legal name 'AB' is too short" in e for e in d["errors"])
+    assert any("Buyer city/location 'Mu' is too short" in e for e in d["errors"])
+    assert "buyer_address" in C.problem_kinds(d)
