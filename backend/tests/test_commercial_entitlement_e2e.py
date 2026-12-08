@@ -1079,7 +1079,7 @@ def test_trademark_agent_codes_are_firm_wide_and_permission_based(client, env, m
     assert client.post(f"{base}/agents", json={"agent_code": "ZZ9"}, headers=staff).status_code == 200
 
     # an uploaded list imports through TradeMarx (stubbed) and is tagged with the agent code
-    async def fake_details(num, prefetched=None):
+    async def fake_details(num, prefetched=None, *, bulk=False):
         return {"application_number": num, "word_mark": f"MARK{num[-2:]}", "class_number": "9",
                 "tm_status": "Objected", "scrape_source": "trademarx"}
     monkeypatch.setattr(tp, "_fetch_details", fake_details)
@@ -1090,6 +1090,24 @@ def test_trademark_agent_codes_are_firm_wide_and_permission_based(client, env, m
     items = client.get(f"{base}/items", params={"agent": "AG123"}, headers=admin).json()
     assert {i["application_number"] for i in items["items"]} == {"5786788", "5786789"}
     assert client.get(f"{base}/overview", headers=admin).json()["stats"]["objected"] == 2
+
+    # a big uploaded sheet: the sheet's own class/date/status are used, nothing is looked up page by page,
+    # and the rows are left for the morning checks to complete
+    async def no_lookups(num, prefetched=None, *, bulk=False):
+        assert bulk, "a 60-row upload is a bulk import"
+        return {**prefetched, "application_number": num, "scrape_source": "upload"} if prefetched else {}
+    monkeypatch.setattr(tp, "_fetch_details", no_lookups)
+    rows = [{"application_number": str(7000000 + i), "class_number": "35", "filing_date": "2019-01-18",
+             "tm_status": "Registered"} for i in range(55)]
+    big = client.post(f"{base}/import", json={"application_numbers": [r["application_number"] for r in rows] +
+                                              [str(7100000 + i) for i in range(5)],
+                                              "full_details": rows, "agent_code": "AG123"}, headers=staff)
+    assert big.status_code == 200 and big.json()["total"] == 60
+    done = _wait_job(client, staff, big.json())
+    assert done["added"] == 60 and done["pending"] == 60 and "morning checks" in done["message"]
+    reg = client.get(f"{base}/items", params={"search": "7000001"}, headers=admin).json()["items"][0]
+    assert reg["tm_status"] == "Registered" and reg["class_number"] == "35" and reg["details_pending"] is True
+    assert reg["renewal_due"].startswith("2029-01-18")
 
     # another firm sees none of it
     _run(_seed(raw, "tm_other", ["compliance"], {"compliance": ["can_view_trademark_sphere"]}))

@@ -53,7 +53,8 @@ logger = logging.getLogger("trademark.portfolio")
 router = APIRouter(prefix="/api/trademark-sphere/portfolio", tags=["Trademark Portfolio"])
 IST = ZoneInfo("Asia/Kolkata")
 
-MAX_IMPORT = 2000
+MAX_IMPORT = 5000
+BULK_IMPORT = 50           # bigger lists: no page-by-page lookups during the import; the morning checks fill them in
 RECHECK_DAYS = 7          # each mark: status + look-alikes once a week
 STATUS_PER_RUN = 40       # of TradeMarx's 50 status lookups a day; past that the older lookup is used
 SEARCH_RESERVE = 25       # searches left for people using the page today
@@ -173,8 +174,11 @@ def classify(mine: str, theirs: str) -> Optional[str]:
 
 # ── import one application ─────────────────────────────────────────────────────
 
-async def _fetch_details(num: str, prefetched: Optional[dict] = None) -> Dict[str, Any]:
-    if tmx.configured():
+async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: bool = False) -> Dict[str, Any]:
+    """Details for one application. In a bulk import TradeMarx is used only while today's status lookups last
+    (keeping 10 for people), the uploaded sheet's own class/date/status fill in the rest, and nothing is looked
+    up page by page — the morning checks complete them a few dozen a day."""
+    if tmx.configured() and (not bulk or tmx.available("status", 10)):
         try:
             fields = tmx_fields(await tmx.status(num))
             if fields.get("word_mark") or fields.get("tm_status"):
@@ -184,8 +188,11 @@ async def _fetch_details(num: str, prefetched: Optional[dict] = None) -> Dict[st
                 logger.info("TradeMarx status %s: %s", num, exc)
         except Exception as exc:
             logger.info("TradeMarx status %s failed: %s", num, exc)
-    if prefetched and (prefetched.get("word_mark") or prefetched.get("tm_status")):
-        return {**prefetched, "application_number": num, "scrape_source": "ipindia-efiling"}
+    if prefetched and any(prefetched.get(k) for k in ("word_mark", "tm_status", "class_number", "filing_date")):
+        return {**prefetched, "application_number": num,
+                "scrape_source": prefetched.get("scrape_source") or ("upload" if bulk else "ipindia-efiling")}
+    if bulk:
+        return {}
     try:
         from backend.trademark_sphere import scrape_trademark
         raw = await scrape_trademark(num, "")
@@ -204,18 +211,38 @@ KEEP_FIELDS = (
 
 
 async def upsert_application(num: str, *, agent_code: str = "", source: str, user_id: str = "system",
-                             prefetched: Optional[dict] = None) -> str:
-    """Add or refresh one application. Returns "added", "updated" or "failed"."""
+                             prefetched: Optional[dict] = None, bulk: bool = False) -> str:
+    """Add or refresh one application. Returns "added" or "updated" (with "_pending" when the mark name is still
+    to come), or "failed" for an unusable number."""
     from backend.trademark_sphere import _compute_deadlines, _gen_reminders
     num = _norm_no(num)
     if not num:
         return "failed"
-    raw = await _fetch_details(num, prefetched)
+    raw = await _fetch_details(num, prefetched, bulk=bulk)
     now = _now()
     existing = await db.trademark_sphere.find_one({"application_number": num})
     fields = {k: raw.get(k) for k in KEEP_FIELDS if raw.get(k) not in (None, "")}
+    merged = {**(existing or {}), **fields}
+    if not merged.get("valid_upto") and "regist" in str(merged.get("tm_status") or "").lower():
+        # Indian registrations last 10 years from the application date (Trade Marks Act s.25); the sheet and
+        # TradeMarx often leave "valid upto" out, so estimate it — replaced once the real date is fetched.
+        from backend.trademark_sphere import _parse_date
+        filed = _parse_date(merged.get("filing_date"))
+        if filed:
+            try:
+                upto = filed.replace(year=filed.year + 10)
+            except ValueError:  # 29 Feb
+                upto = filed.replace(year=filed.year + 10, day=28)
+            fields["valid_upto"] = upto.isoformat()
+            fields["valid_upto_estimated"] = True
+    elif raw.get("valid_upto"):
+        fields["valid_upto_estimated"] = False
     deadlines = _compute_deadlines({**(existing or {}), **fields})
-    update: Dict[str, Any] = {"$set": {**fields, **deadlines, "last_fetched": now, "updated_at": now}}
+    # Without a mark name (sheet data only, or nothing found yet) leave last_fetched empty so the morning checks
+    # pick this application first.
+    complete = bool(raw.get("word_mark") or (existing or {}).get("word_mark"))
+    stamp = {"last_fetched": now, "details_pending": False} if complete else {"details_pending": True}
+    update: Dict[str, Any] = {"$set": {**fields, **deadlines, **stamp, "updated_at": now}}
     if raw.get("attorney"):
         update["$set"]["attorney"] = raw["attorney"]
     if raw.get("scrape_source"):
@@ -225,7 +252,7 @@ async def upsert_application(num: str, *, agent_code: str = "", source: str, use
     if existing:
         await db.trademark_sphere.update_one({"id": existing["id"]}, update)
         tm_id = existing["id"]
-        status = "updated" if raw else "failed"
+        status = "updated"
     else:
         tm_id = str(uuid.uuid4())
         doc = {
@@ -234,11 +261,13 @@ async def upsert_application(num: str, *, agent_code: str = "", source: str, use
             "attorney": raw.get("attorney", ""), "agent_codes": [agent_code] if agent_code else [],
             "client_id": "", "client_name": "", "reminder_emails": [], "reminders_enabled": True,
             "notes": f"Added via {source}", "added_via": source,
-            "last_fetched": now, "created_at": now, "updated_at": now, "created_by": user_id,
+            **stamp, "created_at": now, "updated_at": now, "created_by": user_id,
             "scrape_source": raw.get("scrape_source", ""),
         }
         await db.trademark_sphere.insert_one(doc)
-        status = "added" if raw else "failed"
+        status = "added"
+    if not complete:
+        status += "_pending"  # saved, but the mark name / latest status is still to come
     try:
         await _gen_reminders(tm_id, {**(existing or {}), **fields})
     except Exception:
@@ -259,22 +288,29 @@ def _new_job(kind: str, total: int = 0, **extra) -> Dict[str, Any]:
 async def _import_many(job: Dict[str, Any], numbers: List[str], *, agent_code: str, source: str, user_id: str,
                        prefetched: Optional[Dict[str, dict]] = None):
     sem = asyncio.Semaphore(4)
+    bulk = len(numbers) > BULK_IMPORT
 
     async def one(num: str):
         async with sem:
             try:
                 result = await upsert_application(num, agent_code=agent_code, source=source, user_id=user_id,
-                                                  prefetched=(prefetched or {}).get(num))
+                                                  prefetched=(prefetched or {}).get(num), bulk=bulk)
             except Exception:
                 logger.exception("import %s failed", num)
                 result = "failed"
+            if result.endswith("_pending"):
+                job["pending"] = job.get("pending", 0) + 1
+                result = result[: -len("_pending")]
             job[result] = job.get(result, 0) + 1
             job["done"] += 1
 
     try:
         await asyncio.gather(*(one(n) for n in numbers))
         job["status"] = "done"
-        job["message"] = f"{job['added']} added, {job['updated']} updated, {job['failed']} not found"
+        job["message"] = f"{job['added']} added, {job['updated']} updated" + (f", {job['failed']} not found" if job["failed"] else "")
+        if job.get("pending"):
+            job["message"] += (f". {job['pending']} still need their mark name and latest status — the morning checks "
+                               f"fill in about {STATUS_PER_RUN} a day (TradeMarx's free limit)")
     except Exception as exc:
         job["status"], job["message"] = "error", str(exc)[:300]
     finally:

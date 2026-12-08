@@ -12,7 +12,7 @@ import { toast } from 'sonner';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
 import { PageStatCards } from '@/components/layout/PageHeader';
-import { extractApplicationNumbers, statusTone } from '@/lib/trademarkPortfolio';
+import { extractApplicationNumbers, parseApplicationSheet, statusTone } from '@/lib/trademarkPortfolio';
 
 const BLUE = '#1F6FB2';
 const BASE = '/trademark-sphere/portfolio';
@@ -131,6 +131,8 @@ function ConnectAgentModal({ onClose, onStarted }) {
   // upload
   const [pasted, setPasted] = useState('');
   const [fileNums, setFileNums] = useState([]);
+  const [fileDetails, setFileDetails] = useState([]);
+  const [fileKind, setFileKind] = useState('');
   const [fileName, setFileName] = useState('');
 
   const loadCaptcha = useCallback(async () => {
@@ -147,17 +149,19 @@ function ConnectAgentModal({ onClose, onStarted }) {
     if (!file) return;
     setFileName(file.name);
     try {
-      let text;
-      if (/\.(xlsx|xls)$/i.test(file.name)) {
+      let rows;
+      if (/\.(xlsx|xls|csv)$/i.test(file.name)) {
         const XLSX = await import('xlsx');
-        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-        text = wb.SheetNames.map((n) => XLSX.utils.sheet_to_csv(wb.Sheets[n])).join('\n');
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' }); // dates stay Excel day numbers (no time-zone shift)
+        rows = wb.SheetNames.flatMap((n) => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }));
       } else {
-        text = await file.text();
+        rows = (await file.text()).split(/\r?\n/).map((l) => l.split(/[,;\t]/));
       }
-      const nums = extractApplicationNumbers(text);
-      setFileNums(nums);
-      if (!nums.length) toast.error('No application numbers found in that file.');
+      const parsed = parseApplicationSheet(rows);
+      setFileNums(parsed.numbers);
+      setFileDetails(parsed.details);
+      setFileKind(parsed.kind);
+      if (!parsed.numbers.length) toast.error('No application numbers found in that file.');
     } catch { toast.error("Couldn't read that file. Use .xlsx, .csv or .txt."); }
   };
 
@@ -187,7 +191,9 @@ function ConnectAgentModal({ onClose, onStarted }) {
         onStarted(job);
       } else {
         if (!uploadNums.length) { toast.error('Paste application numbers or choose a file.'); return; }
-        const { data: job } = await api.post(`${BASE}/import`, { application_numbers: uploadNums, agent_code: code, source: 'upload' });
+        const { data: job } = await api.post(`${BASE}/import`, {
+          application_numbers: uploadNums, agent_code: code, source: 'upload', full_details: fileDetails,
+        });
         onStarted(job);
       }
     } catch (e) {
@@ -273,7 +279,12 @@ function ConnectAgentModal({ onClose, onStarted }) {
                 <Upload className="w-3.5 h-3.5" />{fileName || 'Choose Excel, CSV or text file'}
                 <input type="file" accept=".xlsx,.xls,.csv,.txt" className="hidden" onChange={(e) => readFile(e.target.files?.[0])} />
               </label>
-              <p className={`text-[12px] ${t.muted}`}>{uploadNums.length} application number{uploadNums.length === 1 ? '' : 's'} found. Any column works — we pick out the numbers.</p>
+              <p className={`text-[12px] ${t.muted}`}>
+                {uploadNums.length} application number{uploadNums.length === 1 ? '' : 's'} found
+                {fileKind === 'efiling-history' ? ` — read as an IP India eFiling history: ${fileDetails.length} applications filed (with class, date and status) plus ${uploadNums.length - fileDetails.length} referred to by later forms. Transaction numbers are left out.`
+                  : fileKind === 'header' ? ' from the "Application No" column.'
+                  : '. Any column works — we pick out the numbers.'}
+              </p>
             </>
           )}
 
@@ -399,7 +410,8 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd 
                   <td className={td}>
                     <div className="flex items-center gap-2">
                       {r.trademark_image_url ? <img src={r.trademark_image_url} alt="" className="w-7 h-7 object-contain border bg-white" loading="lazy" /> : null}
-                      <span className="font-semibold">{r.word_mark || '—'}</span>
+                      {r.word_mark ? <span className="font-semibold">{r.word_mark}</span>
+                        : <span className={`text-[11px] ${t.muted}`} title="Filled in by the morning checks, about 40 a day">{r.details_pending ? 'Name coming' : '—'}</span>}
                     </div>
                     {(r.agent_codes || []).length > 0 && <div className={`text-[11px] ${t.muted}`}>Agent {r.agent_codes.join(', ')}</div>}
                   </td>
