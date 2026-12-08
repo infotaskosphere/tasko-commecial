@@ -464,9 +464,27 @@ class AgentEfilingPortal:
 
         s.user_id = user_id.strip()
 
+        # Pop-ups (alert/confirm) are accepted, and their text kept: Playwright dismisses them by
+        # default, which cancels a confirm() on submit and hides alerts such as "Invalid Captcha".
+        dialog_messages: List[str] = []
+
+        def _on_dialog(dialog):
+            try:
+                if dialog.type == "alert":  # confirm questions are not errors
+                    dialog_messages.append((dialog.message or "").strip())
+                dialog.accept()
+            except Exception:
+                pass
+
+        try:
+            page.on("dialog", _on_dialog)
+        except Exception:
+            pass
+
         try:
             # ── Fill and submit login form ──────────────────────────────────
             logger.info("Filling login form for user: %s", user_id)
+            self._choose_login_with(page)
             self._fill_field(page, [
                 "#txtUserID", "input[name='txtUserID']",
                 "input[id*='UserID' i]", "input[type='text']:first-of-type",
@@ -477,16 +495,21 @@ class AgentEfilingPortal:
                 "input[type='password']", "input[id*='Password' i]",
             ], password)
 
-            self._fill_field(page, [
+            # The portal says its captcha "contains numerals and capital letters".
+            filled = self._fill_field(page, [
                 "#txtCaptcha", "input[name='txtCaptcha']",
-                "input[id*='aptcha' i]", "input[placeholder*='captcha' i]",
-            ], captcha.strip())
+                "input[id*='aptcha' i]", "input[name*='aptcha' i]", "input[placeholder*='captcha' i]",
+            ], captcha.strip().upper())
+            if not filled:
+                self._log_login_form(page)
+                raise RuntimeError("Could not find the captcha box on the IP India sign-in page. Use Upload list for now.")
 
             # Click login button
             clicked = False
-            for sel in ["#btnLogin", "input[name='btnLogin']", "input[type='submit']",
-                         "button[type='submit']", "input[value*='Login' i]",
-                         "button:has-text('Login')"]:
+            for sel in ["#btnLogin", "input[name='btnLogin']", "[id*='btnLogin' i]", "[name*='btnLogin' i]",
+                         "input[type='submit']", "button[type='submit']", "input[type='image']",
+                         "input[value*='Login' i]", "input[value*='Sign in' i]",
+                         "button:has-text('Login')", "a[id*='Login' i]"]:
                 try:
                     el = page.query_selector(sel)
                     if el and el.is_visible():
@@ -508,14 +531,19 @@ class AgentEfilingPortal:
             current_url = page.url
             logger.info("Post-login URL: %s", current_url)
 
-            # Check login failure
-            if "frmLoginNew" in current_url or "login" in current_url.lower():
-                pg_text = page.inner_text("body").lower()
-                if any(kw in pg_text for kw in ["invalid", "wrong", "incorrect", "captcha error", "authentication failed"]):
-                    raise RuntimeError(
-                        "Login failed — invalid user ID, password, or captcha. "
-                        "Please try again with correct credentials."
-                    )
+            # Still on the sign-in page means IP India did not accept the sign-in.
+            if "frmloginnew" in current_url.lower() or "/login" in current_url.lower():
+                self._log_login_form(page)
+                reason = next((m for m in dialog_messages if m), "") or self._login_error_text(page)
+                logger.info("eFiling sign-in not accepted (clicked=%s, dialogs=%s, message=%r)",
+                            clicked, len(dialog_messages), reason[:200])
+                if reason:
+                    raise RuntimeError(f"IP India did not accept the sign-in: {reason[:200]}")
+                raise RuntimeError(
+                    "IP India did not accept the sign-in and stayed on its login page. "
+                    "Check the user ID and password, and type the captcha exactly as shown "
+                    "(numbers and capital letters), using a fresh captcha."
+                )
 
             # ── Scrape all application numbers ──────────────────────────────
             all_nums = self._scrape_all_pages(page)
@@ -537,9 +565,10 @@ class AgentEfilingPortal:
                         logger.debug("Dashboard probe %s -> %s", url, e)
 
             if not all_nums:
+                logger.info("eFiling signed in at %s but no application list was found", page.url)
                 raise RuntimeError(
-                    "Logged in successfully, but no TM applications found on your dashboard. "
-                    "Your portfolio may be empty or the page structure has changed."
+                    "Signed in to IP India, but no applications were found on the agent's pages. "
+                    "Use Upload list with the eFiling history export for now."
                 )
 
             logger.info("Found %d application numbers for agent %s", len(all_nums), user_id)
@@ -563,13 +592,72 @@ class AgentEfilingPortal:
             self._close_pw(session_id)
             self._sessions.pop(session_id, None)
 
+    def _choose_login_with(self, page) -> None:
+        """Set the "Login With" choice to User ID when nothing usable is selected."""
+        try:
+            for sel in page.query_selector_all("select"):
+                if not sel.is_visible():
+                    continue
+                options = sel.eval_on_selector_all(
+                    "option", "els => els.map(o => ({v: o.value, t: (o.textContent || '').trim(), s: o.selected}))"
+                )
+                chosen = next((o for o in options if o["s"]), None)
+                if chosen and chosen["v"] not in ("", "0", "-1") and "select" not in chosen["t"].lower():
+                    continue
+                target = next((o for o in options if "user" in o["t"].lower()), None) or next(
+                    (o for o in options if o["v"] not in ("", "0", "-1")), None
+                )
+                if target:
+                    sel.select_option(value=target["v"])
+                    logger.info("eFiling 'Login With' set to %r", target["t"])
+        except Exception as exc:
+            logger.debug("Login With choice not set: %s", exc)
+
+    def _log_login_form(self, page) -> None:
+        """Log the sign-in form's field names and types (never values) to show selector mismatches."""
+        try:
+            fields = page.eval_on_selector_all(
+                "input, select, button, a[onclick], a[href*='doPostBack']",
+                "els => els.filter(e => e.offsetParent !== null).slice(0, 30).map(e => "
+                "[e.tagName.toLowerCase(), e.type || '', e.id || '', e.name || '', "
+                "(e.type === 'password' ? '' : (e.value || e.textContent || '')).trim().slice(0, 30)].join('|'))",
+            )
+            logger.info("eFiling login form fields: %s", fields)
+        except Exception as exc:
+            logger.debug("Could not read login form: %s", exc)
+
+    def _login_error_text(self, page) -> str:
+        """The portal's own error line on the sign-in page, if it shows one."""
+        for sel in ["[id*='lblMsg' i]", "[id*='lblError' i]", "[id*='Error' i]", "[id*='Msg' i]",
+                    ".error", ".alert-danger", ".text-danger", "span[style*='red' i]", "font[color*='red' i]"]:
+            try:
+                for el in page.query_selector_all(sel):
+                    text = (el.inner_text() or "").strip()
+                    if text and el.is_visible() and len(text) < 300:
+                        return text
+            except Exception:
+                continue
+        try:
+            body = page.inner_text("body")
+        except Exception:
+            return ""
+        for line in body.splitlines():
+            low = line.strip().lower()
+            if any(k in low for k in ("invalid", "incorrect", "wrong", "not match", "expired", "locked", "blocked")):
+                return line.strip()[:200]
+        return ""
+
     def _fill_field(self, page, selectors: List[str], value: str) -> bool:
         for sel in selectors:
             try:
                 el = page.query_selector(sel)
                 if el and el.is_visible():
-                    el.triple_click()
-                    el.fill(value)
+                    el.fill(value)  # fill() clears the field first (ElementHandle has no triple_click)
+                    try:
+                        el.dispatch_event("change")
+                        el.dispatch_event("blur")
+                    except Exception:
+                        pass
                     return True
             except Exception:
                 continue
