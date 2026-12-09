@@ -1830,6 +1830,48 @@ function ModeToggle({ mode, setMode }) {
 
 /* ── Step 4: GSTR-9 ────────────────────────────────────────────────────── */
 
+/* ── Late fee estimate for GSTR-9 (shown under Table 9) ────────────────── */
+
+function LateFeeEstimate({ rid }) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [filedOn, setFiledOn] = useState(todayIso);
+  const [res, setRes] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let live = true;
+    setErr('');
+    api.get(`/gst-annual/returns/${rid}/late-fee`, { params: { filed_on: filedOn } })
+      .then((r) => { if (live) setRes(r.data); })
+      .catch(() => { if (live) { setRes(null); setErr('Could not calculate the late fee.'); } });
+    return () => { live = false; };
+  }, [rid, filedOn]);
+  return (
+    <div className="mt-3 border border-slate-200 dark:border-slate-700 p-3 text-xs">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="font-semibold text-slate-700 dark:text-slate-200">Late fee estimate (GSTR-9)</span>
+        <label className="flex items-center gap-2 text-slate-500">If filed on
+          <input type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)}
+            className="border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1 text-xs" />
+        </label>
+        {res && (
+          <span className="text-slate-700 dark:text-slate-200">
+            Due {res.due_date} · {res.days_late} day{res.days_late === 1 ? '' : 's'} late ·
+            <b className="tabular-nums"> CGST ₹{Number(res.cgst).toLocaleString('en-IN')} + SGST ₹{Number(res.sgst).toLocaleString('en-IN')} = ₹{Number(res.total).toLocaleString('en-IN')}</b>
+            {res.capped ? ' (capped)' : ''}
+          </span>
+        )}
+        {err && <span className="text-rose-600">{err}</span>}
+      </div>
+      {res && (
+        <p className="mt-1.5 text-slate-500">
+          ₹{res.per_day_per_head} a day per head, capped at {res.cap_percent_per_head}% of turnover (₹{Number(res.cap_per_head).toLocaleString('en-IN')} per head). {res.note}
+          {' '}Enter the figure in the Late fee row above if it applies.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Gstr9Step({ data, rid, onChanged, onDrill, onNext }) {
   const [part, setPart] = useState('II');
   const [mode, setMode] = useState('compare');
@@ -1865,6 +1907,7 @@ function Gstr9Step({ data, rid, onChanged, onDrill, onNext }) {
             <div key={t} className="mb-6">
               <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">{G9_TITLES[t]}</h4>
               <ReviewGrid rows={rows} form="gstr9" rid={rid} colLabels={data.col_labels} onChanged={onChanged} onDrill={onDrill} mode={mode} />
+              {t === '9' && <LateFeeEstimate rid={rid} />}
             </div>
           );
         })}

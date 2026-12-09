@@ -422,6 +422,21 @@ async def compute(rid: str, current_user: User = Depends(get_current_user)):
     }
 
 
+@router.get("/returns/{rid}/late-fee")
+async def late_fee(rid: str, filed_on: Optional[str] = None, state_turnover: Optional[float] = None,
+                   current_user: User = Depends(get_current_user)):
+    """Late fee for GSTR-9 if filed on `filed_on` (default: today). Informational: enter the figure in Table 9."""
+    from datetime import date as _date
+    from . import late_fee as LF
+    ret = await _get(rid)
+    try:
+        when = _date.fromisoformat(filed_on) if filed_on else _date.today()
+    except ValueError:
+        raise HTTPException(400, "filed_on must be YYYY-MM-DD")
+    fy = E.FY(ret["fy"])
+    return LF.compute_late_fee(float(ret.get("aggregate_turnover") or 0), state_turnover, LF.due_date_for(fy.end.year), when)
+
+
 # ── review actions ───────────────────────────────────────────────────────────
 
 

@@ -304,6 +304,7 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
     F.row("7A", "7", "As per rule 37 (payment beyond 180 days)", CT, None, r37["total"] if ds["purchases"] else None, prefer="books",
           drill=D("rule37"))
     F.row("7A1", "7", "As per rule 37A (supplier did not file GSTR-3B)", CT, None, None)
+    F.row("7A2", "7", "As per rule 38 (ITC reduced for exempt supplies by banking / financial companies)", CT, None, None)
     F.row("7B", "7", "As per rule 39 (ISD)", CT, None, None)
     F.row("7C", "7", "As per rule 42 (estimate — review)", CT, None, r4243["rule42"] if ds["purchases"] else None, prefer="books")
     F.row("7D", "7", "As per rule 43 (estimate — review)", CT, None, r4243["rule43"] if ds["purchases"] else None, prefer="books")
@@ -312,7 +313,7 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
     F.row("7G", "7", "Reversal of TRAN-II credit", CT, None, None)
     oth_less_37 = None if rev_oth is None else {k: max(0.0, rev_oth[k] - F.f("7A", k)) for k in AMT}
     F.row("7H", "7", "Other reversals", CT, oth_less_37, None, note="Portal: GSTR-3B 4(B)(2) less the rule 37 amount in 7A.")
-    F.row("7I", "7", "Total ITC reversed (A to H)", CT, fn=lambda: F.combine(["7A", "7A1", "7B", "7C", "7D", "7E", "7F", "7G", "7H"], cols=CT))
+    F.row("7I", "7", "Total ITC reversed (A to H)", CT, fn=lambda: F.combine(["7A", "7A1", "7A2", "7B", "7C", "7D", "7E", "7F", "7G", "7H"], cols=CT))
     F.row("7J", "7", "Net ITC available for utilisation (6O − 7I)", CT, fn=lambda: F.combine(["6O"], ["7I"], cols=CT))
     if rev_rul is not None or rev_oth is not None:
         tot3b = {k: (rev_rul or {}).get(k, 0) + (rev_oth or {}).get(k, 0) for k in AMT}
@@ -353,7 +354,9 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
           _sum([r for r in ds["gstr2b"] if r["cat"] == "IMPG" and fy.in_fy(_d(r["date"]))], lambda r: True) if ds["gstr2b"] else None,
           _sum(imp_g, lambda r: True) if ds["purchases"] else None, drill=D("imports"))
     F.row("8H", "8", "IGST credit availed on import of goods (as per 6E)", CT, fn=lambda: F.combine(["6E-ip", "6E-cg"], cols=CT))
-    F.row("8I", "8", "Difference (G − H)", CT, fn=lambda: F.combine(["8G"], ["8H"], cols=CT))
+    F.row("8H1", "8", "IGST credit on import of goods of this year availed in the next year (before the cut-off)", CT, None, None,
+          note="Enter manually from GSTR-3B of April to October of the next year.")
+    F.row("8I", "8", "Difference (G − (H + H1))", CT, fn=lambda: F.combine(["8G"], ["8H", "8H1"], cols=CT))
     F.row("8J", "8", "ITC available but not availed on import of goods", CT, None, None)
     F.row("8K", "8", "Total ITC to be lapsed in current year (E + F + J)", CT, fn=lambda: F.combine(["8E", "8F", "8J"], cols=CT))
 
