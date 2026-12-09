@@ -47,6 +47,7 @@ from backend.modules.finix_ai.banking.models_banking import BankAccountCreate, M
 
 from backend.models import User
 from backend import bank_statement_parser as _bsp
+from backend import bank_line_rules as _blr
 from backend.accounting_core import get_default_account_id, try_auto_post
 from backend.platform_owner import is_platform_owner
 from backend.tenant_runtime import (
@@ -410,13 +411,25 @@ async def _read_pdf_statement(contents: bytes, filename: str, password: Optional
     if tables and tables["check"].get("ok"):
         tables["reader"] = "pdf_tables"
         return tables
+    # Rows laid out as plain text lines (no table grid): read them without AI, using the
+    # running balance to tell debits from credits.
+    text_read = None
+    try:
+        text_read, _ = await _asyncio.to_thread(_bsp.parse_pdf_text, _texts)
+    except Exception:
+        text_read = None
+    if text_read and text_read["transactions"]:
+        text_read["reader"] = "pdf_text"
+        if text_read["check"].get("ok") and (not tables or text_read["check"]["rows"] >= tables["check"]["rows"]):
+            return text_read
     ai_rows = await _parse_pdf_statement_via_ai(contents, filename, password)
     ai = _bsp.finalize(ai_rows) if ai_rows else None
     if ai:
         ai["reader"] = "ai"
-    candidates = [c for c in (tables, ai) if c and c["transactions"]]
+    candidates = [c for c in (tables, text_read, ai) if c and c["transactions"]]
     if not candidates:
         return _bsp.finalize([])
+    # Fewest balance breaks first, then the most rows.
     best = min(candidates, key=lambda c: (c["check"]["breaks"], -c["check"]["rows"]))
     if best is tables:
         best["reader"] = "pdf_tables"
@@ -1184,6 +1197,12 @@ async def upload_statement(
 
     now = datetime.now(timezone.utc).isoformat()
     saved, matched_count, posted_count, auto_suspensed_count = [], 0, 0, 0
+    auto_classified_count = 0
+    bank_coa: List[dict] = []
+    if auto_match:
+        bank_coa = await db.chart_of_accounts.find(
+            {"company_id": bank_acct.get("company_id", "")}, {"_id": 0, "id": 1, "name": 1, "code": 1, "type": 1, "account_type": 1, "category": 1}
+        ).to_list(5000)
 
     # ── Duplicates (re-uploading an overlapping statement) ──
     # A row is a duplicate only when the same date, amount and direction are already on file
@@ -1259,6 +1278,29 @@ async def upload_statement(
                         doc["journal_entry_id"] = entry_id
                         posted_count += 1
             else:
+                # ── Lines the bank writes itself (charges, interest credited) ──
+                # No document exists for these, so they used to land in Suspense every month.
+                # With a matching head in the chart of accounts they are posted straight to it;
+                # anything less certain (GST on charges, interest debited) becomes a suggestion.
+                rule = _blr.classify_bank_line(doc["description"], doc["debit"], doc["credit"])
+                head = _blr.pick_head(rule, bank_coa) if rule else None
+                if rule and head and rule.get("auto"):
+                    rule_match = {"type": rule["kind"], "id": head["id"], "label": head.get("name") or rule["label"]}
+                    entry_id = await _auto_post_for_match(bank_acct.get("company_id", ""), doc, rule_match, current_user.id)
+                    if entry_id:
+                        doc["matched_type"] = rule["kind"]
+                        doc["matched_id"] = head["id"]
+                        doc["matched_label"] = head.get("name") or rule["label"]
+                        doc["journal_entry_id"] = entry_id
+                        doc["auto_classified"] = rule["category"]
+                        auto_classified_count += 1
+                        posted_count += 1
+                        matched_count += 1
+                elif rule and head:
+                    doc["suggested_match"] = {"matched_type": rule["kind"], "matched_id": head["id"],
+                                              "matched_label": head.get("name") or rule["label"],
+                                              "pending_approval": True, "reason": f"bank_rule:{rule['category']}"}
+            if auto_match and not doc.get("matched_type") and not match:
                 # ── No confident match: park to Suspense instead of dropping the line ──
                 # A statement line that matches nothing used to stay completely
                 # unposted — matched_type/journal_entry_id both None, zero impact
@@ -1314,7 +1356,21 @@ async def upload_statement(
         "success": True,
         "bank_account_id": bank_account_id, "transactions_saved": len(saved),
         "auto_matched": matched_count, "auto_posted": posted_count,
-        "auto_suspensed": auto_suspensed_count, "duplicates_skipped": duplicates,
+        "auto_suspensed": auto_suspensed_count, "auto_classified": auto_classified_count, "duplicates_skipped": duplicates,
+        "closing_summary": {
+            # What is left for a person to do once the statement is in.
+            "lines_read": len(parsed_rows),
+            "lines_saved": len(saved),
+            "settled_to_documents": matched_count - auto_classified_count,
+            "posted_to_bank_heads": auto_classified_count,
+            "parked_in_suspense": auto_suspensed_count,
+            "parked_debit_total": round(sum(float(t.get("debit") or 0) for t in saved if t.get("auto_suspensed")), 2),
+            "parked_credit_total": round(sum(float(t.get("credit") or 0) for t in saved if t.get("auto_suspensed")), 2),
+            "awaiting_approval": sum(1 for t in saved if t.get("suggested_match")),
+            "opening_balance": (summary or {}).get("opening_balance"),
+            "closing_balance": (summary or {}).get("closing_balance"),
+            "balances_agree": bool(((summary or {}).get("check") or {}).get("ok")),
+        },
         "statement": statement, "transactions": saved,
         "warnings": warnings,
     }

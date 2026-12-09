@@ -548,6 +548,103 @@ def parse_pdf_tables(contents: bytes, password: Optional[str] = None) -> Tuple[O
     return finalize(txns, stated_opening=opening, stated_closing=closing, skipped=skipped), texts
 
 
+
+# ── Text-only PDFs (no table grid) ──────────────────────────────────────────
+
+_DATE_START = re.compile(
+    rf"^\s*(\d{{1,2}}[/.-]\d{{1,2}}[/.-]\d{{2,4}}|\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}[ -]({_MONTHS})[a-z]*[ -,]*\d{{2,4}})\b", re.I)
+_AMT_TOKEN = re.compile(r"(?<![\w.])(\(?-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}\)?-?)(?:\s?(Cr|Dr|CR|DR|C|D)\b)?", re.I)
+_SKIP_LINE = re.compile(
+    r"^\s*(page\b|statement\b|account (no|number|name|type|statement)|customer\b|branch\b|ifsc|micr|cust id|address|"
+    r"date\s+(narration|particulars|description)|txn date|tran date|"
+    r"this is a computer|registered office|www\.|contact|toll|closing balance|total\b|grand total|"
+    r"opening balance|brought forward|b/f|c/f|carried forward)", re.I)
+_OPENING = re.compile(r"(opening balance|brought forward|b/f|balance b/?f)[^\d-]*(-?[\d,]+\.\d{2})\s*(cr|dr)?", re.I)
+_CLOSING = re.compile(r"(closing balance|balance c/?f|carried forward)[^\d-]*(-?[\d,]+\.\d{2})\s*(cr|dr)?", re.I)
+
+
+def _signed(token: str, suffix: Optional[str]) -> Optional[float]:
+    v = parse_amount(token + (f" {suffix}" if suffix else ""))
+    return v
+
+
+def parse_pdf_text(texts: List[str]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Read a text PDF whose rows are plain lines ("01/04/2026 NEFT-ABC 1,000.00 51,000.00") without a
+    table grid. The last amount on a line is the running balance, the one before it the transaction
+    amount; the balance movement from the previous row says whether it was a debit or a credit, so no
+    column positions are needed. A line without a date continues the narration of the row above."""
+    txns: List[dict] = []
+    opening = closing = None
+    skipped = 0
+    prev_bal: Optional[float] = None
+    for page in texts:
+        for raw in (page or "").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            m_open = _OPENING.search(line)
+            if m_open and not _DATE_START.match(line):
+                opening = parse_amount(m_open.group(2) + (" " + m_open.group(3) if m_open.group(3) else ""))
+                prev_bal = opening if prev_bal is None else prev_bal
+                continue
+            m_close = _CLOSING.search(line)
+            if m_close and not _DATE_START.match(line):
+                closing = parse_amount(m_close.group(2) + (" " + m_close.group(3) if m_close.group(3) else ""))
+                continue
+            dm = _DATE_START.match(line)
+            if not dm:
+                if txns and not _SKIP_LINE.match(line) and not _AMT_TOKEN.search(line) and len(line) < 160:
+                    txns[-1]["description"] = (txns[-1]["description"] + " " + line).strip()
+                continue
+            d = parse_date(dm.group(1))
+            if not d:
+                continue
+            rest = line[dm.end():].strip()
+            # optional value date right after the transaction date
+            vd = _DATE_START.match(rest)
+            if vd and parse_date(vd.group(1)):
+                rest = rest[vd.end():].strip()
+            amts = list(_AMT_TOKEN.finditer(rest))
+            if not amts:
+                skipped += 1
+                continue
+            bal_m = amts[-1] if len(amts) >= 2 else None
+            amt_m = amts[-2] if len(amts) >= 2 else amts[-1]
+            amount = _signed(amt_m.group(1), None)
+            balance = _signed(bal_m.group(1), bal_m.group(2)) if bal_m else None
+            if amount is None:
+                skipped += 1
+                continue
+            amount = abs(amount)
+            narration = rest[:amt_m.start()].strip(" -|")
+            ref = ""
+            mref = re.search(r"\b(\d{6,})\b", narration)
+            if mref:
+                ref = mref.group(1)
+            debit = credit = 0.0
+            suffix = (amt_m.group(2) or "").lower()
+            if suffix in ("dr", "d"):
+                debit = amount
+            elif suffix in ("cr", "c"):
+                credit = amount
+            elif balance is not None and prev_bal is not None:
+                if abs(prev_bal + amount - balance) <= 0.011:
+                    credit = amount
+                elif abs(prev_bal - amount - balance) <= 0.011:
+                    debit = amount
+                else:
+                    debit = amount
+            else:
+                debit = amount           # finalize() flips it once the next balance shows the direction
+            txns.append({"date": d, "description": narration, "reference": ref,
+                         "debit": round(debit, 2), "credit": round(credit, 2), "balance_after": balance})
+            if balance is not None:
+                prev_bal = balance
+    if len(txns) < 1:
+        return None, texts
+    return finalize(txns, stated_opening=opening, stated_closing=closing, skipped=skipped), texts
+
+
 def parse_file(contents: bytes, filename: str) -> Dict[str, Any]:
     """CSV / XLS / XLSX / HTML / text statement -> result dict (see finalize)."""
     return grid_to_transactions(read_grid(contents, filename))

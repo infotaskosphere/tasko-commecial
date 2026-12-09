@@ -5,7 +5,7 @@ import {
   Landmark, ShieldCheck, Maximize2, Minimize2, Settings, User,
   Loader2, Lightbulb
 } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import '@/ai-copilot-drawer.css';
@@ -276,17 +276,22 @@ export default function AICopilotDrawer({ isOpen, onClose, isDark, user }) {
     }
   };
 
-  if (!isOpen) return null;
-
+  // AnimatePresence keeps the drawer mounted while it slides out (it used to vanish
+  // instantly because the component returned null), and the component itself stays
+  // mounted so the conversation survives closing.
   return (
-    <div id="ai-search-drawer" data-ai-drawer="true" className="pointer-events-none fixed inset-0 z-[250] flex justify-end">
-      {/* Visual scrim only: underlying module navigation stays clickable. */}
+    <AnimatePresence>
+    {isOpen && (
+    <div key="ai-drawer" id="ai-search-drawer" data-ai-drawer="true" className="pointer-events-none fixed inset-0 z-[250] flex justify-end">
+      {/* Visual scrim only: underlying module navigation stays clickable.
+          No backdrop-blur: blurring the whole page on every animation frame was the main cause of the stutter. */}
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
+        transition={{ duration: 0.18 }}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-slate-900/30 backdrop-blur-[2px]"
+        className="pointer-events-none absolute inset-0 bg-slate-900/25"
       />
 
       {/* Drawer Container (Strict zero curve) */}
@@ -294,8 +299,9 @@ export default function AICopilotDrawer({ isOpen, onClose, isDark, user }) {
         initial={{ x: '100%' }}
         animate={{ x: 0 }}
         exit={{ x: '100%' }}
-        transition={{ type: 'spring', damping: 28, stiffness: 300 }}
-        className={`pointer-events-auto relative h-full flex flex-col border-l shadow-2xl transition-all duration-300 ease-in-out ${
+        transition={{ type: 'tween', ease: [0.22, 1, 0.36, 1], duration: 0.28 }}
+        style={{ willChange: 'transform' }}
+        className={`pointer-events-auto relative h-full flex flex-col border-l shadow-2xl transition-[max-width] duration-300 ease-in-out ${
           isExpanded ? 'w-full max-w-[720px]' : 'w-full max-w-[490px]'
         } ${isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-800'}`}
       >
@@ -806,5 +812,7 @@ export default function AICopilotDrawer({ isOpen, onClose, isDark, user }) {
         </form>
       </motion.div>
     </div>
+    )}
+    </AnimatePresence>
   );
 }

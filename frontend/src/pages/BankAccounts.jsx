@@ -544,7 +544,11 @@ function BankAccountsInner() {
         const msg = warnings[0] || 'No transactions could be read from this file.';
         toast.error(msg);
       } else {
-        toast.success(`${data.transactions_saved} transactions read · ${data.auto_matched} matched · ${data.auto_posted} posted to ledger`);
+        const cs = data.closing_summary || {};
+        toast.success(`${data.transactions_saved} transactions read · ${data.auto_matched} matched · ${data.auto_posted} posted to ledger`
+          + (cs.posted_to_bank_heads ? ` · ${cs.posted_to_bank_heads} bank charges/interest booked` : '')
+          + (cs.parked_in_suspense ? ` · ${cs.parked_in_suspense} in Suspense for review` : '')
+          + (cs.awaiting_approval ? ` · ${cs.awaiting_approval} awaiting your approval` : ''));
         warnings.forEach(w => toast.warning ? toast.warning(w) : toast(w));
         setLastStatement(data.statement ? { ...data.statement, saved: data.transactions_saved, duplicates: data.duplicates_skipped || 0, warnings } : null);
         setFile(null);

@@ -327,6 +327,15 @@ function FinixDashboardInner() {
     }
   };
 
+  // The company the user picked by hand in this dashboard's dropdown. Kept separate from
+  // the shared 'accountingReports:lastCompanyId' key, which other pages and automatic
+  // fallbacks also write — that is how an unrelated company (the first in the list) used
+  // to end up preselected.
+  const FINIX_MANUAL_COMPANY_KEY = 'finix:manualCompanyChoice';
+  const persistManualCompanyChoice = (cid) => {
+    try { if (cid) localStorage.setItem(FINIX_MANUAL_COMPANY_KEY, String(cid)); } catch {}
+  };
+
   const persistCompanySelection = (cid) => {
     try {
       if (cid) localStorage.setItem('accountingReports:lastCompanyId', String(cid));
@@ -1131,15 +1140,16 @@ function FinixDashboardInner() {
         return;
       }
       if (list.length) {
-        const stored = localStorage.getItem('accountingReports:lastCompanyId') || '';
-        const canonicalOwnerCompany = isPlatformOwnerUser
-          ? (list.find((c) => String(c.id || '') === ownerCompanyId) ||
-             list.find((c) => c.is_platform_owner_workspace === true))
-          : null;
-        if (isPlatformOwnerUser && canonicalOwnerCompany) {
-          initialCid = canonicalOwnerCompany.id;
-        } else if (stored === ALL_COMPANIES_ID || (stored && list.some((c) => c.id === stored))) {
-          initialCid = stored;
+        // Open on the company the user last picked by hand; otherwise show every company
+        // together (a single company is simply selected).
+        let manual = '';
+        try { manual = localStorage.getItem(FINIX_MANUAL_COMPANY_KEY) || ''; } catch {}
+        if (manual === ALL_COMPANIES_ID && list.length > 1) {
+          initialCid = ALL_COMPANIES_ID;
+        } else if (manual && list.some((c) => c.id === manual)) {
+          initialCid = manual;
+        } else if (list.length > 1) {
+          initialCid = ALL_COMPANIES_ID;
         } else {
           initialCid = list[0].id;
         }
@@ -1157,6 +1167,7 @@ function FinixDashboardInner() {
     if (val === ALL_COMPANIES_ID) {
       setCompanyId(val);
       persistCompanySelection(val);
+      persistManualCompanyChoice(val);
       fetchAggregateMetrics(companies);
       return;
     }
@@ -1164,6 +1175,7 @@ function FinixDashboardInner() {
       const resolved = resolveAuthorizedCompanyId(val);
       setCompanyId(resolved);
       persistCompanySelection(resolved);
+      persistManualCompanyChoice(resolved);
       fetchMetrics(resolved);
     } catch (error) {
       toast.error(error?.message || 'This company is not available to the current account.');
