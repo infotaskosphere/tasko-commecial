@@ -33,14 +33,14 @@ body:not(.website-surface) #root [data-radix-dialog-content],
 body:not(.website-surface) #root [data-radix-dialog-content] *,
 body:not(.website-surface) #root [data-radix-popper-content-wrapper] > *,
 body:not(.website-surface) #root [data-radix-popper-content-wrapper] > * *{border-radius:0!important}
-body:not(.website-surface) #root header img.rounded-full,body:not(.website-surface) #root header .rounded-full img,body:not(.website-surface) #root header [data-avatar],body:not(.website-surface) #root aside img.rounded-full,body:not(.website-surface) #root aside .rounded-full img,body:not(.website-surface) #root [role="dialog"] img.rounded-full,body:not(.website-surface) #root [data-radix-dialog-content] img.rounded-full{border-radius:9999px!important}
+body:not(.website-surface) #root header img.rounded-full,body:not(.website-surface) #root header .rounded-full img,body:not(.website-surface) #root aside img.rounded-full,body:not(.website-surface) #root aside .rounded-full img,body:not(.website-surface) #root [role="dialog"] img.rounded-full,body:not(.website-surface) #root [data-radix-dialog-content] img.rounded-full{border-radius:9999px!important}
 body:not(.website-surface) #root header{height:64px!important;min-height:64px!important;border-radius:0!important;backdrop-filter:blur(10px)}
 body:not(.website-surface) #root header button,body:not(.website-surface) #root header a,body:not(.website-surface) #root header [role="button"]{border-radius:0!important;box-shadow:none;transform:none!important}
 body:not(.website-surface) #root header button{min-height:36px}body:not(.website-surface) #root header .p-2{width:36px;height:36px;padding:0!important}
 body:not(.website-surface) #root header .w-8.sm\\:w-\[54px\]{width:54px!important;height:32px!important}
 body:not(.website-surface) #root header [data-user-menu] > button{height:36px!important;min-height:36px!important;padding-top:4px!important;padding-bottom:4px!important}
-body:not(.website-surface) #root header [data-user-menu] > button > div:first-child{width:28px!important;height:28px!important}
-body:not(.website-surface) #root header .rounded-full{border-radius:0!important}body:not(.website-surface) #root header [data-user-menu] img{border-radius:9999px!important}
+body:not(.website-surface) #root header [data-user-menu] > button > div:first-child{width:32px!important;height:32px!important}
+body:not(.website-surface) #root header .rounded-full{border-radius:0!important}body:not(.website-surface) #root header [data-user-menu] img{border-radius:0!important}
 body:not(.website-surface) #root header + div{border-radius:0!important;height:40px!important;min-height:40px!important}
 body:not(.website-surface) #root header + div button,body:not(.website-surface) #root header + div a,body:not(.website-surface) #root [data-section-switcher] button,body:not(.website-surface) #root [data-section-switcher] a{border-radius:0!important;min-height:40px!important;height:40px!important;box-shadow:none!important;transform:none!important}
 body:not(.website-surface) #root aside{border-radius:0!important;box-shadow:10px 0 30px rgba(0,0,0,.22)!important}
@@ -51,7 +51,7 @@ body:not(.website-surface) #root aside .sidebar-scroll a:hover{transform:transla
 body:not(.website-surface) #root aside .sidebar-scroll a[class*="bg-white/[0.09]"]{border-color:rgba(255,255,255,.12)!important;box-shadow:0 4px 14px rgba(0,0,0,.18)!important}
 body:not(.website-surface) #root aside .sidebar-scroll a > span.absolute,body:not(.website-surface) #root aside .sidebar-scroll a .absolute.left-full{border-radius:0!important}
 body:not(.website-surface) #root aside > div:last-child{padding:10px!important}body:not(.website-surface) #root aside > div:last-child button{height:40px!important;min-height:40px!important;border-radius:0!important;box-shadow:0 2px 8px rgba(0,0,0,.12)!important}
-body:not(.website-surface) #root [class*="rounded-"]{border-radius:0!important}body:not(.website-surface) #root img.rounded-full,body:not(.website-surface) #root [data-user-menu] img{border-radius:9999px!important}
+body:not(.website-surface) #root [class*="rounded-"]{border-radius:0!important}body:not(.website-surface) #root img.rounded-full,body:not(.website-surface) #root [data-user-menu] [data-nothing]{border-radius:9999px!important}
 body:not(.website-surface) [role="dialog"],body:not(.website-surface) [data-radix-dialog-content],body:not(.website-surface) [data-radix-popper-content-wrapper] > *,body:not(.website-surface) [data-radix-menu-content],body:not(.website-surface) [data-radix-select-content],body:not(.website-surface) [data-radix-dropdown-menu-content],body:not(.website-surface) [data-radix-popover-content],body:not(.website-surface) [data-floating-ui-portal] > *{border-radius:0!important}
 
 /* WEBSITE STUDIO: only the shared application top chrome is normalized here.
@@ -61,8 +61,8 @@ body.website-builder-surface #root header{height:64px!important;min-height:64px!
 body.website-builder-surface #root header button,body.website-builder-surface #root header a,body.website-builder-surface #root header [role="button"]{height:36px!important;min-height:36px!important;border-radius:0!important;box-shadow:none!important;transform:none!important}
 body.website-builder-surface #root header .p-2{width:36px!important;height:36px!important;padding:0!important}
 body.website-builder-surface #root header [data-user-menu] > button{height:36px!important;min-height:36px!important;padding-top:4px!important;padding-bottom:4px!important}
-body.website-builder-surface #root header [data-user-menu] > button > div:first-child{width:28px!important;height:28px!important}
-body.website-builder-surface #root header [data-user-menu] img{border-radius:9999px!important}
+body.website-builder-surface #root header [data-user-menu] > button > div:first-child{width:32px!important;height:32px!important}
+body.website-builder-surface #root header [data-user-menu] img{border-radius:0!important}
 body.website-builder-surface #root #top-module-switcher-bar{height:40px!important;min-height:40px!important;background:#fff!important;border-top:0!important;border-bottom:1px solid #e2e8f0!important;border-radius:0!important;box-shadow:none!important}
 body.website-builder-surface #root #top-module-switcher-bar button,
 body.website-builder-surface #root #top-module-switcher-bar a{height:40px!important;min-height:40px!important;border-radius:0!important;background:transparent!important;color:#1F6FB2!important;box-shadow:none!important;transform:none!important}
