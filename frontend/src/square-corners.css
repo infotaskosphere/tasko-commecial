@@ -38,6 +38,10 @@
   border-radius: 9999px !important;
 }
 
+/* Notepad binder: punched holes are round, wire rings have rounded ends. */
+#root main [data-np-hole] { border-radius: 50% !important; }
+#root main [data-np-ring] { border-radius: 5px 5px 6px 6px !important; }
+
 /* Body-level portals (toasts, tooltips, hover cards) render outside #root, so
  * the rules above never reached them. Website surfaces keep their own styling. */
 body:not(.website-surface) [data-sonner-toaster] { --border-radius: 0px; }

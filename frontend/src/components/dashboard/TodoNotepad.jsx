@@ -10,6 +10,24 @@ import { Calendar as CalendarComponent } from '../ui/calendar';
 const HAND = "'Caveat', 'Segoe Print', 'Bradley Hand', 'Comic Sans MS', cursive";
 const LINE = 36; // ruled-line height in px; every row sits on one line
 
+// Notepad sheets: two plain sheets sit under the top one; only the top sheet moves. Every few seconds its
+// bottom-right corner folds back and the page lifts a little from the spiral edge, then settles flat.
+const NP_CSS = `
+.np-stage{perspective:1100px}
+.np-sheet{position:absolute;inset:0}
+.np-back2{transform:translate(5px,6px)}
+.np-back1{transform:translate(2.5px,3px);box-shadow:0 14px 22px -8px rgba(40,30,10,.35),0 3px 6px rgba(40,30,10,.18)}
+.np-top{transform-origin:50% 0;animation:np-fly 7s cubic-bezier(.45,.05,.4,1) infinite}
+.np-fold,.np-shade{position:absolute;right:0;bottom:0;width:0;height:0;pointer-events:none;z-index:3}
+.np-fold{background:linear-gradient(315deg,rgba(255,255,255,0) 0%,rgba(255,255,255,0) 48%,#e8dfc2 49%,#fffdf5 100%);filter:drop-shadow(-4px -4px 5px rgba(40,30,10,.35));animation:np-fold 7s cubic-bezier(.45,.05,.4,1) infinite}
+.np-shade{background:linear-gradient(315deg,rgba(40,30,10,.22),transparent 70%);animation:np-shade 7s cubic-bezier(.45,.05,.4,1) infinite}
+@keyframes np-fly{0%,48%,100%{transform:none}62%{transform:rotateX(-3deg) rotateZ(-.4deg) translateZ(6px)}76%{transform:rotateX(-6deg) rotateZ(-.9deg) translateZ(14px)}90%{transform:rotateX(-1.5deg) rotateZ(-.2deg) translateZ(3px)}}
+@keyframes np-fold{0%,48%,100%{width:0;height:0}62%{width:30px;height:30px}76%{width:62px;height:62px}90%{width:18px;height:18px}}
+@keyframes np-shade{0%,48%,100%{width:0;height:0}62%{width:60px;height:60px}76%{width:110px;height:110px}90%{width:40px;height:40px}}
+@media (prefers-reduced-motion: reduce){.np-top,.np-fold,.np-shade{animation:none}}
+`;
+
+
 const ymd = (d) => {
   if (!d) return '';
   const s = String(d);
@@ -72,14 +90,22 @@ export default function TodoNotepad({
   const highlight = (color) => ({ background: `linear-gradient(transparent 40%, ${color} 40%, ${color} 88%, transparent 88%)` });
 
   return (
-    <div className="relative h-full flex flex-col" style={{ background: c.paper, border: `1px solid ${c.edge}`, boxShadow: `4px 4px 0 ${c.edge}, 8px 8px 0 ${c.shadow}` }}
-      data-testid="todo-notepad">
-      {/* spiral binding */}
-      <div className="flex items-center justify-around px-4 flex-shrink-0" style={{ height: 26, background: c.bind }} aria-hidden="true">
+    <div className="np-stage relative h-full" data-testid="todo-notepad">
+      <style>{NP_CSS}</style>
+      <div aria-hidden="true" className="np-sheet np-back2" style={{ background: c.paper, border: `1px solid ${c.edge}` }} />
+      <div aria-hidden="true" className="np-sheet np-back1" style={{ background: c.paper, border: `1px solid ${c.edge}` }} />
+      <div className="np-top relative h-full flex flex-col" style={{ background: c.paper, border: `1px solid ${c.edge}`, boxShadow: '0 1px 2px rgba(40,30,10,.2)' }}>
+      {/* spiral binding: punched round holes with silver wire rings through them */}
+      <div className="relative flex-shrink-0" style={{ height: 30, background: c.bind, boxShadow: 'inset 0 -2px 3px rgba(0,0,0,.35)' }} aria-hidden="true">
         {Array.from({ length: 12 }).map((_, i) => (
-          <span key={i} style={{ width: 11, height: 11, borderRadius: '50%', background: c.hole, boxShadow: 'inset 0 2px 2px rgba(0,0,0,.35)' }} />
+          <React.Fragment key={i}>
+            <span data-np-hole style={{ position: 'absolute', top: 9, left: `calc(${(i + 0.5) * (100 / 12)}% - 6px)`, width: 12, height: 12, background: 'radial-gradient(circle at 50% 35%, #05101c 30%, #16273a 100%)', boxShadow: 'inset 0 2px 3px rgba(0,0,0,.8), 0 1px 0 rgba(255,255,255,.28)' }} />
+            <span data-np-ring style={{ position: 'absolute', top: 2, left: `calc(${(i + 0.5) * (100 / 12)}% - 5px)`, width: 10, height: 30, background: 'linear-gradient(90deg,#6c7480,#e9edf2 38%,#fff 50%,#9aa3ae 72%,#586069)', boxShadow: '1px 3px 3px rgba(0,0,0,.4)' }} />
+          </React.Fragment>
         ))}
       </div>
+      <span aria-hidden="true" className="np-shade" />
+      <span aria-hidden="true" className="np-fold" />
 
       {/* title */}
       <div className="flex items-end justify-between flex-shrink-0" style={{ padding: '10px 16px 4px 54px' }}>
@@ -170,6 +196,7 @@ export default function TodoNotepad({
           <div className="h-full" style={{ width: `${pct}%`, background: 'repeating-linear-gradient(45deg, #22C55E 0 6px, #16A34A 6px 12px)', transition: 'width .3s' }} />
         </div>
         <span className="whitespace-nowrap">Click a line for details</span>
+      </div>
       </div>
     </div>
   );
