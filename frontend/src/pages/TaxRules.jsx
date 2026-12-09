@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Scale, RefreshCw, Plus, History, Undo2 } from 'lucide-react';
+import { Scale, RefreshCw, Plus, History, Undo2, Upload } from 'lucide-react';
+import '@/tasks-action-bar.css';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -65,6 +66,51 @@ export default function TaxRules() {
   const [open, setOpen] = useState({});
   const [form, setForm] = useState({ key: '', value: null, effective_from: '', source: '', note: '' });
   const [saving, setSaving] = useState(false);
+
+  // Notification upload: the software reads it and proposes changes; nothing is saved until Apply.
+  const [reading, setReading] = useState(false);
+  const [review, setReview] = useState(null);       // { filename, proposals }
+  const [picked, setPicked] = useState({});
+  const [pasted, setPasted] = useState('');
+  const [showPaste, setShowPaste] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const fileRef = React.useRef(null);
+
+  const readNotification = async (file) => {
+    setReading(true);
+    try {
+      const fd = new FormData();
+      if (file) fd.append('file', file);
+      if (!file) fd.append('text', pasted);
+      const { data: d } = await api.post('/statutory-rules/notifications/extract', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 });
+      setReview(d);
+      setPicked({});
+      if (!d.proposals.length) toast.info('No change to the rules in this notification, or the rules already match it.');
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || 'Could not read this notification');
+    } finally {
+      setReading(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  const applyPicked = async () => {
+    const chosen = (review?.proposals || []).filter((_, i) => picked[i]);
+    if (!chosen.length) return toast.error('Tick the changes you want to apply');
+    setApplying(true);
+    let done = 0;
+    for (const c of chosen) {
+      try {
+        await api.post('/statutory-rules', { key: c.key, value: c.value, effective_from: c.effective_from,
+          source: `Notification ${review.filename || '(pasted text)'}`.slice(0, 280), note: c.quote || '' });
+        done += 1;
+      } catch (e) {
+        toast.error(`${c.label.slice(0, 40)}…: ${e?.response?.data?.detail || 'could not save'}`);
+      }
+    }
+    setApplying(false);
+    if (done) { toast.success(`${done} change${done === 1 ? '' : 's'} applied. Transactions dated on or after each date now use them.`); setReview(null); await load(); }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -137,6 +183,54 @@ export default function TaxRules() {
         </div>
         <Button variant="outline" size="sm" onClick={load} className="gap-1.5"><RefreshCw className="h-4 w-4" />Refresh</Button>
       </div>
+
+      {data?.can_edit && (
+        <div className="space-y-2">
+          <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Notification tools"
+            style={{ gridAutoColumns: 'unset', gridTemplateColumns: '2fr 1fr' }}>
+            <button type="button" data-tone="primary" disabled={reading} onClick={() => fileRef.current?.click()}>
+              <Upload className="h-4 w-4" /> {reading ? 'Reading notification…' : 'Upload notification (PDF)'}
+            </button>
+            <button type="button" onClick={() => setShowPaste((v) => !v)}>Paste notification text</button>
+            <input ref={fileRef} type="file" accept=".pdf,.txt" className="hidden" onChange={(e) => e.target.files?.[0] && readNotification(e.target.files[0])} />
+          </div>
+          {showPaste && (
+            <div className={card}>
+              <Textarea value={pasted} onChange={(e) => setPasted(e.target.value)} rows={6} placeholder="Paste the text of the notification here" />
+              <Button className="mt-2" size="sm" disabled={reading || pasted.trim().length < 40} onClick={() => readNotification(null)}>Read</Button>
+            </div>
+          )}
+          {review && (
+            <div className={card}>
+              <p className="font-bold text-sm mb-1">Review proposed changes{review.filename ? ` — ${review.filename}` : ''}</p>
+              <p className="text-xs text-slate-400 mb-3">Nothing changes until you tick the changes that are right and press Apply. Check each line against the notification.</p>
+              {review.proposals.length === 0 ? <p className="text-sm text-slate-500">No change to the rules was found.</p> : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead><tr className="text-left text-[11px] uppercase tracking-wider text-slate-400"><th className="p-2"></th><th className="p-2">Rule</th><th className="p-2">Current</th><th className="p-2">Proposed</th><th className="p-2">Applies from</th><th className="p-2">Line in the notification</th></tr></thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+                      {review.proposals.map((c, i) => (
+                        <tr key={`${c.key}-${i}`}>
+                          <td className="p-2"><input type="checkbox" checked={!!picked[i]} onChange={() => setPicked((p) => ({ ...p, [i]: !p[i] }))} aria-label="Apply this change" /></td>
+                          <td className="p-2 max-w-xs">{c.label}</td>
+                          <td className="p-2">{showValue(c.kind, c.current)}</td>
+                          <td className="p-2 font-semibold">{showValue(c.kind, c.value)}</td>
+                          <td className="p-2 whitespace-nowrap">{c.effective_from}</td>
+                          <td className="p-2 text-xs text-slate-500 max-w-md">{c.quote ? `“${c.quote}”` : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="flex gap-2 mt-3">
+                <Button size="sm" disabled={applying || !review.proposals.length} onClick={applyPicked}>{applying ? 'Applying…' : 'Apply selected'}</Button>
+                <Button size="sm" variant="outline" onClick={() => setReview(null)}>Discard</Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {Object.entries(groups).map(([group, rules]) => (
         <div key={group} className={card}>

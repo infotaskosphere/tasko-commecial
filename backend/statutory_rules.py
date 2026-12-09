@@ -17,13 +17,14 @@ Read with ``rule(key, on_date)`` (sync, uses the cache) or ``await get_rule(...)
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import time
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from backend.dependencies import db, get_current_user
@@ -247,6 +248,65 @@ async def add_version(body: NewVersion, current_user: User = Depends(get_current
     await refresh(force=True)
     logger.info("Statutory rule %s: new version from %s (%s)", body.key, day, body.source)
     return {"success": True, "version": doc}
+
+
+# ── Reading a notification: propose changes, never apply them ─────────────────
+@router.post("/notifications/extract")
+async def extract_notification(file: Optional[UploadFile] = File(None), text: str = Form(""),
+                               current_user: User = Depends(get_current_user)):
+    """Read an uploaded notification (text PDF) or pasted text and PROPOSE rule changes.
+
+    Nothing is saved here. The Platform Owner reviews the proposals and applies the ones that are right
+    through the normal ``POST /api/statutory-rules`` route, which records the source and the log."""
+    if not _can_edit(current_user):
+        raise HTTPException(403, "Only the Platform Owner can update tax rules.")
+    body = (text or "").strip()
+    filename = ""
+    if file is not None:
+        filename = file.filename or ""
+        raw = await file.read()
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(413, "The file is larger than 15 MB.")
+        if filename.lower().endswith(".pdf"):
+            from backend.ai.pdf_text_extractor import extract_searchable_pdf_text
+            body = extract_searchable_pdf_text(raw, max_pages=40).strip()
+        else:
+            try:
+                body = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                body = ""
+    if len(body) < 40:
+        raise HTTPException(422, "Could not read any text from this file. Upload a PDF that has selectable text, or paste the notification text.")
+    from backend.gst_annual.engine import llm_json
+    catalogue = [{"key": k, "meaning": d["label"], "kind": d["kind"]} for k, d in DEFAULTS.items()]
+    result = await llm_json(
+        "Below is an Indian tax notification. List ONLY changes it makes to values in this register of rules. "
+        "For each change give: key (exactly one of the register keys), value (same shape as the rule kind: a number for amount/day, "
+        "a list of numbers for rate_list), effective_from (YYYY-MM-DD, the date the notification says it applies from), "
+        "quote (the exact sentence from the notification that makes the change). Do not guess: if the notification does not "
+        "state a date or a value, leave that change out. Reply as {\"changes\": [...]}; use an empty list if nothing applies.\n\n"
+        f"REGISTER: {json.dumps(catalogue)}\n\nNOTIFICATION:\n{body[:24000]}", max_tokens=2500)
+    if result is None:
+        raise HTTPException(503, "The reading service is not available right now. Add the rule by hand, or try again later.")
+    await refresh(force=True)
+    today = _iso(None)
+    proposals = []
+    for ch in (result.get("changes") if isinstance(result, dict) else None) or []:
+        key = ch.get("key")
+        if key not in DEFAULTS:
+            continue
+        try:
+            value = _validate(key, ch.get("value"))
+            day = _iso(ch.get("effective_from"))
+        except Exception:
+            continue
+        current = _pick(_versions_for(key, _CACHE["versions"]), today)
+        if current and current.get("value") == value:
+            continue                                    # already in force: nothing to change
+        proposals.append({"key": key, "label": DEFAULTS[key]["label"], "group": DEFAULTS[key]["group"], "kind": DEFAULTS[key]["kind"],
+                          "current": (current or {}).get("value"), "value": value, "effective_from": day,
+                          "quote": str(ch.get("quote") or "")[:500]})
+    return {"filename": filename, "characters_read": len(body), "proposals": proposals}
 
 
 @router.post("/{version_id}/withdraw")
