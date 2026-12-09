@@ -90,7 +90,7 @@ function Caricature({ gender, seed }) {
 }
 
 let _n = 0;
-export default function UserAvatar({ user, name, photo, gender, size = 40, className = "", style, title, rounded = false }) {
+export default function UserAvatar({ user, name, photo, gender, size = 40, className = "", style, title, rounded = false, bare = false }) {
   const uid = React.useMemo(() => `${++_n}`, []);
   const nm = name || user?.full_name || user?.name || user?.user_name || user?.email || "";
   const src = photo !== undefined ? photo : user?.profile_picture || user?.photo || user?.avatar || null;
@@ -105,10 +105,10 @@ export default function UserAvatar({ user, name, photo, gender, size = 40, class
   const badge = Math.max(10, Math.round(size * 0.34));
   return (
     <span data-avatar className={`${cls} ${ident ? "relative" : ""}`}
-      style={ident ? { ...box, boxShadow: `inset 0 0 0 ${size >= 56 ? 3 : 2}px ${ident.color}` } : box}
+      style={ident && !bare ? { ...box, boxShadow: `inset 0 0 0 ${size >= 56 ? 3 : 2}px ${ident.color}` } : box}
       title={title ? title : ident ? `${nm} · ${ident.label}` : nm}>
       {src && !broken
-        ? <img src={src} alt={nm} className="w-full h-full object-cover" onError={() => setBroken(true)} />
+        ? <img src={src} alt={nm} className="block w-full h-full object-cover" style={{ objectPosition: "center" }} onError={() => setBroken(true)} />
         : <Caricature gender={g} seed={seed} />}
       {ident && (
         <span aria-hidden="true" className="absolute right-0 bottom-0 flex items-center justify-center"
