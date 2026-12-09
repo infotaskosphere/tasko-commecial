@@ -90,7 +90,7 @@ function Caricature({ gender, seed }) {
 }
 
 let _n = 0;
-export default function UserAvatar({ user, name, photo, gender, size = 40, className = "", style, title, rounded = false, bare = false }) {
+export default function UserAvatar({ user, name, photo, gender, size = 40, className = "", style, title, rounded = false, bare = false, noBadge = false }) {
   const uid = React.useMemo(() => `${++_n}`, []);
   const nm = name || user?.full_name || user?.name || user?.user_name || user?.email || "";
   const src = photo !== undefined ? photo : user?.profile_picture || user?.photo || user?.avatar || null;
@@ -110,7 +110,7 @@ export default function UserAvatar({ user, name, photo, gender, size = 40, class
       {src && !broken
         ? <img src={src} alt={nm} className="block w-full h-full object-cover" style={{ objectPosition: "center" }} onError={() => setBroken(true)} />
         : <Caricature gender={g} seed={seed} />}
-      {ident && (
+      {ident && !noBadge && (
         <span aria-hidden="true" className="absolute right-0 bottom-0 flex items-center justify-center"
           style={{ width: badge, height: badge, background: ident.color }}>
           <svg viewBox="0 0 24 24" width={badge * 0.66} height={badge * 0.66} fill="#fff"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5L3 8z" /></svg>
