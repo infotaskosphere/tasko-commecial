@@ -1956,6 +1956,7 @@ function HsnTables({ hsn, hv }) {
 function Gstr9cStep({ data, rid, onChanged, onDrill, onNext }) {
   const [table, setTable] = useState('5');
   const [mode, setMode] = useState('compare');
+  const [showG9, setShowG9] = useState(false);
   const g9c = data.gstr9c;
   const val = (id) => { const r = g9c.find((x) => x.id === id); return r ? Object.values(r.final).reduce((s, v) => s + n2(v), 0) : 0; };
   const t = G9C_TABLES.find((x) => x.id === table);
@@ -1981,8 +1982,25 @@ function Gstr9cStep({ data, rid, onChanged, onDrill, onNext }) {
               <button key={x.id} onClick={() => setTable(x.id)} className={`px-3 py-1.5 rounded-lg text-xs font-medium ${table === x.id
                 ? 'bg-indigo-600 text-white' : 'bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 hover:bg-indigo-50'}`}>{x.label}</button>
             ))}
-            <div className="ml-auto"><ModeToggle mode={mode} setMode={setMode} /></div>
+            <div className="ml-auto flex items-center gap-2">
+              {table === '9' && (
+                <button onClick={() => setShowG9((v) => !v)}
+                  className={`px-3 py-1.5 text-xs font-medium border ${showG9 ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-indigo-50'}`}>
+                  {showG9 ? 'Hide GSTR-9 Table 9' : 'Show GSTR-9 Table 9 too'}
+                </button>
+              )}
+              <ModeToggle mode={mode} setMode={setMode} />
+            </div>
           </div>
+          {table === '9' && showG9 && (
+            <div className="mb-6">
+              <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">GSTR-9 Table 9 — Tax paid (as declared in the annual return)</h4>
+              <ReviewGrid rows={data.gstr9.filter((r) => r.table === '9')} form="gstr9" rid={rid} colLabels={data.col_labels} onChanged={onChanged} onDrill={onDrill} mode={mode} />
+            </div>
+          )}
+          {table === '9' && (
+            <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">GSTR-9C Table 9 — Rate-wise liability. Interest, late fee, penalty and others are shown under Central, State/UT, Integrated and Cess, as in the form.</h4>
+          )}
           <ReviewGrid rows={rows} form="gstr9c" rid={rid} colLabels={data.col_labels} onChanged={onChanged} onDrill={onDrill} mode={mode} />
         </div>
         <div className="xl:col-span-2 space-y-4">

@@ -374,6 +374,8 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
     det = defaultdict(float)
     cash = zero()
     interest = late_fee = 0.0
+    interest_by: Dict[str, float] = {}
+    late_by: Dict[str, float] = {}
     any_pay = False
     for p, b in ds["gstr3b"].items():
         if not fy.period_in_fy(p):
@@ -385,6 +387,10 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
         add_to(cash, pay.get("cash") or {})
         interest += float(pay.get("interest") or 0)
         late_fee += float(pay.get("late_fee") or 0)
+        for k, v in (pay.get("interest_by") or {}).items():
+            interest_by[k] = interest_by.get(k, 0.0) + float(v or 0)
+        for k, v in (pay.get("late_fee_by") or {}).items():
+            late_by[k] = late_by.get(k, 0.0) + float(v or 0)
     books_payable = {k: F.f("4N", k) for k in TAX}
     for head, key, itc_map in (("IGST", "iamt", {"itc_igst": "i_pdi", "itc_cgst": "i_pdc", "itc_sgst": "i_pds"}),
                                ("CGST", "camt", {"itc_igst": "c_pdi", "itc_cgst": "c_pdc"}),
@@ -404,8 +410,9 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
     # Interest, late fee, penalty and other can only be paid in cash (no ITC), so the portal shows
     # Tax payable and Paid through cash for them, plus total paid and difference.
     CP = ["payable", "cash"]
-    _table9_totals(F.row("9-interest", "9", "Interest", CP, {"payable": interest, "cash": interest} if any_pay else None, None))
-    _table9_totals(F.row("9-latefee", "9", "Late fee", CP, {"payable": late_fee, "cash": late_fee} if any_pay else None, None))
+    r_int = _table9_totals(F.row("9-interest", "9", "Interest", CP, {"payable": interest, "cash": interest} if any_pay else None, None))
+    r_late = _table9_totals(F.row("9-latefee", "9", "Late fee", CP, {"payable": late_fee, "cash": late_fee} if any_pay else None, None))
+    r_int["heads"], r_late["heads"] = dict(interest_by), dict(late_by)
     _table9_totals(F.row("9-penalty", "9", "Penalty", CP, None, None))
     _table9_totals(F.row("9-other", "9", "Other", CP, None, None))
 
@@ -568,18 +575,34 @@ def build_gstr9c(ds: dict, g9: Form, cls: dict, overrides: Dict[str, float]) -> 
         rid = f"9-{rate:g}{'RC' if rc else ''}"
         rate_rows.append(rid)
         F.row(rid, "9", f"{rate:g}%{' (reverse charge)' if rc else ''}", C5, None, rounded(v), prefer="books", drill=D9(rate, rc))
-    for rid, label, src in (("9-interest", "Interest", "9-interest"), ("9-latefee", "Late fee", "9-latefee"),
-                            ("9-penalty", "Penalty", "9-penalty"), ("9-other", "Others", "9-other")):
-        F.row(rid, "9", label, C5, None, {"iamt": g9.f(src, "payable")}, prefer="books")
+    # Interest, late fee, penalty and others are reported in the tax columns (Central, State/UT, Integrated,
+    # Cess) of Table 9, rows L to O of the form, never in the taxable value column. The head split comes from
+    # GSTR-3B; where it is not known, late fee is shared equally between CGST and SGST (it is levied under
+    # both) and the other items go to Integrated tax until edited.
+    def split(rid: str, col: str) -> Dict[str, float]:
+        row = g9.rows.get(rid) or {}
+        total = float((row.get("final") or {}).get(col) or 0)
+        heads = {k: float(v or 0) for k, v in (row.get("heads") or {}).items()}
+        base = sum(heads.values())
+        if total and base > 0:
+            return {k: round(total * heads.get(k, 0.0) / base, 2) for k in TAX}
+        if rid == "9-latefee":
+            return {"iamt": 0.0, "camt": round(total / 2, 2), "samt": round(total - round(total / 2, 2), 2), "csamt": 0.0}
+        return {"iamt": round(total, 2), "camt": 0.0, "samt": 0.0, "csamt": 0.0}
+
+    CHARGE_ROWS = (("9-interest", "Interest"), ("9-latefee", "Late fee"), ("9-penalty", "Penalty"), ("9-other", "Others"))
+    for rid, label in CHARGE_ROWS:
+        F.row(rid, "9", label, C5, None, split(rid, "payable"), prefer="books")
     F.row("9P", "9", "Total amount to be paid as per tables above", C5,
-          fn=lambda: F.combine(rate_rows + ["9-interest", "9-latefee", "9-penalty", "9-other"]))
+          fn=lambda: F.combine(rate_rows + [r for r, _ in CHARGE_ROWS]))
     paid = {}
     for key in TAX:
         r = g9.rows.get(f"9-{key}") or {}
         fin = r.get("final") or {}
         paid[key] = sum(float(fin.get(c) or 0) for c in ("cash", "itc_igst", "itc_cgst", "itc_sgst", "itc_cess"))
-    paid["iamt"] += sum(sum(float((g9.rows.get(x) or {}).get("final", {}).get(c) or 0) for c in ("cash",))
-                        for x in ("9-interest", "9-latefee", "9-penalty", "9-other"))
+    for rid, _ in CHARGE_ROWS:
+        for key, share in split(rid, "cash").items():
+            paid[key] += share
     F.row("9Q", "9", "Total amount paid as declared in the annual return (GSTR-9 Table 9)", C5, {**paid, "txval": 0.0}, None, editable=False)
     F.row("9R", "9", "Un-reconciled payment of amount (Q − P)", C5, fn=lambda: F.combine(["9Q"], ["9P"]))
     F.row("11", "11", "Additional amount payable but not paid (due to reasons in Tables 6, 8 and 10)", C5,

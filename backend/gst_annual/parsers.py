@@ -363,12 +363,17 @@ def parse_gstr3b(obj: Any) -> Dict[str, Any]:
         for x in (body.get("inward_sup") or {}).get("isup_details", []) or []:
             inward[str(x.get("ty") or "").upper()] = {"inter": r2(num(x.get("inter"))), "intra": r2(num(x.get("intra")))}
         pay = body.get("tx_pmt") or body.get("taxpayble") or {}
-        paid = {"cash": dict(_ZERO), "itc": dict(_ZERO), "interest": 0.0, "late_fee": 0.0}
+        paid = {"cash": dict(_ZERO), "itc": dict(_ZERO), "interest": 0.0, "late_fee": 0.0,
+                "interest_by": {"iamt": 0.0, "camt": 0.0, "samt": 0.0, "csamt": 0.0}, "late_fee_by": {"camt": 0.0, "samt": 0.0}}
         for row in pay.get("pdcash", []) or []:
             for src, dst in (("ipd", "iamt"), ("cpd", "camt"), ("spd", "samt"), ("cspd", "csamt")):
                 paid["cash"][dst] += num(row.get(src))
             paid["interest"] += num(row.get("i_intrpd")) + num(row.get("c_intrpd")) + num(row.get("s_intrpd")) + num(row.get("cs_intrpd"))
             paid["late_fee"] += num(row.get("c_lfeepd")) + num(row.get("s_lfeepd"))
+            for src, dst in (("i_intrpd", "iamt"), ("c_intrpd", "camt"), ("s_intrpd", "samt"), ("cs_intrpd", "csamt")):
+                paid["interest_by"][dst] += num(row.get(src))
+            paid["late_fee_by"]["camt"] += num(row.get("c_lfeepd"))
+            paid["late_fee_by"]["samt"] += num(row.get("s_lfeepd"))
         pditc = pay.get("pditc") or {}
         paid["itc_detail"] = {k: r2(num(pditc.get(k))) for k in
                               ("i_pdi", "i_pdc", "i_pds", "c_pdi", "c_pdc", "s_pdi", "s_pds", "cs_pdcs")}
