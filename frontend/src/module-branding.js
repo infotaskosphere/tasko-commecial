@@ -21,7 +21,7 @@ const routeModule = () => {
   if (p === '/engagex' || p.startsWith('/engagex/')) return 'engagex';
   if (/^\/(compliance-dashboard|compliance|gst-reconciliation|trademark-sphere|roc-sphere|mis-report|salary-slips)(\/|$)/.test(p)) return 'compliance';
   if (/^\/(client-proposals-dashboard|leads|quotations|client-discussion)(\/|$)/.test(p)) return 'proposals';
-  if (/^\/(finix-dashboard|invoicing|purchase|bank-accounts|chart-of-accounts|journal-entries|accounting-reports|accounting-books|day-book|cash-bank-book|cash-flow|outstanding-report|bank-reconciliation|depreciation|tds-tcs|financial-ratios|comparative-report|yearly-report|opening-balances|accounting-audit-trail|bulk-import|due-dates|import-invoices)(\/|$)/.test(p)) return 'accounts';
+  if (/^\/(finix-dashboard|invoicing|purchase|bank-accounts|chart-of-accounts|journal-entries|accounting-reports|tax-rules|accounting-books|day-book|cash-bank-book|cash-flow|outstanding-report|bank-reconciliation|depreciation|tds-tcs|financial-ratios|comparative-report|yearly-report|opening-balances|accounting-audit-trail|bulk-import|due-dates|import-invoices)(\/|$)/.test(p)) return 'accounts';
   if (/^\/(people-matrix|users|leave|payroll|hr|recruitment)(\/|$)/.test(p)) return 'people-matrix';
   if (/^\/aiweave(\/|$)/.test(p)) return 'aiweave';
   if (/^\/(records-dashboard|dsc|documents|clients|passwords|client-approvals)(\/|$)/.test(p)) return 'records';

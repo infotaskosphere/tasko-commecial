@@ -66,6 +66,7 @@ const ROUTE_PAGE_PREFIXES = {
     ['can_view_bank', '/bank-reconciliation'],
     ['can_view_gst_portal_sync', '/gst-portal-sync'],
     ['can_view_accounting_integrity', '/accounting-integrity'],
+    ['can_view_accounting_reports', '/tax-rules'],
     ['can_view_extended_accounts_reports', '/depreciation'],
     ['can_view_extended_accounts_reports', '/tds-tcs'],
     ['can_view_extended_accounts_reports', '/financial-ratios'],

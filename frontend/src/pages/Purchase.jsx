@@ -1,4 +1,6 @@
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
+import '@/tasks-action-bar.css';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
@@ -553,16 +555,34 @@ function Purchase() {
                 </p>
               </div>
             </div>
-            <div className="flex gap-2">
-              <ModuleDataTransfer module="purchase_invoices" label="Purchase Invoices" onImported={() => refresh()} />
-              <Button onClick={() => setExportOpen(true)} variant="outline" className="bg-white/10 border-white/25 text-white hover:bg-white/20">
-                <Download className="h-4 w-4 mr-2" /> Export / Tally
-              </Button>
-              <Button onClick={refresh} variant="outline" className="bg-white/10 border-white/25 text-white hover:bg-white/20">
-                <RefreshCw className="h-4 w-4 mr-2" /> Refresh
-              </Button>
-            </div>
           </div>
+        </div>
+
+        <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Purchase actions">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" data-tone="primary" title="Show purchases of one company or all companies">
+                <Building2 className="h-4 w-4" />
+                {filters.company_id === 'all' ? 'All companies' : (companies.find((c) => c.id === filters.company_id)?.name || 'Company')}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-[220px]">
+              <DropdownMenuItem onSelect={() => setFilter({ company_id: 'all' })}>All companies</DropdownMenuItem>
+              {companies.map((c) => (
+                <DropdownMenuItem key={c.id} onSelect={() => setFilter({ company_id: c.id })}>{c.name}</DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <ModuleDataTransfer module="purchase_invoices" label="Purchase Invoices" onImported={() => refresh()} />
+          <button type="button" data-tone="green" onClick={() => setExportOpen(true)}>
+            <Download className="h-4 w-4" /> Export / Tally
+          </button>
+          <button type="button" onClick={() => window.print()} title="Print the register or save it as PDF">
+            <FileText className="h-4 w-4" /> Print / PDF
+          </button>
+          <button type="button" onClick={refresh}>
+            <RefreshCw className="h-4 w-4" /> Refresh
+          </button>
         </div>
 
         <GuidanceNote pageKey="purchase" isDark={isDark} />
@@ -580,6 +600,19 @@ function Purchase() {
                 </div>
               </div>
             </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Saved views">
+          {[
+            { key: 'all', label: 'All bills', on: filters.review === 'all' && !filters.status.length, patch: { review: 'all', status: [] } },
+            { key: 'review', label: 'Needs review', on: filters.review === 'yes', patch: { review: 'yes', status: [] } },
+            { key: 'unpaid', label: 'Unpaid', on: filters.review === 'all' && filters.status.join() === 'outstanding,partially_paid', patch: { review: 'all', status: ['outstanding', 'partially_paid'] } },
+          ].map((v) => (
+            <button key={v.key} type="button" onClick={() => setFilter(v.patch)}
+              className={`px-3 h-8 text-xs font-semibold border ${v.on ? 'bg-blue-700 text-white border-blue-700' : (isDark ? 'bg-slate-800 text-slate-200 border-slate-600' : 'bg-white text-slate-700 border-slate-300')}`}>
+              {v.label}
+            </button>
           ))}
         </div>
 
@@ -931,6 +964,7 @@ function Purchase() {
                       <col style={{ width: 94 }} />
                       <col style={{ width: 114 }} />
                       <col style={{ width: 104 }} />
+                      <col style={{ width: 98 }} />
                       <col style={{ width: 140 }} />
                       <col style={{ width: 138 }} />
                     </colgroup>
@@ -945,6 +979,7 @@ function Purchase() {
                         <SortHead field="total_gst" className="text-right">GST</SortHead>
                         <SortHead field="grand_total" className="text-right">Total</SortHead>
                         <SortHead field="amount_due" className="text-right">Due</SortHead>
+                        <th className="px-3 py-2.5 font-semibold text-[11px] uppercase tracking-wider text-slate-400">Due date</th>
                         <SortHead field="status">Status</SortHead>
                         <th className="px-3 py-2.5 font-semibold text-[11px] uppercase tracking-wider text-slate-400 text-right">Actions</th>
                       </tr>
@@ -972,6 +1007,11 @@ function Purchase() {
                           <td className="px-3 py-2.5 text-right tabular-nums">{fmtC(inv.total_gst)}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums font-bold">{fmtC(inv.grand_total)}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums">{inv.status !== 'cancelled' && Number(inv.amount_due) > 0 ? <span style={{ color: COLORS.coral }} className="font-semibold">{fmtC(inv.amount_due)}</span> : <span className="text-slate-300">—</span>}</td>
+                          <td className="px-3 py-2.5 whitespace-nowrap text-slate-500">
+                            {inv.due_date ? (
+                              <span className={inv.status !== 'cancelled' && Number(inv.amount_due) > 0 && String(inv.due_date).slice(0, 10) < format(new Date(), 'yyyy-MM-dd') ? 'font-semibold text-rose-600' : ''}>{fmtDate(inv.due_date)}</span>
+                            ) : '—'}
+                          </td>
                           <td className="px-3 py-2.5"><div className="flex items-center gap-1 flex-wrap"><StatusBadge status={inv.status} inv={inv} /><TallyBadge inv={inv} /></div></td>
                           <td className="px-3 py-2.5"><RowActions inv={inv} compact /></td>
                         </tr>
