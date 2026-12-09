@@ -50,3 +50,10 @@ body:not(.website-surface) [data-radix-hover-card-content],
 body:not(.website-surface) [data-radix-hover-card-content] * {
   border-radius: 0 !important;
 }
+
+/* Avatars: photo and caricature stay circular everywhere, including dialogs.
+ * Specificity is deliberately higher than the catch-all rules above. */
+html body:not(.website-surface) [data-avatar],
+html body:not(.website-surface) [data-avatar] img,
+html body:not(.website-surface) #root [data-avatar],
+html body:not(.website-surface) #root [data-avatar] img { border-radius: 9999px !important; }

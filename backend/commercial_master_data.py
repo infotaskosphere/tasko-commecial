@@ -22,10 +22,16 @@ from backend.platform_owner import is_platform_owner, platform_owner_emails
 
 router = APIRouter(prefix="/commercial-master-data", tags=["commercial-master-data"])
 
+
+def _normalize_gender(value):
+    v = str(value or "").strip().lower()
+    return "male" if v in ("m", "male", "man") else "female" if v in ("f", "female", "woman") else None
+
+
 USER_FIELDS = {
     "full_name", "email", "role", "departments", "phone", "birthday",
     "telegram_id", "punch_in_time", "grace_time", "punch_out_time",
-    "profile_picture", "joining_date", "training_period_end", "payroll_date",
+    "profile_picture", "gender", "joining_date", "training_period_end", "payroll_date",
     "monthly_salary", "employee_code", "designation", "department_id",
     "reporting_manager_id", "employment_type", "confirmation_date", "grade",
     "cost_centre", "pan_number", "aadhaar_number", "uan_number", "pf_number",
@@ -409,12 +415,14 @@ async def create_platform_company_user(payload: Dict[str, Any], current_user: Us
         "grade", "cost_centre", "pan_number", "aadhaar_number", "uan_number",
         "pf_number", "esic_number", "bank_account_number", "bank_name", "ifsc_code",
         "monthly_salary", "telegram_id", "punch_in_time", "grace_time", "punch_out_time",
-        "profile_picture", "reporting_manager_id",
+        "profile_picture", "gender", "reporting_manager_id",
     }
     for field in hr_fields:
         if field not in payload:
             continue
         value = payload.get(field)
+        if field == "gender":
+            value = _normalize_gender(value)
         if field == "monthly_salary" and value not in (None, ""):
             try:
                 value = float(value)
@@ -454,6 +462,8 @@ async def update_platform_company_user(
         if field not in payload:
             continue
         value = payload[field]
+        if field == "gender":
+            value = _normalize_gender(value)
         if field in {"joining_date", "training_period_end", "payroll_date", "confirmation_date"}:
             value = _date_value(value)
         if field == "monthly_salary" and value not in (None, ""):
@@ -782,6 +792,8 @@ async def update_company_user(user_id: str, payload: Dict[str, Any], current_use
         if field not in payload:
             continue
         value = payload[field]
+        if field == "gender":
+            value = _normalize_gender(value)
         if field in {"joining_date", "training_period_end", "payroll_date", "confirmation_date"}:
             value = _date_value(value)
         if field == "monthly_salary" and value not in (None, ""):

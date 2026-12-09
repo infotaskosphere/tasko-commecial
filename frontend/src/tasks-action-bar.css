@@ -1,0 +1,43 @@
+/* Tasks page — one-line action bar under the blue banner.
+ * Every direct child button gets the SAME width and the SAME 40px height.
+ * Adapts to however many buttons the user's permissions leave visible; on
+ * narrow screens it scrolls sideways instead of wrapping. Square corners. */
+#root main .ts-task-actionbar {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  gap: 6px; align-items: stretch; width: 100%; box-sizing: border-box; padding: 8px;
+  overflow-x: auto; overflow-y: hidden; background: #fff; border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 2px rgba(15,23,42,.04); scrollbar-width: thin;
+}
+#root main .ts-task-actionbar > button {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  gap: 4px !important; width: 100% !important; min-width: 0 !important;
+  height: 40px !important; min-height: 40px !important; max-height: 40px !important;
+  margin: 0 !important; padding: 0 6px !important; box-sizing: border-box !important;
+  border-radius: 0 !important; border: 1px solid #d8e1ea !important; background: #f8fafc !important;
+  color: #1e293b !important; font-size: 12px !important; font-weight: 600 !important; line-height: 1 !important;
+  white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-size: 11.5px !important; box-shadow: none !important; transform: none !important;
+  position: relative; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+#root main .ts-task-actionbar > button:hover:not(:disabled) { background: #eef4fb !important; border-color: #1f6fb2 !important; color: #0d3b66 !important; }
+#root main .ts-task-actionbar > button:disabled { opacity: .55; cursor: not-allowed; }
+#root main .ts-task-actionbar > button svg { width: 14px !important; height: 14px !important; flex: 0 0 14px !important; }
+#root main .ts-task-actionbar > button[data-tone="green"]   { background: #ecfdf5 !important; border-color: #a7f3d0 !important; color: #047857 !important; }
+#root main .ts-task-actionbar > button[data-tone="amber"]   { background: #fffbeb !important; border-color: #fde68a !important; color: #b45309 !important; }
+#root main .ts-task-actionbar > button[data-tone="rose"]    { background: #fff1f2 !important; border-color: #fda4af !important; color: #be123c !important; }
+#root main .ts-task-actionbar > button[data-tone="primary"] { background: #0d3b66 !important; border-color: #0d3b66 !important; color: #fff !important; }
+#root main .ts-task-actionbar > button[data-tone="primary"]:hover:not(:disabled) { background: #092f52 !important; border-color: #092f52 !important; color: #fff !important; }
+#root main .ts-task-actionbar > button.ts-ab-bell { overflow: visible !important; }
+.dark #root main .ts-task-actionbar { background: #1e293b; border-color: #334155; }
+.dark #root main .ts-task-actionbar > button { background: #0f172a !important; border-color: #334155 !important; color: #e2e8f0 !important; }
+.dark #root main .ts-task-actionbar > button:hover:not(:disabled) { background: #1e3a5f !important; border-color: #3b82f6 !important; color: #fff !important; }
+.dark #root main .ts-task-actionbar > button[data-tone="primary"] { background: #1f6fb2 !important; border-color: #1f6fb2 !important; color: #fff !important; }
+
+
+/* Laptop widths: drop icons (except the bell) so every label stays readable on the single line */
+@media (max-width: 1599px) {
+  #root main .ts-task-actionbar > button:not(.ts-ab-bell) > svg { display: none !important; }
+}
+@media (max-width: 1599px) {
+  #root main .ts-task-actionbar { gap: 4px; padding: 6px; }
+  #root main .ts-task-actionbar > button { padding: 0 3px !important; font-size: 11px !important; letter-spacing: -0.1px; }
+}

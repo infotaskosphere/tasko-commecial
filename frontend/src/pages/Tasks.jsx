@@ -45,9 +45,11 @@ import {
   Briefcase, Target, Activity, ChevronRight, Sun,
   Loader2, Mail, Send, Trophy, Medal, Star, Zap, Crown, ChevronsUpDown,
   Minimize2, ClipboardList, Info, Settings2, ArrowUp, ArrowDown, Eye, EyeOff,
-  BellRing, CheckSquare, Square,
+  BellRing, CheckSquare, Square, Download, Upload,
 } from 'lucide-react';
+import '@/tasks-action-bar.css';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
+import UserAvatar from '@/components/UserAvatar';
 import { useFormMinimizer } from '@/contexts/MinimizedFormsContext';
 import { getTasksCache, setTasksCache, prefetchTasksData } from '@/lib/tasksPrefetch';
 
@@ -2194,71 +2196,51 @@ export default function Tasks() {
               <p className="text-white/60 text-sm mt-1">Task Updates</p>
             </div>
 
-            {/* Right — action buttons */}
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-            {/* Total Tasks — admin only */}
-            {isAdmin && (
-              <>
-                <Button variant="ghost" size="sm"
-                  onClick={() => { setFilterStatus('all'); setFilterAssignee([]); setShowMyTasksOnly(false); setFilterTeamOnly(false); }}
-                  className="h-8 text-xs rounded-xl gap-1.5 border font-semibold"
-                  style={{ backgroundColor: 'rgba(31,175,90,0.22)', borderColor: 'rgba(31,175,90,0.55)', color: '#d1fae5' }}>
+          </div>
+        </div>
+      </motion.div>
+
+      {/* ── ACTION BAR — one line, every button the same size & height ──── */}
+      <motion.div variants={itemVariants}>
+        <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Task actions">
+              {/* Total Tasks — admin only */}
+              {isAdmin && (
+                <Button variant="ghost" size="sm" data-tone="green"
+                  onClick={() => { setFilterStatus('all'); setFilterAssignee([]); setShowMyTasksOnly(false); setFilterTeamOnly(false); }}>
                   <Target className="h-3.5 w-3.5" /> Total: {stats.total}
                 </Button>
-                <div className="h-8 w-px bg-white/20 hidden md:block" />
-              </>
-            )}
-
-              {/* Action buttons */}
-              <Button variant="ghost" size="sm" onClick={() => fileInputRef.current?.click()}
-                className="h-8 text-xs rounded-xl text-white/80 hover:text-white hover:bg-white/15 border border-white/20">
-                Upload CSV
+              )}
+              <Button variant="ghost" size="sm" onClick={() => fileInputRef.current?.click()}>
+                <Upload className="h-3.5 w-3.5" /> Upload CSV
               </Button>
               {/* Send Reminders — admin or can_send_reminders permission */}
               {(isAdmin || hasPermission('can_send_reminders')) && (
-                <Button
-                  variant="ghost" size="sm"
-                  onClick={handleSendReminders}
-                  disabled={sendingReminders}
-                  className="h-8 text-xs rounded-xl gap-1.5 border border-white/20 font-semibold"
-                  style={{
-                    backgroundColor: sendingReminders ? 'rgba(255,255,255,0.08)' : 'rgba(251,191,36,0.22)',
-                    borderColor: 'rgba(251,191,36,0.5)',
-                    color: sendingReminders ? 'rgba(255,255,255,0.5)' : '#fef3c7',
-                  }}>
+                <Button variant="ghost" size="sm" data-tone="amber" onClick={handleSendReminders} disabled={sendingReminders}>
                   {sendingReminders
                     ? <><Loader2 className="h-3.5 w-3.5 animate-spin" />Sending…</>
                     : <><Mail className="h-3.5 w-3.5" />Send Reminders</>}
                 </Button>
               )}
-              <Button variant="ghost" size="sm" onClick={handleExportCsv}
-                className="h-8 text-xs rounded-xl text-white/80 hover:text-white hover:bg-white/15 border border-white/20">
-                Export CSV
+              <Button variant="ghost" size="sm" onClick={handleExportCsv}>
+                <Download className="h-3.5 w-3.5" /> Export CSV
               </Button>
-              <Button variant="ghost" size="sm" onClick={handleExportPdf}
-                className="h-8 text-xs rounded-xl text-white/80 hover:text-white hover:bg-white/15 border border-white/20">
-                Export PDF
+              <Button variant="ghost" size="sm" onClick={handleExportPdf}>
+                <FileText className="h-3.5 w-3.5" /> Export PDF
               </Button>
               {/* Bulk "raise a popup" — select tasks, then nudge all their assignees at once */}
-              <Button
-                variant="ghost" size="sm" onClick={toggleSelectMode}
-                className="h-8 text-xs rounded-xl gap-1.5 border font-semibold"
-                style={selectMode
-                  ? { backgroundColor: 'rgba(244,63,94,0.25)', borderColor: 'rgba(244,63,94,0.55)', color: '#fecdd3' }
-                  : { backgroundColor: 'transparent', borderColor: 'rgba(255,255,255,0.2)', color: 'rgba(255,255,255,0.8)' }}>
+              <Button variant="ghost" size="sm" onClick={toggleSelectMode} data-tone={selectMode ? 'rose' : undefined}>
                 {selectMode ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
                 {selectMode ? `Selecting (${selectedTaskIds.size})` : 'Select'}
               </Button>
               {canEditTasks && (
-                <Button variant="ghost" size="sm" onClick={() => setShowWorkflowLibrary(true)}
-                  className="h-8 text-xs rounded-xl gap-1.5 text-white/80 hover:text-white hover:bg-white/15 border border-white/20">
+                <Button variant="ghost" size="sm" onClick={() => setShowWorkflowLibrary(true)}>
                   <FileText className="h-3.5 w-3.5" /> CA/CS Templates
                 </Button>
               )}
               {/* Notifications */}
               <Popover open={showNotifications} onOpenChange={setShowNotifications}>
                 <PopoverTrigger asChild>
-                  <Button variant="ghost" size="sm" className="relative h-8 w-8 p-0 rounded-xl text-white/80 hover:text-white hover:bg-white/15 border border-white/20">
+                  <Button variant="ghost" size="sm" className="ts-ab-bell" title="Notifications">
                     <Bell className="h-3.5 w-3.5" />
                     {unreadCount > 0 && (
                       <span className="absolute -top-1 -right-1 min-w-[16px] h-4 bg-red-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center px-1">
@@ -2300,9 +2282,7 @@ export default function Tasks() {
                       which an admin may have turned off for this user without
                       intending to block them from their own tasks. */}
                   <DialogTrigger asChild>
-                    <Button size="sm" onClick={() => { setEditingTask(null); setFormData({ ...EMPTY_FORM }); }}
-                      className="h-8 px-4 text-xs rounded-xl font-semibold gap-1.5"
-                      style={{ background: 'rgba(255,255,255,0.2)', border: '1px solid rgba(255,255,255,0.35)', color: 'white' }}>
+                    <Button size="sm" data-tone="primary" onClick={() => { setEditingTask(null); setFormData({ ...EMPTY_FORM }); }}>
                       <Plus className="h-3.5 w-3.5" /> New Task
                     </Button>
                   </DialogTrigger>
@@ -2707,8 +2687,6 @@ export default function Tasks() {
                     </div>
                   </DialogContent>
                 </Dialog>
-            </div>
-          </div>
         </div>
       </motion.div>
 
@@ -3361,267 +3339,219 @@ export default function Tasks() {
 
 
           <motion.div variants={itemVariants}>
-            {/* ── Compact Score Card — limited, app-palette design ── */}
+            {/* ── Score Card — modern SaaS dashboard layout ── */}
             {(() => {
-              // Every color used below comes from the app's own COLORS palette
-              // (deepBlue/mediumBlue = brand chrome, emerald/amber/coral = the
-              // ONLY three colors used to signal quality — good/fair/needs work).
-              // No arbitrary indigo/purple/cyan hues.
               const hoursWhole = Math.floor(apiHours);
               const hoursMins  = Math.round((apiHours - hoursWhole) * 60);
               const productivityVal = (taskCompletionVal + onTimeVal) / 2;
+              const me = authUser || {};
+              const meFull = userMap.get(me.id) || me;
+              const board = (myRanking?.rankings || []).slice(0, 5);
+              const nextTarget = displayScore >= 85 ? 95 : 85;
+              const nextPct = Math.min(100, (displayScore / nextTarget) * 100);
+              const ringR = 54, ringC = 2 * Math.PI * ringR;
+              const surface = isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80';
+              const soft    = isDark ? 'bg-slate-900/40 border-slate-700' : 'bg-slate-50/70 border-slate-100';
+              const ink     = isDark ? 'text-white' : 'text-slate-900';
+              const sub     = isDark ? 'text-slate-400' : 'text-slate-500';
+              const faint   = isDark ? 'text-slate-500' : 'text-slate-400';
 
-              const kpiTiles = [
-                {
-                  key: 'score', label: 'Overall Score', icon: Star, color: scoreColor,
-                  big: `${Number(displayScore).toFixed(0)}`, unit: '/100',
-                  sub: <span className="text-[9px] font-bold px-1.5 py-[1px] rounded-full" style={{ color: badgeColor, background: `${badgeColor}18` }}>{displayBadge}</span>,
-                },
-                {
-                  key: 'tasks', label: 'Tasks', icon: ClipboardList, color: COLORS.mediumBlue,
-                  big: `${myTotal}`, unit: '',
-                  sub: <span className={`text-[9px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}><span className="font-bold" style={{ color: COLORS.emeraldGreen }}>{myCompleted} Done</span> · <span className="font-bold" style={{ color: COLORS.amber }}>{myPending} Pending</span></span>,
-                },
-                {
-                  key: 'hours', label: 'Work Hours', icon: Clock, color: qColor(hoursRatioPct),
-                  big: `${hoursWhole}h ${hoursMins}m`, unit: '',
-                  sub: <span className={`text-[9px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{hoursRatioPct.toFixed(0)}% of {MONTHLY_HOURS_TARGET}h{bonusPoints > 0 ? <span className="font-bold" style={{ color: COLORS.emeraldGreen }}> · +{bonusPoints.toFixed(1)} bonus</span> : ''}</span>,
-                },
-                {
-                  key: 'attendance', label: 'Attendance', icon: CheckCircle2, color: qColor(apiAttendance ?? 0),
-                  big: `${(apiAttendance ?? 0).toFixed(0)}%`, unit: '',
-                  sub: <span className={`text-[9px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{(apiAttendance ?? 0) >= 90 ? 'On Track' : (apiAttendance ?? 0) >= 75 ? 'Fair' : 'Needs Attention'}</span>,
-                },
-                {
-                  key: 'productivity', label: 'Productivity', icon: TrendingUp, color: qColor(productivityVal),
-                  big: `${productivityVal.toFixed(0)}%`, unit: '',
-                  sub: <span className={`text-[9px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Tasks + on-time avg</span>,
-                },
+              const kpis = [
+                { key: 'tasks', label: 'Tasks', icon: ClipboardList, color: COLORS.mediumBlue, big: `${myTotal}`,
+                  note: `${myCompleted} done · ${myPending} pending` },
+                { key: 'hours', label: 'Work Time', icon: Clock, color: qColor(hoursRatioPct), big: `${hoursWhole}h ${hoursMins}m`,
+                  note: `${hoursRatioPct.toFixed(0)}% of ${MONTHLY_HOURS_TARGET}h${bonusPoints > 0 ? ` · +${bonusPoints.toFixed(1)} bonus` : ''}` },
+                { key: 'attendance', label: 'Attendance', icon: CheckCircle2, color: qColor(apiAttendance ?? 0), big: `${(apiAttendance ?? 0).toFixed(0)}%`,
+                  note: (apiAttendance ?? 0) >= 90 ? 'On track' : (apiAttendance ?? 0) >= 75 ? 'Fair' : 'Needs attention' },
+                { key: 'productivity', label: 'Productivity', icon: TrendingUp, color: qColor(productivityVal), big: `${productivityVal.toFixed(0)}%`,
+                  note: 'Tasks + on-time average' },
+                { key: 'pace', label: 'Daily Pace', icon: Zap, color: COLORS.amber, big: myPending > 0 ? `${dailyTarget}/day` : 'All clear',
+                  note: `${myPending} pending to finish` },
               ];
 
               return (
-            <div
-              className={`rounded-2xl border overflow-hidden ${isDark ? 'bg-slate-800/90 border-slate-700' : 'bg-white border-slate-200'}`}
-              style={{ boxShadow: `0 4px 24px ${COLORS.mediumBlue}14, 0 1px 3px rgba(0,0,0,0.05)` }}
-            >
-              {/* Top accent bar — same gradient as app loader / welcome banner */}
-              <motion.div className="h-[3px] w-full" style={{ background: `linear-gradient(90deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue}, ${COLORS.emeraldGreen})` }}
-                initial={{ scaleX: 0, originX: 0 }} animate={{ scaleX: 1 }} transition={{ duration: 0.9, ease: 'easeOut' }} />
-
-              {/* Card header */}
-              <div className={`flex items-center justify-between px-3 sm:px-4 py-2 border-b ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-6 h-6 rounded-lg flex items-center justify-center flex-shrink-0"
-                    style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}>
-                    <Trophy className="h-3 w-3 text-white" />
+            <div className={`border shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_rgba(15,23,42,0.05)] ${surface}`}>
+              {/* Header */}
+              <div className={`flex items-center justify-between gap-3 px-5 py-3.5 border-b ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 flex items-center justify-center flex-shrink-0" style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}>
+                    <Trophy className="h-4 w-4 text-white" />
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <h3 className={`text-sm font-bold leading-tight truncate ${isDark ? 'text-white' : 'text-slate-800'}`}>Score Card</h3>
-                      <Info className={`h-3 w-3 flex-shrink-0 ${isDark ? 'text-slate-500' : 'text-slate-400'}`} />
-                    </div>
-                    <p className={`text-[10px] leading-tight truncate ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>Real-time overview of your performance</p>
+                    <h3 className={`text-[15px] font-bold leading-tight ${ink}`}>Score Card</h3>
+                    <p className={`text-[11px] leading-tight ${faint}`}>Real-time overview of your performance</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">
-                  <span className={`hidden sm:inline-flex items-center gap-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-lg border ${isDark ? 'bg-slate-900/40 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
-                    <CalendarIcon className="h-3 w-3" />
-                    {format(new Date(), 'dd MMM yyyy')}
+                  <span className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1.5 border ${soft} ${sub}`}>
+                    <CalendarIcon className="h-3 w-3" /> {format(new Date(), 'dd MMM yyyy')}
                   </span>
+                  <button onClick={() => { setFocusedMetric(null); setShowTips(true); }}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 text-white" style={{ background: COLORS.deepBlue }}>
+                    <Sparkles className="h-3 w-3" /> View Tips
+                  </button>
                 </div>
               </div>
 
-              {/* ── KPI STRIP — 6 compact tiles ── */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 px-3 sm:px-4 pt-2">
-                {kpiTiles.map((tile, i) => {
-                  const Icon = tile.icon;
+              {/* KPI strip */}
+              <div className={`grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 divide-x border-b ${isDark ? 'divide-slate-700 border-slate-700' : 'divide-slate-100 border-slate-100'}`}>
+                {kpis.map((k, i) => {
+                  const Icon = k.icon;
                   return (
-                    <motion.div
-                      key={tile.key}
-                      className={`rounded-lg border px-2 py-1.5 flex flex-col gap-0.5 min-w-0 ${isDark ? 'bg-slate-900/40 border-slate-700' : 'bg-white border-slate-100'}`}
-                      style={{ boxShadow: '0 1px 4px rgba(0,0,0,0.04)' }}
-                      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <div className="w-5 h-5 rounded-md flex items-center justify-center flex-shrink-0" style={{ background: `${tile.color}16` }}>
-                          <Icon className="h-2.5 w-2.5" style={{ color: tile.color }} />
-                        </div>
-                        <span className={`text-[9.5px] font-semibold uppercase tracking-wide truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{tile.label}</span>
+                    <motion.div key={k.key} className="flex items-center gap-3 px-5 py-4 min-w-0"
+                      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}>
+                      <div className="w-10 h-10 flex items-center justify-center flex-shrink-0" style={{ background: `${k.color}14`, border: `1px solid ${k.color}30` }}>
+                        <Icon className="h-[18px] w-[18px]" style={{ color: k.color }} />
                       </div>
-                      <div className="flex items-baseline gap-0.5">
-                        <span className="text-base font-black tabular-nums leading-none" style={{ color: tile.color }}>{tile.big}</span>
-                        {tile.unit && <span className={`text-[10px] font-semibold ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{tile.unit}</span>}
+                      <div className="min-w-0">
+                        <p className={`text-[11px] font-medium ${sub}`}>{k.label}</p>
+                        <p className={`text-xl font-black tabular-nums leading-tight tracking-tight ${ink}`}>{k.big}</p>
+                        <p className={`text-[10.5px] truncate ${faint}`}>{k.note}</p>
                       </div>
-                      <div className="truncate">{tile.sub}</div>
                     </motion.div>
                   );
                 })}
               </div>
 
-              {/* ── MAIN: breakdown (left) + gauge/composition (right) ── */}
-              <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-2 px-3 sm:px-4 py-2">
+              {/* Main row */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 p-4">
 
-                {/* LEFT — Score Breakdown */}
-                <div className={`rounded-lg border p-2 flex flex-col gap-1.5 ${isDark ? 'bg-slate-900/30 border-slate-700' : 'bg-slate-50/60 border-slate-100'}`}>
-                  <div className="flex items-center justify-between">
-                    <span className={`text-[11px] font-bold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>Score Breakdown</span>
-                    <span className={`text-[9px] font-medium ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>earned / max</span>
+                {/* Profile + overall score ring */}
+                <div className="lg:col-span-3 relative overflow-hidden p-5 flex flex-col items-center text-center text-white"
+                  style={{ background: `linear-gradient(160deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 100%)` }}>
+                  <div className="absolute -right-10 -top-10 w-40 h-40 rounded-full opacity-10" style={{ background: 'radial-gradient(circle, white, transparent 70%)' }} />
+                  <div className="relative" style={{ width: 132, height: 132 }}>
+                    <svg viewBox="0 0 132 132" width="132" height="132" className="-rotate-90">
+                      <circle cx="66" cy="66" r={ringR} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="7" />
+                      <motion.circle cx="66" cy="66" r={ringR} fill="none" stroke="#ffffff" strokeWidth="7" strokeLinecap="round"
+                        style={{ strokeDasharray: ringC }} initial={{ strokeDashoffset: ringC }}
+                        animate={{ strokeDashoffset: ringC - (ringC * Math.min(Math.max(displayScore, 0), 100)) / 100 }}
+                        transition={{ duration: 1.1, ease: 'easeOut' }} />
+                    </svg>
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      <UserAvatar user={meFull} name={me.full_name || me.name} size={92} />
+                    </div>
+                    <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-2.5 py-0.5 text-[13px] font-black tabular-nums bg-white shadow"
+                      style={{ color: scoreColor }}>{Number(displayScore).toFixed(0)}<span className="text-[9px] font-semibold text-slate-400">/100</span></div>
                   </div>
+                  <p className="mt-5 text-[15px] font-bold leading-tight truncate max-w-full">{me.full_name || me.name || 'You'}</p>
+                  <p className="text-[11px] text-white/70 capitalize">{me.role || 'Team member'}</p>
+                  <span className="mt-2.5 inline-flex items-center gap-1 text-[10.5px] font-bold px-2.5 py-1 bg-white/15 border border-white/25">
+                    <Star className="h-3 w-3" /> {displayBadge}
+                  </span>
+                  <div className="mt-4 w-full grid grid-cols-2 gap-2">
+                    <div className="bg-white/10 border border-white/15 py-2">
+                      <p className="text-[9.5px] uppercase tracking-wider text-white/60">Rank</p>
+                      <p className="text-base font-black tabular-nums inline-flex items-center gap-1">
+                        {apiRank === 1 && <Crown className="h-3.5 w-3.5 text-amber-300" />}
+                        {apiRank !== null ? `#${apiRank}` : '—'}<span className="text-[10px] font-semibold text-white/60">{totalUsers ? `/${totalUsers}` : ''}</span>
+                      </p>
+                    </div>
+                    <div className="bg-white/10 border border-white/15 py-2">
+                      <p className="text-[9.5px] uppercase tracking-wider text-white/60">Next</p>
+                      <p className="text-base font-black tabular-nums">{nextBadge ? `${Number(ptsToNext ?? 0).toFixed(1)} pts` : '🎉'}</p>
+                    </div>
+                  </div>
+                </div>
 
-                  <div className="grid grid-cols-2 grid-flow-col grid-rows-3 gap-x-3 gap-y-0.5">
+                {/* Score breakdown */}
+                <div className={`lg:col-span-5 border p-5 flex flex-col ${soft}`}>
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <h4 className={`text-[13px] font-bold ${ink}`}>Score Breakdown</h4>
+                      <p className={`text-[10.5px] ${faint}`}>Tap a row for tips · earned / max points</p>
+                    </div>
+                    <span className={`text-[11px] font-black tabular-nums px-2 py-1 border ${isDark ? 'border-slate-600' : 'bg-white border-slate-200'}`} style={{ color: scoreColor }}>
+                      {Number(displayScore).toFixed(1)} pts
+                    </span>
+                  </div>
+                  <div className="flex-1 flex flex-col justify-between gap-3">
                     {components.map(({ key, label, contrib, weight }) => {
                       const iconMap = { attendance: CheckCircle2, hours: Clock, tasks: ClipboardList, ontime: Clock, punchin: Target };
                       const Icon = iconMap[key] || CheckCircle2;
                       const pct = Math.min(100, (contrib / weight) * 100);
                       const color = qColor(pct);
-                      const ringR = 10, ringC = 2 * Math.PI * ringR;
                       return (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => { setFocusedMetric(key); setShowTips(true); }}
-                          className={`flex items-center gap-2 w-full text-left rounded-lg px-1.5 py-0.5 -mx-1.5 transition-colors ${isDark ? 'hover:bg-slate-800/70 active:bg-slate-800' : 'hover:bg-white active:bg-slate-100'}`}
-                          title={`View details for ${label}`}
-                        >
-                          {/* Graphical radial-progress ring with icon at center, replaces the old flat bar */}
-                          <div className="relative w-6 h-6 flex-shrink-0">
-                            <svg viewBox="0 0 24 24" width="24" height="24" className="-rotate-90">
-                              <circle cx="12" cy="12" r={ringR} fill="none" stroke={isDark ? '#334155' : '#e2e8f0'} strokeWidth="2.5" />
-                              <motion.circle cx="12" cy="12" r={ringR} fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round"
-                                style={{ strokeDasharray: ringC }}
-                                initial={{ strokeDashoffset: ringC }}
-                                animate={{ strokeDashoffset: ringC - (ringC * pct) / 100 }}
-                                transition={{ duration: 0.9, ease: 'easeOut' }} />
-                            </svg>
-                            <div className="absolute inset-0 flex items-center justify-center">
-                              <Icon className="h-2.5 w-2.5" style={{ color }} />
-                            </div>
+                        <button key={key} type="button" onClick={() => { setFocusedMetric(key); setShowTips(true); }}
+                          className="group text-left w-full" title={`View details for ${label}`}>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className={`flex items-center gap-2 text-[12px] font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                              <Icon className="h-3.5 w-3.5" style={{ color }} /> {label}
+                            </span>
+                            <span className="flex items-center gap-1 text-[12px] font-black tabular-nums" style={{ color }}>
+                              {contrib.toFixed(1)}<span className={`font-semibold ${faint}`}>/{weight}</span>
+                              <ChevronRight className={`h-3 w-3 ${faint} group-hover:translate-x-0.5 transition-transform`} />
+                            </span>
                           </div>
-                          <span className={`text-[10px] font-medium flex-1 min-w-0 truncate ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>{label}</span>
-                          <span className="text-[10px] font-black tabular-nums flex-shrink-0" style={{ color }}>{contrib.toFixed(1)}/{weight}</span>
-                          <ChevronRight className={`h-3 w-3 flex-shrink-0 ${isDark ? 'text-slate-600' : 'text-slate-300'}`} />
+                          <div className={`h-2 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-200/80'}`}>
+                            <motion.div className="h-full" style={{ background: color }} initial={{ width: 0 }}
+                              animate={{ width: `${pct}%` }} transition={{ duration: 0.9, ease: 'easeOut' }} />
+                          </div>
                         </button>
                       );
                     })}
                   </div>
-
                   {bonusPoints > 0 && (
-                    <div className="flex items-center justify-between rounded-md px-2 py-1"
-                      style={{ background: `${COLORS.emeraldGreen}12` }}>
-                      <span className="text-[10px] font-semibold" style={{ color: COLORS.emeraldGreen }}>
-                        Bonus (extra {extraHours.toFixed(1)}h)
-                      </span>
-                      <span className="text-[10.5px] font-black tabular-nums" style={{ color: COLORS.emeraldGreen }}>
-                        +{bonusPoints.toFixed(1)} pts
-                      </span>
+                    <div className="mt-4 flex items-center justify-between px-3 py-2" style={{ background: `${COLORS.emeraldGreen}12`, border: `1px solid ${COLORS.emeraldGreen}33` }}>
+                      <span className="text-[11px] font-semibold" style={{ color: COLORS.emeraldGreen }}>Bonus · extra {extraHours.toFixed(1)}h</span>
+                      <span className="text-[12px] font-black tabular-nums" style={{ color: COLORS.emeraldGreen }}>+{bonusPoints.toFixed(1)} pts</span>
                     </div>
                   )}
                 </div>
 
-                {/* RIGHT — Single Overall Score gauge + Rank + Next Rank */}
-                <div className={`rounded-lg border p-2 flex flex-col gap-1.5 ${isDark ? 'bg-slate-900/30 border-slate-700' : 'bg-slate-50/60 border-slate-100'}`}>
-                  <span className={`text-[11px] font-bold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>Overall Score</span>
-
-                  {/* Half-dial gauge — the ONLY overall-score gauge in the card */}
-                  <div className="flex flex-col items-center">
-                    <div className="relative" style={{ width: 108, height: 62 }}>
-                      <svg viewBox="0 0 200 112" width="108" height="62">
-                        <path d="M 22 96 A 78 78 0 0 1 178 96" fill="none" stroke={isDark ? '#1e293b' : '#eef1f5'} strokeWidth="12" strokeLinecap="round" />
-                        <motion.path d="M 22 96 A 78 78 0 0 1 178 96" fill="none"
-                          stroke={scoreColor} strokeWidth="12" strokeLinecap="round"
-                          style={{ strokeDasharray: 245.1 }}
-                          initial={{ strokeDashoffset: 245.1 }}
-                          animate={{ strokeDashoffset: 245.1 - (245.1 * Math.min(Math.max(displayScore, 0), 100)) / 100 }}
-                          transition={{ duration: 1, ease: 'easeOut', delay: 0.1 }} />
-                        {[0, 50, 100].map((v) => {
-                          const angle = Math.PI * (v / 100);
-                          const cx = 100, cy = 96, r = 78;
-                          const x1 = cx - Math.cos(angle) * (r - 8), y1 = cy - Math.sin(angle) * (r - 8);
-                          const x2 = cx - Math.cos(angle) * (r + 8), y2 = cy - Math.sin(angle) * (r + 8);
-                          return <line key={v} x1={x1} y1={y1} x2={x2} y2={y2} stroke={isDark ? '#475569' : '#cbd5e1'} strokeWidth="1.5" strokeLinecap="round" />;
-                        })}
-                      </svg>
-                      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center">
-                        <motion.span className="text-xl font-black leading-none tabular-nums tracking-tight"
-                          style={{ color: scoreColor }}
-                          initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: 0.3, duration: 0.4 }}>
-                          {Number(displayScore).toFixed(0)}
-                        </motion.span>
-                        <span className={`text-[7px] font-semibold tracking-widest uppercase ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>out of 100</span>
-                      </div>
+                {/* Top performers */}
+                <div className={`lg:col-span-4 border p-5 flex flex-col ${soft}`}>
+                  <div className="flex items-center justify-between mb-3">
+                    <div>
+                      <h4 className={`text-[13px] font-bold ${ink}`}>Top Performers</h4>
+                      <p className={`text-[10.5px] ${faint}`}>This month's leaderboard</p>
                     </div>
+                    <Trophy className="h-4 w-4" style={{ color: COLORS.amber }} />
                   </div>
-
-                  {/* Rank */}
-                  <div className={`rounded-md border px-2 py-1 flex items-center gap-2 ${isDark ? 'bg-slate-900/40 border-slate-700' : 'bg-white border-slate-100'}`}>
-                    <div className="w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0" style={{ background: `${COLORS.mediumBlue}16` }}>
-                      {apiRank === 1 ? <Crown className="h-3 w-3" style={{ color: COLORS.amber }} /> : <Trophy className="h-3 w-3" style={{ color: COLORS.mediumBlue }} />}
-                    </div>
-                    <span className={`text-[9.5px] font-semibold uppercase tracking-wide flex-1 truncate ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>Rank</span>
-                    <span className="text-[12px] font-black tabular-nums" style={{ color: COLORS.mediumBlue }}>
-                      {apiRank !== null ? `#${apiRank}` : '—'}{totalUsers ? <span className={`text-[9px] font-semibold ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>/{totalUsers}</span> : null}
-                    </span>
-                  </div>
-
-                  {/* Next Rank */}
-                  <div className={`rounded-md border px-2 py-1 ${isDark ? 'bg-slate-900/40 border-slate-700' : 'bg-white border-slate-100'}`}>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className={`text-[9.5px] font-semibold uppercase tracking-wide truncate ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
-                        Next: {nextBadge ? nextBadge.split(' (')[0] : 'Top Tier'}
-                      </span>
-                      <span className="text-[10px] font-black tabular-nums" style={{ color: scoreColor }}>
-                        {nextBadge ? `${Number(ptsToNext ?? 0).toFixed(1)} pts` : 'Reached 🎉'}
-                      </span>
-                    </div>
-                    <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}>
-                      <motion.div className="h-full rounded-full" style={{ background: scoreColor }}
-                        initial={{ width: 0 }} animate={{ width: `${Math.min(100, (displayScore / (displayScore >= 85 ? 95 : 85)) * 100)}%` }}
-                        transition={{ duration: 1, ease: 'easeOut', delay: 0.2 }} />
-                    </div>
+                  <div className="flex-1 flex flex-col gap-1.5">
+                    {board.length === 0 && <p className={`text-xs ${faint} py-6 text-center`}>Rankings will appear here once available.</p>}
+                    {board.map((r, idx) => {
+                      const u = userMap.get(r.user_id) || {};
+                      const mine = r.user_id === me.id;
+                      const sc = Number(r.overall_score ?? 0);
+                      return (
+                        <div key={r.user_id || idx}
+                          className={`flex items-center gap-3 px-3 py-2 border ${mine ? (isDark ? 'bg-blue-900/30 border-blue-700' : 'bg-blue-50 border-blue-200') : (isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100')}`}>
+                          <span className={`w-5 text-center text-[11px] font-black tabular-nums ${idx === 0 ? 'text-amber-500' : faint}`}>{idx + 1}</span>
+                          <UserAvatar user={{ ...u, full_name: r.user_name || u.full_name, profile_picture: r.profile_picture || u.profile_picture, gender: r.gender || u.gender }} size={34} />
+                          <div className="min-w-0 flex-1">
+                            <p className={`text-[12px] font-semibold truncate ${ink}`}>{r.user_name || u.full_name || 'Member'}{mine && <span className="ml-1.5 text-[9px] font-bold text-blue-600">YOU</span>}</p>
+                            <div className={`mt-1 h-1 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
+                              <div className="h-full" style={{ width: `${Math.min(100, sc)}%`, background: sc >= 95 ? COLORS.emeraldGreen : sc >= 85 ? COLORS.mediumBlue : COLORS.amber }} />
+                            </div>
+                          </div>
+                          <span className={`text-[12px] font-black tabular-nums ${ink}`}>{sc.toFixed(0)}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
 
-              {/* ── BOTTOM STRIP — Rank · Daily Pace · Consistency + View Tips ── */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 px-3 sm:px-4 pb-3">
-                {/* Rank */}
-                <div className={`rounded-lg border px-2 py-1.5 flex items-center gap-2 ${isDark ? 'bg-slate-900/40 border-slate-700' : 'bg-white border-slate-100'}`}>
-                  <div className="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0" style={{ background: `${COLORS.mediumBlue}16` }}>
-                    {apiRank === 1 ? <Crown className="h-3 w-3" style={{ color: COLORS.amber }} /> : <Trophy className="h-3 w-3" style={{ color: COLORS.mediumBlue }} />}
+              {/* Footer — next badge progress + consistency */}
+              <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 px-4 pb-4`}>
+                <div className={`border px-4 py-3 ${soft}`}>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className={`text-[11px] font-semibold ${sub}`}>Next badge: <span className={ink}>{nextBadge ? nextBadge.split(' (')[0] : 'Top tier reached 🎉'}</span></span>
+                    <span className="text-[11px] font-black tabular-nums" style={{ color: scoreColor }}>{nextBadge ? `${Number(ptsToNext ?? 0).toFixed(1)} pts to go` : 'Complete'}</span>
                   </div>
-                  <div className="min-w-0">
-                    <p className={`text-[9px] font-semibold uppercase tracking-wide ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>Rank</p>
-                    <p className="text-[12px] font-black tabular-nums leading-tight" style={{ color: COLORS.mediumBlue }}>
-                      {apiRank !== null ? `#${apiRank}` : '—'}{totalUsers ? <span className={`text-[9px] font-semibold ${isDark ? 'text-slate-500' : 'text-slate-400'}`}> /{totalUsers}</span> : null}
-                    </p>
+                  <div className={`h-2 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-200/80'}`}>
+                    <motion.div className="h-full" style={{ background: scoreColor }} initial={{ width: 0 }} animate={{ width: `${nextPct}%` }} transition={{ duration: 1, ease: 'easeOut' }} />
                   </div>
                 </div>
-
-                {/* Daily Pace */}
-                <div className={`rounded-lg border px-2 py-1.5 flex items-center gap-2 ${isDark ? 'bg-slate-900/40 border-slate-700' : 'bg-white border-slate-100'}`}>
-                  <div className="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0" style={{ background: `${COLORS.amber}16` }}>
-                    <Zap className="h-3 w-3" style={{ color: COLORS.amber }} />
-                  </div>
+                <div className={`border px-4 py-3 flex items-center justify-between gap-3 ${soft}`}>
                   <div className="min-w-0">
-                    <p className={`text-[9px] font-semibold uppercase tracking-wide ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>Daily Pace</p>
-                    <p className="text-[12px] font-black tabular-nums leading-tight" style={{ color: COLORS.amber }}>
-                      {myPending > 0 ? `${dailyTarget}/day` : 'All clear 🎉'}
-                    </p>
+                    <p className={`text-[11px] font-semibold ${sub}`}>Consistency</p>
+                    <p className={`text-[12px] font-bold truncate ${ink}`}>{topGapComponent ? `Biggest gap: ${topGapComponent.label}` : 'You are on track'}</p>
                   </div>
-                </div>
-
-                {/* Consistency + View Tips */}
-                <div className={`rounded-lg border px-2 py-1.5 flex items-center gap-2 ${isDark ? 'bg-slate-900/40 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
-                  <div className="min-w-0 flex-1">
-                    <p className={`text-[9px] font-semibold uppercase tracking-wide truncate ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>Consistency</p>
-                    <p className={`text-[10px] leading-tight truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      {topGapComponent ? `Gap: ${topGapComponent.label}` : 'On track'}
-                    </p>
-                  </div>
-                  <button onClick={() => { setFocusedMetric(null); setShowTips(true); }}
-                    className="text-[10px] font-semibold px-2 py-1 rounded-lg flex-shrink-0 whitespace-nowrap text-white"
-                    style={{ background: COLORS.mediumBlue }}>
-                    View Tips
+                  <button onClick={() => { setFocusedMetric(topGapComponent?.key || null); setShowTips(true); }}
+                    className="text-[11px] font-bold px-3 py-1.5 flex-shrink-0 border" style={{ color: COLORS.deepBlue, borderColor: `${COLORS.deepBlue}40`, background: 'transparent' }}>
+                    How to improve
                   </button>
                 </div>
               </div>

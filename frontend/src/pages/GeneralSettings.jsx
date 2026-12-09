@@ -1,6 +1,7 @@
 // =============================================================================
 // GeneralSettings.jsx — v2 · Multi-drive integrations, improved UI
 // =============================================================================
+import UserAvatar from '@/components/UserAvatar';
 import React, { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useDark } from "@/hooks/useDark";
@@ -122,7 +123,7 @@ export default function GeneralSettings() {
   ); // drives | email
 
   const [profile, setProfile] = useState({
-    full_name: "", phone: "", birthday: "", profile_picture: "",
+    full_name: "", phone: "", birthday: "", profile_picture: "", gender: "",
   });
   const [loading,  setSaving]   = useState(false);
   const [saved,    setSaved]    = useState(false);
@@ -136,6 +137,7 @@ export default function GeneralSettings() {
       phone:           user.phone || "",
       birthday:        user.birthday ? user.birthday.slice(0, 10) : "",
       profile_picture: user.profile_picture || "",
+      gender:          user.gender || "",
     });
   }, [user]);
 
@@ -169,6 +171,7 @@ export default function GeneralSettings() {
         phone:           profile.phone || null,
         birthday:        profile.birthday || null,
         profile_picture: profile.profile_picture || null,
+        gender:          profile.gender || null,
       };
       const res = await api.put(`/users/${user.id}`, updatePayload);
       const returnedUser = res?.data && typeof res.data === "object" ? { ...user, ...res.data } : { ...user, ...updatePayload };
@@ -260,14 +263,7 @@ export default function GeneralSettings() {
                   className="w-[110px] h-[110px] rounded-2xl overflow-hidden"
                   style={{ boxShadow: `0 0 0 4px ${isDark ? '#1e293b' : '#fff'}, 0 8px 24px rgba(0,0,0,0.18)` }}
                 >
-                  {profile.profile_picture ? (
-                    <img src={profile.profile_picture} alt="Profile" className="w-full h-full object-cover" />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-white text-4xl font-black"
-                      style={{ background: GRADIENT }}>
-                      {user?.full_name?.[0]?.toUpperCase()}
-                    </div>
-                  )}
+                  <UserAvatar photo={profile.profile_picture} gender={profile.gender} name={user?.full_name} size={110} rounded={false} />
                 </div>
                 <button
                   type="button"
@@ -277,6 +273,13 @@ export default function GeneralSettings() {
                   <Camera className="w-4 h-4 text-blue-500" />
                 </button>
                 <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
+              </div>
+              <div role="tablist" aria-label="Gender" className="inline-flex border border-slate-200 dark:border-slate-600 mb-3">
+                {[['male', 'Male'], ['female', 'Female']].map(([v, l]) => (
+                  <button key={v} type="button" role="tab" aria-selected={profile.gender === v}
+                    onClick={() => setProfile(p => ({ ...p, gender: p.gender === v ? '' : v }))}
+                    className={`h-8 px-5 text-[11px] font-bold uppercase tracking-wide ${profile.gender === v ? 'bg-[#0D3B66] text-white' : 'bg-white dark:bg-slate-700 text-slate-500 hover:bg-slate-50'}`}>{l}</button>
+                ))}
               </div>
               <h2 className={`font-bold text-base leading-tight ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{user?.full_name}</h2>
               <p className={`text-xs mt-0.5 truncate max-w-full ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{user?.email}</p>

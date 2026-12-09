@@ -676,6 +676,7 @@ async def register(
         "grace_time": user_data.grace_time or "00:10",
         "punch_out_time": user_data.punch_out_time or "19:00",
         "profile_picture": user_data.profile_picture,
+        "gender": getattr(user_data, "gender", None),
         "is_active": False,
         "status": "pending_approval",
         "approved_by": None,
@@ -805,6 +806,7 @@ async def self_register(user_data: UserCreate, request: Request):
         "grace_time": user_data.grace_time or "00:10",
         "punch_out_time": user_data.punch_out_time or "19:00",
         "profile_picture": user_data.profile_picture,
+        "gender": getattr(user_data, "gender", None),
         "is_active": False,
         "status": "pending_approval",  # always pending for self-registration
         "approved_by": None,

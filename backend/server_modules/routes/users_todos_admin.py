@@ -819,6 +819,7 @@ async def update_user(
             "punch_out_time",
             "is_active",
             "profile_picture",
+            "gender",
             "telegram_id",
             "status",
             "permissions",
@@ -840,6 +841,7 @@ async def update_user(
             "punch_out_time",
             "is_active",
             "profile_picture",
+            "gender",
             "telegram_id",
             "status",
             "joining_date",
@@ -855,6 +857,7 @@ async def update_user(
             "punch_in_time",
             "punch_out_time",
             "profile_picture",
+            "gender",
             "telegram_id",
         ]
 
@@ -868,6 +871,9 @@ async def update_user(
         if _role_value not in ("admin", "manager", "staff"):
             raise HTTPException(status_code=400, detail="Role must be admin, manager or staff.")
         update_payload["role"] = _role_value
+    if "gender" in update_payload:
+        _g = str(update_payload.get("gender") or "").strip().lower()
+        update_payload["gender"] = "male" if _g in ("m", "male", "man") else "female" if _g in ("f", "female", "woman") else None
     if "email" in update_payload and update_payload["email"] is not None:
         update_payload["email"] = str(update_payload["email"]).strip().lower()
     if "monthly_salary" in update_payload and update_payload["monthly_salary"] is not None:

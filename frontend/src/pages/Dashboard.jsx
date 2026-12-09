@@ -1,3 +1,4 @@
+import UserAvatar from '@/components/UserAvatar';
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../lib/api';
@@ -581,9 +582,7 @@ const PerformerDetailModal = memo(function PerformerDetailModal({ member, index,
     <DetailModal isDark={isDark} onClose={onClose}
       headerGradient={headerGradient}
       headerIcon={
-        member.profile_picture
-          ? <img src={member.profile_picture} alt={member.user_name} className="w-full h-full object-cover rounded-xl" />
-          : <span className="text-xl font-black text-white">{member.user_name?.charAt(0)?.toUpperCase() || '?'}</span>
+        <UserAvatar user={member} name={member.user_name} size={44} />
       }
       headerEyebrow={`${medal} ${periodLabel} · Rank #${index + 1}`}
       headerTitle={member.user_name || 'Unknown'}>
@@ -1766,12 +1765,7 @@ export default function Dashboard() {
             {medal || `#${index + 1}`}
           </div>
           <div className={`w-9 h-9 rounded-full overflow-hidden flex-shrink-0 ring-2 ${isGold ? 'ring-yellow-300/60' : isSilver ? 'ring-slate-300/60' : isBronze ? 'ring-orange-300/60' : isDark ? 'ring-slate-600' : 'ring-slate-200'}`}>
-            {member.profile_picture
-              ? <img src={member.profile_picture} alt={member.user_name} className="w-full h-full object-cover" />
-              : <div className="w-full h-full flex items-center justify-center font-bold text-sm"
-                  style={{ background: isPodium ? 'rgba(0,0,0,0.25)' : `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})`, color:'white' }}>
-                  {member.user_name?.charAt(0)?.toUpperCase() || '?'}
-                </div>}
+            <UserAvatar user={member} name={member.user_name} size={36} />
           </div>
           <div className="min-w-0">
             <p className={`font-semibold text-sm leading-tight truncate ${isPodium ? 'text-white' : isDark ? 'text-slate-100' : 'text-slate-800'}`}>

@@ -265,7 +265,7 @@ async def get_performance_rankings(
         {"role": {"$ne": "admin"}},
     )
     users = await db.users.find(
-        ranking_user_query, {"id": 1, "full_name": 1, "profile_picture": 1}
+        ranking_user_query, {"id": 1, "full_name": 1, "profile_picture": 1, "gender": 1}
     ).to_list(length=None)
     uids = [u["id"] for u in users]
 
@@ -464,6 +464,7 @@ async def get_performance_rankings(
                 user_id=str(uid),
                 user_name=str(user.get("full_name", "Unknown")),
                 profile_picture=user.get("profile_picture"),
+                gender=user.get("gender"),
                 attendance_percent=float(attendance_percent or 0),
                 total_hours=float(effective_hours or 0),
                 task_completion_percent=float(task_completion_percent or 0),

@@ -26,6 +26,7 @@ class PerformanceMetric(BaseModel):
     user_id: str
     user_name: str
     profile_picture: Optional[str] = None
+    gender: Optional[str] = None
     attendance_percent: float = 0.0
     total_hours: float = 0.0
     task_completion_percent: float = 0.0

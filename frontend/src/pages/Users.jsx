@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import UserAvatar from '@/components/UserAvatar';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -1609,11 +1610,7 @@ const PendingUserCard = ({ userData, onApprove, onReject, approving }) => (
       <div className="flex items-start gap-4">
         <div className="relative flex-shrink-0">
           <div className="w-14 h-14 rounded-xl overflow-hidden shadow-sm ring-1 ring-amber-100 dark:ring-amber-900">
-            {userData.profile_picture
-              ? <img src={userData.profile_picture} alt={userData.full_name} className="w-full h-full object-cover" />
-              : <div className="w-full h-full flex items-center justify-center text-white text-xl font-black" style={{ background: 'linear-gradient(135deg, #f59e0b, #f97316)' }}>
-                  {userData.full_name?.charAt(0)?.toUpperCase()}
-                </div>}
+            <UserAvatar user={userData} size={56} rounded={false} />
           </div>
           <div className="absolute -bottom-1 -right-1 bg-amber-100 dark:bg-amber-900 text-amber-600 dark:text-amber-300 rounded-full p-1 border-2 border-white dark:border-slate-800">
             <Clock className="h-3 w-3" />
@@ -1712,11 +1709,7 @@ const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApp
         <div className="flex items-start gap-3.5">
           <div className="relative flex-shrink-0">
             <div className="w-[60px] h-[60px] rounded-2xl overflow-hidden shadow-md ring-4 ring-slate-50 dark:ring-slate-700/50 group-hover:ring-blue-50 dark:group-hover:ring-blue-900/30 transition-all duration-300">
-              {userData.profile_picture
-                ? <img src={userData.profile_picture} alt={userData.full_name} className="w-full h-full object-cover" />
-                : <div className={`w-full h-full flex items-center justify-center text-white text-2xl font-black bg-gradient-to-br ${roleCfg.gradient}`}>
-                    {userData.full_name?.charAt(0)?.toUpperCase()}
-                  </div>}
+              <UserAvatar user={userData} size={60} rounded={false} />
             </div>
             {/* live status dot */}
             <span className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full ring-[3px] ring-white dark:ring-slate-800 ${
@@ -2048,11 +2041,7 @@ function OffboardingDialog({ open, onClose, targetUser, allUsers, onComplete }) 
                     >
                       <div className="flex items-start gap-3.5 p-3.5">
                         {/* Avatar */}
-                        <div className={`w-11 h-11 rounded-xl flex items-center justify-center text-white text-sm font-bold flex-shrink-0 bg-gradient-to-br ${uRole.gradient}`}>
-                          {u.profile_picture
-                            ? <img src={u.profile_picture} alt="" className="w-full h-full object-cover rounded-xl" />
-                            : u.full_name?.charAt(0)?.toUpperCase()}
-                        </div>
+                        <UserAvatar user={u} size={44} className="flex-shrink-0" />
 
                         {/* Info */}
                         <div className="flex-1 min-w-0">
@@ -2585,7 +2574,7 @@ export default function Users() {
 
   const [formData, setFormData] = useState({
     full_name: '', email: '', password: '', role: 'staff',
-    departments: [], phone: '', birthday: '', profile_picture: '',
+    departments: [], phone: '', birthday: '', profile_picture: '', gender: '',
     punch_in_time: '10:30', grace_time: '00:10', punch_out_time: '19:00',
     telegram_id: '', is_active: true, status: 'active',
     company_id: '', company_name: '',
@@ -2803,6 +2792,7 @@ export default function Users() {
       phone: userData.phone || '',
       birthday: userData.birthday && userData.birthday !== '' ? format(new Date(userData.birthday), 'yyyy-MM-dd') : '',
       profile_picture: userData.profile_picture || '',
+      gender: userData.gender || '',
       punch_in_time: userData.punch_in_time || '10:30', grace_time: userData.grace_time || '00:10',
       punch_out_time: userData.punch_out_time || '19:00',
       telegram_id: userData.telegram_id != null ? String(userData.telegram_id) : '',
@@ -2827,6 +2817,7 @@ export default function Users() {
         const payload = {
           full_name: formData.full_name.trim(), phone: formData.phone || null,
           birthday: formData.birthday || null, profile_picture: formData.profile_picture || null,
+          gender: formData.gender || null,
           punch_in_time: formData.punch_in_time || null, grace_time: formData.grace_time || null,
           punch_out_time: formData.punch_out_time || null,
           telegram_id: formData.telegram_id !== '' ? Number(formData.telegram_id) : null,
@@ -2852,6 +2843,7 @@ export default function Users() {
           full_name: formData.full_name.trim(), email: formData.email.trim(),
           password: formData.password, role: formData.role, departments: formData.departments,
           phone: formData.phone || null, birthday: formData.birthday || null,
+          profile_picture: formData.profile_picture || null, gender: formData.gender || null,
           punch_in_time: formData.punch_in_time, grace_time: formData.grace_time,
           punch_out_time: formData.punch_out_time,
           telegram_id: formData.telegram_id !== '' ? Number(formData.telegram_id) : null,
@@ -3071,7 +3063,7 @@ export default function Users() {
 
   const openNewMemberDialog = () => {
     setSelectedUser(null);
-    setFormData({ full_name:'',email:'',password:'',role:'staff',departments:[],phone:'',birthday:'',profile_picture:'',punch_in_time:'10:30',grace_time:'00:10',punch_out_time:'19:00',telegram_id:'',is_active:true,status:'active',company_id:'',company_name:'',joining_date:'',training_period_end:'',payroll_date:'',monthly_salary:'' });
+    setFormData({ full_name:'',email:'',password:'',role:'staff',departments:[],phone:'',birthday:'',profile_picture:'',gender:'',punch_in_time:'10:30',grace_time:'00:10',punch_out_time:'19:00',telegram_id:'',is_active:true,status:'active',company_id:'',company_name:'',joining_date:'',training_period_end:'',payroll_date:'',monthly_salary:'' });
     setDialogOpen(true);
   };
 
@@ -3436,11 +3428,7 @@ export default function Users() {
                         <tr key={u.id} className={`transition-colors ${isDark ? 'hover:bg-slate-700/30' : 'hover:bg-slate-50/80'}`}>
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-3">
-                              <div className={`w-8 h-8 rounded-xl overflow-hidden flex-shrink-0 flex items-center justify-center text-white text-xs font-black bg-gradient-to-br ${roleCfg.gradient}`}>
-                                {u.profile_picture
-                                  ? <img src={u.profile_picture} alt="" className="w-full h-full object-cover" />
-                                  : u.full_name?.charAt(0)?.toUpperCase()}
-                              </div>
+                              <UserAvatar user={u} size={32} className="flex-shrink-0" />
                               <div>
                                 <p className={`font-semibold text-xs leading-tight ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{u.full_name}</p>
                                 <p className="text-[11px] text-slate-400 truncate max-w-[160px]">{u.email}</p>
@@ -3625,11 +3613,7 @@ export default function Users() {
                             onClick={() => toggleSalaryDetail(r.user_id)}>
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-3">
-                                <div className="w-8 h-8 rounded-xl overflow-hidden flex-shrink-0 flex items-center justify-center text-white text-xs font-black bg-gradient-to-br from-blue-500 to-indigo-600">
-                                  {r.profile_picture
-                                    ? <img src={r.profile_picture} alt="" className="w-full h-full object-cover" />
-                                    : r.full_name?.charAt(0)?.toUpperCase()}
-                                </div>
+                                <UserAvatar user={r} size={32} className="flex-shrink-0" />
                                 <div>
                                   <p className={`font-semibold text-xs leading-tight ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{r.full_name}</p>
                                   <p className="text-[11px] text-slate-400 truncate max-w-[160px]">{r.email}</p>
@@ -3928,15 +3912,26 @@ export default function Users() {
                 <div className="w-24 h-24 rounded-2xl overflow-hidden border-4 border-white dark:border-slate-800 shadow-lg ring-1 ring-slate-200 dark:ring-slate-700">
                   {formData.profile_picture
                     ? <img src={formData.profile_picture} alt="Profile" className="w-full h-full object-cover" />
-                    : <div className="w-full h-full flex items-center justify-center" style={{ background: GRADIENT }}>
-                        <UserIcon className="h-10 w-10 text-white/60" />
-                      </div>}
+                    : <UserAvatar gender={formData.gender} name={formData.full_name} size={96} rounded={false} />}
                 </div>
                 <div className="absolute bottom-1 right-1 w-8 h-8 bg-white dark:bg-slate-700 rounded-xl flex items-center justify-center shadow-md border border-slate-200 dark:border-slate-600 group-hover:scale-110 transition-transform">
                   <Camera className="h-4 w-4 text-blue-600" />
                 </div>
                 <input type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
               </label>
+            </div>
+            <div className="flex flex-col items-center gap-1.5">
+              <span className="text-[11px] font-semibold tracking-widest text-slate-500 uppercase">Gender</span>
+              <div role="tablist" aria-label="Gender" className="inline-flex border border-slate-200 dark:border-slate-700">
+                {[['male', 'Male'], ['female', 'Female']].map(([val, label]) => (
+                  <button key={val} type="button" role="tab" aria-selected={formData.gender === val}
+                    onClick={() => setFormData(p => ({ ...p, gender: p.gender === val ? '' : val }))}
+                    className={`h-9 px-6 text-xs font-bold uppercase tracking-wide transition-colors ${formData.gender === val ? 'bg-[#0D3B66] text-white' : 'bg-white dark:bg-slate-800 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400">Used for the default profile picture until a photo is uploaded</p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">

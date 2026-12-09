@@ -374,7 +374,7 @@ async def get_activity_people(
     return await db.users.find(
         query,
         {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1, "departments": 1, "profile_picture": 1,
-         "is_active": 1},
+         "gender": 1, "is_active": 1},
     ).sort("full_name", 1).to_list(2000)
 
 

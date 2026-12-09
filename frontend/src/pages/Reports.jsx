@@ -1,3 +1,4 @@
+import UserAvatar from '@/components/UserAvatar';
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import GifLoader, { MiniLoader } from '@/components/ui/GifLoader.jsx';
@@ -167,14 +168,7 @@ const PerfRow = ({ m, rank, dark }) => {
           style={P?{background:'rgba(0,0,0,0.2)',color:'#fff'}:{background:t.border,color:t.textSub}}>
           {medal}
         </span>
-        <div className="w-8 h-8 rounded-lg overflow-hidden flex-shrink-0">
-          {m.profile_picture
-            ? <img src={m.profile_picture} alt={m.user_name} className="w-full h-full object-cover"/>
-            : <div className="w-full h-full flex items-center justify-center text-white text-xs font-bold"
-                style={{background:`linear-gradient(135deg,${C.deepBlue},${C.mediumBlue})`}}>
-                {m.user_name?.charAt(0)?.toUpperCase()||'?'}
-              </div>}
-        </div>
+        <UserAvatar user={m} name={m.user_name} size={32} className="flex-shrink-0" />
         <div className="min-w-0">
           <p className="text-sm font-semibold leading-tight truncate max-w-[110px]"
             style={P?{color:'#fff'}:{color:t.text}}>{m.user_name||'Unknown'}</p>

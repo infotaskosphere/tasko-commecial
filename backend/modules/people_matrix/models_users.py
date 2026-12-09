@@ -11,6 +11,17 @@ model names used by existing authentication and governance code.
 """
 # ROLE ENUM
 # ────────────────────────────────────────────────
+
+def normalize_gender(value):
+    """Return "male", "female" or None. Anything else is treated as not set."""
+    v = str(value or "").strip().lower()
+    if v in ("m", "male", "man"):
+        return "male"
+    if v in ("f", "female", "woman"):
+        return "female"
+    return None
+
+
 class UserRole(str, Enum):
     admin = "admin"
     manager = "manager"
@@ -664,6 +675,12 @@ class User(BaseModel):
     phone: Optional[str] = None
     birthday: Optional[Any] = None
     profile_picture: Optional[str] = None
+    gender: Optional[str] = None  # "male" | "female" — picks the default avatar when no photo
+
+    @field_validator("gender", mode="before")
+    @classmethod
+    def _normalize_gender(cls, v):
+        return normalize_gender(v)
     punch_in_time: Optional[str] = "10:30"
     grace_time: Optional[str] = "00:10"
     punch_out_time: Optional[str] = "19:00"
@@ -783,6 +800,12 @@ class UserCreate(BaseModel):
     grace_time: Optional[str] = "00:10"
     punch_out_time: Optional[str] = "19:00"
     profile_picture: Optional[str] = None
+    gender: Optional[str] = None  # "male" | "female" — picks the default avatar when no photo
+
+    @field_validator("gender", mode="before")
+    @classmethod
+    def _normalize_gender(cls, v):
+        return normalize_gender(v)
     is_active: bool = True
     permissions: Optional[Dict[str, Any]] = None
     status: Optional[str] = "pending_approval"
@@ -819,6 +842,12 @@ class UserUpdate(BaseModel):
     punch_out_time: Optional[str] = None
     is_active: Optional[bool] = None
     profile_picture: Optional[str] = None
+    gender: Optional[str] = None  # "male" | "female" — picks the default avatar when no photo
+
+    @field_validator("gender", mode="before")
+    @classmethod
+    def _normalize_gender(cls, v):
+        return normalize_gender(v)
     telegram_id: Optional[int] = None
     company_id: Optional[str] = None
     company_name: Optional[str] = None
