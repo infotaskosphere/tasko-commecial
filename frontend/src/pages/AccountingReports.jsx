@@ -1178,9 +1178,9 @@ function AccountingReportsInner() {
             </div>
           )}
         </TabsContent>
-        <TabsContent value="fixed-assets" className="mt-4"><Suspense fallback={null}><LazyDepreciation isDark={isDark} /></Suspense></TabsContent>
-        <TabsContent value="ratios" className="mt-4"><Suspense fallback={null}><LazyRatios isDark={isDark} /></Suspense></TabsContent>
-        <TabsContent value="comparative" className="mt-4"><Suspense fallback={null}><LazyComparative isDark={isDark} /></Suspense></TabsContent>
+        <TabsContent value="fixed-assets" className="mt-4"><Suspense fallback={null}><LazyDepreciation isDark={isDark} companyId={companyId || undefined} /></Suspense></TabsContent>
+        <TabsContent value="ratios" className="mt-4">{companyId ? <Suspense fallback={null}><LazyRatios isDark={isDark} companyId={companyId} /></Suspense> : <p className="text-sm text-amber-600 p-4">Pick a single company to see its ratios.</p>}</TabsContent>
+        <TabsContent value="comparative" className="mt-4">{companyId ? <Suspense fallback={null}><LazyComparative isDark={isDark} companyId={companyId} /></Suspense> : <p className="text-sm text-amber-600 p-4">Pick a single company for the year-on-year comparison.</p>}</TabsContent>
         <TabsContent value="ageing" className="mt-4"><Suspense fallback={null}><LazyOutstanding isDark={isDark} companyId={companyId || undefined} /></Suspense></TabsContent>
         <TabsContent value="notes" className="mt-4">
           <NotesToAccounts isDark={isDark} companyId={companyId || ''} fy={reportFy} subtitle={`${companyLabel} · FY ${reportFy}`} onReport={registerReport} />

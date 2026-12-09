@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { ContentLoader } from '@/components/ui/GifLoader.jsx';
 import { Button } from '@/components/ui/button';
+import '@/tasks-action-bar.css';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import api from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
@@ -517,7 +519,7 @@ function BankReconciliationSection({ isDark, companyId }) {
 /* ── 6. Depreciation ─────────────────────────────────────────────────── */
 const emptyAsset = { name: '', purchase_date: '', cost: '', salvage_value: '0', useful_life_years: '5', method: 'straight_line', asset_account_id: '', depreciation_account_id: '' };
 
-function DepreciationSection({ isDark }) {
+function DepreciationSection({ isDark, companyId }) {
   const [assets, setAssets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState({});
@@ -530,11 +532,11 @@ function DepreciationSection({ isDark }) {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get('/depreciation/schedule');
+      const { data } = await api.get('/depreciation/schedule', { params: { company_id: companyId || undefined } });
       setAssets(data.assets || []);
     } catch { toast.error('Failed to load depreciation schedule'); } finally { setLoading(false); }
   };
-  useEffect(() => { fetchData(); }, []);
+  useEffect(() => { fetchData(); }, [companyId]);
 
   const addAsset = async () => {
     if (!form.name || !form.purchase_date || !form.cost) { toast.error('Name, purchase date and cost are required'); return; }
@@ -616,7 +618,7 @@ function DepreciationSection({ isDark }) {
 /* ── 7. TDS / TCS ────────────────────────────────────────────────────── */
 const emptyTds = { entry_date: '', party_name: '', party_pan: '', section: '', base_amount: '', tds_rate: '', tds_amount: '', payment_type: 'tds', status: 'deducted', challan_no: '' };
 
-function TdsTcsSection({ isDark }) {
+function TdsTcsSection({ isDark, companyId }) {
   const [mode, setMode] = useState('fy');
   const [fy, setFy] = useState(currentFYLabel());
   const [fromDate, setFromDate] = useState('');
@@ -630,13 +632,13 @@ function TdsTcsSection({ isDark }) {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const params = {};
+      const params = { company_id: companyId || undefined };
       if (mode === 'fy') params.fy = fy; else { params.from_date = fromDate; params.to_date = toDate; }
       const { data } = await api.get('/tds-tcs', { params });
       setData(data);
     } catch { toast.error('Failed to load TDS/TCS ledger'); } finally { setLoading(false); }
   };
-  useEffect(() => { fetchData(); }, [mode, fy]);
+  useEffect(() => { fetchData(); }, [mode, fy, companyId]);
 
   const addEntry = async () => {
     if (!form.entry_date || !form.party_name || !form.section || !form.base_amount || !form.tds_amount) {
@@ -710,7 +712,7 @@ function TdsTcsSection({ isDark }) {
 }
 
 /* ── 8. Financial Ratios ─────────────────────────────────────────────── */
-function FinancialRatiosSection({ isDark }) {
+function FinancialRatiosSection({ isDark, companyId }) {
   const [fy, setFy] = useState(currentFYLabel());
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -718,11 +720,11 @@ function FinancialRatiosSection({ isDark }) {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get('/reports/financial-ratios', { params: { fy } });
+      const { data } = await api.get('/reports/financial-ratios', { params: { fy, company_id: companyId || undefined } });
       setData(data);
     } catch { toast.error('Failed to load Financial Ratios'); } finally { setLoading(false); }
   };
-  useEffect(() => { fetchData(); }, [fy]);
+  useEffect(() => { fetchData(); }, [fy, companyId]);
 
   return (
     <div className="space-y-4">
@@ -770,7 +772,7 @@ function FinancialRatiosSection({ isDark }) {
 }
 
 /* ── 9. Comparative Report ──────────────────────────────────────────────*/
-function ComparativeSection({ isDark }) {
+function ComparativeSection({ isDark, companyId }) {
   const cur = currentFYLabel();
   const [start] = cur.split('-').map(Number);
   const [fy1, setFy1] = useState(`${start - 1}-${String(start).slice(-2)}`);
@@ -781,11 +783,11 @@ function ComparativeSection({ isDark }) {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get('/reports/comparative', { params: { fy1, fy2 } });
+      const { data } = await api.get('/reports/comparative', { params: { fy1, fy2, company_id: companyId || undefined } });
       setData(data);
     } catch { toast.error('Failed to load Comparative Report'); } finally { setLoading(false); }
   };
-  useEffect(() => { fetchData(); }, [fy1, fy2]);
+  useEffect(() => { fetchData(); }, [fy1, fy2, companyId]);
 
   const yearOptions = Array.from({ length: 8 }).map((_, i) => start - i).map((y) => `${y}-${String(y + 1).slice(-2)}`);
 
@@ -834,7 +836,7 @@ function ComparativeSection({ isDark }) {
 }
 
 /* ── 10. Yearly Report ───────────────────────────────────────────────── */
-function YearlySection({ isDark }) {
+function YearlySection({ isDark, companyId }) {
   const [years, setYears] = useState(5);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -842,11 +844,11 @@ function YearlySection({ isDark }) {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get('/reports/yearly', { params: { years } });
+      const { data } = await api.get('/reports/yearly', { params: { years, company_id: companyId || undefined } });
       setData(data.years || []);
     } catch { toast.error('Failed to load Yearly Report'); } finally { setLoading(false); }
   };
-  useEffect(() => { fetchData(); }, [years]);
+  useEffect(() => { fetchData(); }, [years, companyId]);
 
   const maxProfit = Math.max(1, ...data ? data.map((y) => Math.abs(y.net_profit)) : [1]);
 
@@ -882,11 +884,11 @@ function YearlySection({ isDark }) {
 }
 
 /* ── 11. Opening Balances ────────────────────────────────────────────── */
-function OpeningBalancesSection({ isDark }) {
+function OpeningBalancesSection({ isDark, companyId: companyProp }) {
   const { user } = useAuth();
   const canEditOpening = canPerformFinixAction(user, 'can_view_extended_accounts_reports', 'edit');
   const location = useLocation();
-  const companyId = new URLSearchParams(location.search).get('company_id') || '';
+  const companyId = companyProp || new URLSearchParams(location.search).get('company_id') || '';
   const [fy, setFy] = useState(new URLSearchParams(location.search).get('fy') || currentFYLabel());
   const [rows, setRows] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -1018,7 +1020,7 @@ function OpeningBalancesSection({ isDark }) {
 }
 
 /* ── 12. Audit Trail ─────────────────────────────────────────────────── */
-function AuditTrailSection({ isDark }) {
+function AuditTrailSection({ isDark, companyId }) {
   const [page, setPage] = useState(1);
   const [entity, setEntity] = useState('');
   const [data, setData] = useState(null);
@@ -1027,11 +1029,11 @@ function AuditTrailSection({ isDark }) {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get('/audit-trail', { params: { page, page_size: 50, entity: entity || undefined } });
+      const { data } = await api.get('/audit-trail', { params: { page, page_size: 50, entity: entity || undefined, company_id: companyId || undefined } });
       setData(data);
     } catch { toast.error('Failed to load Audit Trail'); } finally { setLoading(false); }
   };
-  useEffect(() => { fetchData(); }, [page, entity]);
+  useEffect(() => { fetchData(); }, [page, entity, companyId]);
 
   return (
     <div className="space-y-4">
@@ -1161,6 +1163,18 @@ function ExtendedReportsInner() {
   const [tab, setTab] = useState(initialTab);
   const activeTab = TABS.find((t) => t.key === tab) || TABS[0];
 
+  // Company filter — one company, or every company for list-style reports.
+  const [companies, setCompanies] = useState([]);
+  const [companyId, setCompanyId] = useState('');
+  useEffect(() => {
+    api.get('/companies/list').then((r) => {
+      const list = Array.isArray(r.data) ? r.data : (r.data?.companies || []);
+      setCompanies(list.map((c) => ({ id: c.id, name: c.name || c.company_name || c.id })));
+    }).catch(() => setCompanies([]));
+  }, []);
+  const NEEDS_COMPANY = ['cash-flow', 'bank-reconciliation', 'financial-ratios', 'comparative', 'yearly', 'opening-balances'];
+  const needsCompany = NEEDS_COMPANY.includes(tab) && !companyId;
+
   const cardCls = isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200';
   const groupLabelCls = isDark ? 'text-slate-500' : 'text-slate-400';
 
@@ -1193,9 +1207,24 @@ function ExtendedReportsInner() {
           title="Extended Accounting Reports"
           subtitle="Day book, cash flow, aging, bank reconciliation, depreciation, TDS/TCS, ratios and more — all in one place."
           isDark={isDark}
-          onRefresh={handleRefresh}
-          refreshing={refreshing}
         />
+
+        <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Report company"
+          style={{ gridAutoColumns: 'unset', gridTemplateColumns: '3fr 1fr' }}>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" data-tone="primary" title="Show one company or all companies">
+                <Building2 className="h-4 w-4" />
+                {companyId ? (companies.find((c) => c.id === companyId)?.name || 'Company') : 'All companies'}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-[220px]">
+              <DropdownMenuItem onSelect={() => setCompanyId('')}>All companies</DropdownMenuItem>
+              {companies.map((c) => <DropdownMenuItem key={c.id} onSelect={() => setCompanyId(c.id)}>{c.name}</DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <button type="button" onClick={handleRefresh} disabled={refreshing}>Refresh</button>
+        </div>
 
         {/* Grouped, grid-aligned sub-nav — 13 sections read as ledger
             categories instead of a ragged wall of pills. */}
@@ -1250,19 +1279,28 @@ function ExtendedReportsInner() {
         <GuidanceNote pageKey="extended-reports" isDark={isDark} />
 
         <div>
-          {tab === 'day-book' && <DayBookSection key={refreshKey} isDark={isDark} />}
-          {tab === 'cash-bank-book' && <CashBankBookSection key={refreshKey} isDark={isDark} />}
-          {tab === 'cash-flow' && <CashFlowSection key={refreshKey} isDark={isDark} />}
-          {tab === 'outstanding' && <OutstandingSection key={refreshKey} isDark={isDark} />}
-          {tab === 'bank-reconciliation' && <BankReconciliationSection key={refreshKey} isDark={isDark} />}
-          {tab === 'depreciation' && <DepreciationSection key={refreshKey} isDark={isDark} />}
-          {tab === 'tds-tcs' && <TdsTcsSection key={refreshKey} isDark={isDark} />}
-          {tab === 'financial-ratios' && <FinancialRatiosSection key={refreshKey} isDark={isDark} />}
-          {tab === 'comparative' && <ComparativeSection key={refreshKey} isDark={isDark} />}
-          {tab === 'yearly' && <YearlySection key={refreshKey} isDark={isDark} />}
-          {tab === 'opening-balances' && <OpeningBalancesSection key={refreshKey} isDark={isDark} />}
-          {tab === 'audit-trail' && <AuditTrailSection key={refreshKey} isDark={isDark} />}
-          {tab === 'bulk-import' && <BulkImportSection key={refreshKey} isDark={isDark} />}
+          {needsCompany ? (
+            <div className={`rounded-2xl border p-8 text-center ${cardCls}`}>
+              <p className="font-bold">Pick a company</p>
+              <p className="text-sm text-slate-400 mt-1">This report is prepared for one company at a time. Choose a company in the bar above.</p>
+            </div>
+          ) : (
+            <>
+          {tab === 'day-book' && <DayBookSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'cash-bank-book' && <CashBankBookSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'cash-flow' && <CashFlowSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'outstanding' && <OutstandingSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'bank-reconciliation' && <BankReconciliationSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'depreciation' && <DepreciationSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'tds-tcs' && <TdsTcsSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'financial-ratios' && <FinancialRatiosSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'comparative' && <ComparativeSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'yearly' && <YearlySection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'opening-balances' && <OpeningBalancesSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'audit-trail' && <AuditTrailSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+          {tab === 'bulk-import' && <BulkImportSection key={refreshKey} isDark={isDark} companyId={companyId} />}
+            </>
+          )}
         </div>
       </div>
     </div>

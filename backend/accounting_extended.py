@@ -204,6 +204,11 @@ async def _audit(company_id: str, user_id: str, action: str, entity: str, entity
 # Day Book
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _co(company_id: str) -> dict:
+    """Company filter for list-style reports: empty means every company the data holds."""
+    return {"company_id": company_id} if company_id else {}
+
+
 @router.get("/reports/day-book")
 async def day_book(
     company_id: str = Query(""),
@@ -219,7 +224,7 @@ async def day_book(
     if not fd or not td:
         fd, td = _fy_dates(fy)
 
-    q: dict = {"company_id": company_id, "entry_date": {"$gte": fd, "$lte": td}}
+    q: dict = {**_co(company_id), "entry_date": {"$gte": fd, "$lte": td}}
     if source:
         q["source"] = source
 
@@ -283,7 +288,7 @@ async def journal_register(
     if not fd or not td:
         fd, td = _fy_dates(fy)
 
-    q: dict = {"company_id": company_id, "entry_date": {"$gte": fd, "$lte": td}}
+    q: dict = {**_co(company_id), "entry_date": {"$gte": fd, "$lte": td}}
     if source:
         q["source"] = source
 
@@ -338,7 +343,7 @@ async def cash_bank_book(
         fd, td = _fy_dates(fy)
 
     # Find all cash/bank accounts for the company
-    acct_q: dict = {"company_id": company_id, "sub_type": {"$in": ["current_asset"]}, "type": "asset"}
+    acct_q: dict = {**_co(company_id), "sub_type": {"$in": ["current_asset"]}, "type": "asset"}
     if account_id:
         acct_q["id"] = account_id
     all_accounts = await db.chart_of_accounts.find(acct_q, {"_id": 0}).to_list(200)
@@ -358,7 +363,7 @@ async def cash_bank_book(
 
     # Opening balance (lines before from_date)
     ob_lines = await db.journal_lines.find(
-        {"company_id": company_id, "account_id": {"$in": acct_ids}, "entry_date": {"$lt": fd}},
+        {**_co(company_id), "account_id": {"$in": acct_ids}, "entry_date": {"$lt": fd}},
         {"_id": 0}
     ).to_list(100000)
     ob_by_acct: dict = defaultdict(float)
@@ -367,7 +372,7 @@ async def cash_bank_book(
 
     # Period lines
     period_lines = await db.journal_lines.find(
-        {"company_id": company_id, "account_id": {"$in": acct_ids},
+        {**_co(company_id), "account_id": {"$in": acct_ids},
          "entry_date": {"$gte": fd, "$lte": td}},
         {"_id": 0}
     ).sort("entry_date", 1).to_list(100000)
@@ -548,7 +553,7 @@ async def outstanding_receivable(
 
     # Fetch unpaid / partially paid sale invoices (excluding cancelled ones)
     invoices = await db.invoices.find(
-        {"company_id": company_id, "status": {"$nin": ["paid", "cancelled"]}},
+        {**_co(company_id), "status": {"$nin": ["paid", "cancelled"]}},
         {"_id": 0}
     ).to_list(10000)
 
@@ -594,7 +599,7 @@ async def outstanding_payable(
     as_of = as_of or date.today().isoformat()
 
     purchases = await db.purchase_invoices.find(
-        {"company_id": company_id, "status": {"$nin": ["paid", "cancelled"]}},
+        {**_co(company_id), "status": {"$nin": ["paid", "cancelled"]}},
         {"_id": 0}
     ).to_list(10000)
 
@@ -1255,7 +1260,7 @@ async def depreciation_schedule(
 ):
     if not _can_reports(current_user):
         raise HTTPException(403, "Access denied.")
-    assets = await db.fixed_assets.find({"company_id": company_id}, {"_id": 0}).to_list(500)
+    assets = await db.fixed_assets.find({**_co(company_id)}, {"_id": 0}).to_list(500)
     result = []
     for asset in assets:
         cost = float(asset.get("cost", 0))
@@ -1491,7 +1496,7 @@ async def get_tds_tcs(
     if not fd or not td:
         fd, td = _fy_dates(fy)
 
-    q: dict = {"company_id": company_id, "entry_date": {"$gte": fd, "$lte": td}}
+    q: dict = {**_co(company_id), "entry_date": {"$gte": fd, "$lte": td}}
     if payment_type:
         q["payment_type"] = payment_type
 
@@ -1525,7 +1530,7 @@ async def audit_trail(
 ):
     if not _can_reports(current_user):
         raise HTTPException(403, "Access denied.")
-    q: dict = {"company_id": company_id}
+    q: dict = {**_co(company_id)}
     if from_date:
         q.setdefault("created_at", {})["$gte"] = from_date
     if to_date:
