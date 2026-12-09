@@ -15,14 +15,14 @@ const LINE = 36; // ruled-line height in px; every row sits on one line
 const NP_CSS = `
 .np-stage{perspective:1100px}
 .np-sheet{position:absolute;inset:0}
-.np-back2{transform:translate(5px,6px)}
-.np-back1{transform:translate(2.5px,3px);box-shadow:0 14px 22px -8px rgba(40,30,10,.35),0 3px 6px rgba(40,30,10,.18)}
+.np-back2{transform:translate(4px,5px)}
+.np-back1{transform:translate(2px,2.5px);box-shadow:0 10px 16px -8px rgba(40,30,10,.35)}
 .np-top{transform-origin:50% 0;animation:np-fly 7s cubic-bezier(.45,.05,.4,1) infinite}
 .np-fold,.np-shade{position:absolute;right:0;bottom:0;width:0;height:0;pointer-events:none;z-index:3}
-.np-fold{background:linear-gradient(315deg,rgba(255,255,255,0) 0%,rgba(255,255,255,0) 48%,#e8dfc2 49%,#fffdf5 100%);filter:drop-shadow(-4px -4px 5px rgba(40,30,10,.35));animation:np-fold 7s cubic-bezier(.45,.05,.4,1) infinite}
-.np-shade{background:linear-gradient(315deg,rgba(40,30,10,.22),transparent 70%);animation:np-shade 7s cubic-bezier(.45,.05,.4,1) infinite}
+.np-fold{background:linear-gradient(315deg,#FFFFFF 0%,#EFE6CF 55%,#CDBF9C 100%);clip-path:polygon(100% 0,0 100%,100% 100%);animation:np-fold 7s cubic-bezier(.45,.05,.4,1) infinite}
+.np-shade{background:linear-gradient(315deg,rgba(40,30,10,.25),transparent 70%);animation:np-shade 7s cubic-bezier(.45,.05,.4,1) infinite}
 @keyframes np-fly{0%,48%,100%{transform:none}62%{transform:rotateX(-3deg) rotateZ(-.4deg) translateZ(6px)}76%{transform:rotateX(-6deg) rotateZ(-.9deg) translateZ(14px)}90%{transform:rotateX(-1.5deg) rotateZ(-.2deg) translateZ(3px)}}
-@keyframes np-fold{0%,48%,100%{width:0;height:0}62%{width:30px;height:30px}76%{width:62px;height:62px}90%{width:18px;height:18px}}
+@keyframes np-fold{0%,48%,100%{width:0;height:0}62%{width:30px;height:30px}76%{width:56px;height:56px}90%{width:18px;height:18px}}
 @keyframes np-shade{0%,48%,100%{width:0;height:0}62%{width:60px;height:60px}76%{width:110px;height:110px}90%{width:40px;height:40px}}
 @media (prefers-reduced-motion: reduce){.np-top,.np-fold,.np-shade{animation:none}}
 `;
@@ -90,22 +90,23 @@ export default function TodoNotepad({
   const highlight = (color) => ({ background: `linear-gradient(transparent 40%, ${color} 40%, ${color} 88%, transparent 88%)` });
 
   return (
-    <div className="np-stage relative h-full" data-testid="todo-notepad">
+    <div className="np-stage relative h-full flex flex-col" style={{ padding: '18px 20px 22px 56px' }} data-testid="todo-notepad">
       <style>{NP_CSS}</style>
-      <div aria-hidden="true" className="np-sheet np-back2" style={{ background: c.paper, border: `1px solid ${c.edge}` }} />
-      <div aria-hidden="true" className="np-sheet np-back1" style={{ background: c.paper, border: `1px solid ${c.edge}` }} />
-      <div className="np-top relative h-full flex flex-col" style={{ background: c.paper, border: `1px solid ${c.edge}`, boxShadow: '0 1px 2px rgba(40,30,10,.2)' }}>
-      {/* spiral binding: punched round holes with silver wire rings through them */}
-      <div className="relative flex-shrink-0" style={{ height: 30, background: c.bind, boxShadow: 'inset 0 -2px 3px rgba(0,0,0,.35)' }} aria-hidden="true">
-        {Array.from({ length: 12 }).map((_, i) => (
-          <React.Fragment key={i}>
-            <span data-np-hole style={{ position: 'absolute', top: 9, left: `calc(${(i + 0.5) * (100 / 12)}% - 6px)`, width: 12, height: 12, background: 'radial-gradient(circle at 50% 35%, #05101c 30%, #16273a 100%)', boxShadow: 'inset 0 2px 3px rgba(0,0,0,.8), 0 1px 0 rgba(255,255,255,.28)' }} />
-            <span data-np-ring style={{ position: 'absolute', top: 2, left: `calc(${(i + 0.5) * (100 / 12)}% - 5px)`, width: 10, height: 30, background: 'linear-gradient(90deg,#6c7480,#e9edf2 38%,#fff 50%,#9aa3ae 72%,#586069)', boxShadow: '1px 3px 3px rgba(0,0,0,.4)' }} />
-          </React.Fragment>
-        ))}
+      {/* blue stitched leather cover */}
+      <div aria-hidden="true" data-np-r style={{ '--np-r': '26px', position: 'absolute', left: 22, top: 0, right: 0, bottom: 0,
+        background: 'radial-gradient(120% 90% at 30% 15%, #3E93D8 0%, #2379C0 38%, #14558F 80%, #0D3B66 100%)',
+        boxShadow: '0 14px 16px -6px rgba(10,25,50,.45), 0 2px 3px rgba(0,0,0,.35), inset 0 2px 2px rgba(255,255,255,.45), inset 0 -3px 4px rgba(0,0,0,.4)' }}>
+        <div data-np-r style={{ '--np-r': '19px', position: 'absolute', inset: 7, border: '2px dashed rgba(255,255,255,.8)' }} />
       </div>
+      {/* recess the sheets sit in */}
+      <div aria-hidden="true" data-np-r style={{ '--np-r': '18px', position: 'absolute', left: 54, top: 16, right: 18, bottom: 20, background: '#0B2F54', boxShadow: 'inset 0 3px 5px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.25)' }} />
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div aria-hidden="true" data-np-r className="np-sheet np-back2" style={{ '--np-r': '16px', background: c.paper, border: `1px solid ${c.edge}` }} />
+        <div aria-hidden="true" data-np-r className="np-sheet np-back1" style={{ '--np-r': '16px', background: c.paper, border: `1px solid ${c.edge}` }} />
+        <div data-np-r className="np-top relative flex-1 min-h-0 flex flex-col overflow-hidden" style={{ '--np-r': '16px', background: isDark ? c.paper : `radial-gradient(110% 100% at 50% 40%, #FFFDF3 0%, #FBF6E6 70%, #EFE6C8 100%)`, border: `1px solid ${c.edge}`, boxShadow: 'inset 0 3px 6px rgba(90,70,30,.25), inset 3px 0 6px rgba(90,70,30,.2), 0 1px 2px rgba(40,30,10,.25)' }}>
       <span aria-hidden="true" className="np-shade" />
       <span aria-hidden="true" className="np-fold" />
+      <div style={{ height: 6 }} className="flex-shrink-0" />
 
       {/* title */}
       <div className="flex items-end justify-between flex-shrink-0" style={{ padding: '10px 16px 4px 54px' }}>
@@ -197,6 +198,19 @@ export default function TodoNotepad({
         </div>
         <span className="whitespace-nowrap">Click a line for details</span>
       </div>
+        </div>
+      </div>
+      {/* silver spiral rings lying across the cover edge, each ending in a dark socket on the page */}
+      <div aria-hidden="true" className="absolute pointer-events-none" style={{ left: 0, top: 0, bottom: 0, width: 80 }}>
+        {Array.from({ length: 5 }).map((_, i) => {
+          const top = `calc(${((i + 0.5) / 5) * 100}% - 9px)`;
+          return (
+            <React.Fragment key={i}>
+              <span data-np-r style={{ '--np-r': '9px', position: 'absolute', left: 4, top, width: 62, height: 18, background: 'linear-gradient(180deg,#FFFFFF 0%,#EEF1F4 22%,#BDC4CB 62%,#7A838D 100%)', boxShadow: '0 3px 3px rgba(0,0,0,.4), inset 0 -1px 2px rgba(0,0,0,.3), inset 0 1px 1px #fff' }} />
+              <span data-np-r style={{ '--np-r': '50%', position: 'absolute', left: 50, top, width: 19, height: 19, background: 'radial-gradient(circle at 40% 30%, #8a929c 0%, #4a525b 35%, #232830 75%, #12151a 100%)', boxShadow: '0 2px 3px rgba(0,0,0,.5), inset 0 1px 1px rgba(255,255,255,.35)' }} />
+            </React.Fragment>
+          );
+        })}
       </div>
     </div>
   );
