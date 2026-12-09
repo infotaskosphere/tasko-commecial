@@ -40,3 +40,12 @@
   #root main .ts-task-actionbar { gap: 4px; padding: 6px; }
   #root main .ts-task-actionbar > button { padding: 0 3px !important; font-size: 11px !important; letter-spacing: -0.1px; }
 }
+
+/* Date inputs inside the bar share the same 40px tile look */
+#root main .ts-task-actionbar > input[type="date"] {
+  height: 40px !important; min-height: 40px !important; max-height: 40px !important; width: 100% !important; min-width: 0 !important;
+  margin: 0 !important; padding: 0 6px !important; box-sizing: border-box !important; border-radius: 0 !important;
+  border: 1px solid #d8e1ea !important; background: #f8fafc !important; color: #1e293b !important;
+  font-size: 11.5px !important; font-weight: 600 !important;
+}
+.dark #root main .ts-task-actionbar > input[type="date"] { background: #0f172a !important; border-color: #334155 !important; color: #e2e8f0 !important; }

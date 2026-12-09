@@ -3,6 +3,7 @@ import { useAuth } from '@/contexts/AuthContext.jsx';
 import { canPerformFinixAction } from '@/lib/commercialPermissionMatrix';
 import { format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
+import '@/tasks-action-bar.css';
 import { NotebookPen, Plus, RefreshCw, Trash2, X, CheckSquare, Square, XCircle, Building2, ChevronLeft, ChevronRight, Pencil, AlertTriangle, ShieldCheck, FileDown, FileSpreadsheet, FileText } from 'lucide-react';
 import { getXLSX, getJsPDF, getAutoTable } from '@/lib/lazyLibs';
 import ExistingRecordsPanel from '@/components/ExistingRecordsPanel.jsx';
@@ -627,112 +628,113 @@ function JournalEntriesInner() {
               <p className="text-sm text-blue-100 mt-1 max-w-2xl">Every Purchase, Sale, and matched Bank transaction posts here automatically. Post manual entries for anything else.</p>
             </div>
           </div>
-          {/* Action grid — 4 columns × 2 rows so every control shares the exact
-              same width/height; each is tinted a different shade so the row
-              stays scannable at a glance (mirrors the Invoicing page style). */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full lg:w-[600px] xl:w-[660px] shrink-0">
-            <Select value={companyId || '__all__'} onValueChange={onCompanyChange}>
-              <SelectTrigger className="h-11 w-full bg-white/10 border-white/20 text-white rounded-xl text-xs sm:text-sm font-semibold hover:bg-white/20 transition-all backdrop-blur-sm gap-1.5 justify-center">
-                <Building2 className="h-4 w-4 shrink-0" />
-                <SelectValue placeholder="All Companies" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__all__">All Companies</SelectItem>
-                {companies.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-
-            <Select value={String(pageSize)} onValueChange={onPageSizeChange}>
-              <SelectTrigger className="h-11 w-full bg-sky-400/20 border-sky-300/30 text-white rounded-xl text-xs sm:text-sm font-semibold hover:bg-sky-400/30 transition-all backdrop-blur-sm justify-center">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="10">10 / page</SelectItem>
-                <SelectItem value="50">50 / page</SelectItem>
-                <SelectItem value="100">100 / page</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Button onClick={() => setShowExistingRecords(true)} variant="outline" className="h-11 w-full bg-indigo-400/20 border-indigo-300/30 text-white hover:bg-indigo-400/30 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5">
-              <ShieldCheck className="h-4 w-4" /> Existing records
-            </Button>
-
-            <Button
-              onClick={async () => {
-                if (!canPostJournalEntries) {
-                  toast.error('Journal Entry posting access has not been granted by your admin.');
-                  return;
-                }
-                if (!canViewChartOfAccounts) {
-                  toast.error('Chart of Accounts access is required to create a manual journal entry.');
-                  return;
-                }
-                setAccountsLoading(true);
-                setShowNew(true);
-                try {
-                  const { data } = await api.get('/chart-of-accounts', {
-                    params: companyId ? { company_id: companyId } : {},
-                  });
-                  setAccounts(Array.isArray(data) ? data : []);
-                } catch (err) {
-                  setAccounts([]);
-                  setShowNew(false);
-                  toast.error(err?.response?.data?.detail || 'Chart of Accounts access is required.');
-                } finally {
-                  setAccountsLoading(false);
-                }
-              }}
-              disabled={!canPostJournalEntries || !canViewChartOfAccounts}
-              title={
-                !canPostJournalEntries
-                  ? 'Journal Entry posting access is required.'
-                  : !canViewChartOfAccounts
-                    ? 'Chart of Accounts access is required to create a manual journal entry.'
-                    : 'Create a manual journal entry'
-              }
-              variant="outline"
-              className="h-11 w-full bg-emerald-400/25 border-emerald-300/40 text-white hover:bg-emerald-400/35 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Plus className="h-4 w-4" /> New entry
-            </Button>
-
-            <Button onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))} variant="outline" className="h-11 w-full bg-amber-400/20 border-amber-300/30 text-white hover:bg-amber-400/30 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5">
-              {selectMode ? <><XCircle className="h-4 w-4" /> Cancel select</> : <><CheckSquare className="h-4 w-4" /> Select</>}
-            </Button>
-
-            <Button onClick={handleRefresh} variant="outline" className="h-11 w-full bg-cyan-400/20 border-cyan-300/30 text-white hover:bg-cyan-400/30 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5">
-              <RefreshCw className="h-4 w-4" /> Refresh
-            </Button>
-
-            <Button
-              onClick={handleDeleteAll}
-              variant="outline"
-              className="h-11 w-full bg-rose-500/20 border-rose-300/30 text-white hover:bg-rose-500/35 hover:border-rose-400/40 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5"
-            >
-              <Trash2 className="h-4 w-4" /> Delete All
-            </Button>
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="outline"
-                  disabled={exportingReport}
-                  className="h-11 w-full bg-violet-400/20 border-violet-300/30 text-white hover:bg-violet-400/35 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5 disabled:opacity-60"
-                >
-                  <FileDown className="h-4 w-4" /> {exportingReport ? 'Exporting…' : 'Export Report'}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => handleExportReport('excel')} className="gap-2 cursor-pointer">
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Export as Excel
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => handleExportReport('pdf')} className="gap-2 cursor-pointer">
-                  <FileText className="h-4 w-4 text-rose-600" /> Export as PDF
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
         </div>
+      </div>
+
+      <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Journal entry actions">
+        <Select value={companyId || '__all__'} onValueChange={onCompanyChange}>
+          <SelectTrigger data-tone="primary" className="h-11 w-full bg-white/10 border-white/20 text-white rounded-xl text-xs sm:text-sm font-semibold hover:bg-white/20 transition-all backdrop-blur-sm gap-1.5 justify-center">
+            <Building2 className="h-4 w-4 shrink-0" />
+            <SelectValue placeholder="All Companies" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__all__">All Companies</SelectItem>
+            {companies.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+
+        <Select value={String(pageSize)} onValueChange={onPageSizeChange}>
+          <SelectTrigger className="h-11 w-full bg-sky-400/20 border-sky-300/30 text-white rounded-xl text-xs sm:text-sm font-semibold hover:bg-sky-400/30 transition-all backdrop-blur-sm justify-center">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="10">10 / page</SelectItem>
+            <SelectItem value="50">50 / page</SelectItem>
+            <SelectItem value="100">100 / page</SelectItem>
+          </SelectContent>
+        </Select>
+
+        <Button onClick={() => setShowExistingRecords(true)} variant="outline" className="h-11 w-full bg-indigo-400/20 border-indigo-300/30 text-white hover:bg-indigo-400/30 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5">
+          <ShieldCheck className="h-4 w-4" /> Existing records
+        </Button>
+
+        <Button
+          data-tone="primary"
+          onClick={async () => {
+            if (!canPostJournalEntries) {
+              toast.error('Journal Entry posting access has not been granted by your admin.');
+              return;
+            }
+            if (!canViewChartOfAccounts) {
+              toast.error('Chart of Accounts access is required to create a manual journal entry.');
+              return;
+            }
+            setAccountsLoading(true);
+            setShowNew(true);
+            try {
+              const { data } = await api.get('/chart-of-accounts', {
+                params: companyId ? { company_id: companyId } : {},
+              });
+              setAccounts(Array.isArray(data) ? data : []);
+            } catch (err) {
+              setAccounts([]);
+              setShowNew(false);
+              toast.error(err?.response?.data?.detail || 'Chart of Accounts access is required.');
+            } finally {
+              setAccountsLoading(false);
+            }
+          }}
+          disabled={!canPostJournalEntries || !canViewChartOfAccounts}
+          title={
+            !canPostJournalEntries
+              ? 'Journal Entry posting access is required.'
+              : !canViewChartOfAccounts
+                ? 'Chart of Accounts access is required to create a manual journal entry.'
+                : 'Create a manual journal entry'
+          }
+          variant="outline"
+          className="h-11 w-full bg-emerald-400/25 border-emerald-300/40 text-white hover:bg-emerald-400/35 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          <Plus className="h-4 w-4" /> New entry
+        </Button>
+
+        <Button onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))} variant="outline" className="h-11 w-full bg-amber-400/20 border-amber-300/30 text-white hover:bg-amber-400/30 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5">
+          {selectMode ? <><XCircle className="h-4 w-4" /> Cancel select</> : <><CheckSquare className="h-4 w-4" /> Select</>}
+        </Button>
+
+        <Button onClick={handleRefresh} variant="outline" className="h-11 w-full bg-cyan-400/20 border-cyan-300/30 text-white hover:bg-cyan-400/30 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5">
+          <RefreshCw className="h-4 w-4" /> Refresh
+        </Button>
+
+        <Button
+          data-tone="rose"
+          onClick={handleDeleteAll}
+          variant="outline"
+          className="h-11 w-full bg-rose-500/20 border-rose-300/30 text-white hover:bg-rose-500/35 hover:border-rose-400/40 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5"
+        >
+          <Trash2 className="h-4 w-4" /> Delete All
+        </Button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              data-tone="green"
+              variant="outline"
+              disabled={exportingReport}
+              className="h-11 w-full bg-violet-400/20 border-violet-300/30 text-white hover:bg-violet-400/35 rounded-xl text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all gap-1.5 disabled:opacity-60"
+            >
+              <FileDown className="h-4 w-4" /> {exportingReport ? 'Exporting…' : 'Export Report'}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => handleExportReport('excel')} className="gap-2 cursor-pointer">
+              <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Export as Excel
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => handleExportReport('pdf')} className="gap-2 cursor-pointer">
+              <FileText className="h-4 w-4 text-rose-600" /> Export as PDF
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       <GuidanceNote pageKey="journal-entries" isDark={isDark} />

@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import '@/tasks-action-bar.css';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
@@ -886,142 +888,77 @@ function AccountingReportsInner() {
                 <p className="text-[11px] text-blue-100 truncate">Trial Balance, P&amp;L, and Balance Sheet — live from every posted journal entry.</p>
               </div>
             </div>
-
-            {/* Quick Actions in header */}
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button
-                onClick={() => setShowExistingRecords(true)}
-                size="sm"
-                variant="outline"
-                className="h-8 bg-white/10 border-white/25 text-white hover:bg-white/20 text-xs shadow-sm"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 mr-1 shrink-0" /> Existing records
-              </Button>
-              <Button
-                onClick={handleVerifyAndRefresh}
-                disabled={verifying}
-                size="sm"
-                variant="outline"
-                className="h-8 bg-white/10 border-white/25 text-white hover:bg-white/20 text-xs font-semibold shadow-sm"
-                title="Re-syncs every invoice, bill, and payment into the ledger and fixes accounts that drifted"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 mr-1 shrink-0 ${verifying ? 'animate-spin' : ''}`} /> {verifying ? 'Verifying…' : 'Refresh'}
-              </Button>
-            </div>
-          </div>
-
-          {/* Clean date & company filters row inside blue header */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2 pt-1 border-t border-white/15">
-            <div className="min-w-0">
-              <label className="block text-[10px] uppercase font-bold text-blue-200 mb-1">Company</label>
-              <Select value={companyId || '__all__'} onValueChange={onCompanyChange}>
-                <SelectTrigger className="h-8 w-full min-w-0 bg-white/10 border-white/25 text-white text-xs">
-                  <Building2 className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                  <SelectValue placeholder="All Companies" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__all__">All Companies (combined, not for filing)</SelectItem>
-                  {companies.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              {!companyId && companies.length > 1 && (
-                <p className="mt-1 text-[10px] text-amber-200">
-                  Combined view of separate companies: for review only. Statutory accounts and returns are per company.
-                </p>
-              )}
-            </div>
-
-            <div className="min-w-0">
-              <label className="block text-[10px] uppercase font-bold text-blue-200 mb-1">Financial Year</label>
-              <Select value={fyKey} onValueChange={onFyChange}>
-                <SelectTrigger className="h-8 w-full min-w-0 bg-white/10 border-white/25 text-white text-xs">
-                  <SelectValue placeholder="Financial year" />
-                </SelectTrigger>
-                <SelectContent>
-                  {fyOptions.map((f) => <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>)}
-                  <SelectItem value="custom">Custom range…</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="min-w-0">
-              <label className="block text-[10px] uppercase font-bold text-blue-200 mb-1">From Date</label>
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => { setDateFrom(e.target.value); setFyKey('custom'); }}
-                className="h-8 w-full min-w-0 rounded-md px-2 bg-white/10 border border-white/25 text-white text-xs"
-              />
-            </div>
-
-            <div className="min-w-0">
-              <label className="block text-[10px] uppercase font-bold text-blue-200 mb-1">To Date</label>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => { setDateTo(e.target.value); setFyKey('custom'); }}
-                className="h-8 w-full min-w-0 rounded-md px-2 bg-white/10 border border-white/25 text-white text-xs"
-              />
-            </div>
-
-            <div className="min-w-0 flex flex-col justify-end">
-              <label className="block text-[10px] uppercase font-bold text-transparent mb-1 select-none pointer-events-none hidden md:block" aria-hidden="true">
-                Action
-              </label>
-              <Button
-                onClick={applyDateFilters}
-                size="sm"
-                className="h-8 w-full min-w-0 bg-white text-[#0D3B66] hover:bg-blue-50 font-bold text-xs shadow-sm flex items-center justify-center"
-              >
-                Apply Range
-              </Button>
-            </div>
           </div>
         </div>
       </div>
 
-      {/* Action Bar Below Blue Header — Downloads & Tools organized cleanly */}
-      <div className={`rounded-2xl border p-3 md:p-4 shadow-sm ${cardCls}`}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className={`text-xs font-bold uppercase tracking-wider ${groupLabelCls} mr-1`}>
-              Export &amp; Tools:
-            </span>
-            <Button onClick={downloadActiveReport} size="sm" variant="outline" className="h-8 text-xs font-semibold gap-1.5 shadow-sm">
-              <Download className="h-3.5 w-3.5 text-blue-600" /> Export Active Report
-            </Button>
-            <Button onClick={downloadGeneralLedger} size="sm" variant="outline" className="h-8 text-xs font-semibold gap-1.5 shadow-sm">
-              <Download className="h-3.5 w-3.5 text-emerald-600" /> General Ledger
-            </Button>
-            <Button onClick={() => downloadV2Export('xml')} size="sm" variant="outline" className="h-8 text-xs font-semibold gap-1.5 border-amber-300 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 shadow-sm">
-              Tally ERP XML
-            </Button>
-            <Button onClick={() => downloadV2Export('pdf')} size="sm" variant="outline" className="h-8 text-xs font-semibold gap-1.5 border-emerald-300 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 shadow-sm">
-              Corporate PDF
-            </Button>
-            <Button onClick={() => downloadV2Export('json')} size="sm" variant="outline" className="h-8 text-xs font-semibold gap-1.5 border-blue-300 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 shadow-sm">
-              Structured JSON
-            </Button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              onClick={() => {
-                const fyLabel = fyOptions.find((f) => f.value === fyKey)?.label?.replace(/^FY\s*/i, '') || '';
-                const params = new URLSearchParams();
-                if (companyId) params.set('company_id', companyId);
-                if (fyLabel) params.set('fy', fyLabel);
-                navigate(`/opening-balances${params.toString() ? `?${params.toString()}` : ''}`);
-              }}
-              size="sm"
-              variant="outline"
-              className="h-8 text-xs font-semibold gap-1.5 shadow-sm"
-            >
-              <Scale className="h-3.5 w-3.5 text-indigo-600" /> Add Opening Balance
-            </Button>
-          </div>
-        </div>
+      {/* One-line action bar below the banner: filters, range, tools and one Export menu */}
+      <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Accounting report controls"
+        style={{ gridAutoColumns: 'unset', gridTemplateColumns: '2.4fr 1.1fr 1.1fr 1.1fr 1.1fr 1.2fr .8fr 1fr 1.3fr' }}>
+        <Select value={companyId || '__all__'} onValueChange={onCompanyChange}>
+          <SelectTrigger data-tone="primary" title="Company">
+            <Building2 className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+            <SelectValue placeholder="All Companies" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__all__">All Companies (combined, not for filing)</SelectItem>
+            {companies.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={fyKey} onValueChange={onFyChange}>
+          <SelectTrigger title="Financial Year">
+            <SelectValue placeholder="Financial year" />
+          </SelectTrigger>
+          <SelectContent>
+            {fyOptions.map((f) => <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>)}
+            <SelectItem value="custom">Custom range…</SelectItem>
+          </SelectContent>
+        </Select>
+        <input type="date" title="From Date" aria-label="From Date" value={dateFrom}
+          onChange={(e) => { setDateFrom(e.target.value); setFyKey('custom'); }} />
+        <input type="date" title="To Date" aria-label="To Date" value={dateTo}
+          onChange={(e) => { setDateTo(e.target.value); setFyKey('custom'); }} />
+        <Button onClick={applyDateFilters} data-tone="primary">Apply Range</Button>
+        <Button onClick={() => setShowExistingRecords(true)}>
+          <ShieldCheck className="h-3.5 w-3.5 mr-1 shrink-0" /> Existing records
+        </Button>
+        <Button
+          onClick={handleVerifyAndRefresh}
+          disabled={verifying}
+          title="Re-syncs every invoice, bill, and payment into the ledger and fixes accounts that drifted"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 mr-1 shrink-0 ${verifying ? 'animate-spin' : ''}`} /> {verifying ? 'Verifying…' : 'Refresh'}
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button data-tone="green"><Download className="h-3.5 w-3.5 mr-1 shrink-0" /> Export</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={downloadActiveReport} className="cursor-pointer">Export Active Report</DropdownMenuItem>
+            <DropdownMenuItem onClick={downloadGeneralLedger} className="cursor-pointer">General Ledger</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => downloadV2Export('xml')} className="cursor-pointer">Tally ERP XML</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => downloadV2Export('pdf')} className="cursor-pointer">Corporate PDF</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => downloadV2Export('json')} className="cursor-pointer">Structured JSON</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          data-tone="primary"
+          onClick={() => {
+            const fyLabel = fyOptions.find((f) => f.value === fyKey)?.label?.replace(/^FY\s*/i, '') || '';
+            const params = new URLSearchParams();
+            if (companyId) params.set('company_id', companyId);
+            if (fyLabel) params.set('fy', fyLabel);
+            navigate(`/opening-balances${params.toString() ? `?${params.toString()}` : ''}`);
+          }}
+        >
+          <Scale className="h-3.5 w-3.5 mr-1 shrink-0" /> Add Opening Balance
+        </Button>
       </div>
+      {!companyId && companies.length > 1 && (
+        <p className="text-[11px] text-amber-600">
+          Combined view of separate companies: for review only. Statutory accounts and returns are per company.
+        </p>
+      )}
 
       <GuidanceNote pageKey="accounting-reports" isDark={isDark} />
 
