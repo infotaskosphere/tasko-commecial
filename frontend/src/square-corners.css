@@ -7,8 +7,8 @@
  * the catch-all: nothing inside the page area, dialogs, dropdowns or popovers
  * may be rounded. `!important` here also beats inline styles.
  *
- * Kept round on purpose (more specific rules in commercial-business-ui.css):
- * profile photos / avatars and the tiny status dots.
+ * Profile photos / avatars are square too (UserAvatar); only the tiny status
+ * dots stay round.
  */
 #root main *,
 #root main *::before,
@@ -50,10 +50,3 @@ body:not(.website-surface) [data-radix-hover-card-content],
 body:not(.website-surface) [data-radix-hover-card-content] * {
   border-radius: 0 !important;
 }
-
-/* Avatars: photo and caricature stay circular everywhere, including dialogs.
- * Specificity is deliberately higher than the catch-all rules above. */
-html body:not(.website-surface) [data-avatar],
-html body:not(.website-surface) [data-avatar] img,
-html body:not(.website-surface) #root [data-avatar],
-html body:not(.website-surface) #root [data-avatar] img { border-radius: 9999px !important; }
