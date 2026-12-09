@@ -413,6 +413,8 @@ const TeamTaskCard = memo(function TeamTaskCard({ stats, hasCrossVisibility, use
 // ═══════════════════════════════════════════════════════════════════════════════
 // TaskRow — unchanged logic, same compact list row
 // ═══════════════════════════════════════════════════════════════════════════════
+// Perf: no per-row `layout` prop (it re-measured every row on each render and made scrolling stutter);
+// off-screen rows are skipped via content-visibility and only the first rows animate in.
 const TaskRow = memo(function TaskRow({
   task, index, isOverdue, isDueToday, statusStyle, priorityStyle, stripeColor,
   getUserName, getClientName, getRelativeDueDate, getChecklistProgress,
@@ -433,7 +435,8 @@ const TaskRow = memo(function TaskRow({
   const isCompleted    = task.status === 'completed';
 
   return (
-    <motion.div variants={itemVariants} layout>
+    <motion.div variants={itemVariants} initial={index >= 12 ? false : undefined}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
       <div className={`relative rounded-xl border transition-all duration-200 overflow-hidden group
         ${isCompleted
           ? (isDark ? 'bg-slate-800/60 border-slate-700 opacity-70' : 'bg-slate-50 border-slate-200 opacity-70')
@@ -782,7 +785,8 @@ const BoardCard = memo(function BoardCard({
   const isCompleted    = task.status === 'completed';
 
   return (
-    <motion.div variants={itemVariants} layout>
+    <motion.div variants={itemVariants} initial={index >= 12 ? false : undefined}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
       <div className={`relative rounded-xl border overflow-hidden transition-all duration-200 group
         ${isCompleted
           ? (isDark ? 'bg-slate-800/60 border-slate-700 opacity-75' : 'bg-slate-50 border-slate-200 opacity-75')

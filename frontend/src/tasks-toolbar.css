@@ -31,11 +31,11 @@
 
 /* ── Score Card motion ─────────────────────────────────────────────── */
 .ts-sc-shine {
-  position: absolute; top: 0; bottom: 0; left: -60%; width: 40%; pointer-events: none;
+  position: absolute; top: 0; bottom: 0; left: 0; width: 40%; pointer-events: none; will-change: transform;
   background: linear-gradient(100deg, transparent, rgba(255,255,255,.16), transparent);
-  transform: skewX(-18deg); animation: ts-sc-shine 5.5s ease-in-out 1.2s infinite;
+  transform: translateX(-160%) skewX(-18deg); animation: ts-sc-shine 5.5s ease-in-out 1.2s infinite;
 }
-@keyframes ts-sc-shine { 0% { left: -60%; } 55%, 100% { left: 140%; } }
+@keyframes ts-sc-shine { 0% { transform: translateX(-160%) skewX(-18deg); } 55%, 100% { transform: translateX(360%) skewX(-18deg); } }
 .ts-sc-bar { position: relative; overflow: hidden; }
 .ts-sc-bar::after {
   content: ""; position: absolute; inset: 0;
@@ -44,3 +44,5 @@
 }
 @keyframes ts-sc-bar { 0% { transform: translateX(-100%); } 60%, 100% { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .ts-sc-shine, .ts-sc-bar::after { animation: none; display: none; } }
+
+.ts-sc-bar::after { will-change: transform; }
