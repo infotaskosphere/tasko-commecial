@@ -48,6 +48,7 @@ import {
   BellRing, CheckSquare, Square, Download, Upload,
 } from 'lucide-react';
 import '@/tasks-action-bar.css';
+import '@/tasks-toolbar.css';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
 import UserAvatar from '@/components/UserAvatar';
 import { useFormMinimizer } from '@/contexts/MinimizedFormsContext';
@@ -3372,7 +3373,7 @@ export default function Tasks() {
               return (
             <div className={`border shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_rgba(15,23,42,0.05)] ${surface}`}>
               {/* Header */}
-              <div className={`flex items-center justify-between gap-3 px-5 py-3.5 border-b ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
+              <div className={`flex items-center justify-between gap-3 px-4 py-2.5 border-b ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-9 h-9 flex items-center justify-center flex-shrink-0" style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}>
                     <Trophy className="h-4 w-4 text-white" />
@@ -3398,7 +3399,7 @@ export default function Tasks() {
                 {kpis.map((k, i) => {
                   const Icon = k.icon;
                   return (
-                    <motion.div key={k.key} className="flex items-center gap-3 px-5 py-4 min-w-0"
+                    <motion.div key={k.key} className="flex items-center gap-3 px-4 py-2.5 min-w-0"
                       initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}>
                       <div className="w-10 h-10 flex items-center justify-center flex-shrink-0" style={{ background: `${k.color}14`, border: `1px solid ${k.color}30` }}>
                         <Icon className="h-[18px] w-[18px]" style={{ color: k.color }} />
@@ -3414,49 +3415,52 @@ export default function Tasks() {
               </div>
 
               {/* Main row */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 p-4">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 p-3">
 
-                {/* Profile + overall score ring */}
-                <div className="lg:col-span-3 relative overflow-hidden p-5 flex flex-col items-center text-center text-white"
+                {/* Profile + overall score (compact) */}
+                <div className="lg:col-span-3 relative overflow-hidden p-4 text-white flex flex-col justify-center gap-5 min-w-0"
                   style={{ background: `linear-gradient(160deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 100%)` }}>
-                  <div className="absolute -right-10 -top-10 w-40 h-40 rounded-full opacity-10" style={{ background: 'radial-gradient(circle, white, transparent 70%)' }} />
-                  <div className="relative" style={{ width: 132, height: 132 }}>
-                    <svg viewBox="0 0 132 132" width="132" height="132" className="-rotate-90">
-                      <circle cx="66" cy="66" r={ringR} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="7" />
-                      <motion.circle cx="66" cy="66" r={ringR} fill="none" stroke="#ffffff" strokeWidth="7" strokeLinecap="round"
-                        style={{ strokeDasharray: ringC }} initial={{ strokeDashoffset: ringC }}
-                        animate={{ strokeDashoffset: ringC - (ringC * Math.min(Math.max(displayScore, 0), 100)) / 100 }}
-                        transition={{ duration: 1.1, ease: 'easeOut' }} />
-                    </svg>
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <UserAvatar user={meFull} name={me.full_name || me.name} size={92} />
+                  <div className="absolute -right-10 -top-10 w-36 h-36 rounded-full opacity-10" style={{ background: 'radial-gradient(circle, white, transparent 70%)' }} />
+                  <div className="relative flex items-center gap-3 min-w-0">
+                    <div className="flex-shrink-0 bg-white p-[3px] shadow-md" style={{ width: 72, height: 72 }}>
+                      <UserAvatar user={meFull} name={me.full_name || me.name} size={66} />
                     </div>
-                    <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-2.5 py-0.5 text-[13px] font-black tabular-nums bg-white shadow"
-                      style={{ color: scoreColor }}>{Number(displayScore).toFixed(0)}<span className="text-[9px] font-semibold text-slate-400">/100</span></div>
+                    <div className="min-w-0">
+                      <p className="text-[15px] font-bold leading-tight truncate">{me.full_name || me.name || 'You'}</p>
+                      <p className="text-[11px] text-white/70 capitalize truncate">{me.role || 'Team member'}</p>
+                      <span className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 bg-white/15 border border-white/25 max-w-full">
+                        <Star className="h-3 w-3 flex-shrink-0" /> <span className="truncate">{displayBadge}</span>
+                      </span>
+                    </div>
                   </div>
-                  <p className="mt-5 text-[15px] font-bold leading-tight truncate max-w-full">{me.full_name || me.name || 'You'}</p>
-                  <p className="text-[11px] text-white/70 capitalize">{me.role || 'Team member'}</p>
-                  <span className="mt-2.5 inline-flex items-center gap-1 text-[10.5px] font-bold px-2.5 py-1 bg-white/15 border border-white/25">
-                    <Star className="h-3 w-3" /> {displayBadge}
-                  </span>
-                  <div className="mt-4 w-full grid grid-cols-2 gap-2">
-                    <div className="bg-white/10 border border-white/15 py-2">
+                  <div className="relative">
+                    <div className="flex items-end justify-between mb-1.5">
+                      <span className="text-[26px] font-black tabular-nums leading-none">{Number(displayScore).toFixed(0)}<span className="text-xs font-semibold text-white/60">/100</span></span>
+                      <span className="text-[10px] uppercase tracking-wider text-white/60">Overall score</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-white/20">
+                      <motion.div className="h-full bg-white" initial={{ width: 0 }}
+                        animate={{ width: `${Math.min(Math.max(Number(displayScore) || 0, 0), 100)}%` }} transition={{ duration: 1, ease: 'easeOut' }} />
+                    </div>
+                  </div>
+                  <div className="relative grid grid-cols-2 gap-2 text-center">
+                    <div className="bg-white/10 border border-white/15 py-1.5">
                       <p className="text-[9.5px] uppercase tracking-wider text-white/60">Rank</p>
-                      <p className="text-base font-black tabular-nums inline-flex items-center gap-1">
+                      <p className="text-[15px] font-black tabular-nums inline-flex items-center gap-1">
                         {apiRank === 1 && <Crown className="h-3.5 w-3.5 text-amber-300" />}
                         {apiRank !== null ? `#${apiRank}` : '—'}<span className="text-[10px] font-semibold text-white/60">{totalUsers ? `/${totalUsers}` : ''}</span>
                       </p>
                     </div>
-                    <div className="bg-white/10 border border-white/15 py-2">
+                    <div className="bg-white/10 border border-white/15 py-1.5">
                       <p className="text-[9.5px] uppercase tracking-wider text-white/60">Next</p>
-                      <p className="text-base font-black tabular-nums">{nextBadge ? `${Number(ptsToNext ?? 0).toFixed(1)} pts` : '🎉'}</p>
+                      <p className="text-[15px] font-black tabular-nums">{nextBadge ? `${Number(ptsToNext ?? 0).toFixed(1)} pts` : '🎉'}</p>
                     </div>
                   </div>
                 </div>
 
                 {/* Score breakdown */}
-                <div className={`lg:col-span-5 border p-5 flex flex-col ${soft}`}>
-                  <div className="flex items-center justify-between mb-4">
+                <div className={`lg:col-span-5 border p-4 flex flex-col ${soft}`}>
+                  <div className="flex items-center justify-between mb-3">
                     <div>
                       <h4 className={`text-[13px] font-bold ${ink}`}>Score Breakdown</h4>
                       <p className={`text-[10.5px] ${faint}`}>Tap a row for tips · earned / max points</p>
@@ -3465,7 +3469,7 @@ export default function Tasks() {
                       {Number(displayScore).toFixed(1)} pts
                     </span>
                   </div>
-                  <div className="flex-1 flex flex-col justify-between gap-3">
+                  <div className="flex-1 flex flex-col justify-between gap-2.5">
                     {components.map(({ key, label, contrib, weight }) => {
                       const iconMap = { attendance: CheckCircle2, hours: Clock, tasks: ClipboardList, ontime: Clock, punchin: Target };
                       const Icon = iconMap[key] || CheckCircle2;
@@ -3483,7 +3487,7 @@ export default function Tasks() {
                               <ChevronRight className={`h-3 w-3 ${faint} group-hover:translate-x-0.5 transition-transform`} />
                             </span>
                           </div>
-                          <div className={`h-2 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-200/80'}`}>
+                          <div className={`h-1.5 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-200/80'}`}>
                             <motion.div className="h-full" style={{ background: color }} initial={{ width: 0 }}
                               animate={{ width: `${pct}%` }} transition={{ duration: 0.9, ease: 'easeOut' }} />
                           </div>
@@ -3500,7 +3504,7 @@ export default function Tasks() {
                 </div>
 
                 {/* Top performers */}
-                <div className={`lg:col-span-4 border p-5 flex flex-col ${soft}`}>
+                <div className={`lg:col-span-4 border p-4 flex flex-col ${soft}`}>
                   <div className="flex items-center justify-between mb-3">
                     <div>
                       <h4 className={`text-[13px] font-bold ${ink}`}>Top Performers</h4>
@@ -3516,9 +3520,9 @@ export default function Tasks() {
                       const sc = Number(r.overall_score ?? 0);
                       return (
                         <div key={r.user_id || idx}
-                          className={`flex items-center gap-3 px-3 py-2 border ${mine ? (isDark ? 'bg-blue-900/30 border-blue-700' : 'bg-blue-50 border-blue-200') : (isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100')}`}>
+                          className={`flex items-center gap-3 px-3 py-1 border ${mine ? (isDark ? 'bg-blue-900/30 border-blue-700' : 'bg-blue-50 border-blue-200') : (isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100')}`}>
                           <span className={`w-5 text-center text-[11px] font-black tabular-nums ${idx === 0 ? 'text-amber-500' : faint}`}>{idx + 1}</span>
-                          <UserAvatar user={{ ...u, full_name: r.user_name || u.full_name, profile_picture: r.profile_picture || u.profile_picture, gender: r.gender || u.gender }} size={34} />
+                          <UserAvatar user={{ ...u, full_name: r.user_name || u.full_name, profile_picture: r.profile_picture || u.profile_picture, gender: r.gender || u.gender }} size={30} />
                           <div className="min-w-0 flex-1">
                             <p className={`text-[12px] font-semibold truncate ${ink}`}>{r.user_name || u.full_name || 'Member'}{mine && <span className="ml-1.5 text-[9px] font-bold text-blue-600">YOU</span>}</p>
                             <div className={`mt-1 h-1 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
@@ -3534,8 +3538,8 @@ export default function Tasks() {
               </div>
 
               {/* Footer — next badge progress + consistency */}
-              <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 px-4 pb-4`}>
-                <div className={`border px-4 py-3 ${soft}`}>
+              <div className={`grid grid-cols-1 md:grid-cols-2 gap-3 px-3 pb-3`}>
+                <div className={`border px-4 py-2 ${soft}`}>
                   <div className="flex items-center justify-between mb-2">
                     <span className={`text-[11px] font-semibold ${sub}`}>Next badge: <span className={ink}>{nextBadge ? nextBadge.split(' (')[0] : 'Top tier reached 🎉'}</span></span>
                     <span className="text-[11px] font-black tabular-nums" style={{ color: scoreColor }}>{nextBadge ? `${Number(ptsToNext ?? 0).toFixed(1)} pts to go` : 'Complete'}</span>
@@ -3544,7 +3548,7 @@ export default function Tasks() {
                     <motion.div className="h-full" style={{ background: scoreColor }} initial={{ width: 0 }} animate={{ width: `${nextPct}%` }} transition={{ duration: 1, ease: 'easeOut' }} />
                   </div>
                 </div>
-                <div className={`border px-4 py-3 flex items-center justify-between gap-3 ${soft}`}>
+                <div className={`border px-4 py-2 flex items-center justify-between gap-3 ${soft}`}>
                   <div className="min-w-0">
                     <p className={`text-[11px] font-semibold ${sub}`}>Consistency</p>
                     <p className={`text-[12px] font-bold truncate ${ink}`}>{topGapComponent ? `Biggest gap: ${topGapComponent.label}` : 'You are on track'}</p>
@@ -3564,10 +3568,10 @@ export default function Tasks() {
       })()}
       {/* ── TOOLBAR — 2 rows, equal-width buttons, no scroll ──────────── */}
       <motion.div variants={itemVariants}
-        className={`border rounded-2xl px-3 py-2.5 shadow-sm space-y-2 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+        data-task-toolbar="true" className={`ts-task-toolbar border rounded-2xl px-3 py-2.5 shadow-sm space-y-2 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
 
         {/* ── ROW 1: Search + 5 filter dropdowns + view toggle ── */}
-        <div className="flex items-center gap-2">
+        <div className="ts-tb-row flex items-center gap-2">
 
           {/* Search — wider, takes flex-[2] */}
           <div className="relative flex-[2] min-w-0">
@@ -3768,7 +3772,7 @@ export default function Tasks() {
         <div className={`h-px w-full ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`} />
 
         {/* ── ROW 2: Creator + New Today + Pending + AI Tools — all equal flex-1 ── */}
-        <div className="flex items-center gap-2">
+        <div className="ts-tb-row flex items-center gap-2">
 
           {/* Creator / Assigned By — flex-1 */}
           <div className="flex-1 min-w-0">

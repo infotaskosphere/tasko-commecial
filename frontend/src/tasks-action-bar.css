@@ -3,7 +3,7 @@
  * Adapts to however many buttons the user's permissions leave visible; on
  * narrow screens it scrolls sideways instead of wrapping. Square corners. */
 #root main .ts-task-actionbar {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr);
   gap: 6px; align-items: stretch; width: 100%; box-sizing: border-box; padding: 8px;
   overflow-x: auto; overflow-y: hidden; background: #fff; border: 1px solid #e2e8f0;
   box-shadow: 0 1px 2px rgba(15,23,42,.04); scrollbar-width: thin;
@@ -15,7 +15,7 @@
   margin: 0 !important; padding: 0 6px !important; box-sizing: border-box !important;
   border-radius: 0 !important; border: 1px solid #d8e1ea !important; background: #f8fafc !important;
   color: #1e293b !important; font-size: 12px !important; font-weight: 600 !important; line-height: 1 !important;
-  white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-size: 11.5px !important; box-shadow: none !important; transform: none !important;
+  white-space: nowrap !important; overflow: hidden !important; font-size: 11.5px !important; box-shadow: none !important; transform: none !important;
   position: relative; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 #root main .ts-task-actionbar > button:hover:not(:disabled) { background: #eef4fb !important; border-color: #1f6fb2 !important; color: #0d3b66 !important; }
@@ -33,10 +33,9 @@
 .dark #root main .ts-task-actionbar > button[data-tone="primary"] { background: #1f6fb2 !important; border-color: #1f6fb2 !important; color: #fff !important; }
 
 
-/* Laptop widths: drop icons (except the bell) so every label stays readable on the single line */
-@media (max-width: 1599px) {
-  #root main .ts-task-actionbar > button:not(.ts-ab-bell) > svg { display: none !important; }
-}
+/* Icons are dropped on every width (except the bell) so each label always fits its tab */
+#root main .ts-task-actionbar > button:not(.ts-ab-bell) > svg { display: none !important; }
+#root main .ts-task-actionbar > button { padding: 0 4px !important; font-size: 12px !important; letter-spacing: 0; text-align: center; justify-content: center; }
 @media (max-width: 1599px) {
   #root main .ts-task-actionbar { gap: 4px; padding: 6px; }
   #root main .ts-task-actionbar > button { padding: 0 3px !important; font-size: 11px !important; letter-spacing: -0.1px; }
