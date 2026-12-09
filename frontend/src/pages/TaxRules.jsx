@@ -75,6 +75,11 @@ export default function TaxRules() {
   const [showPaste, setShowPaste] = useState(false);
   const [applying, setApplying] = useState(false);
   const fileRef = React.useRef(null);
+  const [logRows, setLogRows] = useState(null);
+  const openLog = async () => {
+    try { const { data: l } = await api.get('/statutory-rules/log'); setLogRows(Array.isArray(l) ? l : []); }
+    catch { toast.error('Could not load the change log'); }
+  };
 
   const readNotification = async (file) => {
     setReading(true);
@@ -187,13 +192,35 @@ export default function TaxRules() {
       {data?.can_edit && (
         <div className="space-y-2">
           <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Notification tools"
-            style={{ gridAutoColumns: 'unset', gridTemplateColumns: '2fr 1fr' }}>
+            style={{ gridAutoColumns: 'unset', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
             <button type="button" data-tone="primary" disabled={reading} onClick={() => fileRef.current?.click()}>
-              <Upload className="h-4 w-4" /> {reading ? 'Reading notification…' : 'Upload notification (PDF)'}
+              <Upload className="h-4 w-4" /> {reading ? 'Reading notification…' : 'Upload notification'}
             </button>
-            <button type="button" onClick={() => setShowPaste((v) => !v)}>Paste notification text</button>
+            <button type="button" onClick={() => document.getElementById('add-rule-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Add rule manually</button>
+            <button type="button" onClick={openLog}>Change log</button>
             <input ref={fileRef} type="file" accept=".pdf,.txt" className="hidden" onChange={(e) => e.target.files?.[0] && readNotification(e.target.files[0])} />
           </div>
+          <button type="button" className="text-xs text-blue-600 hover:underline" onClick={() => setShowPaste((v) => !v)}>
+            {showPaste ? 'Hide pasted text' : 'Or paste the notification text instead'}
+          </button>
+          {logRows && (
+            <div className={card}>
+              <div className="flex items-center justify-between mb-2">
+                <p className="font-bold text-sm">Change log</p>
+                <button type="button" className="text-xs text-slate-500" onClick={() => setLogRows(null)}>Close</button>
+              </div>
+              {logRows.length === 0 ? <p className="text-sm text-slate-400">No changes recorded yet.</p> : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-700 text-xs">
+                  {logRows.slice(0, 100).map((l) => (
+                    <li key={l.id} className="py-2">
+                      <span className="font-semibold capitalize">{l.action}</span> · {l.version?.key} · {l.version?.effective_from} · {l.version?.source}
+                      <span className="text-slate-400"> · {l.at ? new Date(l.at).toLocaleString('en-IN') : ''}{l.reason ? ` · ${l.reason}` : ''}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {showPaste && (
             <div className={card}>
               <Textarea value={pasted} onChange={(e) => setPasted(e.target.value)} rows={6} placeholder="Paste the text of the notification here" />
@@ -280,7 +307,7 @@ export default function TaxRules() {
       ))}
 
       {data?.can_edit ? (
-        <div className={card}>
+        <div className={card} id="add-rule-form">
           <p className={`text-sm font-bold mb-1 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}><Plus className="h-4 w-4 inline mr-1" />Add a law change</p>
           <p className="text-xs text-slate-500 mb-3">Enter the new value and the date it applies from. Earlier transactions keep the old rule.
             Nothing is overwritten; a mistaken entry can be withdrawn.</p>
