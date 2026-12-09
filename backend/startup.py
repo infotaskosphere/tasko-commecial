@@ -26,6 +26,8 @@ async def startup_event():
         await db.due_dates.create_index("department")
         await db.tasks.create_index([("assigned_to", 1), ("status", 1)])
         await db.tasks.create_index("created_at")
+        # Tasks list is always filtered by company and sorted newest-first
+        await db.tasks.create_index([("company_id", 1), ("created_at", -1)])
         await db.referrers.create_index("name")
         await db.clients.create_index("assigned_to")
         await db.dsc_register.create_index("expiry_date")

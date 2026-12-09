@@ -206,6 +206,28 @@ const normalizePriority = (p) => {
 };
 const getPriorityStyle = (p) => PRIORITY_STYLES[normalizePriority(p)];
 
+// Counts up from 0 to `value` when it first appears (skipped for reduced-motion users).
+function CountUp({ value, decimals = 0, duration = 900, delay = 0 }) {
+  const target = Number(value) || 0;
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) { setN(target); return undefined; }
+    let raf; let start = null;
+    const t0 = setTimeout(() => {
+      const tick = (ts) => {
+        if (start === null) start = ts;
+        const p = Math.min(1, (ts - start) / duration);
+        setN(target * (1 - Math.pow(1 - p, 3)));
+        if (p < 1) raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    }, delay);
+    return () => { clearTimeout(t0); if (raf) cancelAnimationFrame(raf); };
+  }, [target, duration, delay]);
+  return <>{n.toFixed(decimals)}</>;
+}
+
 const getStripeColor = (task, overdue, dueToday) => {
   if (overdue) return 'bg-red-700';
   if (dueToday) return 'bg-amber-500';
@@ -1123,69 +1145,56 @@ export default function Tasks() {
     // initial (no-cache) load and for the one-shot background refresh.
     const fetchFresh = async (showLoadingState) => {
       if (showLoadingState) setDataLoading(true);
-      // ── All 4 API calls fire simultaneously — no sequential waterfalls ──
-      // NOTE: /tasks is capped to the 500 most-recently-created tasks (server sorts
-      // by created_at desc) instead of fetching the entire unbounded collection.
-      // This is a stop-gap for load time — a full server-side-paginated Tasks UI
-      // (search/filter hitting the server instead of the in-memory array) is a
-      // larger follow-up change, not done here.
-      const [tasksResult, usersResult, clientsResult, rankResult] = await Promise.allSettled([
-        apiFetch('/tasks?page=1&page_size=500'),
-        apiFetch('/users'),
-        fetchAllClients(),
-        apiFetch('/reports/performance-rankings?period=monthly'),
-      ]);
+      // ── All 4 API calls fire simultaneously, and each one paints the moment it
+      // arrives. Before, everything waited for the slowest call (clients are
+      // fetched page by page and rankings are computed server-side), so the task
+      // list stayed blank until the very last request finished.
+      const got = { tasks: null, users: null, clients: null, rank: null };
 
-      // tasks
-      if (tasksResult.status === 'fulfilled') {
-        const tasksData = tasksResult.value;
+      const pTasks = apiFetch('/tasks?page=1&page_size=500').then((tasksData) => {
         const tasksArray = Array.isArray(tasksData) ? tasksData : (tasksData?.tasks || null);
         if (Array.isArray(tasksArray)) {
+          got.tasks = tasksArray;
           setTasks(tasksArray);
           if (tasksData?.total > tasksArray.length) {
             toast.info(`Showing the ${tasksArray.length} most recent tasks (of ${tasksData.total} total). Use filters/search to narrow results.`, { duration: 5000 });
           }
         } else if (tasksData === null) toast.error("You don't have permission to view tasks.");
-      } else {
-        if (tasksResult.reason?.response?.status === 403)
-          toast.error("You don't have permission to view tasks.");
-        else console.error('Tasks fetch error:', tasksResult.reason);
-      }
-      setDataLoading(false);
+        setDataLoading(false);
+      });
 
-      // users
-      if (usersResult.status === 'fulfilled' && Array.isArray(usersResult.value)) {
-        setUsers(usersResult.value);
-      }
-      setUsersLoading(false);
+      const pUsers = apiFetch('/users').then((usersData) => {
+        if (Array.isArray(usersData)) { got.users = usersData; setUsers(usersData); }
+        setUsersLoading(false);
+      });
 
-      // clients — fetchAllClients always returns an array
-      if (clientsResult.status === 'fulfilled' && Array.isArray(clientsResult.value)) {
-        setClients(clientsResult.value);
-      }
+      const pClients = fetchAllClients().then((list) => {
+        if (Array.isArray(list)) { got.clients = list; setClients(list); }
+      }).catch((e) => console.error('Clients fetch error:', e));
 
-      // rankings
-      if (rankResult.status === 'fulfilled') {
-        const rankData = rankResult.value;
+      const pRank = apiFetch('/reports/performance-rankings?period=monthly').then((rankData) => {
         if (Array.isArray(rankData) && rankData.length > 0) {
           const mine = rankData.find(r => r.user_id === user?.id) || rankData[0];
           const ranking = { ...mine, totalUsers: rankData.length, rankings: rankData };
+          got.rank = { ranking, rankData };
           setMyRanking(ranking);
           setRankingsLoaded(true);
-          // Cache everything for fast revisit
-          const tasksArrayForCache = tasksResult.status === 'fulfilled'
-            ? (Array.isArray(tasksResult.value) ? tasksResult.value : (tasksResult.value?.tasks || []))
-            : [];
-          setTasksCache({
-            tasks: tasksArrayForCache,
-            users: usersResult.status === 'fulfilled' && Array.isArray(usersResult.value) ? usersResult.value : [],
-            clients: clientsResult.status === 'fulfilled' && Array.isArray(clientsResult.value) ? clientsResult.value : [],
-            ranking,
-            rankings: rankData,
-          });
         }
-      } else {
-        console.error('Tasks ranking fetch error:', rankResult.reason);
+      });
+
+      await Promise.allSettled([pTasks, pUsers, pClients, pRank]);
+      setDataLoading(false);
+      setUsersLoading(false);
+
+      // Cache whatever arrived (even without rankings) so the next visit is instant.
+      if (got.tasks) {
+        setTasksCache({
+          tasks: got.tasks,
+          users: got.users || [],
+          clients: got.clients || [],
+          ranking: got.rank?.ranking || null,
+          rankings: got.rank?.rankData || [],
+        });
       }
     };
 
@@ -3468,10 +3477,11 @@ export default function Tasks() {
                 <div className="lg:col-span-3 relative overflow-hidden p-4 text-white flex flex-col justify-center gap-5 min-w-0"
                   style={{ background: `linear-gradient(160deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 100%)` }}>
                   <div className="absolute -right-10 -top-10 w-36 h-36 rounded-full opacity-10" style={{ background: 'radial-gradient(circle, white, transparent 70%)' }} />
+                  <div className="ts-sc-shine" aria-hidden="true" />
                   <div className="relative flex items-center gap-3 min-w-0">
-                    <div className="flex-shrink-0 bg-white p-[3px] shadow-md" style={{ width: 72, height: 72 }}>
+                    <motion.div className="flex-shrink-0 bg-white p-[3px] shadow-md" style={{ width: 72, height: 72 }} initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }}>
                       <UserAvatar user={meFull} name={me.full_name || me.name} size={66} />
-                    </div>
+                    </motion.div>
                     <div className="min-w-0">
                       <p className="text-[15px] font-bold leading-tight truncate">{me.full_name || me.name || 'You'}</p>
                       <p className="text-[11px] text-white/70 capitalize truncate">{roleLabel(meFull || me, me.role) || 'Team member'}</p>
@@ -3482,7 +3492,7 @@ export default function Tasks() {
                   </div>
                   <div className="relative">
                     <div className="flex items-end justify-between mb-1.5">
-                      <span className="text-[26px] font-black tabular-nums leading-none">{Number(displayScore).toFixed(0)}<span className="text-xs font-semibold text-white/60">/100</span></span>
+                      <span className="text-[26px] font-black tabular-nums leading-none"><CountUp value={displayScore} duration={1100} /><span className="text-xs font-semibold text-white/60">/100</span></span>
                       <span className="text-[10px] uppercase tracking-wider text-white/60">Overall score</span>
                     </div>
                     <div className="h-1.5 w-full bg-white/20">
@@ -3517,28 +3527,29 @@ export default function Tasks() {
                     </span>
                   </div>
                   <div className="flex-1 flex flex-col justify-between gap-2.5">
-                    {components.map(({ key, label, contrib, weight }) => {
+                    {components.map(({ key, label, contrib, weight }, rowIdx) => {
                       const iconMap = { attendance: CheckCircle2, hours: Clock, tasks: ClipboardList, ontime: Clock, punchin: Target };
                       const Icon = iconMap[key] || CheckCircle2;
                       const pct = Math.min(100, (contrib / weight) * 100);
                       const color = qColor(pct);
                       return (
-                        <button key={key} type="button" onClick={() => { setFocusedMetric(key); setShowTips(true); }}
-                          className="group text-left w-full" title={`View details for ${label}`}>
+                        <motion.button key={key} type="button" onClick={() => { setFocusedMetric(key); setShowTips(true); }}
+                          className="group text-left w-full" title={`View details for ${label}`}
+                          initial={{ opacity: 0, x: -14 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.15 + rowIdx * 0.08, duration: 0.35 }}>
                           <div className="flex items-center justify-between mb-1.5">
                             <span className={`flex items-center gap-2 text-[12px] font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
                               <Icon className="h-3.5 w-3.5" style={{ color }} /> {label}
                             </span>
                             <span className="flex items-center gap-1 text-[12px] font-black tabular-nums" style={{ color }}>
-                              {contrib.toFixed(1)}<span className={`font-semibold ${faint}`}>/{weight}</span>
+                              <CountUp value={contrib} decimals={1} delay={150 + rowIdx * 80} /><span className={`font-semibold ${faint}`}>/{weight}</span>
                               <ChevronRight className={`h-3 w-3 ${faint} group-hover:translate-x-0.5 transition-transform`} />
                             </span>
                           </div>
                           <div className={`h-1.5 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-200/80'}`}>
-                            <motion.div className="h-full" style={{ background: color }} initial={{ width: 0 }}
-                              animate={{ width: `${pct}%` }} transition={{ duration: 0.9, ease: 'easeOut' }} />
+                            <motion.div className="h-full ts-sc-bar" style={{ background: color }} initial={{ width: 0 }}
+                              animate={{ width: `${pct}%` }} transition={{ duration: 0.9, ease: 'easeOut', delay: 0.15 + rowIdx * 0.08 }} />
                           </div>
-                        </button>
+                        </motion.button>
                       );
                     })}
                   </div>
@@ -3566,18 +3577,20 @@ export default function Tasks() {
                       const mine = r.user_id === me.id;
                       const sc = Number(r.overall_score ?? 0);
                       return (
-                        <div key={r.user_id || idx}
+                        <motion.div key={r.user_id || idx}
+                          initial={{ opacity: 0, x: 18 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 + idx * 0.09, duration: 0.35 }}
+                          whileHover={{ x: 3 }}
                           className={`flex items-center gap-3 px-3 py-1 border ${mine ? (isDark ? 'bg-blue-900/30 border-blue-700' : 'bg-blue-50 border-blue-200') : (isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100')}`}>
                           <span className={`w-5 text-center text-[11px] font-black tabular-nums ${idx === 0 ? 'text-amber-500' : faint}`}>{idx + 1}</span>
                           <UserAvatar user={{ ...u, full_name: r.user_name || u.full_name, profile_picture: r.profile_picture || u.profile_picture, gender: r.gender || u.gender, identity_type: r.identity_type || u.identity_type, role: r.role || u.role }} size={30} />
                           <div className="min-w-0 flex-1">
                             <p className={`text-[12px] font-semibold truncate ${ink}`}>{r.user_name || u.full_name || 'Member'}{mine && <span className="ml-1.5 text-[9px] font-bold text-blue-600">YOU</span>}</p>
                             <div className={`mt-1 h-1 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
-                              <div className="h-full" style={{ width: `${Math.min(100, sc)}%`, background: sc >= 95 ? COLORS.emeraldGreen : sc >= 85 ? COLORS.mediumBlue : COLORS.amber }} />
+                              <motion.div className="h-full" initial={{ width: 0 }} animate={{ width: `${Math.min(100, sc)}%` }} transition={{ duration: 0.9, ease: 'easeOut', delay: 0.3 + idx * 0.09 }} style={{ background: sc >= 95 ? COLORS.emeraldGreen : sc >= 85 ? COLORS.mediumBlue : COLORS.amber }} />
                             </div>
                           </div>
-                          <span className={`text-[12px] font-black tabular-nums ${ink}`}>{sc.toFixed(0)}</span>
-                        </div>
+                          <span className={`text-[12px] font-black tabular-nums ${ink}`}><CountUp value={sc} duration={900} delay={250 + idx * 90} /></span>
+                        </motion.div>
                       );
                     })}
                   </div>
