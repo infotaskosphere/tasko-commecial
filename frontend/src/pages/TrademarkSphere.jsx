@@ -1,6 +1,6 @@
 import { PageHeader } from '@/components/layout/PageHeader';
 import { useSearchParams } from 'react-router-dom';
-import TrademarkWorkspace, { TM_TABS } from '@/components/trademark/TrademarkWorkspace';
+import TrademarkWorkspace, { TM_TABS, TM_PAGES } from '@/components/trademark/TrademarkWorkspace';
 /**
  * TrademarkSphere.jsx — v3 (Dashboard-aligned design + persistent branding)
  *
@@ -1878,7 +1878,7 @@ function ReportSkeleton({ T }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function TrademarkSphere() {
   const [tmParams, setTmParams] = useSearchParams();
-  const tsTab = TM_TABS.some((t) => t.id === tmParams.get('tab')) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
+  const tsTab = (TM_TABS.some((t) => t.id === tmParams.get('tab')) || TM_PAGES.includes(tmParams.get('tab'))) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
   const setTsTab = (id) => setTmParams((p) => { const n = new URLSearchParams(p); n.set('tab', id); return n; }, { replace: true });
   const isDark = useDark();
   const T = useTokens(isDark);

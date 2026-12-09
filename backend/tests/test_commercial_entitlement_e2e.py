@@ -1257,3 +1257,61 @@ def test_lookalikes_search_brand_words_and_alert_only_same_class_live_marks(clie
     assert {r["their_application_number"]: r["priority"] for r in every["items"]} == {
         "9000001": "high", "9000002": "low", "9000003": "low"}
     assert client.get(f"{base}/overview", headers=admin).json()["stats"]["lookalikes_new"] == 1
+
+
+def test_examination_reports_and_opposition_matters(client, env):
+    """eFiling history: TM-O references are other parties' marks (not in the portfolio counts); MIS-R rows are
+    replies to the examination report; reply due one month after the report (rule 33(4))."""
+    from datetime import date as _date, timedelta as _td
+
+    app, raw, dep = env
+    _run(_seed(raw, "tm_exam", ["compliance"], {"compliance": ["can_view_trademark_sphere"]}))
+    admin = _auth(env, "tm_exam-admin")
+    base = "/api/trademark-sphere/portfolio"
+    today = _date.today()
+    report = (today - _td(days=40)).isoformat()   # one month has passed: overdue
+    fresh = (today - _td(days=5)).isoformat()      # still within the month
+    details = [
+        {"application_number": "5786788", "class_number": "5", "filing_date": "2023-02-01", "tm_status": "Objected",
+         "relation": "own", "exam_report_date": report},
+        {"application_number": "5788149", "class_number": "5", "filing_date": "2023-02-01", "tm_status": "Objected",
+         "relation": "own", "exam_report_date": fresh},
+        {"application_number": "5788148", "class_number": "5", "filing_date": "2023-02-01", "tm_status": "Objected",
+         "relation": "own", "exam_report_date": report, "exam_reply_date": today.isoformat(), "exam_reply_form": "MIS-R",
+         "ref_forms": ["MIS-R"]},
+        {"application_number": "1240838", "relation": "opposition", "ref_forms": ["TM-O"]},
+    ]
+    job = client.post(f"{base}/import", json={"application_numbers": [d["application_number"] for d in details],
+                                              "full_details": details}, headers=admin).json()
+    _wait_job(client, admin, job)
+
+    stats = client.get(f"{base}/overview", headers=admin).json()["stats"]
+    assert stats["applications"] == 3 and stats["opposition_matters"] == 1
+    assert stats["exam_pending"] == 2 and stats["exam_overdue"] == 1 and stats["exam_replied"] == 1
+
+    own = client.get(f"{base}/items", headers=admin).json()
+    assert own["total"] == 3 and "1240838" not in [r["application_number"] for r in own["items"]]
+    theirs = client.get(f"{base}/items", params={"relation": "opposition"}, headers=admin).json()
+    assert [r["application_number"] for r in theirs["items"]] == ["1240838"] and theirs["items"][0]["ref_forms"] == ["TM-O"]
+
+    pending = client.get(f"{base}/examination", headers=admin).json()
+    assert [r["application_number"] for r in pending["items"]] == ["5786788", "5788149"]   # overdue first
+    first = pending["items"][0]
+    assert first["exam_days_left"] < 0 and first["exam_due_date"] > report
+    replied = client.get(f"{base}/examination", params={"state": "replied"}, headers=admin).json()
+    assert [r["application_number"] for r in replied["items"]] == ["5788148"]
+    assert replied["items"][0]["exam_reply_form"] == "MIS-R"
+
+    # marking a reply by hand moves it to "Replied"; clearing it moves it back
+    tm = pending["items"][1]["id"]
+    assert client.put(f"{base}/items/{tm}/examination", json={"exam_reply_date": today.isoformat()}, headers=admin).status_code == 200
+    assert client.get(f"{base}/examination", headers=admin).json()["counts"]["replied"] == 2
+    client.put(f"{base}/items/{tm}/examination", json={"exam_reply_date": ""}, headers=admin)
+    assert client.get(f"{base}/examination", headers=admin).json()["counts"]["pending"] == 2
+    assert client.put(f"{base}/items/{tm}/examination", json={"exam_report_date": "12/11/2026"}, headers=admin).status_code == 400
+
+    # a later TM-A row for a number first seen in a TM-O keeps it as the agent's own
+    job = client.post(f"{base}/import", json={"application_numbers": ["1240838"], "full_details": [
+        {"application_number": "1240838", "relation": "own", "tm_status": "Registered", "class_number": "7"}]}, headers=admin).json()
+    _wait_job(client, admin, job)
+    assert client.get(f"{base}/overview", headers=admin).json()["stats"]["opposition_matters"] == 0

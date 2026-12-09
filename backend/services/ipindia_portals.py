@@ -637,7 +637,8 @@ class AgentEfilingPortal:
                     return True
         return False
 
-    def _history_pages(self, page, deadline: float, rows: Dict[str, Dict[str, Any]], refs: List[str]) -> bool:
+    def _history_pages(self, page, deadline: float, rows: Dict[str, Dict[str, Any]],
+                       refs: Dict[str, Dict[str, Any]]) -> bool:
         """Read every page of the history grid currently shown. Returns False if time ran out."""
         visited = set()
         for _ in range(400):
@@ -645,9 +646,11 @@ class AgentEfilingPortal:
             found, extra_refs = _parse_history_page(html)
             for no, det in found.items():
                 rows.setdefault(no, det)
-            for r in extra_refs:
-                if r not in refs:
-                    refs.append(r)
+            for no, ref in extra_refs.items():
+                cur = refs.setdefault(no, {"forms": [], "date": "", "reply_date": ""})
+                cur["forms"] = list(dict.fromkeys(cur["forms"] + ref["forms"]))
+                cur["date"] = max(cur["date"], ref["date"])
+                cur["reply_date"] = max(cur["reply_date"], ref["reply_date"])
             _, grid_id, page_args = _parse_gridview_page(html)
             nxt = next((a for a in page_args if a not in visited), None)
             if not nxt:
@@ -685,7 +688,7 @@ class AgentEfilingPortal:
 
         deadline = time.time() + self.HISTORY_SECONDS
         rows: Dict[str, Dict[str, Any]] = {}
-        refs: List[str] = []
+        refs: Dict[str, Dict[str, Any]] = {}
         today = date.today()
 
         def search(start: date, end: date) -> bool:
@@ -709,8 +712,9 @@ class AgentEfilingPortal:
                 if not search(date(year, 1, 1), end):
                     complete = False
                     break
-        numbers = list(rows.keys()) + [r for r in refs if r not in rows]
-        out.update(numbers=numbers, details=list(rows.values()), complete=complete)
+        details = history_details(rows, refs)
+        numbers = [d["application_number"] for d in details]
+        out.update(numbers=numbers, details=details, complete=complete)
         if not complete:
             logger.info("Form History: time budget used; returning %d applications found so far", len(numbers))
         return out
@@ -1265,10 +1269,11 @@ def _parse_history_page(html: str):
     """Rows of the eFiling Form History grid: Sr | Form | Transaction no | Application no | Class | Date |
     APPLICATION/Other Forms | Related application | Status (the same columns as its Excel export).
 
-    Returns ({application_number: details} for TM-A / APPLICATION rows, [related application numbers])."""
+    Returns ({application_number: details} for TM-A / APPLICATION rows,
+             {related application number: {"forms": [...], "date": latest ISO date of a form referring to it}})."""
     soup = BeautifulSoup(html, "html.parser")
     found: Dict[str, Dict[str, Any]] = {}
-    refs: List[str] = []
+    refs: Dict[str, Dict[str, Any]] = {}
     for tbl in soup.find_all("table"):
         rows = tbl.find_all("tr", recursive=False) or tbl.find_all("tr")
         head = None
@@ -1309,9 +1314,40 @@ def _parse_history_page(html: str):
                     "scrape_source": "ipindia-efiling",
                 })
             rel = cells[i_rel].replace(" ", "") if i_rel < len(cells) else ""
-            if re.fullmatch(r"\d{5,9}", rel or "") and rel not in refs:
-                refs.append(rel)
+            if re.fullmatch(r"\d{5,9}", rel or ""):
+                ref = refs.setdefault(rel, {"forms": [], "date": "", "reply_date": ""})
+                form = cells[i_form].upper()
+                when = _iso_date(cells[i_date]) if i_date < len(cells) else ""
+                if form not in ref["forms"]:
+                    ref["forms"].append(form)
+                ref["date"] = max(ref["date"], when)
+                if form == "MIS-R":  # reply to an examination report (rule 33(4))
+                    ref["reply_date"] = max(ref["reply_date"], when)
     return found, refs
+
+
+def history_details(own: Dict[str, Dict[str, Any]], refs: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Import rows from Form History: TM-A applications are the agent's own; a number only other forms refer to
+    is own too, unless a TM-O (opposition / rectification) refers to it — then it is someone else's mark in an
+    opposition matter. MIS-R rows record the reply to the examination report."""
+    out = []
+    for no, det in own.items():
+        row = {**det, "relation": "own"}
+        ref = refs.get(no)
+        if ref:
+            row["ref_forms"] = ref["forms"]
+            if ref.get("reply_date"):
+                row.update(exam_reply_date=ref["reply_date"], exam_reply_form="MIS-R")
+        out.append(row)
+    for no, ref in refs.items():
+        if no in own:
+            continue
+        row = {"application_number": no, "ref_forms": ref["forms"],
+               "relation": "opposition" if "TM-O" in ref["forms"] else "own", "scrape_source": "ipindia-efiling"}
+        if ref.get("reply_date"):
+            row.update(exam_reply_date=ref["reply_date"], exam_reply_form="MIS-R")
+        out.append(row)
+    return out
 
 
 def _fallback_number_scan(html: str) -> List[str]:

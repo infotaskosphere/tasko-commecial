@@ -347,6 +347,39 @@ const SEARCH_FIELDS = [
   { id: 'status', label: 'Status', hint: 'Status text, e.g. Opposed, Objected, Registered' },
 ];
 
+// Pages that open from a card rather than the tab bar.
+export const TM_PAGES = ['examination'];
+const PAGE_SIZES = [25, 50, 100];
+
+function Pager({ page, pages, total, size, onPage, onSize, loading }) {
+  const t = useTheme();
+  const nums = [];
+  for (let i = Math.max(1, page - 2); i <= Math.min(pages, page + 2); i += 1) nums.push(i);
+  const btn = (label, to, active = false, disabled = false) => (
+    <button key={`${label}-${to}`} type="button" disabled={disabled || loading} onClick={() => onPage(to)} aria-current={active ? 'page' : undefined}
+      className={`min-w-[32px] h-8 px-2 text-[12px] font-semibold border ${t.line} ${active ? 'text-white' : t.text} disabled:opacity-40`}
+      style={active ? { background: BLUE, borderColor: BLUE } : undefined}>{label}</button>
+  );
+  const from = total ? (page - 1) * size + 1 : 0;
+  return (
+    <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-t text-[11px] ${t.line} ${t.muted}`}>
+      <span>{loading ? 'Loading…' : `Showing ${from}–${Math.min(page * size, total)} of ${total}`}</span>
+      <div className="flex items-center gap-1">
+        {btn('«', 1, false, page <= 1)}{btn('‹', page - 1, false, page <= 1)}
+        {nums[0] > 1 && <span className="px-1">…</span>}
+        {nums.map((n) => btn(String(n), n, n === page))}
+        {nums[nums.length - 1] < pages && <span className="px-1">…</span>}
+        {btn('›', page + 1, false, page >= pages)}{btn('»', pages, false, page >= pages)}
+      </div>
+      <label className="flex items-center gap-1.5">Rows per page
+        <select className={`${t.input} h-8 py-0`} value={size} onChange={(e) => onSize(Number(e.target.value))} aria-label="Rows per page">
+          {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd }) {
   const t = useTheme();
   const [q, setQ] = useState('');
@@ -357,15 +390,19 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd 
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState(50);
+  const pages = Math.max(1, Math.ceil(total / size));
 
-  const load = useCallback(async (skip = 0) => {
+  const load = useCallback(async (pageNo = 1) => {
     setLoading(true);
     try {
-      const { data } = await api.get(`${BASE}/items`, { params: { search: q.trim() || undefined, field, status: status || undefined, agent: agent || undefined, skip, limit: 50 } });
-      setRows((prev) => (skip ? [...prev, ...data.items] : data.items)); setTotal(data.total);
+      const { data } = await api.get(`${BASE}/items`, { params: { search: q.trim() || undefined, field, status: status || undefined, agent: agent || undefined, skip: (pageNo - 1) * size, limit: size } });
+      setRows(data.items); setTotal(data.total); setPage(pageNo);
     } catch (e) { toast.error(err(e, "Couldn't load the portfolio.")); } finally { setLoading(false); }
-  }, [q, field, status, agent]);
-  useEffect(() => { const id = setTimeout(() => load(0), 250); return () => clearTimeout(id); }, [load, reloadKey]);
+  }, [q, field, status, agent, size]);
+  useEffect(() => { const id = setTimeout(() => load(1), 250); return () => clearTimeout(id); }, [load, reloadKey]);
+  const goPage = (n) => { load(Math.min(Math.max(1, n), pages)); window.scrollTo?.({ top: 0, behavior: 'smooth' }); };
 
   const refresh = async (r) => {
     setBusy(r.id);
@@ -449,10 +486,7 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd 
               ))}
             </tbody>
           </table>
-          <div className={`flex items-center justify-between px-3 py-2 border-t text-[11px] ${t.line} ${t.muted}`}>
-            <span>{loading ? 'Loading…' : `Showing ${rows.length} of ${total}`}</span>
-            {rows.length < total && <button type="button" className={t.btn} onClick={() => load(rows.length)} disabled={loading}>Load more</button>}
-          </div>
+          <Pager page={page} pages={pages} total={total} size={size} loading={loading} onPage={goPage} onSize={setSize} />
         </div>
       )}
     </div>
@@ -648,16 +682,18 @@ function HearingsTab({ overview, reloadKey, onChanged }) {
   const [scope, setScope] = useState('upcoming');
   const [data, setData] = useState({ items: [], settings: {} });
   const [opp, setOpp] = useState({ items: [], total: 0 });
+  const [matters, setMatters] = useState({ items: [], total: 0 });
   const [names, setNames] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [{ data: h }, { data: o }] = await Promise.all([
+      const [{ data: h }, { data: o }, { data: m }] = await Promise.all([
         api.get(`${BASE}/hearings`, { params: { scope } }),
         api.get(`${BASE}/items`, { params: { search: 'oppos', field: 'status', limit: 200 } }),
+        api.get(`${BASE}/items`, { params: { relation: 'opposition', limit: 200 } }),
       ]);
-      setData(h); setOpp(o); setNames((v) => v || (h.settings?.agent_names || []).join(', '));
+      setData(h); setOpp(o); setMatters(m); setNames((v) => v || (h.settings?.agent_names || []).join(', '));
     } catch (e) { toast.error(err(e, "Couldn't load hearings.")); }
   }, [scope]);
   useEffect(() => { load(); }, [load, reloadKey]);
@@ -760,7 +796,7 @@ function HearingsTab({ overview, reloadKey, onChanged }) {
         </div>
       )}
 
-      <div className={`text-[13px] font-semibold pt-2 ${t.text}`}>Opposed applications ({opp.total})</div>
+      <div className={`text-[13px] font-semibold pt-2 ${t.text}`}>Your opposed applications ({opp.total})</div>
       {opp.items.length === 0 ? (
         <div className={`border p-6 text-center text-[12px] ${t.card} ${t.muted}`}>No application in the portfolio has an opposition status yet. Statuses update with the morning checks.</div>
       ) : (
@@ -782,6 +818,148 @@ function HearingsTab({ overview, reloadKey, onChanged }) {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      <div className={`text-[13px] font-semibold pt-2 ${t.text}`}>Opposition &amp; rectification matters — other parties' marks ({matters.total})</div>
+      <div className={`text-[11px] -mt-2 ${t.muted}`}>Marks your TM-O filings refer to. They are not your applications, so they stay out of the portfolio, the cards and look-alike checks.</div>
+      {matters.items.length === 0 ? (
+        <div className={`border p-6 text-center text-[12px] ${t.card} ${t.muted}`}>None yet. Upload your eFiling history again (or sign in to eFiling) to sort TM-O references here.</div>
+      ) : (
+        <div className={`border overflow-x-auto ${t.card}`}>
+          <table className="w-full border-collapse min-w-[760px]">
+            <thead><tr>
+              <th className={th}>Their application</th><th className={th}>Mark</th><th className={th}>Class</th><th className={th}>Status</th><th className={th}>Proprietor</th><th className={th}>Your forms</th>
+            </tr></thead>
+            <tbody>
+              {matters.items.map((r) => (
+                <tr key={r.id} className={`border-t ${t.line}`}>
+                  <td className={td}><span className="font-mono">{r.application_number}</span></td>
+                  <td className={td}><span className="font-semibold">{r.word_mark || 'Name coming'}</span></td>
+                  <td className={td}>{r.class_number || '—'}</td>
+                  <td className={td}>{r.tm_status ? <Pill tone={statusTone(r.tm_status)}>{r.tm_status}</Pill> : '—'}</td>
+                  <td className={td}><div className="line-clamp-2">{r.proprietor || '—'}</div></td>
+                  <td className={td}>{(r.ref_forms || []).join(', ') || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── examination reports (opens from its card) ───────────────────────────── */
+
+function ExaminationPage({ overview, reloadKey, onChanged, onBack }) {
+  const t = useTheme();
+  const [state, setState] = useState('pending');
+  const [data, setData] = useState({ items: [], counts: {} });
+  const [loading, setLoading] = useState(true);
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const size = 50;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try { const { data: d } = await api.get(`${BASE}/examination`, { params: { state } }); setData(d); setPage(1); }
+    catch (e) { toast.error(err(e, "Couldn't load examination reports.")); } finally { setLoading(false); }
+  }, [state]);
+  useEffect(() => { load(); }, [load, reloadKey]);
+
+  const save = async (r, body) => {
+    try { await api.put(`${BASE}/items/${r.id}/examination`, body); load(); onChanged(); }
+    catch (e) { toast.error(err(e, 'Could not save it.')); }
+  };
+
+  const needle = q.trim().toLowerCase();
+  const rows = data.items.filter((r) => !needle || [r.application_number, r.word_mark, r.proprietor, r.client_name]
+    .some((v) => String(v || '').toLowerCase().includes(needle)));
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const shown = rows.slice((page - 1) * size, page * size);
+  const c = data.counts || {};
+  const th = `px-2.5 py-2 text-left text-[11px] font-semibold ${t.head}`;
+  const td = `px-2.5 py-2 text-[12px] align-top ${t.text}`;
+  const dueTone = (r) => (r.exam_days_left == null ? 'slate' : r.exam_days_left < 0 ? 'red' : r.exam_days_left <= 7 ? 'amber' : 'blue');
+  const dueText = (r) => (r.exam_days_left == null ? 'Add report date'
+    : r.exam_days_left < 0 ? `${-r.exam_days_left} days overdue` : r.exam_days_left === 0 ? 'Due today' : `${r.exam_days_left} days left`);
+
+  return (
+    <div className="space-y-3">
+      <div className={`border p-3 flex flex-wrap items-center gap-3 ${t.card}`}>
+        <button type="button" className={t.btn} onClick={onBack}>← Back to portfolio</button>
+        <div className="min-w-0">
+          <div className={`text-[14px] font-bold ${t.text}`}>Objected — examination reports</div>
+          <div className={`text-[11px] ${t.muted}`}>
+            Reply due one month from receiving the report — Trade Marks Rules 2017, rule 33(4); without a reply the Registrar may treat the application as abandoned.
+            Replies are read from MIS-R filings in your eFiling history.
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className={`inline-flex border ${t.line}`}>
+          {[['pending', `Awaiting reply (${c.pending ?? 0})`], ['replied', `Replied (${c.replied ?? 0})`]].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setState(id)} aria-pressed={state === id}
+              className={`px-3 h-9 text-[12px] font-semibold border-r last:border-r-0 ${t.line} ${state === id ? 'text-white' : t.muted}`}
+              style={state === id ? { background: BLUE } : undefined}>{label}</button>
+          ))}
+        </div>
+        {state === 'pending' && c.overdue ? <Pill tone="red">{c.overdue} overdue</Pill> : null}
+        {state === 'pending' && c.no_report_date ? <span className={`text-[11px] ${t.muted}`}>{c.no_report_date} without a report date — add it to start the one-month count</span> : null}
+        <div className="relative ml-auto min-w-[240px]">
+          <Search className={`absolute left-2.5 top-2.5 w-4 h-4 ${t.muted}`} />
+          <input className={`${t.input} w-full pl-8`} value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Application no., mark or proprietor" aria-label="Search examination reports" />
+        </div>
+      </div>
+
+      {loading ? <div className={`border p-8 text-center text-[12px] ${t.card} ${t.muted}`}>Loading…</div> : shown.length === 0 ? (
+        <div className={`border p-8 text-center text-[12px] ${t.card} ${t.muted}`}>{state === 'pending' ? 'No examination report is waiting for a reply.' : 'No replies recorded yet. Upload your eFiling history (MIS-R rows) or mark replies here.'}</div>
+      ) : (
+        <div className={`border overflow-x-auto ${t.card}`}>
+          <table className="w-full border-collapse min-w-[980px]">
+            <thead><tr>
+              <th className={th}>Application</th><th className={th}>Mark</th><th className={th}>Class</th><th className={th}>Status</th>
+              <th className={th}>Report received</th>
+              {state === 'pending' ? <><th className={th}>Reply due</th><th className={th}>Time left</th></> : <><th className={th}>Reply filed</th><th className={th}>Filed as</th></>}
+              <th className={`${th} text-right`}>{state === 'pending' ? 'Mark replied' : ''}</th>
+            </tr></thead>
+            <tbody>
+              {shown.map((r) => (
+                <tr key={r.id} className={`border-t ${t.line}`}>
+                  <td className={td}><div className="font-mono">{r.application_number}</div><div className={`text-[11px] ${t.muted}`}>{fmtDate(r.filing_date)}</div></td>
+                  <td className={td}><div className="font-semibold">{r.word_mark || 'Name coming'}</div><div className={`text-[11px] line-clamp-1 ${t.muted}`}>{r.client_name || r.proprietor || ''}</div></td>
+                  <td className={td}>{r.class_number || '—'}</td>
+                  <td className={td}>{r.tm_status ? <Pill tone={statusTone(r.tm_status)}>{r.tm_status}</Pill> : '—'}</td>
+                  <td className={td}>
+                    <input type="date" className={`${t.input} h-8 py-0 w-[140px]`} style={{ height: 32, minHeight: 32 }} value={r.exam_report_date || ''} max={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => save(r, { exam_report_date: e.target.value })} aria-label={`Report received for ${r.application_number}`} />
+                  </td>
+                  {state === 'pending' ? (
+                    <>
+                      <td className={td}>{r.exam_due_date ? fmtDate(r.exam_due_date) : '—'}</td>
+                      <td className={td}><Pill tone={dueTone(r)}>{dueText(r)}</Pill></td>
+                    </>
+                  ) : (
+                    <>
+                      <td className={td}>{fmtDate(r.exam_reply_date)}</td>
+                      <td className={td}>{r.exam_reply_form || '—'}</td>
+                    </>
+                  )}
+                  <td className={`${td} text-right`}>
+                    {state === 'pending' ? (
+                      <input type="date" className={`${t.input} h-8 py-0 w-[140px]`} style={{ height: 32, minHeight: 32 }} value="" max={new Date().toISOString().slice(0, 10)}
+                        onChange={(e) => e.target.value && save(r, { exam_reply_date: e.target.value })} aria-label={`Reply filed on for ${r.application_number}`} title="Date the reply was filed" />
+                    ) : r.exam_reply_form === 'marked by hand' ? (
+                      <button type="button" className={`${t.btn} h-7`} onClick={() => save(r, { exam_reply_date: '' })}>Undo</button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {rows.length > size && <Pager page={page} pages={pages} total={rows.length} size={size} onPage={(n) => setPage(Math.min(Math.max(1, n), pages))} onSize={() => {}} />}
         </div>
       )}
     </div>
@@ -826,11 +1004,13 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
   const stats = [
     { label: 'Applications', value: s.applications ?? '—', color: BLUE, onClick: () => onTab('portfolio') },
     { label: 'Registered', value: s.registered ?? '—', color: '#15803d' },
-    { label: 'Objected', value: s.objected ?? '—', color: '#b45309' },
+    { label: s.exam_overdue ? `Objected · ${s.exam_overdue} reply overdue` : 'Objected · exam reports', value: s.objected ?? '—',
+      color: s.exam_overdue ? '#b91c1c' : '#b45309', onClick: () => onTab('examination') },
     { label: 'Opposed', value: s.opposed ?? '—', color: '#b91c1c', onClick: () => onTab('hearings') },
     { label: 'Hearings', value: s.hearings_upcoming ?? '—', color: '#0D3B66', onClick: () => onTab('hearings') },
     { label: 'Renewals in 30 days', value: s.due_30 ?? '—', color: '#7c3aed' },
     { label: 'New look-alikes', value: (s.lookalikes_new ?? 0) + (s.journal_new ?? 0), color: '#b91c1c', onClick: () => onTab('lookalikes') },
+    { label: 'Advertised · opposition window', value: s.advertised ?? '—', color: '#0e7490' },
   ];
 
   return (
@@ -864,6 +1044,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
           {tab === 'lookalikes' && <LookalikesTab focus={focus} onClearFocus={() => setFocus(null)} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'journal' && <JournalTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'hearings' && <HearingsTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
+          {tab === 'examination' && <ExaminationPage overview={overview} reloadKey={reloadKey} onChanged={changed} onBack={() => onTab('portfolio')} />}
         </>
       )}
       {tab === 'search' && children}

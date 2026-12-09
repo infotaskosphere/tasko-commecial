@@ -36,7 +36,10 @@ export function sheetDate(v) {
     const p = (n) => String(n).padStart(2, '0');
     return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
   }
-  return String(v).trim();
+  const text = String(v).trim();
+  const m = text.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); // Indian day-first dates: 12/11/2026
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return text;
 }
 
 /**
@@ -56,30 +59,49 @@ export function parseApplicationSheet(rows) {
   const efiling = data.filter((r) => isFormCode(r[1]) && digits(r[3]));
   if (efiling.length >= Math.max(3, data.length * 0.6)) {
     const details = new Map();
-    const refs = new Set();
+    const refs = new Map(); // related application no. -> { forms, reply_date }
     for (const r of efiling) {
       const kind = String(r[6] || '').trim().toUpperCase();
-      if (String(r[1]).trim().toUpperCase() === 'TM-A' || kind === 'APPLICATION') {
+      const form = String(r[1]).trim().toUpperCase();
+      if (form === 'TM-A' || kind === 'APPLICATION') {
         const no = digits(r[3]);
         details.set(no, {
           application_number: no,
           class_number: r[4] == null ? '' : String(r[4]).trim(),
           filing_date: sheetDate(r[5]),
           tm_status: r[8] == null ? '' : String(r[8]).trim(),
+          relation: 'own',
         });
       }
       const ref = digits(r[7]);
-      if (ref) refs.add(ref);
+      if (ref) {
+        const cur = refs.get(ref) || { forms: [], reply_date: '' };
+        if (!cur.forms.includes(form)) cur.forms.push(form);
+        // MIS-R: reply to the examination report (Trade Marks Rules 2017, rule 33(4))
+        const when = sheetDate(r[5]);
+        if (form === 'MIS-R' && when > cur.reply_date) cur.reply_date = when;
+        refs.set(ref, cur);
+      }
     }
-    const numbers = [...details.keys(), ...[...refs].filter((n) => !details.has(n))];
-    return { kind: 'efiling-history', numbers, details: [...details.values()] };
+    // A number only other forms refer to is the agent's own (an older paper filing), unless a TM-O refers to it:
+    // then it is someone else's mark in an opposition / rectification matter.
+    for (const [no, ref] of refs) {
+      const own = details.get(no);
+      const row = own || { application_number: no, relation: ref.forms.includes('TM-O') ? 'opposition' : 'own' };
+      row.ref_forms = ref.forms;
+      if (ref.reply_date) { row.exam_reply_date = ref.reply_date; row.exam_reply_form = 'MIS-R'; }
+      details.set(no, row);
+    }
+    return { kind: 'efiling-history', numbers: [...details.keys()], details: [...details.values()] };
   }
 
   const headerAt = data.slice(0, 10).findIndex((r) => r.some((c) => APP_HEADER.test(String(c || ''))));
   if (headerAt >= 0) {
     const head = data[headerAt].map((c) => String(c || '').toLowerCase());
     const col = (re) => head.findIndex((h) => re.test(h));
-    const ci = { no: head.findIndex((h) => APP_HEADER.test(h)), cls: col(/class/), st: col(/status/), mark: [/word\s*mark|trade\s*mark|^\s*mark\s*(name)?\s*$/, /mark/, /^(brand|name)$/].map(col).find((i) => i >= 0) ?? -1, date: col(/date/) };
+    const ci = { no: head.findIndex((h) => APP_HEADER.test(h)), cls: col(/class/), st: col(/status/), mark: [/word\s*mark|trade\s*mark|^\s*mark\s*(name)?\s*$/, /mark/, /^(brand|name)$/].map(col).find((i) => i >= 0) ?? -1,
+      date: head.findIndex((h) => /date/.test(h) && !/exam|report|reply|hearing|renew|valid/.test(h)),
+      exam: col(/exam.*(report|date)|report\s*date|fer/), reply: col(/reply/) };
     const details = new Map();
     for (const r of data.slice(headerAt + 1)) {
       const no = digits(r[ci.no]);
@@ -89,6 +111,8 @@ export function parseApplicationSheet(rows) {
       if (ci.st >= 0 && r[ci.st] != null) d.tm_status = String(r[ci.st]).trim();
       if (ci.mark >= 0 && r[ci.mark] != null && ci.mark !== ci.no) d.word_mark = String(r[ci.mark]).trim();
       if (ci.date >= 0) d.filing_date = sheetDate(r[ci.date]);
+      if (ci.exam >= 0 && r[ci.exam] != null && r[ci.exam] !== '') d.exam_report_date = sheetDate(r[ci.exam]);
+      if (ci.reply >= 0 && r[ci.reply] != null && r[ci.reply] !== '') d.exam_reply_date = sheetDate(r[ci.reply]);
       details.set(no, d);
     }
     return { kind: 'header', numbers: [...details.keys()], details: [...details.values()] };

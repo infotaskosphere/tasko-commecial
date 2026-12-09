@@ -224,7 +224,8 @@ async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: b
                 logger.info("TradeMarx status %s: %s", num, exc)
         except Exception as exc:
             logger.info("TradeMarx status %s failed: %s", num, exc)
-    if prefetched and any(prefetched.get(k) for k in ("word_mark", "tm_status", "class_number", "filing_date")):
+    if prefetched and any(prefetched.get(k) for k in ("word_mark", "tm_status", "class_number", "filing_date",
+                                                      "relation", "ref_forms", "exam_report_date", "exam_reply_date")):
         return {**prefetched, "application_number": num,
                 "scrape_source": prefetched.get("scrape_source") or ("upload" if bulk else "ipindia-efiling")}
     if bulk or not scrape:
@@ -238,6 +239,10 @@ async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: b
         logger.info("scrape %s failed: %s", num, exc)
     return {}
 
+
+# Not the firm's own application: a mark another form refers to in an opposition / rectification (TM-O).
+OWN = {"relation": {"$ne": "opposition"}}
+EXAM_REPLY_MONTHS = 1  # Trade Marks Rules 2017, rule 33(4): reply within one month of receiving the examination report
 
 KEEP_FIELDS = (
     "application_number", "word_mark", "class_number", "tm_status", "proprietor", "applicant_name",
@@ -286,6 +291,20 @@ async def upsert_application(num: str, *, agent_code: str = "", source: str, use
         update["$set"]["scrape_source"] = raw["scrape_source"]
     if agent_code:
         update["$addToSet"] = {"agent_codes": agent_code}
+    # From the eFiling history: whose application it is, which forms refer to it, examination report replies.
+    pre = prefetched or {}
+    relation = pre.get("relation")
+    if relation == "own" or (relation == "opposition" and (existing or {}).get("relation") != "own"):
+        update["$set"]["relation"] = relation
+    for key in ("exam_report_date", "exam_reply_date"):
+        value = str(pre.get(key) or "")[:10]
+        if value and value > str((existing or {}).get(key) or ""):
+            update["$set"][key] = value
+    if pre.get("exam_reply_form"):
+        update["$set"]["exam_reply_form"] = str(pre["exam_reply_form"])[:12]
+    forms = [str(f)[:12] for f in (pre.get("ref_forms") or []) if f][:10]
+    if forms:
+        update.setdefault("$addToSet", {})["ref_forms"] = {"$each": forms}
     if existing:
         await db.trademark_sphere.update_one({"id": existing["id"]}, update)
         tm_id = existing["id"]
@@ -301,6 +320,10 @@ async def upsert_application(num: str, *, agent_code: str = "", source: str, use
             **stamp, "created_at": now, "updated_at": now, "created_by": user_id,
             "scrape_source": raw.get("scrape_source", ""),
         }
+        doc.update({k: v for k, v in update["$set"].items() if k in ("relation", "exam_report_date", "exam_reply_date",
+                                                                      "exam_reply_form")})
+        if forms:
+            doc["ref_forms"] = forms
         await db.trademark_sphere.insert_one(doc)
         status = "added"
     if not complete:
@@ -359,7 +382,7 @@ async def _import_many(job: Dict[str, Any], numbers: List[str], *, agent_code: s
 async def _portfolio_marks() -> List[dict]:
     cur = db.trademark_sphere.find({}, {"_id": 0, "id": 1, "application_number": 1, "word_mark": 1, "class_number": 1,
                                         "last_fetched": 1, "lookalikes_checked_at": 1, "tm_status": 1,
-                                        "details_pending": 1, "filing_date": 1, "lookup_at": 1})
+                                        "details_pending": 1, "filing_date": 1, "lookup_at": 1, "relation": 1})
     return [d async for d in cur]
 
 
@@ -516,7 +539,8 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
                     -int(_norm_no(m.get("application_number")) or 0))
         to_refresh = sorted([m for m in marks if _due(m.get("last_fetched"), every_days)
                              and _due(m.get("lookup_at"), 1)], key=refresh_rank)  # at most one try a day each
-        to_search = [m for m in oldest("lookalikes_checked_at") if (m.get("word_mark") or "").strip()]
+        to_search = [m for m in oldest("lookalikes_checked_at")
+                     if (m.get("word_mark") or "").strip() and m.get("relation") != "opposition"]
         job["total"] = min(len(to_refresh), STATUS_PER_RUN) + len(to_search)
 
         summary["names_found"] = 0
@@ -716,6 +740,94 @@ async def hearings_check(user: User = Depends(get_current_user)):
     return res
 
 
+def _add_months(d: date, months: int) -> date:
+    from calendar import monthrange
+    y, m = divmod(d.month - 1 + months, 12)
+    y, m = d.year + y, m + 1
+    return d.replace(year=y, month=m, day=min(d.day, monthrange(y, m)[1]))
+
+
+def _iso(value: Any) -> Optional[date]:
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None
+
+
+async def _exam_rows(today: Optional[date] = None) -> List[Dict[str, Any]]:
+    """Applications with an examination report: status "Objected", or a report / reply date on record.
+
+    pending: no reply after the report (reply due = report date + one month, rule 33(4)); replied: a reply
+    (MIS-R in the eFiling history, or marked by hand) on or after the report date."""
+    today = today or date.today()
+    flt = {**OWN, "$or": [{"tm_status": {"$regex": "object", "$options": "i"}},
+                          {"exam_report_date": {"$exists": True, "$ne": ""}},
+                          {"exam_reply_date": {"$exists": True, "$ne": ""}}]}
+    out = []
+    async for d in db.trademark_sphere.find(flt, {"_id": 0, "id": 1, "application_number": 1, "word_mark": 1,
+                                                    "class_number": 1, "tm_status": 1, "filing_date": 1,
+                                                    "exam_report_date": 1, "exam_reply_date": 1, "exam_reply_form": 1,
+                                                    "proprietor": 1, "client_name": 1, "detail_url": 1}):
+        report, reply = _iso(d.get("exam_report_date")), _iso(d.get("exam_reply_date"))
+        replied = bool(reply and (not report or reply >= report))
+        due = _add_months(report, EXAM_REPLY_MONTHS) if report else None
+        d["exam_due_date"] = due.isoformat() if due else ""
+        d["exam_days_left"] = (due - today).days if (due and not replied) else None
+        d["exam_state"] = "replied" if replied else "pending"
+        out.append(d)
+    return out
+
+
+class ExamUpdate(BaseModel):
+    exam_report_date: Optional[str] = Field(None, max_length=10)
+    exam_reply_date: Optional[str] = Field(None, max_length=10)
+
+
+@router.get("/examination")
+async def examination(state: str = Query("pending", pattern="^(pending|replied|all)$"),
+                      user: User = Depends(get_current_user)):
+    _need_view(user)
+    rows = await _exam_rows()
+    counts = {"pending": sum(r["exam_state"] == "pending" for r in rows),
+              "replied": sum(r["exam_state"] == "replied" for r in rows),
+              "overdue": sum(r["exam_state"] == "pending" and (r["exam_days_left"] or 0) < 0 for r in rows),
+              "no_report_date": sum(r["exam_state"] == "pending" and not r.get("exam_report_date") for r in rows)}
+    if state != "all":
+        rows = [r for r in rows if r["exam_state"] == state]
+    if state == "replied":
+        rows.sort(key=lambda r: str(r.get("exam_reply_date") or ""), reverse=True)
+    else:  # most urgent first; unknown report dates last
+        rows.sort(key=lambda r: (r["exam_days_left"] is None, r["exam_days_left"] if r["exam_days_left"] is not None else 0,
+                                 str(r.get("application_number"))))
+    return {"items": rows, "counts": counts, "reply_months": EXAM_REPLY_MONTHS,
+            "rule": "Trade Marks Rules 2017, rule 33(4): reply within one month of receiving the examination report."}
+
+
+@router.put("/items/{tm_id}/examination")
+async def set_examination(tm_id: str, body: ExamUpdate, user: User = Depends(get_current_user)):
+    _need_view(user)
+    sets, unsets = {}, {}
+    for key in ("exam_report_date", "exam_reply_date"):
+        value = getattr(body, key)
+        if value is None:
+            continue
+        if value == "":
+            unsets[key] = ""
+        elif _iso(value):
+            sets[key] = value[:10]
+        else:
+            raise HTTPException(400, "Dates must be YYYY-MM-DD.")
+    if "exam_reply_date" in sets:
+        sets["exam_reply_form"] = "marked by hand"
+    update: Dict[str, Any] = {"$set": {**sets, "updated_at": _now()}}
+    if unsets:
+        update["$unset"] = unsets
+    res = await db.trademark_sphere.update_one({"id": tm_id}, update)
+    if not res.matched_count:
+        raise HTTPException(404, "Application not found.")
+    return {"ok": True}
+
+
 @router.get("/overview")
 async def overview(user: User = Depends(get_current_user)):
     _need_view(user)
@@ -723,14 +835,21 @@ async def overview(user: User = Depends(get_current_user)):
     today = date.today()
     soon = (today + timedelta(days=30)).isoformat()
     agents = [_clean(a) async for a in db.tm_agents.find({}).sort("created_at", 1)]
-    count = db.trademark_sphere.count_documents
+    count = lambda flt: db.trademark_sphere.count_documents({**flt, **OWN})  # noqa: E731
     regex = lambda word: {"tm_status": {"$regex": word, "$options": "i"}}  # noqa: E731
+    exam = await _exam_rows(today)
     stats = {
         "applications": await count({}),
         "registered": await count(regex("registered")),
         "objected": await count(regex("object")),
         "opposed": await count(regex("oppos")),
+        "advertised": await count(regex("advertis")),
         "due_30": await count({"renewal_due": {"$gte": today.isoformat(), "$lte": soon}}),
+        "exam_pending": sum(1 for r in exam if r["exam_state"] == "pending"),
+        "exam_overdue": sum(1 for r in exam if r["exam_state"] == "pending" and r.get("exam_days_left") is not None
+                            and r["exam_days_left"] < 0),
+        "exam_replied": sum(1 for r in exam if r["exam_state"] == "replied"),
+        "opposition_matters": await db.trademark_sphere.count_documents({"relation": "opposition"}),
         "lookalikes_new": await db.tm_lookalikes.count_documents({"state": "new", "priority": "high"}),
         "journal_new": await db.tm_journal_hits.count_documents({"state": "new", "priority": "high"}),
         "hearings_upcoming": await db.tm_hearings.count_documents({"hearing_date": {"$gte": today.isoformat()}}),
@@ -753,11 +872,12 @@ async def items(
     status: Optional[str] = Query(None, max_length=40),
     nice_class: Optional[str] = Query(None, max_length=3),
     agent: Optional[str] = Query(None, max_length=20),
+    relation: str = Query("own", pattern="^(own|opposition|all)$"),
     skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
     user: User = Depends(get_current_user),
 ):
     _need_view(user)
-    flt: Dict[str, Any] = {}
+    flt: Dict[str, Any] = dict(OWN) if relation == "own" else ({"relation": "opposition"} if relation == "opposition" else {})
     if search and search.strip():
         flt.update(search_filter(search, field))
     if status:

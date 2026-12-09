@@ -48,8 +48,39 @@ test("an IP India eFiling history: application numbers from TM-A rows and later 
   const out = parseApplicationSheet(rows);
   assert.equal(out.kind, "efiling-history");
   assert.deepEqual(out.numbers, ["4016271", "4021622", "2940621", "1234567"]);
-  assert.deepEqual(out.details[1], { application_number: "4021622", class_number: "30", filing_date: "2018-12-08", tm_status: "Registered" });
+  assert.deepEqual(out.details[1], { application_number: "4021622", class_number: "30", filing_date: "2018-12-08", tm_status: "Registered",
+    relation: "own", ref_forms: ["MIS-F"] });
   for (const junk of ["2847776", "223521", "7646317"]) assert.ok(!out.numbers.includes(junk), junk);
+});
+
+test("TM-O references are someone else's mark; MIS-R rows are replies to the examination report", async () => {
+  const { parseApplicationSheet } = await import("../src/lib/trademarkPortfolio.js");
+  const rows = [
+    [1, "TM-A", 2847776, 5786788, 5, 45200, "APPLICATION", null, "Objected"],
+    [2, "TM-A", 2866352, 5788149, 5, 45201, "APPLICATION", null, "Objected"],
+    [3, "TM-O", 2900170, 7700001, null, 45250, "Other Forms", 1240838, null],      // opposition against TITANIUM
+    [4, "MIS-R", 2985401, 7646317, null, 45260, "Other Forms", 5786788, null],    // reply to exam report
+    [5, "MIS-R", 2985402, 7646318, null, "02/01/2024", "Other Forms", 5786788, null],
+    [6, "TM-R", 2985403, 7646319, null, 45270, "Renewal", 1234567, null],         // own older paper filing
+  ];
+  const out = parseApplicationSheet(rows);
+  const by = Object.fromEntries(out.details.map((d) => [d.application_number, d]));
+  assert.equal(by["1240838"].relation, "opposition");
+  assert.deepEqual(by["1240838"].ref_forms, ["TM-O"]);
+  assert.equal(by["1234567"].relation, "own");
+  assert.equal(by["5786788"].relation, "own");
+  assert.equal(by["5786788"].exam_reply_date, "2024-01-02");   // latest reply, day-first text date
+  assert.equal(by["5786788"].exam_reply_form, "MIS-R");
+  assert.equal(by["5788149"].exam_reply_date, undefined);
+});
+
+test("a sheet can carry examination report and reply dates", async () => {
+  const { parseApplicationSheet } = await import("../src/lib/trademarkPortfolio.js");
+  const out = parseApplicationSheet([["Application No", "Mark", "Filing Date", "Exam Report Date", "Reply Date"],
+    [5786788, "SPECTEVO", "01/02/2023", "15/11/2026", ""]]);
+  assert.equal(out.details[0].filing_date, "2023-02-01");
+  assert.equal(out.details[0].exam_report_date, "2026-11-15");
+  assert.equal(out.details[0].exam_reply_date, undefined);
 });
 
 test("a sheet with an Application No header uses that column only", async () => {
