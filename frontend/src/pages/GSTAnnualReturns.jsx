@@ -728,14 +728,14 @@ function ReturnHistory({ focus, onOpen, onNew }) {
                   const s = r.snapshot || {};
                   return (
                     <tr key={r.id} onClick={() => onOpen(r.id)} className="border-t border-slate-100 dark:border-slate-700/60 hover:bg-indigo-50/40 dark:hover:bg-slate-700/30 cursor-pointer">
-                      <td className={td}>
+                      <td className={`${td} min-w-[19rem] w-[30%]`}>
                         <div className="flex items-center gap-2.5">
                           <span className="h-8 w-8 rounded-lg bg-gradient-to-br from-indigo-500 to-blue-500 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">{(r.legal_name || r.gstin || '?')[0]}</span>
-                          <span className="min-w-0 max-w-[17rem]"><span className="block truncate font-medium text-slate-800 dark:text-slate-100" title={r.legal_name || r.trade_name || ''}>{r.legal_name || r.trade_name || '—'}</span>
-                            <span className="block text-[10px] font-mono text-slate-400">{r.gstin} · {r.state}</span></span>
+                          <span className="min-w-0 flex-1"><span className="block truncate font-medium text-slate-800 dark:text-slate-100" title={r.legal_name || r.trade_name || ''}>{r.legal_name || r.trade_name || '—'}</span>
+                            <span className="block truncate whitespace-nowrap text-[10px] font-mono text-slate-400">{r.gstin} · {r.state}</span></span>
                         </div>
                       </td>
-                      <td className={td}>{r.fy}</td>
+                      <td className={`${td} whitespace-nowrap`}>{r.fy}</td>
                       <td className={td}><Pill className={r.status === 'Filed' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300'}>{r.status}</Pill>{r.purged_at && <Pill className="ml-1 bg-slate-800 text-white">Purged</Pill>}</td>
                       <td className={`${td} ${num}`}>{s.turnover != null ? crore(s.turnover) : '—'}</td>
                       <td className={`${td} ${num}`}>{s.tax_payable != null ? crore(s.tax_payable) : '—'}</td>

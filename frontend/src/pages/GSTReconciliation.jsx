@@ -7425,9 +7425,9 @@ export default function GSTReconciliation() {
         {sphereModule === '2b' && pageView === 'new' && !results && (
           <motion.div initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 tablet:p-6 mb-5 shadow-sm">
 
-            {/* Client Selector */}
-            <div className="mb-5">
-              <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+            {/* Client Selector — same block as GSTR-9 / 9C */}
+            <div className="mb-5 max-w-xl">
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide flex items-center gap-1.5 mb-1.5">
                 <User className="h-3.5 w-3.5" /> Link to Client
                 {clientsLoading && <Loader2 className="h-3 w-3 animate-spin ml-1" />}
               </label>

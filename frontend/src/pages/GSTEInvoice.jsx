@@ -9,7 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, CheckCircle2, Clock, Download, ExternalLink, FileSpreadsheet, FileUp, Loader2, Pencil, QrCode,
   RefreshCw, Search, ShieldAlert, ShieldCheck, Trash2, Upload, X, Ban, Building2, ListChecks, Info, Users, Save, BookOpen, ChevronDown, ArrowRight, Plus,
-  Filter, RotateCcw,
+  Filter, RotateCcw, User, Check,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { saveAs } from 'file-saver';
@@ -491,21 +491,72 @@ function useSellers() {
 }
 
 function SellerSelect({ sellers, value, onChange, allowAll = false, className = 'min-w-[260px]' }) {
+  // Same searchable "Link to client" picker as GSTR-9 / GSTR-9C and GSTR-2B.
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const ref = useRef(null);
+  useEffect(() => {
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, []);
+  const keyOf = (s) => `${s.kind}:${s.ref_id}:${s.gstin}`;
+  const selected = sellers.find((s) => keyOf(s) === value);
+  const needle = q.trim().toLowerCase();
+  const match = (s) => !needle || (s.name || '').toLowerCase().includes(needle) || (s.gstin || '').toLowerCase().includes(needle);
+  const groups = [['Your companies', sellers.filter((s) => s.kind === 'company' && match(s))], ['Clients', sellers.filter((s) => s.kind === 'client' && match(s))]];
+  const pick = (v) => { onChange(v); setOpen(false); setQ(''); };
   return (
-    <select className={`${inputCls} ${className}`} value={value} onChange={(e) => onChange(e.target.value)}>
-      {allowAll && <option value="">All suppliers</option>}
-      {!allowAll && <option value="">Choose supplier…</option>}
-      <optgroup label="Your companies">
-        {sellers.filter((s) => s.kind === 'company').map((s) => (
-          <option key={`c-${s.ref_id}`} value={`company:${s.ref_id}:${s.gstin}`}>{s.name} — {s.gstin}</option>
-        ))}
-      </optgroup>
-      <optgroup label="Clients">
-        {sellers.filter((s) => s.kind === 'client').map((s) => (
-          <option key={`k-${s.ref_id}`} value={`client:${s.ref_id}:${s.gstin}`}>{s.name} — {s.gstin}</option>
-        ))}
-      </optgroup>
-    </select>
+    <div ref={ref} className={`relative ${className}`}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="listbox" aria-expanded={open}
+        className="w-full h-9 flex items-center gap-2 px-3 text-sm border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-left hover:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-blue-300">
+        <User className="h-3.5 w-3.5 text-slate-400 flex-shrink-0" />
+        <span className={`flex-1 min-w-0 truncate ${selected ? 'text-slate-700 dark:text-slate-100' : 'text-slate-400'}`}>
+          {selected ? `${selected.name} — ${selected.gstin}` : (allowAll ? 'All suppliers' : 'Link to client')}
+        </span>
+        {selected && allowAll && (
+          <span role="button" tabIndex={0} aria-label="Clear" onClick={(e) => { e.stopPropagation(); pick(''); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); pick(''); } }} className="p-0.5 hover:bg-slate-100 dark:hover:bg-slate-700">
+            <X className="h-3.5 w-3.5 text-slate-400" />
+          </span>
+        )}
+        <ChevronDown className={`h-3.5 w-3.5 text-slate-400 flex-shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="absolute z-50 mt-1 w-full min-w-[260px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl">
+          <div className="p-2 border-b border-slate-100 dark:border-slate-700">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name or GSTIN…"
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-400" />
+            </div>
+          </div>
+          <div className="max-h-64 overflow-y-auto" role="listbox">
+            {allowAll && (
+              <button type="button" onClick={() => pick('')} className={`w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 dark:hover:bg-indigo-900/20 ${!value ? 'bg-indigo-50 dark:bg-indigo-900/20' : ''}`}>All suppliers</button>
+            )}
+            {groups.every(([, list]) => list.length === 0) ? (
+              <p className="py-6 text-center text-xs text-slate-400">No suppliers found</p>
+            ) : groups.map(([label, list]) => list.length > 0 && (
+              <div key={label}>
+                <p className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">{label}</p>
+                {list.map((s) => (
+                  <button key={keyOf(s)} type="button" role="option" aria-selected={keyOf(s) === value} onClick={() => pick(keyOf(s))}
+                    className={`w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 dark:hover:bg-indigo-900/20 flex items-center gap-2 ${keyOf(s) === value ? 'bg-indigo-50 dark:bg-indigo-900/20' : ''}`}>
+                    <span className="w-6 h-6 bg-indigo-100 dark:bg-indigo-900/40 flex items-center justify-center flex-shrink-0 text-[10px] font-bold text-indigo-600 dark:text-indigo-400">{(s.name || '?')[0]}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-slate-700 dark:text-slate-200">{s.name}</span>
+                      <span className="block truncate font-mono text-[10px] text-slate-400">{s.gstin}</span>
+                    </span>
+                    {keyOf(s) === value && <Check className="h-3.5 w-3.5 text-indigo-500 flex-shrink-0" />}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 const sellerParts = (v) => { const [kind, id, gstin] = (v || '').split(':'); return { kind, id, gstin: gstin || '' }; };
