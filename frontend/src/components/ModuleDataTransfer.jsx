@@ -97,12 +97,12 @@ export default function ModuleDataTransfer({ module, label, onImported, ids, com
       {showExport && (
         <Button type="button" variant="outline" size="sm" className={btn} onClick={() => exportModuleData(module, label, ids)}
           title={`Export every field of ${label.toLowerCase()} to Excel (re-importable)`}>
-          <Download className="h-3.5 w-3.5" /> Full Export
+          <Download className="h-3.5 w-3.5" /> Export File
         </Button>
       )}
       <Button type="button" variant="outline" size="sm" className={btn} onClick={() => inputRef.current?.click()}
         title={`Import a full ${label.toLowerCase()} export (.xlsx) from either Taskosphere app`}>
-        <Upload className="h-3.5 w-3.5" /> Import Export File
+        <Upload className="h-3.5 w-3.5" /> Import File
       </Button>
       {/* Rendered outside the page header so header styles can never show it. */}
       {typeof document !== 'undefined' && createPortal(

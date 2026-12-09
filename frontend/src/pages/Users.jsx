@@ -3327,13 +3327,13 @@ export default function Users() {
               title={activeTab !== 'all' || searchQuery.trim() ? 'Export the users in this view to Excel' : 'Export all users to Excel'}
               className={`h-11 rounded-xl gap-2 px-4 flex-shrink-0 font-semibold disabled:opacity-60 ${isDark ? 'bg-slate-900/60 border-slate-700 text-slate-200 hover:bg-slate-700 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-slate-900'}`}>
               {exportingUsers ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-              Export
+              Export File
             </Button>
             {isAdmin && (
               <Button type="button" variant="outline" onClick={() => setImportOpen(true)} title="Add or update users from Excel / CSV"
                 className={`h-11 rounded-xl gap-2 px-4 flex-shrink-0 font-semibold ${isDark ? 'bg-slate-900/60 border-slate-700 text-slate-200 hover:bg-slate-700 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-slate-900'}`}>
                 <Upload className="h-4 w-4" />
-                Import
+                Import File
               </Button>
             )}
           </motion.div>
