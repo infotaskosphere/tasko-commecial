@@ -15,14 +15,15 @@ const LINE = 36; // ruled-line height in px; every row sits on one line
 const NP_CSS = `
 .np-stage{perspective:1100px}
 .np-sheet{position:absolute;inset:0}
-.np-back2{transform:translate(4px,5px)}
-.np-back1{transform:translate(2px,2.5px);box-shadow:0 10px 16px -8px rgba(40,30,10,.35)}
+.np-back3{transform:translate(3px,4.5px)}
+.np-back2{transform:translate(2px,3px)}
+.np-back1{transform:translate(1px,1.5px);box-shadow:0 6px 9px -4px rgba(40,30,10,.45)}
 .np-top{transform-origin:50% 0;animation:np-fly 7s cubic-bezier(.45,.05,.4,1) infinite}
 .np-fold,.np-shade{position:absolute;right:0;bottom:0;width:0;height:0;pointer-events:none;z-index:3}
-.np-fold{background:linear-gradient(315deg,#FFFFFF 0%,#EFE6CF 55%,#CDBF9C 100%);clip-path:polygon(100% 0,0 100%,100% 100%);animation:np-fold 7s cubic-bezier(.45,.05,.4,1) infinite}
+.np-fold{background:linear-gradient(315deg,#fff 0%,#F4EEDA 45%,#CFC19B 100%);clip-path:polygon(100% 0,0 100%,100% 100%);animation:np-fold 7s cubic-bezier(.45,.05,.4,1) infinite}
 .np-shade{background:linear-gradient(315deg,rgba(40,30,10,.25),transparent 70%);animation:np-shade 7s cubic-bezier(.45,.05,.4,1) infinite}
 @keyframes np-fly{0%,48%,100%{transform:none}62%{transform:rotateX(-3deg) rotateZ(-.4deg) translateZ(6px)}76%{transform:rotateX(-6deg) rotateZ(-.9deg) translateZ(14px)}90%{transform:rotateX(-1.5deg) rotateZ(-.2deg) translateZ(3px)}}
-@keyframes np-fold{0%,48%,100%{width:0;height:0}62%{width:30px;height:30px}76%{width:56px;height:56px}90%{width:18px;height:18px}}
+@keyframes np-fold{0%,48%,100%{width:0;height:0}62%{width:20px;height:20px}76%{width:42px;height:42px}90%{width:14px;height:14px}}
 @keyframes np-shade{0%,48%,100%{width:0;height:0}62%{width:60px;height:60px}76%{width:110px;height:110px}90%{width:40px;height:40px}}
 @media (prefers-reduced-motion: reduce){.np-top,.np-fold,.np-shade{animation:none}}
 `;
@@ -90,26 +91,39 @@ export default function TodoNotepad({
   const highlight = (color) => ({ background: `linear-gradient(transparent 40%, ${color} 40%, ${color} 88%, transparent 88%)` });
 
   return (
-    <div className="np-stage relative h-full flex flex-col" style={{ padding: '18px 20px 22px 56px' }} data-testid="todo-notepad">
+    <div className="np-stage relative h-full flex flex-col" style={{ padding: '12px 13px 16px 40px' }} data-testid="todo-notepad">
       <style>{NP_CSS}</style>
       {/* blue stitched leather cover */}
-      <div aria-hidden="true" data-np-r style={{ '--np-r': '26px', position: 'absolute', left: 22, top: 0, right: 0, bottom: 0,
-        background: 'radial-gradient(120% 90% at 30% 15%, #3E93D8 0%, #2379C0 38%, #14558F 80%, #0D3B66 100%)',
-        boxShadow: '0 14px 16px -6px rgba(10,25,50,.45), 0 2px 3px rgba(0,0,0,.35), inset 0 2px 2px rgba(255,255,255,.45), inset 0 -3px 4px rgba(0,0,0,.4)' }}>
-        <div data-np-r style={{ '--np-r': '19px', position: 'absolute', inset: 7, border: '2px dashed rgba(255,255,255,.8)' }} />
+      <div aria-hidden="true" data-np-r style={{ '--np-r': '15px', position: 'absolute', left: 14, top: 0, right: 0, bottom: 0,
+        background: 'radial-gradient(130% 110% at 25% 8%, #4AA0E4 0%, #2379C0 38%, #14558F 78%, #0B3560 100%)',
+        boxShadow: '0 14px 16px -6px rgba(8,22,46,.55), 0 3px 4px rgba(0,0,0,.35), inset 0 1px 1px rgba(255,255,255,.55), inset 0 -2px 3px rgba(0,0,0,.45), inset 1px 0 1px rgba(255,255,255,.25)' }}>
+        <svg width="100%" height="100%" style={{ position: 'absolute', inset: 0, opacity: .55, mixBlendMode: 'overlay' }}>
+          <filter id="np-leather"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="3" result="n" /><feDiffuseLighting in="n" lightingColor="#bbccdd" surfaceScale="1.6"><feDistantLight azimuth="225" elevation="55" /></feDiffuseLighting></filter>
+          <rect width="100%" height="100%" filter="url(#np-leather)" />
+        </svg>
+        <div data-np-r style={{ '--np-r': '11px', position: 'absolute', inset: 5, border: '1.6px dashed #EAF3FB', filter: 'drop-shadow(0 1px .5px rgba(0,0,0,.55))' }} />
       </div>
       {/* recess the sheets sit in */}
-      <div aria-hidden="true" data-np-r style={{ '--np-r': '18px', position: 'absolute', left: 54, top: 16, right: 18, bottom: 20, background: '#0B2F54', boxShadow: 'inset 0 3px 5px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.25)' }} />
+      <div aria-hidden="true" data-np-r style={{ '--np-r': '9px', position: 'absolute', left: 34, top: 10, right: 9, bottom: 12, background: '#08264A', boxShadow: 'inset 0 3px 5px rgba(0,0,0,.7), 0 1px 0 rgba(255,255,255,.3)' }} />
       <div className="relative flex-1 min-h-0 flex flex-col">
-        <div aria-hidden="true" data-np-r className="np-sheet np-back2" style={{ '--np-r': '16px', background: c.paper, border: `1px solid ${c.edge}` }} />
-        <div aria-hidden="true" data-np-r className="np-sheet np-back1" style={{ '--np-r': '16px', background: c.paper, border: `1px solid ${c.edge}` }} />
-        <div data-np-r className="np-top relative flex-1 min-h-0 flex flex-col overflow-hidden" style={{ '--np-r': '16px', background: isDark ? c.paper : `radial-gradient(110% 100% at 50% 40%, #FFFDF3 0%, #FBF6E6 70%, #EFE6C8 100%)`, border: `1px solid ${c.edge}`, boxShadow: 'inset 0 3px 6px rgba(90,70,30,.25), inset 3px 0 6px rgba(90,70,30,.2), 0 1px 2px rgba(40,30,10,.25)' }}>
+        <div aria-hidden="true" data-np-r className="np-sheet np-back3" style={{ '--np-r': '7px', background: c.paper, border: `1px solid ${c.edge}` }} />
+        <div aria-hidden="true" data-np-r className="np-sheet np-back2" style={{ '--np-r': '7px', background: c.paper, border: `1px solid ${c.edge}` }} />
+        <div aria-hidden="true" data-np-r className="np-sheet np-back1" style={{ '--np-r': '7px', background: c.paper, border: `1px solid ${c.edge}` }} />
+        <div data-np-r className="np-top relative flex-1 min-h-0 flex flex-col overflow-hidden" style={{ '--np-r': '7px',
+          background: isDark ? `linear-gradient(90deg, rgba(0,0,0,.35) 0, transparent 38px), ${c.paper}` : 'linear-gradient(90deg, rgba(120,95,45,.28) 0, rgba(120,95,45,.1) 14px, transparent 38px), radial-gradient(110% 100% at 55% 40%, #FFFEF6 0%, #FBF7E8 65%, #F1E8CB 100%)',
+          border: `1px solid ${c.edge}`, boxShadow: 'inset 0 2px 4px rgba(90,70,30,.22), inset 0 -2px 3px rgba(255,255,255,.5)' }}>
+      {!isDark && (
+        <svg aria-hidden="true" width="100%" height="100%" style={{ position: 'absolute', inset: 0, opacity: .5, mixBlendMode: 'multiply', pointerEvents: 'none' }}>
+          <filter id="np-paper"><feTurbulence type="fractalNoise" baseFrequency=".75" numOctaves="3" /><feColorMatrix values="0 0 0 0 .5 0 0 0 0 .42 0 0 0 0 .28 0 0 0 .13 0" /></filter>
+          <rect width="100%" height="100%" filter="url(#np-paper)" />
+        </svg>
+      )}
       <span aria-hidden="true" className="np-shade" />
       <span aria-hidden="true" className="np-fold" />
-      <div style={{ height: 6 }} className="flex-shrink-0" />
+      <div style={{ height: 4 }} className="flex-shrink-0" />
 
       {/* title */}
-      <div className="flex items-end justify-between flex-shrink-0" style={{ padding: '10px 16px 4px 54px' }}>
+      <div className="flex items-end justify-between flex-shrink-0" style={{ padding: '8px 16px 4px 38px' }}>
         <div className="flex items-center gap-2 min-w-0">
           <span style={{ fontFamily: HAND, fontWeight: 700, fontSize: 30, lineHeight: 1, color: c.title }}>My To-Do List</span>
           {left > 0 && <span className="text-[10px] font-bold px-1.5 py-0.5" style={{ background: '#FDE047', color: '#713F12' }}>{left} LEFT</span>}
@@ -118,8 +132,8 @@ export default function TodoNotepad({
       </div>
 
       {/* ruled paper */}
-      <div className="relative flex-1 min-h-0" style={{ padding: '0 14px 0 54px' }}>
-        <span aria-hidden="true" className="absolute top-0 bottom-0" style={{ left: 40, width: 2, background: c.margin }} />
+      <div className="relative flex-1 min-h-0" style={{ padding: '0 14px 0 38px' }}>
+        <span aria-hidden="true" className="absolute top-0 bottom-0" style={{ left: 26, width: 1, background: c.margin }} />
         {/* add line */}
         <div className="flex items-center gap-2" style={{ height: LINE, borderBottom: `1px solid ${c.rule}` }}>
           <span aria-hidden="true">✏️</span>
@@ -191,7 +205,7 @@ export default function TodoNotepad({
       </div>
 
       {/* footer */}
-      <div className="flex items-center gap-3 text-[11px] flex-shrink-0" style={{ padding: '8px 16px 12px 54px', color: c.muted, borderTop: `1px dashed ${c.edge}` }}>
+      <div className="flex items-center gap-3 text-[11px] flex-shrink-0" style={{ padding: '8px 34px 10px 38px', color: c.muted, borderTop: `1px dashed ${c.edge}` }}>
         <span className="whitespace-nowrap">{doneCount ? `${doneCount} of ${rows.length} done` : `${left} left${overdue ? ` · ${overdue} overdue` : ''}`}</span>
         <div className="flex-1 h-1.5" style={{ background: c.meter }}>
           <div className="h-full" style={{ width: `${pct}%`, background: 'repeating-linear-gradient(45deg, #22C55E 0 6px, #16A34A 6px 12px)', transition: 'width .3s' }} />
@@ -201,13 +215,16 @@ export default function TodoNotepad({
         </div>
       </div>
       {/* silver spiral rings lying across the cover edge, each ending in a dark socket on the page */}
-      <div aria-hidden="true" className="absolute pointer-events-none" style={{ left: 0, top: 0, bottom: 0, width: 80 }}>
+      <div aria-hidden="true" className="absolute pointer-events-none" style={{ left: 0, top: 0, bottom: 0, width: 60 }}>
         {Array.from({ length: 5 }).map((_, i) => {
-          const top = `calc(${((i + 0.5) / 5) * 100}% - 9px)`;
+          const top = `calc(${((i + 0.5) / 5) * 100}% - 5px)`;
           return (
             <React.Fragment key={i}>
-              <span data-np-r style={{ '--np-r': '9px', position: 'absolute', left: 4, top, width: 62, height: 18, background: 'linear-gradient(180deg,#FFFFFF 0%,#EEF1F4 22%,#BDC4CB 62%,#7A838D 100%)', boxShadow: '0 3px 3px rgba(0,0,0,.4), inset 0 -1px 2px rgba(0,0,0,.3), inset 0 1px 1px #fff' }} />
-              <span data-np-r style={{ '--np-r': '50%', position: 'absolute', left: 50, top, width: 19, height: 19, background: 'radial-gradient(circle at 40% 30%, #8a929c 0%, #4a525b 35%, #232830 75%, #12151a 100%)', boxShadow: '0 2px 3px rgba(0,0,0,.5), inset 0 1px 1px rgba(255,255,255,.35)' }} />
+              <span data-np-r style={{ '--np-r': '50%', position: 'absolute', left: 44, top: `calc(${((i + 0.5) / 5) * 100}% + 2px)`, width: 22, height: 9, background: 'radial-gradient(rgba(40,30,10,.35), transparent 70%)', filter: 'blur(1px)' }} />
+              <span data-np-r style={{ '--np-r': '6px', position: 'absolute', left: 0, top, width: 44, height: 11, background: 'linear-gradient(180deg,#fff 0%,#F2F5F8 18%,#C9D0D7 55%,#8A939D 85%,#6C7580 100%)', boxShadow: '0 3px 3px rgba(0,0,0,.45), 0 6px 6px -2px rgba(0,0,0,.25), inset 0 -1px 1px rgba(0,0,0,.35)' }}>
+                <span data-np-r style={{ '--np-r': '2px', position: 'absolute', left: 6, right: 10, top: 2, height: 2, background: 'rgba(255,255,255,.95)' }} />
+              </span>
+              <span data-np-r style={{ '--np-r': '50%', position: 'absolute', left: 33, top: `calc(${((i + 0.5) / 5) * 100}% - 6.5px)`, width: 14, height: 14, background: 'radial-gradient(circle at 38% 30%, #a0a8b2 0%, #5a626c 30%, #2a3038 65%, #12151a 100%)', boxShadow: '0 2px 3px rgba(0,0,0,.6), inset 0 1px 1px rgba(255,255,255,.4), 0 0 0 1px rgba(0,0,0,.3)' }} />
             </React.Fragment>
           );
         })}
