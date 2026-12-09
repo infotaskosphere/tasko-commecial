@@ -94,7 +94,7 @@ export default function TodoNotepad({
     <div className="np-stage relative h-full flex flex-col" style={{ padding: '12px 13px 16px 40px' }} data-testid="todo-notepad">
       <style>{NP_CSS}</style>
       {/* blue stitched leather cover */}
-      <div aria-hidden="true" data-np-r style={{ '--np-r': '15px', position: 'absolute', left: 14, top: 0, right: 0, bottom: 0,
+      <div aria-hidden="true" data-np-r style={{ '--np-r': '15px', position: 'absolute', left: 14, top: 0, right: 0, bottom: 0, overflow: 'hidden',
         background: 'radial-gradient(130% 110% at 25% 8%, #4AA0E4 0%, #2379C0 38%, #14558F 78%, #0B3560 100%)',
         boxShadow: '0 14px 16px -6px rgba(8,22,46,.55), 0 3px 4px rgba(0,0,0,.35), inset 0 1px 1px rgba(255,255,255,.55), inset 0 -2px 3px rgba(0,0,0,.45), inset 1px 0 1px rgba(255,255,255,.25)' }}>
         <svg width="100%" height="100%" style={{ position: 'absolute', inset: 0, opacity: .55, mixBlendMode: 'overlay' }}>
