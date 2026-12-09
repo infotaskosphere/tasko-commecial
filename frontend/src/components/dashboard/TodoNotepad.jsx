@@ -13,18 +13,18 @@ const LINE = 36; // ruled-line height in px; every row sits on one line
 // Notepad sheets: two plain sheets sit under the top one; only the top sheet moves. Every few seconds its
 // bottom-right corner folds back and the page lifts a little from the spiral edge, then settles flat.
 const NP_CSS = `
-.np-stage{perspective:1100px}
+.np-stage{perspective:900px}
 .np-sheet{position:absolute;inset:0}
 .np-back3{transform:translate(3px,4.5px)}
 .np-back2{transform:translate(2px,3px)}
 .np-back1{transform:translate(1px,1.5px);box-shadow:0 6px 9px -4px rgba(40,30,10,.45)}
-.np-top{transform-origin:50% 0;animation:np-fly 7s cubic-bezier(.45,.05,.4,1) infinite}
+.np-top{transform-origin:0 50%;animation:np-fly 4.5s ease-in-out infinite}
 .np-fold,.np-shade{position:absolute;right:0;bottom:0;width:0;height:0;pointer-events:none;z-index:3}
-.np-fold{background:linear-gradient(315deg,#fff 0%,#F4EEDA 45%,#CFC19B 100%);clip-path:polygon(100% 0,0 100%,100% 100%);animation:np-fold 7s cubic-bezier(.45,.05,.4,1) infinite}
-.np-shade{background:linear-gradient(315deg,rgba(40,30,10,.25),transparent 70%);animation:np-shade 7s cubic-bezier(.45,.05,.4,1) infinite}
-@keyframes np-fly{0%,48%,100%{transform:none}62%{transform:rotateX(-3deg) rotateZ(-.4deg) translateZ(6px)}76%{transform:rotateX(-6deg) rotateZ(-.9deg) translateZ(14px)}90%{transform:rotateX(-1.5deg) rotateZ(-.2deg) translateZ(3px)}}
-@keyframes np-fold{0%,48%,100%{width:0;height:0}62%{width:20px;height:20px}76%{width:42px;height:42px}90%{width:14px;height:14px}}
-@keyframes np-shade{0%,48%,100%{width:0;height:0}62%{width:60px;height:60px}76%{width:110px;height:110px}90%{width:40px;height:40px}}
+.np-fold{background:linear-gradient(315deg,#fff 0%,#F7F1DE 40%,#D8CBA5 85%,#BFB088 100%);clip-path:polygon(100% 0,0 100%,100% 100%);animation:np-fold 4.5s ease-in-out infinite}
+.np-shade{background:radial-gradient(circle closest-side at 100% 100%,rgba(40,30,10,.34) 0%,rgba(40,30,10,.14) 55%,transparent 100%);animation:np-shade 4.5s ease-in-out infinite}
+@keyframes np-fly{0%,30%,100%{transform:rotateY(0)}42%{transform:rotateY(-2deg)}52%{transform:rotateY(-4.5deg)}62%{transform:rotateY(-2.5deg)}72%{transform:rotateY(-4deg)}84%{transform:rotateY(-1deg)}}
+@keyframes np-fold{0%,30%,100%{width:0;height:0}42%{width:36px;height:36px}52%{width:78px;height:78px}62%{width:44px;height:44px}72%{width:70px;height:70px}84%{width:20px;height:20px}94%{width:6px;height:6px}}
+@keyframes np-shade{0%,30%,100%{width:0;height:0}42%{width:70px;height:70px}52%{width:140px;height:140px}62%{width:80px;height:80px}72%{width:125px;height:125px}84%{width:40px;height:40px}94%{width:12px;height:12px}}
 @media (prefers-reduced-motion: reduce){.np-top,.np-fold,.np-shade{animation:none}}
 `;
 
