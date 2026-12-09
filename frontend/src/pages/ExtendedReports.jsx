@@ -1276,3 +1276,5 @@ export default function ExtendedReports() {
     </RequestAccessGate>
   );
 }
+
+export { CashFlowSection, OutstandingSection, DepreciationSection, FinancialRatiosSection, ComparativeSection };

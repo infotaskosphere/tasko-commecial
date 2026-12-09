@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import '@/tasks-action-bar.css';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useNavigate } from 'react-router-dom';
@@ -14,6 +14,12 @@ import { ContentLoader } from '@/components/ui/GifLoader.jsx';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { FinixTabsList, FinixTabsTrigger } from '@/components/ui/finix-tabs';
+
+const LazyCashFlow = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.CashFlowSection })));
+const LazyDepreciation = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.DepreciationSection })));
+const LazyRatios = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.FinancialRatiosSection })));
+const LazyComparative = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.ComparativeSection })));
+const LazyOutstanding = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.OutstandingSection })));
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import api from '@/lib/api';
@@ -968,6 +974,14 @@ function AccountingReportsInner() {
           <FinixTabsTrigger value="trial-balance">Trial Balance</FinixTabsTrigger>
           <FinixTabsTrigger value="pnl">Profit &amp; Loss</FinixTabsTrigger>
           <FinixTabsTrigger value="balance-sheet">Balance Sheet</FinixTabsTrigger>
+          <FinixTabsTrigger value="cash-flow">Cash Flow Statement</FinixTabsTrigger>
+          <FinixTabsTrigger value="equity-changes">Changes in Equity</FinixTabsTrigger>
+          <FinixTabsTrigger value="notes">Notes to Accounts</FinixTabsTrigger>
+          <FinixTabsTrigger value="fixed-assets">Fixed Assets Schedule</FinixTabsTrigger>
+          <FinixTabsTrigger value="ratios">Ratios</FinixTabsTrigger>
+          <FinixTabsTrigger value="comparative">Comparative</FinixTabsTrigger>
+          <FinixTabsTrigger value="ageing">Ageing AR / AP</FinixTabsTrigger>
+          <FinixTabsTrigger value="related-parties">Related Parties</FinixTabsTrigger>
           <FinixTabsTrigger value="party-ledger">Party Ledger</FinixTabsTrigger>
           <FinixTabsTrigger value="mis-compliance">MIS &amp; Compliance</FinixTabsTrigger>
           <FinixTabsTrigger value="fix-errors">
@@ -1098,6 +1112,26 @@ function AccountingReportsInner() {
         </TabsContent>
 
         {/* ── Party Ledger ── */}
+        {/* Reports for larger companies — reuse the Extended Reports sections */}
+        <TabsContent value="cash-flow" className="mt-4"><Suspense fallback={null}><LazyCashFlow isDark={isDark} companyId={companyId || undefined} /></Suspense></TabsContent>
+        <TabsContent value="fixed-assets" className="mt-4"><Suspense fallback={null}><LazyDepreciation isDark={isDark} /></Suspense></TabsContent>
+        <TabsContent value="ratios" className="mt-4"><Suspense fallback={null}><LazyRatios isDark={isDark} /></Suspense></TabsContent>
+        <TabsContent value="comparative" className="mt-4"><Suspense fallback={null}><LazyComparative isDark={isDark} /></Suspense></TabsContent>
+        <TabsContent value="ageing" className="mt-4"><Suspense fallback={null}><LazyOutstanding isDark={isDark} companyId={companyId || undefined} /></Suspense></TabsContent>
+        {[
+          ['equity-changes', 'Statement of Changes in Equity', 'Opening balance, profit for the year, dividends and closing balance for each equity head.'],
+          ['notes', 'Notes to Accounts', 'Schedule III style notes: share capital, reserves, borrowings, payables, fixed assets and tax.'],
+          ['related-parties', 'Related Party Transactions', 'Related-party transactions and balances for disclosure.'],
+        ].map(([value, title, text]) => (
+          <TabsContent key={value} value={value} className="mt-4">
+            <div className={`rounded-2xl border p-8 text-center ${cardCls}`}>
+              <h2 className={`text-lg font-bold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>{title}</h2>
+              <p className="text-sm text-slate-400 mt-2 max-w-xl mx-auto">{text}</p>
+              <p className="text-xs font-semibold text-amber-600 mt-4">Coming soon — this report is being built.</p>
+            </div>
+          </TabsContent>
+        ))}
+
         <TabsContent value="party-ledger" className="mt-4">
           <ReportCard title={`Party Ledger — ${dateFrom} to ${dateTo}`} isDark={isDark}>
             <div className="flex flex-wrap gap-2 items-end mb-4">
