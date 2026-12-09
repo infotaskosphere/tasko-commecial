@@ -1,3 +1,4 @@
+import '@/tasks-action-bar.css';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import Papa from 'papaparse/papaparse.js';
 import { getJsPDF, getHtml2Canvas, getXLSX } from '@/lib/lazyLibs';
@@ -7009,18 +7010,20 @@ const fetchAll = useCallback(async () => {
             <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-white/15 backdrop-blur-sm border border-white/20 flex-shrink-0"><Receipt className="h-5 w-5 text-white" /></div>
             <div><h1 className="text-2xl font-bold text-white tracking-tight leading-tight">Invoicing & Billing</h1><p className="text-sm text-blue-200 mt-0.5">GST-compliant · Smart client search · GSTR reports · Email invoices · <kbd className="px-1.5 py-0.5 rounded text-[10px] bg-white/20 font-mono">Ctrl+K</kbd> · <kbd className="px-1.5 py-0.5 rounded text-[10px] bg-white/20 font-mono">N</kbd> new</p></div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => { setLedgerClient(null); setLedgerOpen(true); }} className="h-9 px-4 text-sm bg-white/10 border-white/25 text-white hover:bg-white/20 rounded-xl gap-2 backdrop-blur-sm font-semibold"><BookOpen className="h-4 w-4" /> Party Ledger</Button>
-            <Button variant="outline" onClick={() => setGstOpen(true)} className="h-9 px-4 text-sm bg-white/10 border-white/25 text-white hover:bg-white/20 rounded-xl gap-2 backdrop-blur-sm font-semibold"><FileSpreadsheet className="h-4 w-4" /> GST Returns</Button>
-            <Button variant="outline" onClick={() => setSettingsOpen(true)} className="h-9 px-4 text-sm bg-white/10 border-white/25 text-white hover:bg-white/20 rounded-xl gap-2 backdrop-blur-sm font-semibold"><Settings className="h-4 w-4" /> Settings</Button>
-            <Button variant="outline" onClick={() => setImportOpen(true)} className="h-9 px-4 text-sm bg-emerald-500/20 border-emerald-300/40 text-white hover:bg-emerald-500/30 rounded-xl gap-2 backdrop-blur-sm font-semibold"><Database className="h-4 w-4" /> Import File</Button>
-            <Button variant="outline" onClick={downloadInvoiceTemplate} className="h-9 px-4 text-sm bg-amber-500/20 border-amber-300/40 text-white hover:bg-amber-500/30 rounded-xl gap-2 backdrop-blur-sm font-semibold"><FileDown className="h-4 w-4" /> Template</Button>
-            <Button variant="outline" onClick={() => setCatOpen(true)} className="h-9 px-4 text-sm bg-white/15 border-white/30 text-white hover:bg-white/25 rounded-xl gap-2 backdrop-blur-sm font-semibold"><Layers className="h-4 w-4" /> Service Catalog</Button>
-            <Button variant="outline" onClick={handleExport} className="h-9 px-4 text-sm bg-white/10 border-white/25 text-white hover:bg-white/20 rounded-xl gap-2 backdrop-blur-sm"><Download className="h-4 w-4" /> Export File</Button>
-            <Button variant="outline" onClick={() => setBulkWAOpen(true)} className="h-9 px-4 text-sm bg-emerald-600/30 border-emerald-400/40 text-white hover:bg-emerald-600/50 rounded-xl gap-2 backdrop-blur-sm font-semibold"><MessageCircle className="h-4 w-4" /> Bulk WA</Button>
-            <Button onClick={() => { setEditingInv(null); setFormOpen(true); }} className="h-9 px-5 text-sm rounded-xl bg-white text-slate-800 hover:bg-blue-50 shadow-sm gap-2 font-semibold border-0"><Plus className="h-4 w-4" /> New Invoice</Button>
-          </div>
         </div>
+      </div>
+
+      {/* ACTION BAR — same one-line bar as the Tasks page */}
+      <div className="ts-task-actionbar" data-task-action-bar="true" role="toolbar" aria-label="Invoice actions">
+        <Button variant="ghost" size="sm" onClick={() => { setLedgerClient(null); setLedgerOpen(true); }}>Party Ledger</Button>
+        <Button variant="ghost" size="sm" onClick={() => setGstOpen(true)}>GST Returns</Button>
+        <Button variant="ghost" size="sm" onClick={() => setSettingsOpen(true)}>Settings</Button>
+        <Button variant="ghost" size="sm" data-tone="green" onClick={() => setImportOpen(true)}>Import File</Button>
+        <Button variant="ghost" size="sm" data-tone="amber" onClick={downloadInvoiceTemplate}>Template</Button>
+        <Button variant="ghost" size="sm" onClick={() => setCatOpen(true)}>Service Catalog</Button>
+        <Button variant="ghost" size="sm" onClick={handleExport}>Export File</Button>
+        <Button variant="ghost" size="sm" data-tone="green" onClick={() => setBulkWAOpen(true)}>Bulk WA</Button>
+        <Button variant="ghost" size="sm" data-tone="primary" onClick={() => { setEditingInv(null); setFormOpen(true); }}>New Invoice</Button>
       </div>
 
       {/* STATS */}

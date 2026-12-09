@@ -53,3 +53,19 @@ body:not(.website-surface) [data-radix-hover-card-content],
 body:not(.website-surface) [data-radix-hover-card-content] * {
   border-radius: 0 !important;
 }
+
+/* Messages: dark pills in the middle of the screen. The page behind stays clickable. */
+[data-sonner-toaster] { pointer-events: none !important; }
+[data-sonner-toaster] [data-sonner-toast] { pointer-events: auto; }
+body:not(.website-surface) [data-sonner-toast].ts-pill-toast {
+  width: 300px !important; background: #0f172a !important; color: #fff !important;
+  border: 1px solid #1e293b !important; box-shadow: 0 18px 40px rgba(15,23,42,.45) !important; padding: 11px 13px !important;
+}
+body:not(.website-surface) [data-sonner-toast].ts-pill-toast [data-title] { color: #fff !important; font-weight: 600; font-size: 12.5px; }
+body:not(.website-surface) [data-sonner-toast].ts-pill-toast [data-description] { color: #94a3b8 !important; font-size: 11px; }
+body:not(.website-surface) [data-sonner-toast].ts-pill-toast [data-button] { background: transparent !important; color: #7db7f0 !important; font-weight: 700; }
+body:not(.website-surface) [data-sonner-toast].ts-pill-toast [data-close-button] { background: #0f172a !important; color: #94a3b8 !important; border-color: #1e293b !important; }
+[data-sonner-toast].ts-pill-toast[data-type="success"] [data-icon] { color: #22c55e; }
+[data-sonner-toast].ts-pill-toast[data-type="error"] [data-icon] { color: #f87171; }
+[data-sonner-toast].ts-pill-toast[data-type="warning"] [data-icon] { color: #fbbf24; }
+[data-sonner-toast].ts-pill-toast[data-type="info"] [data-icon] { color: #60a5fa; }
