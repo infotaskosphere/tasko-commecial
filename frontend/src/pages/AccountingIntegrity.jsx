@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import CompanyBar, { useCompanies } from '@/components/finix/CompanyBar.jsx';
 import { toast } from 'sonner';
 import { Lock, RefreshCw, ShieldCheck, PlusCircle, X, ArrowUpCircle, ArrowDownCircle, Wand2, SlidersHorizontal, Info } from 'lucide-react';
 import { ContentLoader } from '@/components/ui/GifLoader.jsx';
@@ -241,6 +242,8 @@ function AccountingIntegrityInner() {
   const canEditJournal = canPerformFinixAction(user, 'can_view_journal_entries', 'edit');
   const isDark = useDark();
   const [loading, setLoading] = useState(true);
+  const companies = useCompanies();
+  const [companyId, setCompanyId] = useState('');
   const [locked, setLocked] = useState([]);
   const [notes, setNotes] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -250,9 +253,9 @@ function AccountingIntegrityInner() {
     setLoading(true);
     try {
       const [le, an, ac] = await Promise.allSettled([
-        api.get('/accounting-integrity/locked-entries'),
-        api.get('/accounting-integrity/adjustment-notes'),
-        api.get('/chart-of-accounts'),
+        api.get('/accounting-integrity/locked-entries', { params: { company_id: companyId } }),
+        api.get('/accounting-integrity/adjustment-notes', { params: { company_id: companyId } }),
+        api.get('/chart-of-accounts', { params: { company_id: companyId || undefined } }),
       ]);
       setLocked(le.status === 'fulfilled' ? le.value.data : []);
       setNotes(an.status === 'fulfilled' ? an.value.data : []);
@@ -263,7 +266,7 @@ function AccountingIntegrityInner() {
       setLoading(false);
     }
   };
-  useEffect(() => { fetchAll(); }, []);
+  useEffect(() => { fetchAll(); }, [companyId]);
 
   if (loading) return <ContentLoader />;
 
@@ -290,6 +293,8 @@ function AccountingIntegrityInner() {
             <Button onClick={fetchAll} variant="outline" className="bg-white/10 border-white/25 text-white hover:bg-white/20"><RefreshCw className="h-4 w-4 mr-2" /> Refresh</Button>
           </div>
         </div>
+
+        <CompanyBar companies={companies} value={companyId} onChange={setCompanyId} />
 
         <GuidanceNote pageKey="accounting-integrity" isDark={isDark} />
 

@@ -15,6 +15,8 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import api from '@/lib/api';
 import { normalizeCompanies } from "@/lib/companies";
+import CompanyBar from '@/components/finix/CompanyBar.jsx';
+
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext.jsx';
 import { canPerformFinixAction } from '@/lib/commercialPermissionMatrix';
@@ -181,6 +183,7 @@ function BankAccountsInner() {
   const [loading, setLoading] = useState(true);
   const [accounts, setAccounts] = useState([]);
   const [companies, setCompanies] = useState([]);
+  const [companyFilter, setCompanyFilter] = useState('');
   const [selected, setSelected] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [txnLoading, setTxnLoading] = useState(false);
@@ -1056,6 +1059,8 @@ function BankAccountsInner() {
           </div>
         </div>
 
+        <CompanyBar companies={companies} value={companyFilter} onChange={setCompanyFilter} />
+
         <GuidanceNote pageKey="bank-accounts" isDark={isDark} />
 
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
@@ -1088,7 +1093,7 @@ function BankAccountsInner() {
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-                {accounts.map(a => (
+                {accounts.filter(a => !companyFilter || a.company_id === companyFilter).map(a => (
                   <button key={a.id} onClick={() => setSelected(a)}
                     className={`w-full text-left rounded-2xl p-4 border shadow-sm transition flex items-center justify-between gap-2 ${
                       selected?.id === a.id ? 'border-blue-300 bg-blue-50/60'

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import CompanyBar, { useCompanies } from '@/components/finix/CompanyBar.jsx';
 import { toast } from 'sonner';
 import { BookOpen, Plus, RefreshCw, Trash2, Layers, AlertTriangle } from 'lucide-react';
 import GifLoader, { MiniLoader, ContentLoader } from '@/components/ui/GifLoader.jsx';
@@ -25,6 +26,11 @@ function ChartOfAccountsInner() {
   const [loading, setLoading] = useState(true);
   const [accounts, setAccounts] = useState([]);
   const [typeFilter, setTypeFilter] = useState('all');
+  const companies = useCompanies();
+  const [companyId, setCompanyId] = useState('');
+  useEffect(() => {
+    if (!companyId && companies.length) setCompanyId((companies.find((c) => c.id === user?.company_id) || companies[0]).id);
+  }, [companies]); // eslint-disable-line react-hooks/exhaustive-deps
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ code: '', name: '', type: 'expense', sub_type: '' });
   const [saving, setSaving] = useState(false);
@@ -32,7 +38,7 @@ function ChartOfAccountsInner() {
   const fetchAccounts = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get('/chart-of-accounts');
+      const { data } = await api.get('/chart-of-accounts', { params: { company_id: companyId || undefined } });
       setAccounts(data || []);
     } catch (err) {
       // Keep the user-facing message concise while preserving the real
@@ -52,7 +58,7 @@ function ChartOfAccountsInner() {
       setLoading(false);
     }
   };
-  useEffect(() => { fetchAccounts(); }, []);
+  useEffect(() => { fetchAccounts(); }, [companyId]);
 
   const filtered = useMemo(() => typeFilter === 'all' ? accounts : accounts.filter(a => a.type === typeFilter), [accounts, typeFilter]);
   const grouped = useMemo(() => {
@@ -65,7 +71,7 @@ function ChartOfAccountsInner() {
     if (!form.code.trim() || !form.name.trim()) { toast.error('Code and name are required'); return; }
     setSaving(true);
     try {
-      await api.post('/chart-of-accounts', form);
+      await api.post('/chart-of-accounts', { ...form, company_id: companyId || undefined });
       toast.success('Account added');
       setShowNew(false);
       setForm({ code: '', name: '', type: 'expense', sub_type: '' });

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import CompanyBar, { useCompanies } from '@/components/finix/CompanyBar.jsx';
 import { toast } from 'sonner';
 import {
   Landmark, RefreshCw, AlertTriangle, CheckCircle2, ShieldCheck,
@@ -151,9 +152,16 @@ function GSTPortalSyncInner() {
     }
   };
 
+  const companyList = useCompanies();
+  const [companyId, setCompanyId] = useState(activeCompanyId());
+  const pickCompany = (cid) => {
+    try { if (cid) localStorage.setItem('accountingReports:lastCompanyId', String(cid)); else localStorage.removeItem('accountingReports:lastCompanyId'); } catch { /* ignore */ }
+    setCompanyId(cid);
+  };
+
   useEffect(() => {
     fetchAll();
-  }, []);
+  }, [companyId]);
 
   const replaceEntry = (entry) =>
     setGstins((list) => {
@@ -403,6 +411,8 @@ function GSTPortalSyncInner() {
         </div>
 
         {/* ── Main Navigation Tabs ── */}
+        <CompanyBar companies={companyList} value={companyId} onChange={pickCompany} allowAll={false} />
+
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
           <TabsList className={`w-full grid grid-cols-1 md:grid-cols-3 h-auto min-h-[46px] p-1.5 gap-2 rounded-xl border shadow-sm ${
             isDark ? 'bg-slate-800/90 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'

@@ -368,7 +368,7 @@ async def list_adjustment_notes(
     company_id: str = Query(""), original_entry_id: Optional[str] = Query(None),
     current_user: User = Depends(get_current_user),
 ):
-    q: dict = {"company_id": company_id}
+    q: dict = {"company_id": company_id} if company_id else {}
     if original_entry_id:
         q["original_entry_id"] = original_entry_id
     return await db.adjustment_note_overrides.find(q, {"_id": 0}).sort("raised_at", -1).to_list(2000)
@@ -379,7 +379,7 @@ async def list_locked_entries(company_id: str = Query(""), current_user: User = 
     """System-generated entries that cannot be edited/deleted directly —
     useful for the UI to grey out the edit/delete controls."""
     entries = await db.journal_entries.find(
-        {"company_id": company_id, "source": {"$in": list(LOCKED_SOURCES)}}, {"_id": 0}
+        {**({"company_id": company_id} if company_id else {}), "source": {"$in": list(LOCKED_SOURCES)}}, {"_id": 0}
     ).sort("entry_date", -1).to_list(2000)
     return entries
 
