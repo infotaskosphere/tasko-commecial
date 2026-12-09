@@ -1182,3 +1182,78 @@ def test_trademark_checks_spend_lookups_on_live_marks_waiting_for_names(client, 
 
 async def _async(value):
     return value
+
+
+def test_lookalikes_search_brand_words_and_alert_only_same_class_live_marks(client, env, monkeypatch):
+    """Look-alikes: logo/device words are not searched; only live marks in the same class are alerts; other classes
+    and dead marks are kept (low priority) behind "include other classes"; legacy rows get ranked too."""
+    from backend import trademark_portfolio as tp
+    from backend.services import trademarx_client as tmx
+
+    assert tp.search_term("PANWALA DEVICE OF P LOGO") == "PANWALA"
+    assert tp.search_term("Ocean 32 (with device)") == "Ocean 32"
+    assert tp.search_term("KHABARCHHE.COM WITH MISCELLANEOUS DEVICE") == "KHABARCHHE"
+    assert tp.search_term("R B Device") == "" and tp.search_term("IE") == ""
+    assert tp.lookalike_priority(True, "Registered") == "high"
+    assert tp.lookalike_priority(True, "Refused") == "low" and tp.lookalike_priority(False, "Registered") == "low"
+
+    app, raw, dep = env
+    _run(_seed(raw, "tm_look", ["compliance"], {"compliance": ["can_view_trademark_sphere"]}))
+    admin = _auth(env, "tm_look-admin")
+    base = "/api/trademark-sphere/portfolio"
+    rows = [{"application_number": "3397889", "word_mark": "PANWALA DEVICE OF P LOGO", "class_number": "36",
+             "filing_date": "2016-10-01", "tm_status": "Registered"},
+            {"application_number": "4016271", "word_mark": "R B Device", "class_number": "30",
+             "filing_date": "2019-01-01", "tm_status": "Registered"}]
+    job = client.post(f"{base}/import", json={"application_numbers": [r["application_number"] for r in rows],
+                                              "full_details": rows}, headers=admin).json()
+    _wait_job(client, admin, job)
+
+    searched = []
+
+    async def fake_search(name, nice_class=None, page=None):
+        searched.append(name)
+        rec = lambda no, nm, cls, st: {"applicationNo": no, "name": nm, "tmClass": cls, "trademarkStatus": st}  # noqa: E731
+        return [rec(9000001, "PANWALA", "36", "Registered"),          # same class, live  -> alert
+                rec(9000002, "PANWALA", "29", "Registered"),          # other class        -> low
+                rec(9000003, "PANWALAA", "36", "Refused"),            # same class, dead   -> low
+                rec(9000004, "BLUE OCEAN", "36", "Registered")]       # not alike          -> ignored
+    monkeypatch.setenv("TRADEMARX_API_KEY", "k")
+    monkeypatch.setattr(tmx, "search", fake_search)
+    monkeypatch.setattr(tmx, "available", lambda kind, reserve=0: kind != "status")  # look-alikes only
+    notes = []
+
+    async def fake_notify(title, message):
+        notes.append(message)
+    monkeypatch.setattr(tp, "_notify_managers", fake_notify)
+
+    # The test client cancels background tasks when the starting request ends: skip the pause between searches.
+    import asyncio as _aio
+
+    class _NoPause:
+        def __getattr__(self, name):
+            return getattr(_aio, name)
+
+        @staticmethod
+        async def sleep(*_a, **_k):
+            return None
+    monkeypatch.setattr(tp, "asyncio", _NoPause())
+
+    import time
+    run = client.post(f"{base}/check-now", headers=admin).json()
+    for _ in range(200):
+        done = client.get(f"{base}/jobs/{run['id']}", headers=admin).json()
+        if done.get("status") != "running":
+            break
+        time.sleep(0.05)
+    assert done["status"] == "done", (done, searched)
+    assert searched == ["PANWALA"]                      # "R B Device" has no brand words to search
+    assert "1 new look-alikes" in done["message"]
+    assert notes and notes[0].startswith("1 new look-alike")
+
+    rel = client.get(f"{base}/lookalikes", params={"state": "all"}, headers=admin).json()
+    assert [r["their_application_number"] for r in rel["items"]] == ["9000001"] and rel["hidden_low"] == 2
+    every = client.get(f"{base}/lookalikes", params={"state": "all", "show": "all"}, headers=admin).json()
+    assert {r["their_application_number"]: r["priority"] for r in every["items"]} == {
+        "9000001": "high", "9000002": "low", "9000003": "low"}
+    assert client.get(f"{base}/overview", headers=admin).json()["stats"]["lookalikes_new"] == 1

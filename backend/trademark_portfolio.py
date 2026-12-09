@@ -173,6 +173,40 @@ def classify(mine: str, theirs: str) -> Optional[str]:
     return kind if kind in LOOKALIKE_TYPES else None
 
 
+# Words that describe artwork rather than the brand: everything from the first of them on is not searched.
+_ARTWORK = re.compile(r"\b(?:device|logo|label|stylized|stylised|artwork|miscellaneous|misc|monogram|emblem)s?\b", re.I)
+
+
+def search_term(word_mark: Optional[str]) -> str:
+    """The brand words of a mark, as searched for look-alikes: "PANWALA DEVICE OF P LOGO" -> "PANWALA",
+    "Ocean 32 (with device)" -> "Ocean 32", "KHABARCHHE.COM WITH MISCELLANEOUS DEVICE" -> "KHABARCHHE".
+    Long taglines keep their first three words. "" when fewer than 3 letters/digits are left ("R B Device", "IE")."""
+    t = re.sub(r"\(.*?\)|\[.*?\]", " ", word_mark or "")
+    t = _ARTWORK.split(t)[0]
+    t = re.sub(r"\.(?:com|in|net|org|co|io)\b", " ", t, flags=re.I)
+    words = re.findall(r"[A-Za-z0-9]+", t)
+    while words and words[-1].lower() in ("with", "of", "and", "the", "a", "an", "in", "word", "mark"):
+        words.pop()
+    term = " ".join(words[:3])
+    return term if len(re.sub(r"[^a-z0-9]", "", term.lower())) >= 3 else ""
+
+
+def lookalike_priority(same_class: bool, their_status: Optional[str]) -> str:
+    """high: a live mark in the same class (alerts, counted as new). low: other classes or a dead mark."""
+    from backend.report_engine import status_kind
+    return "high" if same_class and status_kind(their_status) != "dead" else "low"
+
+
+async def _reprioritise() -> None:
+    """Rank look-alikes stored before priorities existed (once; cheap when nothing is missing)."""
+    for coll in (db.tm_lookalikes, db.tm_journal_hits):
+        if not await coll.count_documents({"priority": {"$exists": False}}, limit=1):
+            continue
+        async for d in coll.find({"priority": {"$exists": False}}, {"_id": 0, "id": 1, "same_class": 1, "their_status": 1}):
+            await coll.update_one({"id": d["id"]}, {"$set": {
+                "priority": lookalike_priority(bool(d.get("same_class")), d.get("their_status"))}})
+
+
 # ── import one application ─────────────────────────────────────────────────────
 
 async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: bool = False,
@@ -331,20 +365,27 @@ async def _portfolio_marks() -> List[dict]:
 
 async def lookalikes_for(mark: dict, own_numbers: set) -> int:
     """Search TradeMarx for marks like this one (all classes); store new look-alikes. Returns how many were new."""
-    if not (mark.get("word_mark") or "").strip():
-        return 0  # device marks often have no word to compare
-    data = await tmx.search(mark["word_mark"])
-    new = 0
+    term = search_term(mark.get("word_mark"))
     now = _now()
-    await db.trademark_sphere.update_one({"id": mark["id"]}, {"$set": {"lookalikes_checked_at": now}})
+    if not term:
+        # device marks / 1-2 letter marks: nothing to search that would not match half the register
+        await db.trademark_sphere.update_one({"id": mark["id"]}, {"$set": {"lookalikes_checked_at": now,
+                                                                           "lookalikes_skipped": "no brand words"}})
+        return 0
+    data = await tmx.search(term)
+    new = 0
+    await db.trademark_sphere.update_one({"id": mark["id"]}, {"$set": {"lookalikes_checked_at": now, "lookalikes_term": term},
+                                                              "$unset": {"lookalikes_skipped": ""}})
     for rec in _records(data):
         f = tmx_fields(rec)
         their = _norm_no(f["application_number"])
         if not their or their in own_numbers:
             continue
-        kind = classify(mark["word_mark"], f["word_mark"])
+        kind = classify(term, search_term(f["word_mark"]) or f["word_mark"])
         if not kind:
             continue
+        same = bool(f["class_number"]) and f["class_number"] == str(mark.get("class_number") or "")
+        priority = lookalike_priority(same, f["tm_status"])
         res = await db.tm_lookalikes.update_one(
             {"tm_id": mark["id"], "their_application_number": their},
             {"$set": {
@@ -352,13 +393,12 @@ async def lookalikes_for(mark: dict, own_numbers: set) -> int:
                 "my_class": mark.get("class_number", ""),
                 "their_mark": f["word_mark"], "their_class": f["class_number"], "their_status": f["tm_status"],
                 "their_proprietor": f["proprietor"], "their_filing_date": f["filing_date"],
-                "their_url": f["detail_url"], "match_type": kind,
-                "same_class": bool(f["class_number"]) and f["class_number"] == str(mark.get("class_number") or ""),
+                "their_url": f["detail_url"], "match_type": kind, "same_class": same, "priority": priority,
                 "last_seen": now,
             }, "$setOnInsert": {"id": str(uuid.uuid4()), "state": "new", "found_at": now}},
             upsert=True,
         )
-        if res.upserted_id is not None:
+        if res.upserted_id is not None and priority == "high":
             new += 1
     return new
 
@@ -381,9 +421,11 @@ async def check_journal(journal_no: str, marks: Optional[List[dict]] = None) -> 
         if not f["word_mark"] or their in own:
             continue
         for m in marks:
-            kind = classify(m["word_mark"], f["word_mark"])
+            kind = classify(search_term(m["word_mark"]) or m["word_mark"], search_term(f["word_mark"]) or f["word_mark"])
             if not kind:
                 continue
+            same = bool(f["class_number"]) and f["class_number"] == str(m.get("class_number") or "")
+            priority = lookalike_priority(same, f["tm_status"])
             hits += 1
             res = await db.tm_journal_hits.update_one(
                 {"journal_no": journal_no, "tm_id": m["id"], "their_application_number": their},
@@ -392,12 +434,11 @@ async def check_journal(journal_no: str, marks: Optional[List[dict]] = None) -> 
                     "my_class": m.get("class_number", ""), "their_mark": f["word_mark"],
                     "their_class": f["class_number"], "their_proprietor": f["proprietor"],
                     "their_status": f["tm_status"], "their_url": f["detail_url"], "match_type": kind,
-                    "same_class": bool(f["class_number"]) and f["class_number"] == str(m.get("class_number") or ""),
-                    "last_seen": now,
+                    "same_class": same, "priority": priority, "last_seen": now,
                 }, "$setOnInsert": {"id": str(uuid.uuid4()), "state": "new", "found_at": now}},
                 upsert=True,
             )
-            if res.upserted_id is not None:
+            if res.upserted_id is not None and priority == "high":
                 new += 1
     current = await db.tm_portfolio_settings.find_one({"type": "journal"}, {"last_checked_no": 1}) or {}
     latest = max(int(_norm_no(current.get("last_checked_no")) or 0), int(journal_no))  # an older journal checked by hand
@@ -678,6 +719,7 @@ async def hearings_check(user: User = Depends(get_current_user)):
 @router.get("/overview")
 async def overview(user: User = Depends(get_current_user)):
     _need_view(user)
+    await _reprioritise()
     today = date.today()
     soon = (today + timedelta(days=30)).isoformat()
     agents = [_clean(a) async for a in db.tm_agents.find({}).sort("created_at", 1)]
@@ -689,8 +731,8 @@ async def overview(user: User = Depends(get_current_user)):
         "objected": await count(regex("object")),
         "opposed": await count(regex("oppos")),
         "due_30": await count({"renewal_due": {"$gte": today.isoformat(), "$lte": soon}}),
-        "lookalikes_new": await db.tm_lookalikes.count_documents({"state": "new"}),
-        "journal_new": await db.tm_journal_hits.count_documents({"state": "new"}),
+        "lookalikes_new": await db.tm_lookalikes.count_documents({"state": "new", "priority": "high"}),
+        "journal_new": await db.tm_journal_hits.count_documents({"state": "new", "priority": "high"}),
         "hearings_upcoming": await db.tm_hearings.count_documents({"hearing_date": {"$gte": today.isoformat()}}),
         "hearings_new": await db.tm_hearings.count_documents({"state": "new"}),
     }
@@ -730,7 +772,7 @@ async def items(
     counts: Dict[str, int] = {}
     if ids:
         async for c in db.tm_lookalikes.aggregate([
-            {"$match": {"tm_id": {"$in": ids}, "state": {"$ne": "dismissed"}}},
+            {"$match": {"tm_id": {"$in": ids}, "state": {"$ne": "dismissed"}, "priority": "high"}},
             {"$group": {"_id": "$tm_id", "n": {"$sum": 1}}},
         ]):
             counts[c["_id"]] = c["n"]
@@ -872,10 +914,12 @@ async def list_lookalikes(
     state: str = Query("new", max_length=12),
     tm_id: Optional[str] = Query(None, max_length=40),
     same_class: Optional[bool] = Query(None),
+    show: str = Query("relevant", pattern="^(relevant|all)$"),
     skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
     user: User = Depends(get_current_user),
 ):
     _need_view(user)
+    await _reprioritise()
     flt: Dict[str, Any] = {}
     if state != "all":
         flt["state"] = state
@@ -883,10 +927,14 @@ async def list_lookalikes(
         flt["tm_id"] = tm_id
     if same_class is not None:
         flt["same_class"] = same_class
+    if show == "relevant":
+        flt["priority"] = "high"
     total = await db.tm_lookalikes.count_documents(flt)
+    hidden = 0 if show == "all" else await db.tm_lookalikes.count_documents(
+        {**{k: v for k, v in flt.items() if k != "priority"}, "priority": "low"})
     rows = [_clean(d) async for d in db.tm_lookalikes.find(flt).sort([("same_class", -1), ("found_at", -1)])
             .skip(skip).limit(limit)]
-    return {"items": rows, "total": total}
+    return {"items": rows, "total": total, "hidden_low": hidden}
 
 
 @router.put("/lookalikes/{item_id}")
@@ -906,9 +954,11 @@ async def update_lookalike(item_id: str, body: LookalikeUpdate, user: User = Dep
 async def journal_overview(
     journal_no: Optional[str] = Query(None, max_length=8),
     state: str = Query("all", max_length=12),
+    show: str = Query("relevant", pattern="^(relevant|all)$"),
     user: User = Depends(get_current_user),
 ):
     _need_view(user)
+    await _reprioritise()
     settings = await db.tm_portfolio_settings.find_one({"type": "journal"}, {"_id": 0}) or {}
     flt: Dict[str, Any] = {}
     no = _norm_no(journal_no) or _norm_no(settings.get("last_checked_no"))
@@ -916,6 +966,8 @@ async def journal_overview(
         flt["journal_no"] = no
     if state != "all":
         flt["state"] = state
+    if show == "relevant":
+        flt["priority"] = "high"
     hits = [_clean(d) async for d in db.tm_journal_hits.find(flt).sort([("same_class", -1), ("found_at", -1)]).limit(500)]
     return {"settings": settings, "journal_no": no, "hits": hits}
 

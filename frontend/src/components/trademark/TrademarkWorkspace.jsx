@@ -516,16 +516,17 @@ function StateFilter({ value, onChange }) {
 function LookalikesTab({ focus, onClearFocus, reloadKey, onChanged }) {
   const t = useTheme();
   const [state, setState] = useState('new');
-  const [sameClass, setSameClass] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
+  const [hidden, setHidden] = useState(0);
 
   const load = useCallback(async () => {
     try {
-      const { data } = await api.get(`${BASE}/lookalikes`, { params: { state: focus ? 'all' : state, tm_id: focus?.id, same_class: sameClass || undefined } });
-      setRows(data.items); setTotal(data.total);
+      const { data } = await api.get(`${BASE}/lookalikes`, { params: { state: focus ? 'all' : state, tm_id: focus?.id, show: showAll ? 'all' : 'relevant' } });
+      setRows(data.items); setTotal(data.total); setHidden(data.hidden_low || 0);
     } catch (e) { toast.error(err(e, "Couldn't load look-alike marks.")); }
-  }, [state, focus, sameClass]);
+  }, [state, focus, showAll]);
   useEffect(() => { load(); }, [load, reloadKey]);
 
   const setRowState = async (h, s) => {
@@ -542,12 +543,13 @@ function LookalikesTab({ focus, onClearFocus, reloadKey, onChanged }) {
             <button type="button" onClick={onClearFocus} aria-label="Show all"><X className="w-3.5 h-3.5" /></button>
           </span>
         )}
-        <label className={`inline-flex items-center gap-2 text-[12px] ${t.text}`}>
-          <input type="checkbox" checked={sameClass} onChange={(e) => setSameClass(e.target.checked)} /> Same class only
+        <label className={`inline-flex items-center gap-2 text-[12px] ${t.text}`} title="Other classes and refused / abandoned / removed marks are kept but not alerted">
+          <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
+          Include other classes &amp; dead marks{!showAll && hidden ? ` (${hidden} hidden)` : ''}
         </label>
-        <span className={`ml-auto text-[11px] ${t.muted}`}>{total} mark{total === 1 ? '' : 's'} · checked across all classes</span>
+        <span className={`ml-auto text-[11px] ${t.muted}`}>{total} mark{total === 1 ? '' : 's'} · {showAll ? 'all classes' : 'same class, live marks'} · searched on the brand words (logo / device words left out)</span>
       </div>
-      <HitsTable rows={rows} onState={setRowState} empty={state === 'new' && !focus ? 'No new look-alike marks. The weekly check adds any it finds here.' : 'Nothing here.'} />
+      <HitsTable rows={rows} onState={setRowState} empty={state === 'new' && !focus ? 'No new look-alike marks in the same class. The morning checks add any they find here.' : 'Nothing here.'} />
     </div>
   );
 }
