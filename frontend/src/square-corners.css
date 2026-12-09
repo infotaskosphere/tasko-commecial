@@ -37,3 +37,16 @@
 #root header [data-avatar].rounded-full {
   border-radius: 9999px !important;
 }
+
+/* Body-level portals (toasts, tooltips, hover cards) render outside #root, so
+ * the rules above never reached them. Website surfaces keep their own styling. */
+body:not(.website-surface) [data-sonner-toaster] { --border-radius: 0px; }
+body:not(.website-surface) [data-sonner-toast],
+body:not(.website-surface) [data-sonner-toast] *,
+body:not(.website-surface) [role="tooltip"],
+body:not(.website-surface) [role="tooltip"] *,
+body:not(.website-surface) [data-radix-tooltip-content],
+body:not(.website-surface) [data-radix-hover-card-content],
+body:not(.website-surface) [data-radix-hover-card-content] * {
+  border-radius: 0 !important;
+}
