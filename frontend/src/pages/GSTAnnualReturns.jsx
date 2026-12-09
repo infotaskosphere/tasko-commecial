@@ -1768,7 +1768,7 @@ function ReviewGrid({ rows, form, rid, colLabels, onChanged, onDrill, mode }) {
                       if (!r.cols.includes(c)) return <td key={c} />;
                       const key = `${r.id}.${c}`;
                       const over = r.overridden.includes(c);
-                      if (!r.editable) return <td key={c} className={`px-2.5 py-1.5 text-xs ${num} ${r.computed ? 'font-semibold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-200'} ${n2(r.final[c]) < -0.5 ? 'text-rose-600' : ''}`}>{fmt(r.final[c])}</td>;
+                      if (!r.editable || (r.readonly_cols || []).includes(c)) return <td key={c} className={`px-2.5 py-1.5 text-xs ${num} ${r.computed ? 'font-semibold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-200'} ${n2(r.final[c]) < -0.5 ? 'text-rose-600' : ''}`}>{fmt(r.final[c])}</td>;
                       return (
                         <td key={c} className="px-1 py-0.5">
                           <input data-nav={`${ri}:${ci}`} style={compact}

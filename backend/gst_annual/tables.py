@@ -21,11 +21,26 @@ C5 = ["txval", "iamt", "camt", "samt", "csamt"]
 CT = ["iamt", "camt", "samt", "csamt"]
 CV = ["txval"]
 CA = ["amount"]
-C9 = ["payable", "cash", "itc_igst", "itc_cgst", "itc_sgst", "itc_cess"]
+C9 = ["payable", "cash", "itc_cgst", "itc_sgst", "itc_igst", "itc_cess"]
+C9_ITC = ("itc_cgst", "itc_sgst", "itc_igst", "itc_cess")
+C9_TOTALS = ["total_paid", "diff"]
+
+
+def _table9_totals(row: dict) -> dict:
+    """GSTR-9 Table 9 columns 8 and 9 as on the portal: total tax paid (cash + ITC) and the
+    difference between tax payable and tax paid. Derived, so never editable."""
+    fin = row["final"]
+    paid = sum(float(fin.get(c) or 0) for c in ("cash",) + C9_ITC)
+    fin["total_paid"] = r2(paid)
+    fin["diff"] = r2(float(fin.get("payable") or 0) - paid)
+    row["cols"] = list(row["cols"]) + C9_TOTALS
+    row["readonly_cols"] = list(C9_TOTALS)
+    return row
 C14 = ["value", "itc", "eligible"]
 COL_LABELS = {"txval": "Taxable value", "iamt": "IGST", "camt": "CGST", "samt": "SGST/UTGST", "csamt": "Cess",
-              "amount": "Amount", "payable": "Tax payable", "cash": "Paid in cash", "itc_igst": "Paid via IGST credit",
-              "itc_cgst": "Paid via CGST credit", "itc_sgst": "Paid via SGST credit", "itc_cess": "Paid via Cess credit",
+              "amount": "Amount", "payable": "Tax payable", "cash": "Paid in cash",
+              "itc_cgst": "Paid via CGST credit", "itc_sgst": "Paid via SGST credit", "itc_igst": "Paid via IGST credit",
+              "itc_cess": "Paid via Cess credit", "total_paid": "Total tax paid", "diff": "Difference (payable - paid)",
               "value": "Value", "itc": "ITC", "eligible": "Eligible ITC", "paid": "Tax paid"}
 
 
@@ -379,12 +394,17 @@ def build_gstr9(ds: dict, cls: dict, r37: dict, r4243: dict, overrides: Dict[str
                 portal["cash"] = cash.get(key, 0)
                 for col, src in itc_map.items():
                     portal[col] = det.get(src, 0)
-        F.row(f"9-{key}", "9", head, C9, portal, {"payable": books_payable[key]}, drill=D("gstr3b"),
-              note="" if any_pay or not has_3b else "GSTR-3B JSON has no payment details — enter tax paid.")
-    F.row("9-interest", "9", "Interest", C9, {"payable": interest, "cash": interest} if any_pay else None, None)
-    F.row("9-latefee", "9", "Late fee", C9, {"payable": late_fee, "cash": late_fee} if any_pay else None, None)
-    F.row("9-penalty", "9", "Penalty", C9, None, None)
-    F.row("9-other", "9", "Other", C9, None, None)
+        # only the credits that may pay this head are shown (as on the portal)
+        row_cols = ["payable", "cash"] + [c for c in C9_ITC if c in itc_map]
+        _table9_totals(F.row(f"9-{key}", "9", head, row_cols, portal, {"payable": books_payable[key]}, drill=D("gstr3b"),
+                             note="" if any_pay or not has_3b else "GSTR-3B JSON has no payment details — enter tax paid."))
+    # Interest, late fee, penalty and other can only be paid in cash (no ITC), so the portal shows
+    # Tax payable and Paid through cash for them, plus total paid and difference.
+    CP = ["payable", "cash"]
+    _table9_totals(F.row("9-interest", "9", "Interest", CP, {"payable": interest, "cash": interest} if any_pay else None, None))
+    _table9_totals(F.row("9-latefee", "9", "Late fee", CP, {"payable": late_fee, "cash": late_fee} if any_pay else None, None))
+    _table9_totals(F.row("9-penalty", "9", "Penalty", CP, None, None))
+    _table9_totals(F.row("9-other", "9", "Other", CP, None, None))
 
     # Table 14 — differential tax on 10 & 11
     for head, key in (("IGST", "iamt"), ("CGST", "camt"), ("SGST/UTGST", "samt"), ("Cess", "csamt")):
