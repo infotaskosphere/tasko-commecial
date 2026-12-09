@@ -149,3 +149,15 @@ body #root main .finix-hero .finix-hero-actions [data-header-actions="true"] > b
     grid-column: 1 / -1;
   }
 }
+
+/* Accounting Reports: two equal rows of tabs, thin gap between rows */
+body #root main .finix-tabs.finix-tabs-grid[role="tablist"] {
+  display: grid !important; grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  gap: 2px !important; width: 100% !important; overflow: visible !important;
+}
+body #root main .finix-tabs.finix-tabs-grid[role="tablist"] > .finix-tab[role="tab"] {
+  width: 100% !important; justify-content: center !important; padding: 0 6px !important; font-size: 12.5px !important;
+}
+@media (max-width: 900px) {
+  body #root main .finix-tabs.finix-tabs-grid[role="tablist"] { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}

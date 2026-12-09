@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import '@/tasks-action-bar.css';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useNavigate } from 'react-router-dom';
@@ -15,7 +15,8 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { FinixTabsList, FinixTabsTrigger } from '@/components/ui/finix-tabs';
 
-const LazyCashFlow = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.CashFlowSection })));
+import { exportReport, reportFromTable } from '@/lib/reportExport';
+import { CashFlowIndirect, NotesToAccounts, RelatedParties } from '@/components/finix/ReportExtras.jsx';
 const LazyDepreciation = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.DepreciationSection })));
 const LazyRatios = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.FinancialRatiosSection })));
 const LazyComparative = lazy(() => import('./ExtendedReports.jsx').then((m) => ({ default: m.ComparativeSection })));
@@ -829,6 +830,45 @@ function AccountingReportsInner() {
     }
   };
 
+  const [cashMethod, setCashMethod] = useState('indirect');
+  const reportAreaRef = useRef(null);
+  const extraReportRef = useRef(null);
+  const registerReport = (r) => { extraReportRef.current = r; };
+  const reportFy = useMemo(() => {
+    const d = dateFrom ? new Date(`${dateFrom}T00:00:00`) : new Date();
+    const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+    return `${y}-${String(y + 1).slice(2)}`;
+  }, [dateFrom]);
+
+  // Build the active tab's report exactly as shown on screen, then hand it to the exporter.
+  const exportActive = (fmt) => {
+    const period = `${dateFrom} to ${dateTo}`;
+    const subtitle = `${companyLabel} · ${period}`;
+    let report = null;
+    if (activeTab === 'trial-balance' && trialBalance) {
+      report = { title: 'Trial Balance', subtitle, columns: ['Account Code', 'Account Name', 'Debit', 'Credit'], rows: [
+        ...(trialBalance.rows || []).map((r) => [r.code, r.name, Number(r.debit) || '', Number(r.credit) || '']),
+        ['', 'Total', Number(trialBalance.total_debit) || 0, Number(trialBalance.total_credit) || 0]] };
+    } else if (activeTab === 'pnl' && pnl) {
+      report = { title: 'Profit & Loss', subtitle, columns: ['Section', 'Account', 'Amount'], rows: [
+        ...(pnl.income || []).map((r) => ['Income', r.name, Number(r.amount) || 0]), ['Income', 'Total Income', Number(pnl.total_income) || 0],
+        ...(pnl.expenses || []).map((r) => ['Expense', r.name, Number(r.amount) || 0]), ['Expense', 'Total Expenses', Number(pnl.total_expense) || 0],
+        ['', 'Net Profit / Loss', Number(pnl.net_profit) || 0]] };
+    } else if (activeTab === 'balance-sheet' && balanceSheet) {
+      report = { title: 'Balance Sheet', subtitle, columns: ['Section', 'Account', 'Amount'], rows: [
+        ...(balanceSheet.assets || []).map((r) => ['Asset', r.name, Number(r.amount) || 0]), ['Asset', 'Total Assets', Number(balanceSheet.total_assets) || 0],
+        ...(balanceSheet.liabilities || []).map((r) => ['Liability', r.name, Number(r.amount) || 0]), ['Liability', 'Total Liabilities', Number(balanceSheet.total_liabilities) || 0],
+        ...(balanceSheet.equity || []).map((r) => ['Equity', r.name, Number(r.amount) || 0]), ['Equity', 'Total Equity', Number(balanceSheet.total_equity) || 0]] };
+    } else if ((activeTab === 'notes' || activeTab === 'related-parties' || (activeTab === 'cash-flow' && cashMethod === 'indirect')) && extraReportRef.current) {
+      report = extraReportRef.current;
+    } else {
+      const names = { 'cash-flow': 'Cash Flow Statement', 'fixed-assets': 'Fixed Assets Schedule', ratios: 'Ratios', comparative: 'Comparative', ageing: 'Ageing AR AP', 'party-ledger': 'Party Ledger', 'mis-compliance': 'MIS and Compliance', 'fix-errors': 'Fix Errors' };
+      report = reportFromTable(reportAreaRef.current, names[activeTab] || 'Report', subtitle);
+    }
+    if (!report) { toast.error('Nothing to export on this tab yet — load the report first.'); return; }
+    try { exportReport(fmt, report); } catch (err) { toast.error('Export failed'); }
+  };
+
   const downloadActiveReport = () => {
     const safeCompany = companyLabel.replace(/[^a-z0-9]+/gi, '_');
     const period = `${dateFrom}_to_${dateTo}`;
@@ -940,7 +980,10 @@ function AccountingReportsInner() {
             <Button data-tone="green"><Download className="h-3.5 w-3.5 mr-1 shrink-0" /> Export</Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={downloadActiveReport} className="cursor-pointer">Export Active Report</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => exportActive('xlsx')} className="cursor-pointer">Active report — Excel</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => exportActive('doc')} className="cursor-pointer">Active report — Word</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => exportActive('pdf')} className="cursor-pointer">Active report — PDF</DropdownMenuItem>
+            <DropdownMenuItem onClick={downloadActiveReport} className="cursor-pointer">Active report — CSV</DropdownMenuItem>
             <DropdownMenuItem onClick={downloadGeneralLedger} className="cursor-pointer">General Ledger</DropdownMenuItem>
             <DropdownMenuItem onClick={() => downloadV2Export('xml')} className="cursor-pointer">Tally ERP XML</DropdownMenuItem>
             <DropdownMenuItem onClick={() => downloadV2Export('pdf')} className="cursor-pointer">Corporate PDF</DropdownMenuItem>
@@ -969,12 +1012,23 @@ function AccountingReportsInner() {
       <GuidanceNote pageKey="accounting-reports" isDark={isDark} />
 
       {/* Tabs */}
+      <div ref={reportAreaRef}>
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <FinixTabsList>
+        <FinixTabsList className="finix-tabs-grid">
           <FinixTabsTrigger value="trial-balance">Trial Balance</FinixTabsTrigger>
           <FinixTabsTrigger value="pnl">Profit &amp; Loss</FinixTabsTrigger>
           <FinixTabsTrigger value="balance-sheet">Balance Sheet</FinixTabsTrigger>
-          <FinixTabsTrigger value="cash-flow">Cash Flow Statement</FinixTabsTrigger>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" role="tab" className="finix-tab" data-state={activeTab === 'cash-flow' ? 'active' : 'inactive'} aria-selected={activeTab === 'cash-flow'}>
+                Cash Flow ▾
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem className="cursor-pointer" onSelect={() => { setCashMethod('indirect'); setActiveTab('cash-flow'); }}>Indirect method</DropdownMenuItem>
+              <DropdownMenuItem className="cursor-pointer" onSelect={() => { setCashMethod('direct'); setActiveTab('cash-flow'); }}>Direct method</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <FinixTabsTrigger value="equity-changes">Changes in Equity</FinixTabsTrigger>
           <FinixTabsTrigger value="notes">Notes to Accounts</FinixTabsTrigger>
           <FinixTabsTrigger value="fixed-assets">Fixed Assets Schedule</FinixTabsTrigger>
@@ -1113,24 +1167,34 @@ function AccountingReportsInner() {
 
         {/* ── Party Ledger ── */}
         {/* Reports for larger companies — reuse the Extended Reports sections */}
-        <TabsContent value="cash-flow" className="mt-4"><Suspense fallback={null}><LazyCashFlow isDark={isDark} companyId={companyId || undefined} /></Suspense></TabsContent>
+        <TabsContent value="cash-flow" className="mt-4">
+          {cashMethod === 'indirect' ? (
+            <CashFlowIndirect isDark={isDark} data={misData} subtitle={`${companyLabel} · ${dateFrom} to ${dateTo}`} onReport={registerReport} />
+          ) : (
+            <div className={`rounded-2xl border p-8 text-center ${cardCls}`}>
+              <h2 className={`text-lg font-bold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>Cash Flow Statement — Direct method</h2>
+              <p className="text-sm text-slate-400 mt-2 max-w-xl mx-auto">Receipts from customers, payments to suppliers and employees, taxes paid, investing and financing.</p>
+              <p className="text-xs font-semibold text-amber-600 mt-4">Coming soon — this report is being built.</p>
+            </div>
+          )}
+        </TabsContent>
         <TabsContent value="fixed-assets" className="mt-4"><Suspense fallback={null}><LazyDepreciation isDark={isDark} /></Suspense></TabsContent>
         <TabsContent value="ratios" className="mt-4"><Suspense fallback={null}><LazyRatios isDark={isDark} /></Suspense></TabsContent>
         <TabsContent value="comparative" className="mt-4"><Suspense fallback={null}><LazyComparative isDark={isDark} /></Suspense></TabsContent>
         <TabsContent value="ageing" className="mt-4"><Suspense fallback={null}><LazyOutstanding isDark={isDark} companyId={companyId || undefined} /></Suspense></TabsContent>
-        {[
-          ['equity-changes', 'Statement of Changes in Equity', 'Opening balance, profit for the year, dividends and closing balance for each equity head.'],
-          ['notes', 'Notes to Accounts', 'Schedule III style notes: share capital, reserves, borrowings, payables, fixed assets and tax.'],
-          ['related-parties', 'Related Party Transactions', 'Related-party transactions and balances for disclosure.'],
-        ].map(([value, title, text]) => (
-          <TabsContent key={value} value={value} className="mt-4">
-            <div className={`rounded-2xl border p-8 text-center ${cardCls}`}>
-              <h2 className={`text-lg font-bold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>{title}</h2>
-              <p className="text-sm text-slate-400 mt-2 max-w-xl mx-auto">{text}</p>
-              <p className="text-xs font-semibold text-amber-600 mt-4">Coming soon — this report is being built.</p>
-            </div>
-          </TabsContent>
-        ))}
+        <TabsContent value="notes" className="mt-4">
+          <NotesToAccounts isDark={isDark} companyId={companyId || ''} fy={reportFy} subtitle={`${companyLabel} · FY ${reportFy}`} onReport={registerReport} />
+        </TabsContent>
+        <TabsContent value="related-parties" className="mt-4">
+          <RelatedParties isDark={isDark} companyId={companyId || ''} fy={reportFy} subtitle={`${companyLabel} · FY ${reportFy}`} onReport={registerReport} />
+        </TabsContent>
+        <TabsContent value="equity-changes" className="mt-4">
+          <div className={`rounded-2xl border p-8 text-center ${cardCls}`}>
+            <h2 className={`text-lg font-bold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>Statement of Changes in Equity</h2>
+            <p className="text-sm text-slate-400 mt-2 max-w-xl mx-auto">Opening balance, profit for the year, dividends and closing balance for each equity head.</p>
+            <p className="text-xs font-semibold text-amber-600 mt-4">Coming soon — this report is being built.</p>
+          </div>
+        </TabsContent>
 
         <TabsContent value="party-ledger" className="mt-4">
           <ReportCard title={`Party Ledger — ${dateFrom} to ${dateTo}`} isDark={isDark}>
@@ -1680,6 +1744,7 @@ function AccountingReportsInner() {
         </TabsContent>
 
       </Tabs>
+      </div>
 
       <AccountLedgerDrawer
         open={ledgerDrawerOpen}
