@@ -1690,8 +1690,20 @@ export function GSTStatusBoard({ onOpen }) {
   const isDark = useDark();
   const [data, setData] = useState(null);
   const [q, setQ] = useState('');
-  const load = useCallback(async () => { try { setData((await api.get(`${API}/status-board`)).data); } catch (e) { toast.error(errText(e, 'Could not load')); } }, []);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async (manual = false) => {
+    setBusy(true);
+    try { setData((await api.get(`${API}/status-board`)).data); if (manual === true) toast.success('Status refreshed'); }
+    catch (e) { toast.error(errText(e, 'Could not load')); }
+    finally { setBusy(false); }
+  }, []);
   useEffect(() => { load(); }, [load]);
+  // pick up changes made in other tabs (a saved return, a new e-invoice) when the user comes back
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [load]);
   const rows = useMemo(() => (data?.rows || []).filter((r) => !q || `${r.name} ${r.gstin}`.toLowerCase().includes(q.toLowerCase())), [data, q]);
   const sum = useMemo(() => (data?.rows || []).reduce((a, r) => ({
     pending: a.pending + r.einvoice.pending, failed: a.failed + r.einvoice.failed, overdue: a.overdue + r.einvoice.overdue,
@@ -1703,10 +1715,10 @@ export function GSTStatusBoard({ onOpen }) {
         { label: 'Clients & companies', value: data.rows.length, color: '#0D3B66' },
         { label: 'E-invoices pending', value: sum.pending, color: '#1F6FB2' },
         { label: 'E-invoice errors / overdue', value: sum.failed + sum.overdue, color: '#dc2626' },
-        { label: `GSTR-9 open (FY ${data.fy})`, value: sum.gstr9, color: '#d97706' },
+        { label: `GSTR-9 open (FY ${data.gstr9_fy || data.fy})`, value: sum.gstr9, color: '#d97706' },
       ]} />}
       <Card title={`GST status — FY ${data?.fy || ''}`} icon={ListChecks}
-        actions={<><input className={inputCls} placeholder="Search client…" value={q} onChange={(e) => setQ(e.target.value)} /><Button variant="outline" className="h-9 gap-1.5" onClick={load}><RefreshCw className="h-4 w-4" />Refresh</Button></>}>
+        actions={<><input className={inputCls} placeholder="Search client…" value={q} onChange={(e) => setQ(e.target.value)} /><Button variant="outline" className="h-9 gap-1.5" disabled={busy} onClick={() => load(true)}><RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />Refresh</Button></>}>
         {!data ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : (
           <div className="overflow-x-auto -mx-4"><table className="w-full text-sm" style={{ minWidth: 860 }}>
             <thead><tr className={`text-[10px] uppercase tracking-wider font-bold ${isDark ? 'text-slate-400 bg-slate-700/40' : 'text-slate-500 bg-slate-50'}`}>

@@ -1437,8 +1437,11 @@ async def status_board(fy: str = "", current_user: User = Depends(get_current_us
             dl = C.deadline(d.get("doc_date") or "")
             if bands.get(r["gstin"]) == "10plus" and dl and dl < today:
                 e["overdue"] += 1
-    async for ret in db.gst_annual_returns.find({"fy": fy}, {"_id": 0, "gstin": 1, "status": 1, "form": 1, "id": 1,
-                                                            "updated_at": 1}):
+    # The annual return due now is for the financial year that has just ended (FY 2025-26 is filed by
+    # 31 Dec 2026), not the running year, so the GSTR-9 column looks at that year.
+    gstr9_fy = f"{int(fy[:4]) - 1}-{fy[:4][-2:]}"
+    async for ret in db.gst_annual_returns.find({"fy": gstr9_fy}, {"_id": 0, "gstin": 1, "status": 1, "form": 1, "id": 1,
+                                                                   "updated_at": 1}):
         r = rows.get(P.clean_gstin(ret.get("gstin")))
         if r:
             r["gstr9"] = {"status": ret.get("status") or "Draft", "return_id": ret.get("id"), "form": ret.get("form"),
@@ -1455,4 +1458,4 @@ async def status_board(fy: str = "", current_user: User = Depends(get_current_us
         r["aato_band"] = bands.get(r["gstin"], "")
     out = sorted(rows.values(), key=lambda r: (-(r["einvoice"]["overdue"] + r["einvoice"]["failed"]),
                                                 -r["einvoice"]["pending"], r["name"] or ""))
-    return {"fy": fy, "rows": out}
+    return {"fy": fy, "gstr9_fy": gstr9_fy, "rows": out}

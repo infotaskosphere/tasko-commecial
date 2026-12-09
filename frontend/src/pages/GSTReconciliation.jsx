@@ -6206,8 +6206,27 @@ export default function GSTReconciliation() {
     const v = new URLSearchParams(window.location.search).get('view');
     return ['gstr9', 'gstr9c', 'einvoice', 'board'].includes(v) ? v : '2b';
   });
-  const [einvView,        setEinvView]        = useState('invoices'); // E-Invoice module sub-page
-  const [annualView,      setAnnualView]      = useState(() => (new URLSearchParams(window.location.search).get('return') ? 'history' : 'new'));
+  const [einvView,        setEinvView]        = useState(() => {   // E-Invoice module sub-page (kept in the URL so a refresh stays put)
+    const v = new URLSearchParams(window.location.search).get('einv');
+    return ['invoices', 'create', 'results', 'tracker', 'gstr1', 'verify', 'parties', 'guide', 'monitor'].includes(v) ? v : 'invoices';
+  });
+  const [annualView,      setAnnualView]      = useState(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('return')) return 'history';
+    const v = q.get('ann');
+    return ['new', 'history', 'bulk'].includes(v) ? v : 'new';
+  });
+  // Keep the open tab in the address bar so a browser refresh returns to the same page instead of GSTR-2B.
+  useEffect(() => {
+    try {
+      const u = new URL(window.location.href);
+      if (sphereModule === '2b') u.searchParams.delete('view'); else u.searchParams.set('view', sphereModule);
+      if (sphereModule === 'einvoice' && einvView !== 'invoices') u.searchParams.set('einv', einvView); else u.searchParams.delete('einv');
+      if ((sphereModule === 'gstr9' || sphereModule === 'gstr9c') && annualView !== 'new' && !u.searchParams.get('return')) u.searchParams.set('ann', annualView);
+      else u.searchParams.delete('ann');
+      if (u.href !== window.location.href) window.history.replaceState(window.history.state, '', u);
+    } catch { /* address bar sync is a convenience only */ }
+  }, [sphereModule, einvView, annualView]);
   const [annualNav,       setAnnualNav]       = useState(0);       // bumps to close an open annual return when the sub-nav is used
   const [connectOpen,     setConnectOpen]     = useState(false);   // Portal Connect drawer
   const [clientDetail,    setClientDetail]    = useState(null);   // null | {client_id,client_name,client_gstin,...}
