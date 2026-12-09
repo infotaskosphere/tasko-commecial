@@ -26,6 +26,7 @@ from backend.server_modules.task_popup import create_task_assigned_popup
 from datetime import datetime
 from datetime import timezone
 from dateutil import parser
+from fastapi import Body
 from fastapi import Depends
 from fastapi import File
 from fastapi import HTTPException
@@ -541,6 +542,40 @@ async def patch_task(
         new_data=updates,
     )
     return Task(**updated_task)
+
+
+@api_router.post("/tasks/actions/delete-all")
+async def delete_all_tasks(
+    payload: dict = Body(default_factory=dict),
+    current_user: User = Depends(get_current_user),
+):
+    """Super admin only: delete every task of the company in one go.
+
+    ``{"dry_run": true}`` just returns the count. A real delete needs ``{"confirm": "DELETE ALL"}``.
+    To-dos are separate records and are not touched.
+    """
+    from backend.super_admin import can_delete_all_tasks
+
+    if not can_delete_all_tasks(current_user):
+        raise HTTPException(status_code=403, detail="Only the super admin can delete all tasks.")
+    company_id = str(getattr(current_user, "company_id", "") or "").strip()
+    if not company_id:
+        raise HTTPException(status_code=400, detail="No company is selected for this account.")
+    query = {"type": {"$ne": "todo"}, "company_id": company_id}
+    total = await db.tasks.count_documents(query)
+    if payload.get("dry_run"):
+        return {"count": total}
+    if str(payload.get("confirm") or "").strip() != "DELETE ALL":
+        raise HTTPException(status_code=400, detail='Type "DELETE ALL" to confirm.')
+    result = await db.tasks.delete_many(query)
+    await create_audit_log(
+        current_user=current_user,
+        action="DELETE_ALL_TASKS",
+        module="task",
+        record_id=company_id,
+        old_data={"deleted_count": result.deleted_count, "company_id": company_id},
+    )
+    return {"message": "All tasks deleted", "deleted": result.deleted_count}
 
 
 @api_router.delete("/tasks/{task_id}")

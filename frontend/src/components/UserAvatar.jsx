@@ -1,4 +1,5 @@
 import React from "react";
+import { identityKind, IDENTITY } from "@/lib/userIdentity";
 
 /**
  * UserAvatar — profile photo, or a flat male/female caricature when none is uploaded.
@@ -99,11 +100,22 @@ export default function UserAvatar({ user, name, photo, gender, size = 40, class
   React.useEffect(() => setBroken(false), [src]);
   const box = { width: size, height: size, minWidth: size, flex: `0 0 ${size}px`, ...style };
   const cls = `inline-block overflow-hidden ${rounded ? "rounded-full" : ""} ${className}`;
+  const kind = identityKind(user);
+  const ident = kind ? IDENTITY[kind] : null;
+  const badge = Math.max(10, Math.round(size * 0.34));
   return (
-    <span data-avatar className={cls} style={box} title={title || nm}>
+    <span data-avatar className={`${cls} ${ident ? "relative" : ""}`}
+      style={ident ? { ...box, boxShadow: `inset 0 0 0 ${size >= 56 ? 3 : 2}px ${ident.color}` } : box}
+      title={title ? title : ident ? `${nm} · ${ident.label}` : nm}>
       {src && !broken
         ? <img src={src} alt={nm} className="w-full h-full object-cover" onError={() => setBroken(true)} />
         : <Caricature gender={g} seed={seed} />}
+      {ident && (
+        <span aria-hidden="true" className="absolute right-0 bottom-0 flex items-center justify-center"
+          style={{ width: badge, height: badge, background: ident.color }}>
+          <svg viewBox="0 0 24 24" width={badge * 0.66} height={badge * 0.66} fill="#fff"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5L3 8z" /></svg>
+        </span>
+      )}
     </span>
   );
 }

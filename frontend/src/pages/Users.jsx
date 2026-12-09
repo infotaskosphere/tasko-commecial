@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import UserAvatar from '@/components/UserAvatar';
+import { isSuperAdminUser, isPlatformOwnerUser, identityKind } from '@/lib/userIdentity';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -109,7 +110,7 @@ const slideIn = {
 // ── Department Config ─────────────────────────────────────────────────────────
 // Departments come from Admin → Departments (lib/departments).
 
-const isSuperAdminUser = (u) => String(u?.role || '').toLowerCase() === 'admin' && u?.identity_type === 'licensee_admin';
+
 const ROLE_CONFIG = {
   admin:   { gradient: 'from-violet-600 to-indigo-600', hex: '#7C3AED', icon: Crown,     label: 'Admin'   },
   manager: { gradient: 'from-blue-500 to-cyan-500',     hex: '#1F6FB2', icon: Briefcase, label: 'Manager' },
@@ -4029,14 +4030,36 @@ export default function Users() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <Label className="text-[11px] font-semibold tracking-widest text-slate-500 uppercase">Role</Label>
-                    <Select value={formData.role} onValueChange={handleRoleChange}>
-                      <SelectTrigger className="h-11 rounded-xl"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="staff">Staff</SelectItem>
-                        <SelectItem value="manager">Manager</SelectItem>
-                        <SelectItem value="admin">Admin</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    {(() => {
+                      const kind = identityKind(selectedUser);
+                      const locked = !!kind;
+                      return (
+                        <>
+                          <Select value={formData.role} onValueChange={handleRoleChange} disabled={locked}>
+                            <SelectTrigger className="h-11 rounded-xl"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="staff">Staff</SelectItem>
+                              <SelectItem value="manager">Manager</SelectItem>
+                              <SelectItem value="admin">{kind === 'super_admin' ? 'Super Admin' : kind === 'platform_owner' ? 'Platform Owner' : 'Admin'}</SelectItem>
+                              {!locked && (
+                                <SelectItem value="__super_admin__" disabled>
+                                  Super Admin — licence owner (only one)
+                                </SelectItem>
+                              )}
+                            </SelectContent>
+                          </Select>
+                          {locked ? (
+                            <p className="text-[11px] font-semibold" style={{ color: kind === 'platform_owner' ? '#4F46E5' : '#D97706' }}>
+                              {kind === 'platform_owner'
+                                ? 'Platform Owner account — role is fixed.'
+                                : 'Super Admin — the licence is issued on this email. Only one per company; role is fixed.'}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-slate-400">Super Admin is the licence owner and can't be assigned here.</p>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   <div className="space-y-1.5">
                     <Label className="text-[11px] font-semibold tracking-widest text-slate-500 uppercase">Account Status</Label>

@@ -83,3 +83,15 @@ def guard_update(current_user: Any, target: Optional[dict], payload: Dict[str, A
     labels = changed_protected(target, payload or {})
     if labels:
         raise HTTPException(status_code=403, detail=f"Only the super admin can change the {', '.join(labels)} of the super admin account.")
+
+
+def can_delete_all_tasks(user: Any) -> bool:
+    """Only the super admin (licence owner) or the platform owner may wipe every task in one go."""
+    if is_super_admin(user):
+        return True
+    try:
+        from backend.platform_owner import is_platform_owner
+
+        return bool(is_platform_owner(user))
+    except Exception:
+        return False

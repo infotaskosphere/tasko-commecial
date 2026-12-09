@@ -51,6 +51,7 @@ import '@/tasks-action-bar.css';
 import '@/tasks-toolbar.css';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
 import UserAvatar from '@/components/UserAvatar';
+import { isSuperAdminUser, roleLabel } from '@/lib/userIdentity';
 import { useFormMinimizer } from '@/contexts/MinimizedFormsContext';
 import { getTasksCache, setTasksCache, prefetchTasksData } from '@/lib/tasksPrefetch';
 
@@ -981,6 +982,11 @@ export default function Tasks() {
   const [deleteDialogOpen,   setDeleteDialogOpen]   = useState(false);
   const [taskToDelete,       setTaskToDelete]       = useState(null);
   const [isDeletingTask,     setIsDeletingTask]     = useState(false);
+  // Super admin: delete every task in one go
+  const [deleteAllOpen,      setDeleteAllOpen]      = useState(false);
+  const [deleteAllCount,     setDeleteAllCount]     = useState(null);
+  const [deleteAllText,      setDeleteAllText]      = useState('');
+  const [isDeletingAll,      setIsDeletingAll]      = useState(false);
   const [comments,           setComments]           = useState({});
   const [showCommentsDialog, setShowCommentsDialog] = useState(false);
   const [selectedTask,       setSelectedTask]       = useState(null);
@@ -1456,6 +1462,42 @@ export default function Tasks() {
       toast.error('Network error while deleting task');
     } finally {
       setIsDeletingTask(false);
+    }
+  };
+
+  const canDeleteAll = isSuperAdminUser(authUser);
+
+  const openDeleteAll = async () => {
+    setDeleteAllText(''); setDeleteAllCount(null); setDeleteAllOpen(true);
+    try {
+      const res = await fetch(`${API_BASE}/tasks/actions/delete-all`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() }, body: JSON.stringify({ dry_run: true }),
+      });
+      if (res.ok) setDeleteAllCount((await res.json()).count ?? 0);
+    } catch { /* count is only informational */ }
+  };
+
+  const handleDeleteAll = async () => {
+    if (deleteAllText.trim() !== 'DELETE ALL') return;
+    setIsDeletingAll(true);
+    try {
+      const res = await fetch(`${API_BASE}/tasks/actions/delete-all`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() }, body: JSON.stringify({ confirm: 'DELETE ALL' }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setTasks([]); setTaskDetailOpen(false); setSelectedDetailTask(null);
+        setDeleteAllOpen(false);
+        toast.success(`${data.deleted ?? 0} task(s) deleted`);
+        setTasksReloadKey(k => k + 1);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.detail || 'Failed to delete all tasks');
+      }
+    } catch {
+      toast.error('Network error while deleting tasks');
+    } finally {
+      setIsDeletingAll(false);
     }
   };
 
@@ -2277,6 +2319,11 @@ export default function Tasks() {
                   gating the whole <Dialog> made it unmount + remount (form flashed closed
                   then re-opened) when auth permissions resolved after navigation. */}
                 <ModuleDataTransfer module="tasks" label="Tasks" compact onImported={() => setTasksReloadKey(k => k + 1)} />
+                {canDeleteAll && (
+                  <Button size="sm" data-tone="rose" onClick={openDeleteAll} title="Super admin: delete every task in one go">
+                    <Trash2 className="h-3.5 w-3.5" /> Delete All
+                  </Button>
+                )}
                 <Dialog open={dialogOpen} onOpenChange={(o) => { setDialogOpen(o); if (!o) resetForm(); }}>
                   {/* GLITCH FIX: creating your own task must always be available —
                       it must not be hidden behind the universal can_edit_tasks flag,
@@ -3427,7 +3474,7 @@ export default function Tasks() {
                     </div>
                     <div className="min-w-0">
                       <p className="text-[15px] font-bold leading-tight truncate">{me.full_name || me.name || 'You'}</p>
-                      <p className="text-[11px] text-white/70 capitalize truncate">{me.role || 'Team member'}</p>
+                      <p className="text-[11px] text-white/70 capitalize truncate">{roleLabel(meFull || me, me.role) || 'Team member'}</p>
                       <span className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 bg-white/15 border border-white/25 max-w-full">
                         <Star className="h-3 w-3 flex-shrink-0" /> <span className="truncate">{displayBadge}</span>
                       </span>
@@ -3522,7 +3569,7 @@ export default function Tasks() {
                         <div key={r.user_id || idx}
                           className={`flex items-center gap-3 px-3 py-1 border ${mine ? (isDark ? 'bg-blue-900/30 border-blue-700' : 'bg-blue-50 border-blue-200') : (isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100')}`}>
                           <span className={`w-5 text-center text-[11px] font-black tabular-nums ${idx === 0 ? 'text-amber-500' : faint}`}>{idx + 1}</span>
-                          <UserAvatar user={{ ...u, full_name: r.user_name || u.full_name, profile_picture: r.profile_picture || u.profile_picture, gender: r.gender || u.gender }} size={30} />
+                          <UserAvatar user={{ ...u, full_name: r.user_name || u.full_name, profile_picture: r.profile_picture || u.profile_picture, gender: r.gender || u.gender, identity_type: r.identity_type || u.identity_type, role: r.role || u.role }} size={30} />
                           <div className="min-w-0 flex-1">
                             <p className={`text-[12px] font-semibold truncate ${ink}`}>{r.user_name || u.full_name || 'Member'}{mine && <span className="ml-1.5 text-[9px] font-bold text-blue-600">YOU</span>}</p>
                             <div className={`mt-1 h-1 w-full ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
@@ -4583,49 +4630,106 @@ export default function Tasks() {
           if (!open) setTaskToDelete(null);
         }
       }}>
-        <AlertDialogContent className={`max-w-md rounded-2xl ${isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
-          <AlertDialogHeader className="space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 flex items-center justify-center">
-              <Trash2 className="w-6 h-6" />
-            </div>
-            <div>
-              <AlertDialogTitle className="text-lg font-bold">Delete Task?</AlertDialogTitle>
-              <AlertDialogDescription className={`text-sm mt-1.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                Are you sure you want to delete <span className="font-semibold text-slate-800 dark:text-slate-200">"{taskToDelete?.title || 'this task'}"</span>? This action cannot be undone.
-              </AlertDialogDescription>
-            </div>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="mt-6 flex items-center gap-2 sm:justify-end">
-            <AlertDialogCancel
-              onClick={() => { setDeleteDialogOpen(false); setTaskToDelete(null); }}
-              disabled={isDeletingTask}
-              className={`rounded-xl h-10 px-4 text-xs font-semibold ${isDark ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300' : ''}`}
-            >
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                handleConfirmDelete();
-              }}
-              disabled={isDeletingTask}
-              className="rounded-xl h-10 px-4 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white flex items-center gap-2 shadow-md shadow-red-600/20"
-            >
-              {isDeletingTask ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Deleting...
-                </>
-              ) : (
-                <>
-                  <Trash2 className="w-4 h-4" />
-                  Delete Task
-                </>
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
+        <AlertDialogContent className={`max-w-md p-0 overflow-hidden gap-0 ${isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
+          {(() => {
+            const t = taskToDelete || {};
+            const pr = getPriorityStyle(t.priority);
+            const assignee = userMap.get(t.assigned_to)?.full_name;
+            const statusTxt = String(t.status || '').replace(/_/g, ' ');
+            const due = t.due_date ? (() => { try { return format(new Date(t.due_date), 'dd MMM yyyy'); } catch { return ''; } })() : '';
+            const rows = [
+              { k: 'Status', v: statusTxt ? statusTxt.replace(/\b\w/g, c => c.toUpperCase()) : '—' },
+              { k: 'Assignee', v: assignee || '—' },
+              { k: 'Due', v: due || '—' },
+              { k: 'Priority', v: pr?.label || '—' },
+            ];
+            return (
+              <>
+                <div className="h-1.5 bg-red-600" />
+                <div className="px-6 pt-5 pb-4 flex items-start gap-4">
+                  <div className="w-11 h-11 flex-shrink-0 flex items-center justify-center bg-red-50 text-red-600 border border-red-200 dark:bg-red-900/30 dark:border-red-800">
+                    <Trash2 className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <AlertDialogTitle className="text-[17px] font-bold leading-tight">Delete this task?</AlertDialogTitle>
+                    <AlertDialogDescription className={`text-[13px] mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      It will be removed for everyone it is assigned to. This can't be undone.
+                    </AlertDialogDescription>
+                  </div>
+                </div>
+                <div className={`mx-6 mb-4 border ${isDark ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-slate-50'}`}>
+                  <p className={`px-3 py-2.5 text-[13px] font-bold break-words border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>{t.title || 'Untitled task'}</p>
+                  <div className="grid grid-cols-2">
+                    {rows.map((r, i) => (
+                      <div key={r.k} className={`px-3 py-2 min-w-0 ${i % 2 === 0 ? 'border-r' : ''} ${i < 2 ? 'border-b' : ''} ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                        <p className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">{r.k}</p>
+                        <p className="text-[12px] font-semibold truncate">{r.v}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="mx-6 mb-5 flex items-start gap-2 px-3 py-2 text-[11.5px] border border-amber-200 bg-amber-50 text-amber-800 dark:bg-amber-900/20 dark:border-amber-800 dark:text-amber-300">
+                  <AlertCircle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" />
+                  <span>Its comments, attachments and history go with it.</span>
+                </div>
+                <AlertDialogFooter className={`px-6 py-4 border-t flex items-center gap-2 sm:justify-end ${isDark ? 'border-slate-700 bg-slate-900' : 'border-slate-100 bg-slate-50'}`}>
+                  <AlertDialogCancel
+                    onClick={() => { setDeleteDialogOpen(false); setTaskToDelete(null); }}
+                    disabled={isDeletingTask}
+                    className={`h-10 px-5 text-xs font-semibold mt-0 ${isDark ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300' : ''}`}
+                  >
+                    Keep task
+                  </AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={(e) => { e.preventDefault(); handleConfirmDelete(); }}
+                    disabled={isDeletingTask}
+                    className="h-10 px-5 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white flex items-center gap-2"
+                  >
+                    {isDeletingTask ? (<><Loader2 className="w-4 h-4 animate-spin" />Deleting…</>) : (<><Trash2 className="w-4 h-4" />Delete task</>)}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </>
+            );
+          })()}
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* ── Delete ALL tasks (super admin only) ───────────────────────── */}
+      {canDeleteAll && (
+        <AlertDialog open={deleteAllOpen} onOpenChange={(o) => { if (!isDeletingAll) { setDeleteAllOpen(o); if (!o) setDeleteAllText(''); } }}>
+          <AlertDialogContent className={`max-w-md p-0 overflow-hidden gap-0 ${isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
+            <div className="h-1.5 bg-red-700" />
+            <div className="px-6 pt-5 pb-4 flex items-start gap-4">
+              <div className="w-11 h-11 flex-shrink-0 flex items-center justify-center bg-red-600 text-white">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <AlertDialogTitle className="text-[17px] font-bold leading-tight">Delete ALL tasks?</AlertDialogTitle>
+                <AlertDialogDescription className={`text-[13px] mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {deleteAllCount === null ? 'Counting tasks…' : <><b className="text-red-600">{deleteAllCount}</b> task{deleteAllCount === 1 ? '' : 's'} in your company will be permanently removed for every user. This can't be undone.</>}
+                </AlertDialogDescription>
+              </div>
+            </div>
+            <div className="px-6 pb-5">
+              <label className={`block text-[11px] font-semibold mb-1.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                Type <span className="font-black text-red-600">DELETE ALL</span> to confirm
+              </label>
+              <input value={deleteAllText} onChange={(e) => setDeleteAllText(e.target.value)} placeholder="DELETE ALL" autoFocus
+                disabled={isDeletingAll}
+                className={`w-full h-10 px-3 text-sm border outline-none focus:border-red-500 ${isDark ? 'bg-slate-800 border-slate-600' : 'bg-white border-slate-300'}`} />
+              <p className="mt-2 text-[11px] text-slate-400">Only the super admin can do this. A record is kept in the audit log. To-dos are not affected.</p>
+            </div>
+            <AlertDialogFooter className={`px-6 py-4 border-t flex items-center gap-2 sm:justify-end ${isDark ? 'border-slate-700 bg-slate-900' : 'border-slate-100 bg-slate-50'}`}>
+              <AlertDialogCancel disabled={isDeletingAll} className={`h-10 px-5 text-xs font-semibold mt-0 ${isDark ? 'border-slate-700 bg-slate-800 text-slate-300' : ''}`}>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={(e) => { e.preventDefault(); handleDeleteAll(); }}
+                disabled={isDeletingAll || deleteAllText.trim() !== 'DELETE ALL' || deleteAllCount === 0}
+                className="h-10 px-5 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white flex items-center gap-2 disabled:opacity-40">
+                {isDeletingAll ? (<><Loader2 className="w-4 h-4 animate-spin" />Deleting…</>) : (<><Trash2 className="w-4 h-4" />Delete all tasks</>)}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
 
       <input type="file" accept=".csv" ref={fileInputRef} style={{ display: 'none' }} onChange={handleCsvUpload} />
       <AIFileInsights file={csvAiFile} label="CSV Task Data Insights" />
