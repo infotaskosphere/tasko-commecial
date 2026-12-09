@@ -422,11 +422,33 @@ async def _read_pdf_statement(contents: bytes, filename: str, password: Optional
         text_read["reader"] = "pdf_text"
         if text_read["check"].get("ok") and (not tables or text_read["check"]["rows"] >= tables["check"]["rows"]):
             return text_read
+    # Browser-printed statements (e.g. SBI YONO) whose date and amounts wrap over several lines.
+    words_read = None
+    try:
+        words_read = await _asyncio.to_thread(_bsp.parse_pdf_words, contents, password)
+    except Exception:
+        words_read = None
+    if words_read and words_read["transactions"]:
+        words_read["reader"] = "pdf_words"
+        if words_read["check"].get("ok") and (not tables or words_read["check"]["rows"] >= tables["check"]["rows"]):
+            return words_read
+    # Photographed / scanned pages (no text layer): OCR is used only when every row reconciles; a
+    # partial OCR read is never accepted, the AI reader gets the file instead.
+    ocr_read = None
+    if not any((t or "").strip() for t in (_texts or [])):
+        try:
+            ocr_read = await _asyncio.to_thread(_bsp.parse_scanned_ocr, contents, password)
+        except Exception:
+            ocr_read = None
+        if ocr_read and ocr_read["transactions"] and ocr_read["check"].get("ok"):
+            ocr_read["reader"] = "pdf_ocr"
+            return ocr_read
+        ocr_read = None
     ai_rows = await _parse_pdf_statement_via_ai(contents, filename, password)
     ai = _bsp.finalize(ai_rows) if ai_rows else None
     if ai:
         ai["reader"] = "ai"
-    candidates = [c for c in (tables, text_read, ai) if c and c["transactions"]]
+    candidates = [c for c in (tables, text_read, words_read, ai) if c and c["transactions"]]
     if not candidates:
         return _bsp.finalize([])
     # Fewest balance breaks first, then the most rows.

@@ -645,6 +645,203 @@ def parse_pdf_text(texts: List[str]) -> Tuple[Optional[Dict[str, Any]], List[str
     return finalize(txns, stated_opening=opening, stated_closing=closing, skipped=skipped), texts
 
 
+_WORD_DATE = re.compile(r"^\d{1,2}-$")
+_WORD_AMT = re.compile(r"^\(?-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}\)?$")
+
+
+def parse_pdf_words(contents: bytes, password: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Browser-printed statements (SBI YONO Business and similar) whose date is split over several
+    lines ("04-" / "Oct-" / "2025") and whose amounts wrap, so neither a table grid nor line text
+    reads them. Rows are anchored on the date column by word position; the amounts to the right are
+    the transaction amount and (rightmost) the running balance, and the balance movement gives the
+    direction. Returns None when the layout is not recognised."""
+    try:
+        import pdfplumber
+        from io import BytesIO
+        pdf = pdfplumber.open(BytesIO(contents), password=password or "")
+    except Exception:
+        return None
+    txns: List[dict] = []
+    prev_bal: Optional[float] = None
+    skipped = 0
+    try:
+        for page in pdf.pages[:300]:
+            words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
+            hdr = [w for w in words if w["text"] == "Date" and w["x0"] < 80]
+            if not hdr:
+                continue
+            top0 = hdr[0]["bottom"]
+            credit_x0 = next((w["x0"] for w in words if w["text"] == "Credit" and abs(w["top"] - hdr[0]["top"]) < 4), None)
+            bal_x0 = next((w["x0"] for w in words if w["text"] == "Available" and abs(w["top"] - hdr[0]["top"]) < 4), None)
+            narr_x1 = next((w["x0"] for w in words if w["text"] == "Ref" and abs(w["top"] - hdr[0]["top"]) < 4), 326) - 34
+            body = [w for w in words if w["top"] > top0 and w["top"] < page.height - 40]
+            starts = sorted(w["top"] for w in body if w["x0"] < 60 and _WORD_DATE.match(w["text"])
+                            and not w["text"].startswith("("))
+            # the date column also holds value-date words "(04-" - only the first "dd-" of each block starts a row
+            anchors = []
+            for t in starts:
+                if not anchors or t - anchors[-1] > 25:
+                    anchors.append(t)
+            for i, top in enumerate(anchors):
+                end = anchors[i + 1] - 1 if i + 1 < len(anchors) else page.height
+                blk = [w for w in body if top - 1 <= w["top"] < end]
+                dwords = sorted([w for w in blk if w["x0"] < 60 and not w["text"].startswith("(")], key=lambda w: w["top"])[:3]
+                d = parse_date("".join(w["text"] for w in dwords))
+                if not d:
+                    skipped += 1
+                    continue
+                amts = [w for w in blk if w["x0"] > 400 and _WORD_AMT.match(w["text"])]
+                if len(amts) < 1:
+                    skipped += 1
+                    continue
+                bal_w = max(amts, key=lambda w: w["x1"])
+                others = [w for w in amts if w is not bal_w]
+                if not others:
+                    skipped += 1
+                    continue
+                amt_w = others[0]
+                amount = abs(parse_amount(amt_w["text"]) or 0.0)
+                balance = parse_amount(bal_w["text"])
+                narr = " ".join(w["text"] for w in sorted([w for w in blk if 70 <= w["x0"] < narr_x1], key=lambda w: (round(w["top"] / 3), w["x0"])))
+                ref = " ".join(w["text"] for w in sorted([w for w in blk if narr_x1 <= w["x0"] < 392], key=lambda w: (round(w["top"] / 3), w["x0"])))
+                debit = credit = 0.0
+                if prev_bal is not None and balance is not None:
+                    if abs(prev_bal + amount - balance) <= 0.011:
+                        credit = amount
+                    elif abs(prev_bal - amount - balance) <= 0.011:
+                        debit = amount
+                    else:
+                        debit = amount
+                elif credit_x0 is not None:
+                    if amt_w["x1"] > credit_x0 + 8:
+                        credit = amount
+                    else:
+                        debit = amount
+                else:
+                    debit = amount
+                txns.append({"date": d, "description": narr.strip(), "reference": ref.strip(),
+                             "debit": round(debit, 2), "credit": round(credit, 2), "balance_after": balance})
+                if balance is not None:
+                    prev_bal = balance
+    except Exception:
+        return None
+    finally:
+        try:
+            pdf.close()
+        except Exception:
+            pass
+    if not txns:
+        return None
+    return finalize(txns, skipped=skipped)
+
+
+_OCR_ROW = re.compile(r"^\s*(\d{1,4}\s+)?(\d{1,2})-([A-Za-z]{3})-?\s*(\d{4})?")
+_OCR_AMT = re.compile(r"(?<![\d.])(\d{1,3}(?:,\d{2,3})+\.\d{2}|\d+\.\d{2})(?![\d])(?!\.\d)")
+
+
+def ocr_available() -> bool:
+    import shutil
+    return bool(shutil.which("tesseract"))
+
+
+def parse_scanned_ocr(contents: bytes, password: Optional[str] = None, max_pages: int = 60) -> Optional[Dict[str, Any]]:
+    """Photographed / scanned statements with a Debit, Credit, Balance column layout (ICICI detailed
+    statement and similar). Needs the tesseract binary; returns None when it is missing. The last
+    amount on a row is the balance and is trusted over the other figure: the movement from the previous
+    balance gives the true amount and direction, so a misread digit or a pen mark is corrected, and any
+    row that still cannot be reconciled is reported by finalize() as a break."""
+    if not ocr_available():
+        return None
+    import subprocess, tempfile, os
+    try:
+        import pdfplumber
+        from io import BytesIO
+        pdf = pdfplumber.open(BytesIO(contents), password=password or "")
+    except Exception:
+        return None
+    rows: List[dict] = []
+    try:
+        for page in pdf.pages[:max_pages]:
+            with tempfile.TemporaryDirectory() as td:
+                img = os.path.join(td, "p.png")
+                page.to_image(resolution=300).original.save(img)
+                out = subprocess.run(["tesseract", img, "-", "--psm", "6"], capture_output=True, text=True, timeout=180).stdout
+            cur = None
+            for line in out.splitlines():
+                m = _OCR_ROW.match(line)
+                if m and m.group(3).lower() in _MONTHS.split("|"):
+                    sr = int(m.group(1)) if m.group(1) else None
+                    cur = {"sr": sr, "day": m.group(2), "mon": m.group(3), "year": m.group(4), "lines": [line]}
+                    rows.append(cur)
+                elif cur is not None:
+                    if cur["year"] is None:
+                        ym = re.match(r"^\s*(?:[\w-]{3,10}\s+)?(20\d{2})\b", line)
+                        if ym:
+                            cur["year"] = ym.group(1)
+                    cur["lines"].append(line)
+    except Exception:
+        return None
+    finally:
+        try:
+            pdf.close()
+        except Exception:
+            pass
+    txns: List[dict] = []
+    prev_bal: Optional[float] = None
+    skipped = 0
+    mismatch = 0
+    srs = [r["sr"] for r in rows if r["sr"] is not None]
+    gaps = 0
+    for a, b in zip(srs, srs[1:]):
+        if b > a + 1:
+            gaps += b - a - 1
+    for r in rows:
+        first = next((l for l in r["lines"] if _OCR_AMT.search(l)), r["lines"][0])
+        toks = list(_OCR_AMT.finditer(first))
+        d = parse_date(f"{r['day']}-{r['mon']}-{r['year']}") if r["year"] else ""
+        if not d or not toks:
+            skipped += 1
+            continue
+        balance = parse_amount(toks[-1].group(1))
+        stated = parse_amount(toks[-2].group(1)) if len(toks) >= 2 else None
+        debit = credit = 0.0
+        if prev_bal is not None and balance is not None:
+            delta = round(balance - prev_bal, 2)
+            if stated is not None and abs(abs(delta) - stated) > 0.011:
+                mismatch += 1
+            if abs(delta) < 0.005:
+                skipped += 1
+                prev_bal = balance
+                continue
+            if delta > 0:
+                credit = delta
+            else:
+                debit = -delta
+        elif stated is not None:
+            before = first[:toks[-2].start()]
+            if re.search(r"\bNA\b", before):
+                credit = stated        # "NA" sits in the debit column, so the figure is the credit
+            else:
+                debit = stated
+        else:
+            skipped += 1
+            continue
+        narr = " ".join(l.strip() for l in r["lines"][1:] if l.strip() and not _OCR_AMT.search(l))[:200]
+        txns.append({"date": d, "description": narr, "reference": "", "debit": round(debit, 2),
+                     "credit": round(credit, 2), "balance_after": balance})
+        prev_bal = balance
+    if not txns:
+        return None
+    result = finalize(txns, skipped=skipped)
+    # Rows the OCR could not see (numbering gaps), rows without a readable balance, or amounts that
+    # disagree with the balance movement make this read unreliable: flag it so the AI reader is used.
+    result["check"]["ocr_gaps"] = gaps
+    result["check"]["ocr_mismatch"] = mismatch
+    if gaps or skipped or mismatch > max(2, len(txns) // 10):
+        result["check"]["ok"] = False
+    return result
+
+
 def parse_file(contents: bytes, filename: str) -> Dict[str, Any]:
     """CSV / XLS / XLSX / HTML / text statement -> result dict (see finalize)."""
     return grid_to_transactions(read_grid(contents, filename))
