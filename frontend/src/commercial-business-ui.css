@@ -36,7 +36,7 @@ body:not(.website-surface) #root [data-radix-popper-content-wrapper] > * *{borde
 body:not(.website-surface) #root header img.rounded-full,body:not(.website-surface) #root header .rounded-full img,body:not(.website-surface) #root aside img.rounded-full,body:not(.website-surface) #root aside .rounded-full img,body:not(.website-surface) #root [role="dialog"] img.rounded-full,body:not(.website-surface) #root [data-radix-dialog-content] img.rounded-full{border-radius:9999px!important}
 body:not(.website-surface) #root header{height:64px!important;min-height:64px!important;border-radius:0!important;backdrop-filter:blur(10px)}
 body:not(.website-surface) #root header button,body:not(.website-surface) #root header a,body:not(.website-surface) #root header [role="button"]{border-radius:0!important;box-shadow:none;transform:none!important}
-body:not(.website-surface) #root header button{min-height:36px}body:not(.website-surface) #root header .p-2{width:36px;height:36px;padding:0!important}
+body:not(.website-surface) #root header button{min-height:36px}body:not(.website-surface) #root header .p-2{width:36px;height:36px;padding:0!important;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
 body:not(.website-surface) #root header .w-8.sm\\:w-\[54px\]{width:54px!important;height:32px!important}
 body:not(.website-surface) #root header [data-user-menu] > button{height:36px!important;min-height:36px!important;padding-top:4px!important;padding-bottom:4px!important}
 body:not(.website-surface) #root header [data-user-menu] > button > div:first-child{width:32px!important;height:32px!important}
@@ -59,7 +59,7 @@ body:not(.website-surface) [role="dialog"],body:not(.website-surface) [data-radi
 body.website-builder-surface #root header,body.website-builder-surface #root header *:not(img):not(svg):not(path){border-radius:0!important;box-shadow:none;transform:none!important}
 body.website-builder-surface #root header{height:64px!important;min-height:64px!important;backdrop-filter:blur(10px)!important}
 body.website-builder-surface #root header button,body.website-builder-surface #root header a,body.website-builder-surface #root header [role="button"]{height:36px!important;min-height:36px!important;border-radius:0!important;box-shadow:none!important;transform:none!important}
-body.website-builder-surface #root header .p-2{width:36px!important;height:36px!important;padding:0!important}
+body.website-builder-surface #root header .p-2{width:36px!important;height:36px!important;padding:0!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;flex-shrink:0}
 body.website-builder-surface #root header [data-user-menu] > button{height:36px!important;min-height:36px!important;padding-top:4px!important;padding-bottom:4px!important}
 body.website-builder-surface #root header [data-user-menu] > button > div:first-child{width:32px!important;height:32px!important}
 body.website-builder-surface #root header [data-user-menu] img{border-radius:0!important}
