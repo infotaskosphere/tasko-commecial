@@ -29,6 +29,7 @@ import { HIGH_RISK_FLAGS } from '@/lib/permissionGuidance';
 import { currentDepartments } from '@/lib/departments';
 import { roleLabel } from '@/lib/userIdentity';
 import { fetchRoleTemplates } from '@/lib/roleTemplates';
+import UserAvatar from '@/components/UserAvatar';
 import RoleActionMatrix from '@/components/governance/RoleActionMatrix';
 
 const SCOPE_LISTS = ['view_other_tasks', 'view_other_attendance', 'view_other_reports', 'view_other_todos', 'view_other_activity', 'view_other_visits'];
@@ -194,6 +195,7 @@ export default function PermissionMatrix() {
   const [surface, setSurface] = useState([]);
   const [scopeMode, setScopeMode] = useState(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   useEffect(() => { api.get('/role-admin/permission-surface').then(({ data }) => setSurface(data?.modules || data || [])).catch(() => {}); }, []);
   useEffect(() => { fetchRoleTemplates().then(setRoleTemplates); }, []);
 
@@ -347,31 +349,7 @@ export default function PermissionMatrix() {
       {loading ? (
         <LoadingState label="Loading permission matrix…" />
       ) : (
-        <div className="grid grid-cols-1 gap-4 pb-20 min-w-0 items-start xl:grid-cols-[240px_minmax(0,1fr)]">
-          <GovCard icon={UsersIcon} title="People" badge={filteredUsers.length} className="w-full xl:sticky xl:top-2" bodyClassName="p-3 space-y-3">
-            <div className="relative w-full min-w-0">
-              <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-              <Input className="pl-8" placeholder="Search people…" value={search} onChange={(e) => setSearch(e.target.value)} />
-            </div>
-            <div className="w-full min-w-0 space-y-1 max-h-[45vh] xl:max-h-[62vh] overflow-y-auto overflow-x-hidden">
-              {filteredUsers.length === 0 && <p style={TXT} className="text-xs text-slate-400 py-6 text-center">No one matches &ldquo;{search}&rdquo;.</p>}
-              {filteredUsers.map((u) => {
-                const active = u.id === selectedUserId;
-                return (
-                  <button key={u.id} type="button" onClick={() => setSelectedUserId(u.id)} title={u.email || undefined} aria-pressed={active}
-                    className={`w-full min-w-0 text-left px-2.5 py-2 flex items-center gap-3 border-l-[3px] cursor-pointer transition-colors ${active ? 'border-[#0f2a5c] bg-blue-50/70 dark:bg-slate-800' : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/60'}`}>
-                    <span className="flex items-center justify-center w-8 h-8 shrink-0 text-xs font-bold text-white bg-[#0f2a5c]">{initialOf(u)}</span>
-                    <span className="min-w-0 flex-1">
-                      <span style={TXT} className="block truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{u.full_name || u.email}</span>
-                      <span style={TXT} className="block truncate text-[11px] text-slate-400 capitalize">{roleLabel(u)}</span>
-                    </span>
-                    {active && changes > 0 && <span className="bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">edited</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </GovCard>
-
+        <div className="grid grid-cols-1 gap-4 pb-20 min-w-0 items-start ">
           <div className="min-w-0 space-y-4">
             {!selectedUserId ? (
               <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"><EmptyState icon={KeyRound} title="Pick a person" hint="Select someone on the left to review and change what they can reach." /></div>
@@ -381,9 +359,33 @@ export default function PermissionMatrix() {
               <>
                 <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center bg-[#0f2a5c] text-base font-bold text-white">{selectedUser ? initialOf(selectedUser) : '?'}</span>
+                    {selectedUser ? <UserAvatar user={selectedUser} size={48} /> : <span className="h-12 w-12 bg-[#0f2a5c]" />}
                     <div className="min-w-0">
-                      <div className="truncate text-base font-bold">{editingName}</div>
+                      <div className="relative">
+                        <button type="button" onClick={() => setPickerOpen((v) => !v)} aria-expanded={pickerOpen} aria-label="Choose person"
+                          className="flex min-w-[260px] items-center justify-between gap-3 border border-[#0f2a5c] bg-white px-3 py-1.5 text-left text-base font-bold dark:bg-slate-900">
+                          <span className="truncate">{editingName}</span><span className="text-xs">▾</span>
+                        </button>
+                        {pickerOpen && (
+                          <div className="absolute left-0 top-full z-30 mt-1 w-[340px] border border-slate-300 bg-white shadow-xl dark:border-slate-600 dark:bg-slate-900">
+                            <div className="relative border-b border-slate-100 p-2 dark:border-slate-800">
+                              <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                              <Input autoFocus className="pl-8" placeholder="Search people…" value={search} onChange={(e) => setSearch(e.target.value)} />
+                            </div>
+                            <div className="max-h-[320px] overflow-y-auto">
+                              {filteredUsers.length === 0 && <p className="py-5 text-center text-xs text-slate-400">No one matches &ldquo;{search}&rdquo;.</p>}
+                              {filteredUsers.map((u) => (
+                                <button key={u.id} type="button" onClick={() => { setSelectedUserId(u.id); setPickerOpen(false); setSearch(''); }}
+                                  className={`flex w-full items-center gap-3 border-l-[3px] px-3 py-2 text-left ${u.id === selectedUserId ? 'border-[#0f2a5c] bg-blue-50/70 dark:bg-slate-800' : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/60'}`}>
+                                  <UserAvatar user={u} size={28} />
+                                  <span className="min-w-0 flex-1 truncate text-sm font-semibold">{u.full_name || u.email}</span>
+                                  <span className="shrink-0 text-[11px] capitalize text-slate-400">{roleLabel(u)}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                       <div className="text-xs text-slate-500">
                         {selectedUser ? roleLabel(selectedUser) : ''}{deptLabels.length ? ` · ${deptLabels.join(', ')}` : ''}
                         {pageStats.total > 0 && <> · <b className="text-emerald-700">{pageStats.on} of {pageStats.total} pages on</b></>}
