@@ -2,6 +2,8 @@ import UserAvatar from '@/components/UserAvatar';
 import { identityKind, IDENTITY } from '@/lib/userIdentity';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { watchBanner } from '@/lib/bannerStandard';
+import '@/tasks-action-bar.css';
 import { useAuth } from '@/contexts/AuthContext.jsx';
 import { useActivityTracker } from '@/hooks/useActivityTracker';
 import { canAccessPath, hasEffectivePermission, hasModuleAccess, isCommercialTenant } from '@/lib/commercialPermissionMatrix';
@@ -158,6 +160,9 @@ const springSnap = { type: 'spring', stiffness: 500, damping: 28 }, springMed = 
 
 const DashboardLayout = ({ children }) => {
   const { user, logout, hasPermission, loading, isPlatformOwner } = useAuth(); const navigate = useNavigate(); const location = useLocation();
+  const bannerPathRef = React.useRef(location.pathname); bannerPathRef.current = location.pathname;
+  React.useEffect(() => watchBanner(mainRef.current, () => bannerPathRef.current), [location.pathname, loading]);
+
   // Module tabs: each user's own order and hidden tabs (drag on the bar, or the Customize menu).
   const tabPrefs = useModuleTabPrefs(user?.id);
   const [dragTab, setDragTab] = useState(null);

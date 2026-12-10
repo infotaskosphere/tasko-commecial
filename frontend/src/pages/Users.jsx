@@ -3923,11 +3923,11 @@ export default function Users() {
             </div>
             <div className="flex flex-col items-center gap-1.5">
               <span className="text-[11px] font-semibold tracking-widest text-slate-500 uppercase">Gender</span>
-              <div role="tablist" aria-label="Gender" className="inline-flex border border-slate-200 dark:border-slate-700">
+              <div role="tablist" aria-label="Gender" className="gender-tabs grid grid-cols-2 gap-0.5 p-0.5 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800">
                 {[['male', 'Male'], ['female', 'Female']].map(([val, label]) => (
                   <button key={val} type="button" role="tab" aria-selected={formData.gender === val}
                     onClick={() => setFormData(p => ({ ...p, gender: p.gender === val ? '' : val }))}
-                    className={`h-9 px-6 text-xs font-bold uppercase tracking-wide transition-colors ${formData.gender === val ? 'bg-[#0D3B66] text-white' : 'bg-white dark:bg-slate-800 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700'}`}>
+                    className={`h-9 w-full text-xs font-bold uppercase tracking-wide transition-colors ${formData.gender === val ? 'bg-[#0D3B66] text-white' : 'bg-white dark:bg-slate-800 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700'}`}>
                     {label}
                   </button>
                 ))}

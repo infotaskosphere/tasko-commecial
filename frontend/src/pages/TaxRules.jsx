@@ -1,3 +1,4 @@
+import { PageHeader } from '@/components/layout/PageHeader';
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Scale, RefreshCw, Plus, History, Undo2, Upload } from 'lucide-react';
@@ -176,18 +177,16 @@ export default function TaxRules() {
   if (loading && !data) return <ContentLoader />;
 
   return (
-    <div className="p-4 md:p-6 space-y-5 max-w-6xl">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-600/10 flex items-center justify-center"><Scale className="h-5 w-5 text-blue-600" /></div>
-          <div>
-            <h1 className={`text-xl font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>Tax rules &amp; law updates</h1>
-            <p className="text-sm text-slate-500">GST and TDS limits, rates and due dates used by the books, with the date each applies from.
-              Each transaction uses the rule in force on its own date.</p>
-          </div>
-        </div>
-        <Button variant="outline" size="sm" onClick={load} className="gap-1.5"><RefreshCw className="h-4 w-4" />Refresh</Button>
-      </div>
+    <div className="space-y-5 w-full min-w-0">
+      <PageHeader
+        icon={Scale}
+        eyebrow="Finix"
+        title="Tax rules & law updates"
+        subtitle="GST and TDS limits, rates and due dates used by the books, with the date each applies from. Each transaction uses the rule in force on its own date."
+        actions={[
+          <button key="refresh" type="button" onClick={load}><RefreshCw className="h-4 w-4 mr-1.5" />Refresh</button>,
+        ]}
+      />
 
       {data?.can_edit && (
         <div className="space-y-2">

@@ -274,11 +274,11 @@ export default function GeneralSettings() {
                 </button>
                 <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
               </div>
-              <div role="tablist" aria-label="Gender" className="inline-flex border border-slate-200 dark:border-slate-600 mb-3">
+              <div role="tablist" aria-label="Gender" className="gender-tabs grid grid-cols-2 gap-0.5 p-0.5 border border-slate-200 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 mb-3">
                 {[['male', 'Male'], ['female', 'Female']].map(([v, l]) => (
                   <button key={v} type="button" role="tab" aria-selected={profile.gender === v}
                     onClick={() => setProfile(p => ({ ...p, gender: p.gender === v ? '' : v }))}
-                    className={`h-8 px-5 text-[11px] font-bold uppercase tracking-wide ${profile.gender === v ? 'bg-[#0D3B66] text-white' : 'bg-white dark:bg-slate-700 text-slate-500 hover:bg-slate-50'}`}>{l}</button>
+                    className={`h-9 w-full text-[11px] font-bold uppercase tracking-wide transition-colors ${profile.gender === v ? 'bg-[#0D3B66] text-white' : 'bg-white dark:bg-slate-700 text-slate-500 hover:bg-slate-50'}`}>{l}</button>
                 ))}
               </div>
               <h2 className={`font-bold text-base leading-tight ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{user?.full_name}</h2>
