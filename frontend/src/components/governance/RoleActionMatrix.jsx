@@ -9,6 +9,22 @@ import { isHighRisk, actionNote } from '@/lib/permissionGuidance';
 export const ACTION_COLUMNS = ['view', 'create', 'edit', 'delete', 'export', 'print', 'share', 'approve'];
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
+function Switch({ checked, disabled, onChange, label }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`roles-toggle-switch ${checked ? 'is-checked' : ''} ${disabled ? 'is-disabled' : ''}`}
+      aria-pressed={checked}
+      aria-label={label}
+      title={label}
+    >
+      <span className="roles-toggle-knob" />
+    </button>
+  );
+}
+
 function Box({ on, disabled, onClick, label, title }) {
   return (
     <button
@@ -143,7 +159,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
                 <div className="mt-0.5 text-[11px] text-slate-400">{pagesOn(m)} of {m.pages.length} page{m.pages.length === 1 ? '' : 's'}</div>
               </div>
               <span onClick={(e) => e.stopPropagation()}>
-                <Box on={on} disabled={locked} onClick={() => setModuleOn(m, !on)} label={`${on ? 'Turn off' : 'Turn on'} ${m.label}`} title={`${on ? 'Turn off' : 'Turn on'} ${m.label}`} />
+                <Switch checked={on} disabled={locked} onChange={(v) => setModuleOn(m, v)} label={`${on ? 'Turn off' : 'Turn on'} ${m.label}`} />
               </span>
             </div>
           );
@@ -192,7 +208,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
                       <span className={`font-semibold ${pageOn ? '' : 'text-slate-400'}`}>{p.label}</span>
                       {isHighRisk(p.flag) && <span className="ml-2 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">High risk</span>}
                     </td>
-                    <td className="px-2 py-2.5 text-center"><Box on={pageOn} disabled={locked} onClick={() => setPageOn(current, p, !pageOn)} label={`${pageOn ? 'Turn off' : 'Turn on'} ${p.label}`} title={`${pageOn ? 'Turn off' : 'Turn on'} ${p.label}`} /></td>
+                    <td className="px-2 py-2.5 text-center"><Switch checked={pageOn} disabled={locked} onChange={(v) => setPageOn(current, p, v)} label={`${pageOn ? 'Turn off' : 'Turn on'} ${p.label}`} /></td>
                     {usedColumns.map((a) => (
                       <td key={a} className="px-2 py-2.5 text-center">
                         {(p.actions || []).includes(a)
