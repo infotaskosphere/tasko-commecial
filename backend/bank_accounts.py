@@ -31,6 +31,7 @@ Suspense Review workflow until it's reclassified to its real head.
 """
 
 import re
+from functools import lru_cache
 import math
 import uuid
 import base64
@@ -773,8 +774,14 @@ _GENERIC_NAME_WORDS = {
 _DOC_LOOKBACK_DAYS = 365   # an invoice can be paid long after it was raised
 
 
+@lru_cache(maxsize=100000)
+def _norm_text_cached(value: str) -> str:
+    return " ".join(re.sub(r"[^A-Z0-9]+", " ", value.upper()).split())
+
+
 def _norm_text(value) -> str:
-    return " ".join(re.sub(r"[^A-Z0-9]+", " ", str(value or "").upper()).split())
+    return _norm_text_cached(str(value or ""))
+
 
 
 def _name_evidence(desc_norm: str, name: str) -> bool:
@@ -793,11 +800,17 @@ def _ref_evidence(desc_compact: str, doc_no: str) -> bool:
     return len(no) >= 5 and no in desc_compact
 
 
-def _days_apart(a, b) -> Optional[int]:
+@lru_cache(maxsize=20000)
+def _ordinal(value: str) -> Optional[int]:
     try:
-        return abs((datetime.strptime(str(a)[:10], "%Y-%m-%d") - datetime.strptime(str(b)[:10], "%Y-%m-%d")).days)
+        return date.fromisoformat(value[:10]).toordinal()
     except Exception:
         return None
+
+
+def _days_apart(a, b) -> Optional[int]:
+    x, y = _ordinal(str(a or "")), _ordinal(str(b or ""))
+    return None if x is None or y is None else abs(x - y)
 
 
 def _pick_document(amount: float, desc: str, candidates: List[dict], amount_of, name_of, no_of, date_of=None, txn_date=None):
@@ -814,6 +827,8 @@ def _pick_document(amount: float, desc: str, candidates: List[dict], amount_of, 
         if due <= 0:
             continue
         diff = abs(due - amount)
+        if due < amount - max(1.0, amount * 0.01):
+            continue    # smaller than the payment: cannot be an exact, close or part match
         evidence = _name_evidence(desc_norm, name_of(c)) or _ref_evidence(desc_compact, no_of(c))
         gap = _days_apart(date_of(c), txn_date) if (date_of and txn_date) else None
         scored.append({"c": c, "exact": diff <= 1.0, "near": diff <= max(1.0, amount * 0.01),
@@ -822,7 +837,8 @@ def _pick_document(amount: float, desc: str, candidates: List[dict], amount_of, 
     sure = [x for x in scored if x["exact"] and x["evidence"]]
     if len(sure) == 1:
         return sure[0]["c"], "auto"
-    if len(sure) > 1 and len({_norm_text(name_of(x["c"])) for x in sure}) == 1:
+    names = {_norm_text(name_of(x["c"])) for x in sure}
+    if len(sure) > 1 and len(names) == 1 and "" not in names:
         # the same customer has several open invoices of this very amount (a monthly fee, say): the
         # money settles the oldest first. Only which one is closed differs, never the totals.
         return sorted(sure, key=lambda x: x["date"])[0]["c"], "auto"
@@ -1505,6 +1521,13 @@ async def upload_statement(
                     if entry_id:
                         doc["journal_entry_id"] = entry_id
                         posted_count += 1
+                    elif doc.get("matched_type"):
+                        # nothing was posted (e.g. that invoice was just settled by an earlier line): do not leave a
+                        # "matched" line without a journal entry; it is parked in Suspense below.
+                        doc.update({"matched_type": None, "matched_id": None, "matched_label": None})
+                        doc.pop("auto_classified", None)
+                        matched_count -= 1
+                        match = None
             else:
                 # ── Lines the bank writes itself (charges, interest credited) ──
                 # No document exists for these, so they used to land in Suspense every month.
