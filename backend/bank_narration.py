@@ -108,6 +108,7 @@ def parse_narration(description: str, reference: str = "") -> Dict[str, Optional
 # ── Category suggestions (billers and merchants everyone has) ───────────────────────────────────
 # (category, label, side, words that must appear in the narration, head keywords for the chart of accounts)
 _CATEGORIES = [
+    ("advertising", "Advertising / marketing", "debit", ("facebook ads", "meta ads", "google ads", "adwords", "linkedin ads", "instagram", "advert", "marketing", "promotion", "pamphlet", "hoarding", "flex print"), ["advertisement", "marketing", "promotion"]),
     ("loan_emi", "Loan / EMI payment", "debit", ("bajaj finance", "bajaj fin", "hdfc ltd", "home loan", "loan emi", "emi ", "tata capital", "fullerton", "svc bank", "svcb"), ["loan", "emi", "bank loan"]),
     ("insurance", "Insurance premium", "debit", ("lic of india", "lic premium", "insurance", "star health", "icici lombard", "hdfc ergo", "niva bupa"), ["insurance"]),
     ("telecom", "Telephone / internet", "debit", ("vodafone", "airtel", "jio", "bsnl", "vi prepaid", "act fibernet", "hathway", "tata play"), ["telephone", "telecom", "internet", "mobile"]),
@@ -120,6 +121,21 @@ _CATEGORIES = [
     ("rent", "Rent", "debit", ("rent",), ["rent"]),
     ("cash_withdrawal", "Cash withdrawal", "debit", ("atm wdl", "atm withdrawal", "cash wdl", "self cheque", "cash withdrawal"), ["cash"]),
     ("cash_deposit", "Cash deposit", "credit", ("cash deposit", "cdm", "cash dep"), ["cash"]),
+    ("professional", "Legal / professional fees", "debit", ("advocate", "adv ", " law ", "law firm", "legal", "solicitor", "consultancy", "consulting", "chartered account", "ca fees", "audit fee", "company secretary", "cs fees", "trademark", "trade mark", "ip india", "roc "), ["legal", "professional", "audit"]),
+    ("courier", "Courier / postage", "debit", ("dtdc", "bluedart", "blue dart", "delhivery", "india post", "speed post", "courier", "shiprocket", "ecom express", "xpressbees", "professional courier"), ["postage", "courier", "freight"]),
+    ("freight", "Freight / transport", "debit", ("transport", "logistics", "cargo", "freight", "lorry", "truck", "packers"), ["freight", "shipping", "carriage"]),
+    ("repairs", "Repairs / maintenance", "debit", ("repair", "maintenance", "plumber", "electrician", "carpenter", "service centre", "service center", "amc "), ["repair", "maintenance"]),
+    ("stationery", "Stationery / printing", "debit", ("stationery", "printing", "xerox", "photocopy", "print shop", "flipkart", "amazon pay", "amazon seller"), ["stationery", "printing", "office"]),
+    ("membership", "Membership / subscription", "debit", ("membership", "subscription", "icai", "icsi", "chamber of commerce", "club fee", "association"), ["membership", "subscription"]),
+    ("donation", "Donation / charity", "debit", ("donation", "charity", "temple", "trust", "ngo", "relief fund"), ["donation", "csr"]),
+    ("training", "Training / courses", "debit", ("training", "course fee", "udemy", "coursera", "workshop", "seminar", "exam fee"), ["training", "education"]),
+    ("vehicle", "Vehicle running", "debit", ("service station", "car wash", "tyre", "garage", "parking", "toll", "puc ", "rto"), ["vehicle", "conveyance", "travel"]),
+    ("gateway_fee", "Payment gateway / bank fee", "debit", ("razorpay fee", "gateway fee", "cashfree", "payu fee", "paytm fee", "ccavenue", "mdr", "processing fee", "convenience fee"), ["bank charge", "bank fee", "gateway", "bank"]),
+    ("property_tax", "Property / professional tax", "debit", ("property tax", "professional tax", "municipal", "mcgm", "nagar palika", "water tax", "ptax", "ptrc"), ["rates", "tax"]),
+    ("commission", "Commission / brokerage", "debit", ("commission", "brokerage", "broker "), ["commission", "brokerage"]),
+    ("dividend", "Dividend received", "credit", ("dividend", "div "), ["dividend"]),
+    ("rent_received", "Rent received", "credit", ("rent received", "rental income", "rent from"), ["rent received", "rental"]),
+    ("commission_received", "Commission received", "credit", ("commission received", "referral fee", "referral income", "cashback", "incentive received"), ["commission received", "other income"]),
     ("tax_refund", "Tax refund", "credit", ("refund", "income tax", "gst refund"), ["refund", "tax"]),
 ]
 

@@ -1712,8 +1712,40 @@ async def party_groups(bank_account_id: str, current_user: User = Depends(get_cu
                 g["hint"] = {"coa_account_id": sim.get("matched_id"), "label": sim.get("matched_label", ""), "source": "similar", "similar_to": body}
         g["total"] = round(g["total"], 2)
         out.append(g)
+    # AI suggestions fill only the parties nothing else knows
+    if any(not g["hint"] for g in out):
+        ai = {(r.get("direction"), r.get("key")): r for r in await db.bank_party_ai.find({"company_id": company_id}, {"_id": 0}).to_list(20000) if r.get("coa_account_id")}
+        live = {a["id"] for a in await db.chart_of_accounts.find({"company_id": company_id}, {"_id": 0, "id": 1}).to_list(20000)} if ai else set()
+        sales_booked = await _sales_already_booked(company_id) if ai else False
+        sales_ids = {a["id"] for a in await db.chart_of_accounts.find({"company_id": company_id, "type": "income"}, {"_id": 0, "id": 1, "code": 1, "type": 1, "sub_type": 1}).to_list(500) if _is_sales_income(a)} if sales_booked else set()
+        for g in out:
+            r = ai.get((g["direction"], g["key"]))
+            if g["hint"] or not r or r["coa_account_id"] not in live or r["coa_account_id"] in sales_ids:
+                continue
+            g["hint"] = {"coa_account_id": r["coa_account_id"], "label": r.get("label", ""), "source": "ai",
+                         "confidence": r.get("confidence"), "why": r.get("why", "")}
     out.sort(key=lambda g: (-g["count"], -g["total"]))
     return {"groups": out, "lines": len(open_rows)}
+
+
+@router.post("/bank-accounts/{bank_account_id}/ai-suggest")
+async def ai_suggest_parties(bank_account_id: str, current_user: User = Depends(get_current_user)):
+    """Ask the AI about the parties that still have no suggestion (at most 90 per call, biggest first). The
+    answers are only suggestions: they are stored and pre-filled on the Classify by party screen."""
+    if not _perm_view_bank(current_user):
+        raise HTTPException(403, "Access denied.")
+    acct = await db.bank_accounts.find_one({"id": bank_account_id}, {"_id": 0, "company_id": 1})
+    if not acct:
+        raise HTTPException(404, "Bank account not found.")
+    company_id = acct.get("company_id", "")
+    data = await party_groups(bank_account_id, current_user)
+    asked_before = {(r.get("direction"), r.get("key")) for r in await db.bank_party_ai.find({"company_id": company_id}, {"_id": 0, "direction": 1, "key": 1}).to_list(50000)}
+    todo = [g for g in data["groups"] if not g["hint"] and (g["direction"], g["key"]) not in asked_before][:90]
+    if not todo:
+        return {"asked": 0, "suggested": 0, "available": True}
+    coa = await db.chart_of_accounts.find({"company_id": company_id}, {"_id": 0}).to_list(5000)
+    from backend import bank_ai_suggest as _ai
+    return await _ai.suggest_for_groups(db, company_id, todo, coa, await _sales_already_booked(company_id))
 
 
 @router.post("/bank-accounts/{bank_account_id}/split-party")

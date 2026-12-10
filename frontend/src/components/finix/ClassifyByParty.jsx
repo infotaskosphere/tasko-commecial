@@ -1,6 +1,6 @@
 // Classify by party: lines still waiting for a head are grouped by who they are from/to. Pick a head once per
 // party and every line of that party is classified; Finix remembers the party for future uploads.
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { ArrowLeft, Building2, Check, CheckCircle2, Landmark, ListChecks, Scissors, Search, Sparkles, StickyNote, Users } from 'lucide-react';
 import CompanyBar from '@/components/finix/CompanyBar.jsx';
@@ -89,6 +89,16 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
     } finally { setLoading(false); }
   }, [account.id]);
   useEffect(() => { load(false); }, [load]);
+  // Once per account per visit, ask the AI about the parties nothing else could name. They arrive as pre-filled
+  // suggestions (never ticked, never applied) and the screen quietly refreshes the hints.
+  const aiTried = useRef({});
+  useEffect(() => {
+    if (loading || !groups.length || aiTried.current[account.id] || !groups.some((g) => !g.hint)) return;
+    aiTried.current[account.id] = true;
+    api.post(`/bank-accounts/${account.id}/ai-suggest`, null, { timeout: 180000 })
+      .then(({ data }) => { if (data?.suggested) load(true); })
+      .catch(() => {});
+  }, [loading, groups, account.id, load]);
   useEffect(() => { setPage(1); }, [dir, onlyHint, search, pageSize]);
 
   const heads = useMemo(() => {
@@ -368,7 +378,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
                         suggestedId={g.hint?.coa_account_id} recentIds={recent}
                         onChange={(v) => setPick(g, v)} onAddNew={(text) => openNewHead(g, text)} />
                       <div className="text-xs text-slate-400 mt-1">
-                        {g.hint ? (g.hint.source === 'learned' ? 'Taught earlier' : g.hint.source === 'similar' ? `Similar to ${g.hint.similar_to || 'a party you taught'}` : 'Suggested from narration') : (g.category ? `Looks like ${g.category}` : 'No suggestion')}
+                        {g.hint ? (g.hint.source === 'learned' ? 'Taught earlier' : g.hint.source === 'similar' ? `Similar to ${g.hint.similar_to || 'a party you taught'}` : g.hint.source === 'ai' ? `AI suggestion${g.hint.confidence ? ` · ${Math.round(g.hint.confidence * 100)}%` : ''}` : 'Suggested from narration') : (g.category ? `Looks like ${g.category}` : 'No suggestion')}
                       </div>
                     </td>
                     <td className="p-3">{applyBtn(g)}</td>

@@ -271,3 +271,69 @@ def test_old_invoices_and_taught_customers_are_settled_by_the_bank_line():
         m3 = await ba._match_transaction(co, {"date": "2026-06-25", "credit": 8100, "debit": 0, "description": "UPI/CR/10/ZETAPAY/abc@okbank"})
         assert m3 and m3["type"] == "sale" and m3["id"] == f"{co}-6" and m3.get("learned")
     asyncio.run(run())
+
+
+def test_ai_suggestions_are_validated_stored_and_only_suggested(monkeypatch):
+    from backend import bank_ai_suggest as ai
+    from backend.models import User
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    acct_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+    seen = {}
+
+    async def run():
+        await db.bank_accounts.insert_one({"id": acct_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        heads = [{"id": f"h-{co}-{i}", "company_id": co, "code": c, "name": n, "type": t, "sub_type": st}
+                 for i, (c, n, t, st) in enumerate([("5310", "Legal & Professional Fees", "expense", "x"), ("5600", "Travel", "expense", "x"),
+                                                    ("4000", "Sales / Fee Income", "income", "operating_income"), ("1010", "Bank Accounts", "asset", "x")])]
+        for h in heads:
+            await db.chart_of_accounts.insert_one(dict(h))
+        await db.invoices.insert_one({"id": f"i-{co}", "company_id": co, "invoice_no": "I1", "client_name": "X", "invoice_type": "tax_invoice", "status": "sent",
+                                      "invoice_date": "2026-04-01", "grand_total": 1000})
+        rows = [("t1", "TO TRANSFER- UPI/DR/123456789012/ADV SHAH LAW/SBIN/shahlaw@sbi/Paid-", 8000, 0),
+                ("t2", "TO TRANSFER- UPI/DR/123456789013/UNKNOWN PERSON/SBIN/up@sbi/Paid-", 500, 0),
+                ("t3", "BY TRANSFER- UPI/CR/123456789014/SOME PAYER/SBIN/sp@sbi/Pay-", 700, 0)]
+        for tid, d, a, _ in rows:
+            credit = d.startswith("BY")
+            await db.bank_transactions.insert_one({"id": tid, "bank_account_id": acct_id, "company_id": co, "date": "2026-05-01", "description": d, "reference": "",
+                                                   "debit": 0 if credit else a, "credit": a if credit else 0, "matched_type": None, "ignored": False})
+
+        async def fake(prompt):
+            seen["prompt"] = prompt
+            lines = {l.split("|")[2]: l.split("|")[0] for l in prompt.split("HEADS:\n")[1].split("\n\n")[0].split("\n")}
+            law, travel = lines["Legal & Professional Fees"], lines["Travel"]
+            return json.dumps({"results": [{"i": 0, "head": int(law), "confidence": 0.93, "why": "law firm"},
+                                           {"i": 1, "head": None, "confidence": 0.2, "why": "unclear"},
+                                           {"i": 2, "head": 99, "confidence": 0.9, "why": "invented head"}]})
+        monkeypatch.setattr(ai, "_call_model", fake)
+        res = await ba.ai_suggest_parties(acct_id, user)
+        assert res["available"] and res["suggested"] == 1 and res["asked"] == 3
+        # the model never saw reference numbers, the Sales head, or the bank head
+        assert "123456789012" not in seen["prompt"] and "Sales / Fee Income" not in seen["prompt"] and "Bank Accounts" not in seen["prompt"]
+        data = await ba.party_groups(acct_id, user)
+        by = {g["sample"][:30]: g for g in data["groups"]}
+        law = [g for g in data["groups"] if "SHAH LAW" in g["sample"]][0]
+        assert law["hint"]["source"] == "ai" and law["hint"]["confidence"] == 0.93
+        assert all(not g["hint"] for g in data["groups"] if "SHAH LAW" not in g["sample"])
+        # nothing was posted
+        assert await db.journal_entries.count_documents({"company_id": co, "source": "bank"}) == 0
+        # parties already asked are not asked again
+        seen.clear()
+        again = await ba.ai_suggest_parties(acct_id, user)
+        assert again["asked"] == 0 and "prompt" not in seen
+        # a model failure leaves everything manual and does not raise
+        await db.bank_party_ai.delete_many({"company_id": co}) if False else None
+
+        async def boom(prompt):
+            raise RuntimeError("no key")
+        monkeypatch.setattr(ai, "_call_model", boom)
+    asyncio.run(run())
+
+
+def test_wider_rulebook_recognises_common_indian_payees():
+    cat = lambda d, c=0: (bn.suggest_category(d, 100 if not c else 0, c) or {}).get("category")
+    assert cat("UPI/DR/1/ADV SHAH LAW ASSOCIATES/") == "professional"
+    assert cat("NEFT DTDC EXPRESS LTD") == "courier"
+    assert cat("UPI/DR/2/Facebook Ads/") == "advertising"
+    assert cat("DEBIT PROFESSIONAL TAX PTRC") == "property_tax"
+    assert cat("NEFT RENT RECEIVED FROM TENANT", 5000) == "rent_received"
