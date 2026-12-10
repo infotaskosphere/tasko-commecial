@@ -9,6 +9,7 @@ import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MiniLoader } from '@/components/ui/GifLoader.jsx';
+import HeadPicker from '@/components/finix/HeadPicker.jsx';
 
 const PAGE_SIZES = [25, 50, 100];
 const NEW_HEAD = '__new__';
@@ -42,6 +43,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
   const [detail, setDetail] = useState(null);
   const [newHead, setNewHead] = useState(null); // { group, name, type, code }
   const [savingHead, setSavingHead] = useState(false);
+  const [recent, setRecent] = useState([]);
   const [loading, setLoading] = useState(true);
   const [groups, setGroups] = useState([]);
   const [lineCount, setLineCount] = useState(0);
@@ -58,8 +60,8 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
 
   const gid = (g) => `${g.direction}|${g.key}`;
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (keep = false) => {
+    if (!keep) setLoading(true);
     try {
       const { data } = await api.get(`/bank-accounts/${account.id}/party-groups`);
       const list = data.groups || [];
@@ -67,13 +69,20 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
       setLineCount(data.lines || 0);
       const pre = {};
       list.forEach((g) => { if (g.hint?.coa_account_id) pre[`${g.direction}|${g.key}`] = g.hint.coa_account_id; });
-      setPicks(pre);
-      setTicked({});
+      const present = new Set(list.map((g) => `${g.direction}|${g.key}`));
+      if (keep) {
+        // Keep what you already chose and ticked for the parties still waiting; drop only the ones just classified.
+        setPicks((old) => { const n = { ...pre }; Object.keys(old).forEach((k) => { if (present.has(k) && old[k]) n[k] = old[k]; }); return n; });
+        setTicked((old) => { const n = {}; Object.keys(old).forEach((k) => { if (present.has(k) && old[k]) n[k] = true; }); return n; });
+      } else {
+        setPicks(pre);
+        setTicked({});
+      }
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not load the parties');
     } finally { setLoading(false); }
   }, [account.id]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(false); }, [load]);
   useEffect(() => { setPage(1); }, [dir, onlyHint, search, pageSize]);
 
   const heads = useMemo(() => {
@@ -119,7 +128,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
     const next = used.length ? Math.max(...used) + 10 : t.range[0] + 100;
     return String(Math.min(next, t.range[1] - 1));
   };
-  const openNewHead = (g) => setNewHead({ group: g, name: '', type: g.direction === 'credit' ? 'income' : 'expense', code: nextCode(g.direction === 'credit' ? 'income' : 'expense') });
+  const openNewHead = (g, text = '') => setNewHead({ group: g, name: text || '', type: g.direction === 'credit' ? 'income' : 'expense', code: nextCode(g.direction === 'credit' ? 'income' : 'expense') });
   const saveNewHead = async () => {
     if (!newHead.name.trim() || !newHead.code.trim()) { toast.error('Name and code are required'); return; }
     const t = NEW_HEAD_TYPES.find((x) => x.id === newHead.type) || NEW_HEAD_TYPES[0];
@@ -129,6 +138,8 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
       toast.success(`Head "${data.name}" created`);
       onHeadAdded && onHeadAdded(data);
       setPick(newHead.group, data.id);
+      setRecent((r) => [data.id, ...r.filter((x) => x !== data.id)].slice(0, 6));
+      setRecent((r) => [data.id, ...r.filter((x) => x !== data.id)].slice(0, 6));
       setNewHead(null);
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not create the head');
@@ -145,7 +156,8 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
       setDone((d) => ({ parties: d.parties + list.length, lines: d.lines + (data.classified || 0) }));
       if (data.failed) toast.warning(`${data.classified} lines classified · ${data.failed} could not be posted`);
       else toast.success(`${data.classified} lines classified${learn ? ' · Finix will remember these parties' : ''}`);
-      await load();
+      setRecent((r) => [...new Set([...list.map((g) => picks[gid(g)]), ...r])].filter(Boolean).slice(0, 6));
+      await load(true);
       onChanged && onChanged();
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not classify these parties');
@@ -263,16 +275,9 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
                       </button>
                     </td>
                     <td className="p-3">
-                      <select value={pick} onChange={(e) => (e.target.value === NEW_HEAD ? openNewHead(g) : setPick(g, e.target.value))} aria-label={`Head for ${g.party}`}
-                        style={{ ...APP_FONT, width: 300, height: 32, border: `1px solid ${pick ? '#1f6fb2' : '#cbd5e1'}`, background: pick ? '#eff6ff' : '#fff', padding: '0 8px', fontSize: 13, fontWeight: pick ? 600 : 400, borderRadius: 0 }}>
-                        <option value="">Choose head…</option>
-                        <option value={NEW_HEAD}>+ Add new head…</option>
-                        {Object.entries(heads).sort((x, y) => TYPE_ORDER.indexOf(x[0]) - TYPE_ORDER.indexOf(y[0])).map(([type, list]) => (
-                          <optgroup key={type} label={TYPE_TITLE[type] || type}>
-                            {list.map((a) => <option key={a.id} value={a.id} title={a.code ? `${a.code} · ${a.name}` : a.name}>{a.name}</option>)}
-                          </optgroup>
-                        ))}
-                      </select>
+                      <HeadPicker heads={heads} value={pick} ariaLabel={`Head for ${g.party}`} direction={g.direction}
+                        suggestedId={g.hint?.coa_account_id} recentIds={recent}
+                        onChange={(v) => setPick(g, v)} onAddNew={(text) => openNewHead(g, text)} />
                       <div className="text-xs text-slate-400 mt-1">
                         {g.hint ? (g.hint.source === 'learned' ? 'Taught earlier' : 'Suggested from narration') : (g.category ? `Looks like ${g.category}` : 'No suggestion')}
                       </div>
