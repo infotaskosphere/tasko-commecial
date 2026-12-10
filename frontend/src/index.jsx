@@ -13,6 +13,7 @@ import "./master-data-ui.css";
 import "./commercial-final-overrides.css";
 import "./commercial-console-layout-fixes.css";
 import "./roles-page-visibility-fix.css";
+import "./save-buttons.css";
 // Explicit extensions for Vite
 import App from "./App.jsx";
 
@@ -136,6 +137,8 @@ import "./lib/commercialStaffGuard.js";
 import "./lib/profileUpdateCompat.js";
 // OneNexa shell/module branding and EngageX module navigation.
 import "./module-branding.js";
+import { watchSaveButtons } from "./lib/saveButtons.js";
+watchSaveButtons();
 
 /**
  * Taskosphere - Main Entry Point

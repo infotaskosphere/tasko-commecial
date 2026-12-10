@@ -110,6 +110,31 @@ async def _role_docs() -> Dict[str, dict]:
     return {d["key"]: d for d in docs}
 
 
+# "<module>.<page_flag>" -> the actions that page declares in the catalogue.
+_PAGE_ACTIONS: Dict[str, List[str]] = {
+    f"{mod_key}.{p['flag']}": list(p.get("actions", ["view"]))
+    for mod_key, m in MODULE_HIERARCHY.items()
+    for p in m["pages"]
+}
+_PAGE_FLAG_BY_KEY: Dict[str, str] = {
+    f"{mod_key}.{p['flag']}": p["flag"] for mod_key, m in MODULE_HIERARCHY.items() for p in m["pages"]
+}
+
+
+def _clean_matrix(raw: Optional[Dict[str, Any]], perms: Dict[str, bool]) -> Dict[str, List[str]]:
+    """Per-page action grants for a role. Only known pages, only actions the page declares,
+    and nothing for a page whose switch (or module) is off."""
+    out: Dict[str, List[str]] = {}
+    for key, actions in (raw or {}).items():
+        allowed = _PAGE_ACTIONS.get(key)
+        if allowed is None or not isinstance(actions, (list, tuple)):
+            continue
+        if not perms.get(_PAGE_FLAG_BY_KEY[key], False):
+            continue
+        out[key] = [a for a in allowed if a in set(actions)]
+    return out
+
+
 async def _user_counts() -> Dict[str, int]:
     counts: Dict[str, int] = {}
     users = await db.users.find({}, {"_id": 0, "role": 1, "role_key": 1}).to_list(5000)
@@ -131,8 +156,9 @@ def _compose(key: str, doc: Optional[dict], builtin: bool, base_role: str) -> di
         "description": (doc or {}).get("description") or meta.get("description") or "",
         "base_role": base_role,
         "is_builtin": builtin,
-        "is_customized": bool(doc and doc.get("permissions")),
+        "is_customized": bool(doc and (doc.get("permissions") or doc.get("governance_matrix"))),
         "permissions": permissions,
+        "governance_matrix": _clean_matrix((doc or {}).get("governance_matrix"), permissions),
         "updated_at": (doc or {}).get("updated_at"),
     }
 
@@ -184,6 +210,7 @@ class RoleIn(BaseModel):
     description: Optional[str] = ""
     base_role: str = "staff"
     permissions: Dict[str, Any] = Field(default_factory=dict)
+    governance_matrix: Optional[Dict[str, Any]] = None
     clone_from: Optional[str] = None
 
 
@@ -192,6 +219,7 @@ class RoleUpdate(BaseModel):
     label: Optional[str] = None
     description: Optional[str] = None
     permissions: Optional[Dict[str, Any]] = None
+    governance_matrix: Optional[Dict[str, Any]] = None
 
 
 def _slug(text: str) -> str:
@@ -219,8 +247,10 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
         permissions = dict(source["permissions"])
         permissions.update({k: bool(v) for k, v in (payload.permissions or {}).items() if k in GOVERNABLE_FLAGS})
         permissions = _enforce_hierarchy(permissions)
+        matrix_in = payload.governance_matrix if payload.governance_matrix is not None else source.get("governance_matrix")
     else:
         permissions = _clean_permissions(payload.permissions)
+        matrix_in = payload.governance_matrix
 
     doc = {
         "key": key,
@@ -228,6 +258,7 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
         "description": (payload.description or "").strip(),
         "base_role": payload.base_role,
         "permissions": permissions,
+        "governance_matrix": _clean_matrix(matrix_in, permissions),
         "created_by": current_user.id,
         "created_at": _now(),
         "updated_at": _now(),
@@ -261,6 +292,10 @@ async def update_role(key: str, payload: RoleUpdate, current_user: User = Depend
         merged = _base_template(base_role)
         merged.update({k: bool(v) for k, v in payload.permissions.items() if k in GOVERNABLE_FLAGS})
         updates["permissions"] = _enforce_hierarchy(merged)
+    if payload.permissions is not None or payload.governance_matrix is not None:
+        final_perms = updates.get("permissions") or _compose(key, existing, is_builtin, base_role)["permissions"]
+        matrix_src = payload.governance_matrix if payload.governance_matrix is not None else (existing or {}).get("governance_matrix")
+        updates["governance_matrix"] = _clean_matrix(matrix_src, final_perms)
 
     await db[ROLE_DEFS].update_one({"key": key}, {"$set": updates}, upsert=True)
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, old_data=existing, new_data=updates)
@@ -314,6 +349,8 @@ async def apply_role_to_users(key: str, current_user: User = Depends(get_current
     }
     users = await db.users.find(query, {"_id": 0, "id": 1}).to_list(5000)
     sets = {f"permissions.{f}": v for f, v in role["permissions"].items()}
+    if role.get("governance_matrix"):
+        sets["permissions.governance_matrix"] = role["governance_matrix"]
     for u in users:
         await db.users.update_one({"id": u["id"]}, {"$set": sets})
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"applied_to": len(users)})
@@ -412,6 +449,8 @@ async def assign_role(user_id: str, payload: AssignRoleIn, current_user: User = 
     updates: Dict[str, Any] = {"role": role["base_role"], "role_key": role["key"]}
     if payload.apply_defaults:
         updates.update({f"permissions.{f}": v for f, v in role["permissions"].items()})
+        if role.get("governance_matrix"):
+            updates["permissions.governance_matrix"] = role["governance_matrix"]
     await db.users.update_one({"id": user_id}, {"$set": updates})
     await create_audit_log(
         current_user, "UPDATE", "users", record_id=user_id,
@@ -451,6 +490,8 @@ async def create_employee(payload: EmployeeIn, current_user: User = Depends(get_
 
     base_template = dict(DEFAULT_ROLE_PERMISSIONS.get(role["base_role"], {}))
     base_template.update(role["permissions"])
+    if role.get("governance_matrix"):
+        base_template["governance_matrix"] = role["governance_matrix"]
 
     doc = {
         "id": str(uuid.uuid4()),

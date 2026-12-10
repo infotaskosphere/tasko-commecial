@@ -1,0 +1,25 @@
+/* Every Save button is green (see lib/saveButtons.js, which marks them). Specificity is raised on
+   purpose: older banner and button rules in this app use !important and ids. */
+html body button[data-save-btn="1"],
+html body input[type="submit"][data-save-btn="1"],
+#root#root button[data-save-btn="1"],
+#root#root main button[data-save-btn="1"],
+#root#root main [style*="linear-gradient"] button[data-save-btn="1"] {
+  background: #16a34a !important;
+  background-image: none !important;
+  border-color: #15803d !important;
+  color: #ffffff !important;
+}
+html body button[data-save-btn="1"]:hover:not(:disabled),
+#root#root button[data-save-btn="1"]:hover:not(:disabled),
+#root#root main button[data-save-btn="1"]:hover:not(:disabled) {
+  background: #15803d !important;
+  border-color: #166534 !important;
+}
+html body button[data-save-btn="1"]:disabled,
+#root#root button[data-save-btn="1"]:disabled {
+  background: #16a34a !important;
+  opacity: 0.55;
+}
+html body button[data-save-btn="1"] svg,
+#root#root button[data-save-btn="1"] svg { color: #ffffff !important; }

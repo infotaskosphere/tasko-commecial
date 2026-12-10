@@ -408,7 +408,7 @@ button.roles-toggle-switch {
   max-height: 24px !important;
   padding: 2px !important;
   border: 1px solid #cbd5e1 !important;
-  border-radius: 9999px !important;
+  border-radius: 0 !important;
   background-color: #cbd5e1 !important;
   cursor: pointer !important;
   transition: background-color 200ms ease, border-color 200ms ease !important;
@@ -437,7 +437,7 @@ button.roles-toggle-switch .roles-toggle-knob {
   height: 18px !important;
   min-height: 18px !important;
   max-height: 18px !important;
-  border-radius: 9999px !important;
+  border-radius: 0 !important;
   background-color: #ffffff !important;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25) !important;
   transform: translateX(0) !important;

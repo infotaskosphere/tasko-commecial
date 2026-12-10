@@ -24,7 +24,10 @@ import {
 import AccessGovernancePanel, { GovCard } from '@/components/governance/AccessGovernancePanel';
 import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/ActivityScopePicker';
 import { DEFAULT_ROLE_PERMISSIONS, PERMISSION_TEMPLATE_ROLES } from '@/lib/permissionTemplates';
-import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, permTabs as PERM_TABS, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
+import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
+import { HIGH_RISK_FLAGS } from '@/lib/permissionGuidance';
+import { currentDepartments } from '@/lib/departments';
+import { roleLabel } from '@/lib/userIdentity';
 
 const TXT = { overflowWrap: 'break-word', wordBreak: 'normal' };
 const PERMISSION_ICON_MAP = {
@@ -35,50 +38,6 @@ const PERMISSION_ICON_MAP = {
 };
 
 const initialOf = (u) => (u.full_name || u.email || '?').trim().charAt(0).toUpperCase();
-
-function PermissionMatrixSummary({ permissions }) {
-  const moduleKeys = [
-    'can_access_taskosphere', 'can_access_finix', 'can_access_aiweave',
-    'can_access_compliance', 'can_access_records', 'can_access_proposals',
-    'can_access_people_matrix',
-    'can_manage_invoices', 'can_view_sale', 'can_view_purchase', 'can_view_bank',
-    'can_view_chart_of_accounts', 'can_manage_chart_of_accounts',
-    'can_view_journal_entries', 'can_post_journal_entries', 'can_match_bank',
-    'can_view_accounting_reports', 'can_view_passwords', 'can_edit_passwords',
-    'can_view_gst_reconciliation', 'can_view_trademark_sphere', 'can_view_client_portal',
-    'can_reset_client_passwords', 'can_manage_whatsapp', 'can_create_quotations',
-    'can_view_mis_report', 'can_manage_mis_report', 'can_view_salary_slips',
-    'can_manage_salary_slips', 'can_view_recruitment', 'can_manage_recruitment',
-  ];
-  const all = [...GLOBAL_PERMS, ...OPS_PERMS, ...EDIT_PERMS];
-  const granted = all.filter((p) => permissions?.[p.key]).length +
-    MODULE_PERM_KEYS.filter((key) => permissions?.[key]).length;
-  const total = all.length + MODULE_PERM_KEYS.length;
-  const pct = total ? Math.round((granted / total) * 100) : 0;
-  return (
-    <GovCard icon={ShieldCheck} title="Permission Coverage" badge={`${granted}/${total}`} color={HUB_COLORS.emeraldGreen}>
-      <div className="p-4 flex flex-wrap items-center gap-4">
-        <div className="relative w-16 h-16 shrink-0">
-          <svg className="w-full h-full -rotate-90" viewBox="0 0 48 48">
-            <circle cx="24" cy="24" r="20" fill="none" className="text-slate-200 dark:text-slate-700" stroke="currentColor" strokeWidth="5" />
-            <circle cx="24" cy="24" r="20" fill="none" className="text-emerald-500" stroke="currentColor" strokeWidth="5"
-              strokeDasharray={2 * Math.PI * 20}
-              strokeDashoffset={2 * Math.PI * 20 * (1 - pct / 100)}
-              strokeLinecap="round" />
-          </svg>
-          <span className="absolute inset-0 flex items-center justify-center text-sm font-black text-slate-800 dark:text-slate-100">{pct}%</span>
-        </div>
-        <div className="min-w-[220px] flex-1">
-          <p className="text-lg font-bold text-slate-900 dark:text-white">Permission Coverage</p>
-          <p className="text-sm text-slate-500 dark:text-slate-400">{granted} of {total} permissions enabled</p>
-          <div className="mt-2 h-1.5 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-700">
-            <div className="h-full bg-emerald-500 transition-all duration-500" style={{ width: `${pct}%` }} />
-          </div>
-        </div>
-      </div>
-    </GovCard>
-  );
-}
 
 function PermToggleRow({ item, permissions, setPermissions, disabled }) {
   const Icon = PERMISSION_ICON_MAP[item.icon] || FileText;
@@ -222,7 +181,7 @@ export default function PermissionMatrix() {
   const [permissionsLoading, setPermissionsLoading] = useState(false);
   const [permissions, setPermissions] = useState({});
   const [baseline, setBaseline] = useState({});
-  const [activePermTab, setActivePermTab] = useState('modules');
+  const [activePermTab, setActivePermTab] = useState('open');
   const [saving, setSaving] = useState(false);
   const [permissionTemplates] = useState(DEFAULT_ROLE_PERMISSIONS);
 
@@ -230,25 +189,6 @@ export default function PermissionMatrix() {
   // "Quick Reset" row's tab strip below as an in-page jump-to nav — every
   // section stays rendered on screen at once (no tab hides a category); the
   // buttons just scroll the already-visible section into view.
-  const modulesSectionRef = useRef(null);
-  const viewSectionRef = useRef(null);
-  const opsSectionRef = useRef(null);
-  const editSectionRef = useRef(null);
-  const crossSectionRef = useRef(null);
-  const clientsSectionRef = useRef(null);
-  const sectionRefsById = {
-    modules: modulesSectionRef,
-    view: viewSectionRef,
-    ops: opsSectionRef,
-    edit: editSectionRef,
-    cross: crossSectionRef,
-    clients: clientsSectionRef,
-  };
-  const jumpToSection = (id) => {
-    setActivePermTab(id);
-    sectionRefsById[id]?.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
   useEffect(() => {
     (async () => {
       try {
@@ -287,7 +227,7 @@ export default function PermissionMatrix() {
         const next = data || {};
         setPermissions(next);
         setBaseline(next);
-        setActivePermTab('modules');
+        setActivePermTab('open');
       } catch {
         if (alive) toast.error('Could not load this user\'s permissions');
       } finally {
@@ -343,8 +283,47 @@ export default function PermissionMatrix() {
   const applyPermissionTemplate = (role) => {
     const template = permissionTemplates?.[role] || DEFAULT_ROLE_PERMISSIONS?.[role] || {};
     setPermissions({ ...template });
-    toast.info(`Reset to ${role} template — click Save changes to apply`);
+    toast.info(`Started from the ${role} template — press Save permissions to apply`);
   };
+
+  const TABS3 = [
+    { id: 'open', label: '1 · What they can open', hint: 'Modules and pages' },
+    { id: 'change', label: '2 · What they can change', hint: 'Create, edit, delete, approve' },
+    { id: 'see', label: '3 · Whose data they see', hint: 'Own, department, others, clients' },
+  ];
+
+  const summary = useMemo(() => {
+    const all = [...GLOBAL_PERMS, ...OPS_PERMS, ...EDIT_PERMS];
+    const granted = all.filter((p) => permissions?.[p.key]).length + MODULE_PERM_KEYS.filter((key) => permissions?.[key]).length;
+    const total = all.length + MODULE_PERM_KEYS.length;
+    const on = (k) => permissions?.[k] === true;
+    const yes = [];
+    const no = [];
+    (on('can_edit_tasks') ? yes : no).push(on('can_edit_tasks') ? 'Can edit tasks' : 'Cannot edit tasks');
+    (on('can_edit_clients') ? yes : no).push(on('can_edit_clients') ? 'Can edit any client' : 'Edits only clients assigned to them');
+    yes.push(on('can_view_all_clients') ? 'Sees every client' : 'Sees clients of their own department');
+    if (on('can_assign_clients')) yes.push('Can assign clients to others');
+    (on('can_access_finix') ? yes : no).push(on('can_access_finix') ? 'Can open Finix' : 'Cannot open Finix');
+    (on('can_view_passwords') ? yes : no).push(on('can_view_passwords') ? 'Can view passwords' : 'Cannot open Password Vault');
+    (on('can_delete_data') ? yes : no).push(on('can_delete_data') ? 'Can delete data' : 'Cannot delete data');
+    const risky = [...HIGH_RISK_FLAGS].filter((f) => permissions?.[f] === true)
+      .map((f) => f.replace(/^can_/, '').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()));
+    return { granted, total, pct: total ? Math.round((granted / total) * 100) : 0, yes, no, risky };
+  }, [permissions]);
+
+  const deptLabels = (selectedUser?.departments || []).map((d) => currentDepartments().label(d)).filter(Boolean);
+  const tabBtn = (t) => (
+    <button
+      key={t.id}
+      type="button"
+      onClick={() => setActivePermTab(t.id)}
+      aria-pressed={activePermTab === t.id}
+      className={`border-b-[3px] px-5 py-3 text-left transition-colors ${activePermTab === t.id ? 'border-[#0f2a5c] bg-blue-50/60 text-[#0f2a5c] dark:bg-slate-800 dark:text-white' : 'border-transparent text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/60'}`}
+    >
+      <span className="block text-sm font-semibold">{t.label}</span>
+      <span className="block text-[11px] font-normal text-slate-400">{t.hint}</span>
+    </button>
+  );
 
   return (
     <PageShell>
@@ -352,179 +331,142 @@ export default function PermissionMatrix() {
         icon={ShieldCheck}
         eyebrow="Admin"
         title="Permission Governance"
-        subtitle="Module → Page → Action access, per user. The same permission scopes used in Users are available here."
-      />
-
-      <StatRow
-        columns={3}
-        items={[
-          { icon: UsersIcon, label: 'Team members', value: users.length, color: HUB_COLORS.mediumBlue },
-          { icon: ShieldCheck, label: 'Admins (unrestricted)', value: adminCount, color: HUB_COLORS.emeraldGreen },
-          { icon: UserCog, label: 'Editing', value: <span className="block truncate max-w-full" title={editingName}>{editingName}</span>, color: '#7C3AED' },
-        ]}
+        subtitle="Choose what each person can open, change and see — in three simple steps."
       />
 
       {loading ? (
         <LoadingState label="Loading permission matrix…" />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(220px,260px)_minmax(0,1fr)] gap-5 items-start min-w-0">
-          <GovCard icon={UsersIcon} title="Users" badge={filteredUsers.length} className="w-full lg:sticky lg:top-2" bodyClassName="p-3 space-y-3">
+        <div className="grid grid-cols-1 gap-4 pb-20 min-w-0 items-start xl:grid-cols-[260px_minmax(0,1fr)_310px]">
+          <GovCard icon={UsersIcon} title="People" badge={filteredUsers.length} className="w-full xl:sticky xl:top-2" bodyClassName="p-3 space-y-3">
             <div className="relative w-full min-w-0">
               <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-              <Input className="pl-8" placeholder="Search users…" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Input className="pl-8" placeholder="Search people…" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
-            <div className="w-full min-w-0 space-y-1 max-h-[45vh] lg:max-h-[60vh] overflow-y-auto overflow-x-hidden">
-              {filteredUsers.length === 0 && <p style={TXT} className="text-xs text-slate-400 py-6 text-center">No users match &ldquo;{search}&rdquo;.</p>}
+            <div className="w-full min-w-0 space-y-1 max-h-[45vh] xl:max-h-[62vh] overflow-y-auto overflow-x-hidden">
+              {filteredUsers.length === 0 && <p style={TXT} className="text-xs text-slate-400 py-6 text-center">No one matches &ldquo;{search}&rdquo;.</p>}
               {filteredUsers.map((u) => {
                 const active = u.id === selectedUserId;
-                const admin = (u.role || '').toLowerCase() === 'admin';
                 return (
                   <button key={u.id} type="button" onClick={() => setSelectedUserId(u.id)} title={u.email || undefined} aria-pressed={active}
-                    className={`w-full min-w-0 text-left px-2.5 py-2 flex items-center gap-3 border-l-[3px] cursor-pointer transition-colors ${active ? 'border-[#1F6FB2] bg-[#1F6FB2]/10' : `border-transparent ${isDark ? 'hover:bg-slate-700/50' : 'hover:bg-slate-100'}`}`}>
-                    <span className="flex items-center justify-center w-8 h-8 shrink-0 text-xs font-bold text-white" style={{ background: `linear-gradient(135deg, ${HUB_COLORS.deepBlue}, ${HUB_COLORS.mediumBlue})` }}>{initialOf(u)}</span>
+                    className={`w-full min-w-0 text-left px-2.5 py-2 flex items-center gap-3 border-l-[3px] cursor-pointer transition-colors ${active ? 'border-[#0f2a5c] bg-blue-50/70 dark:bg-slate-800' : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/60'}`}>
+                    <span className="flex items-center justify-center w-8 h-8 shrink-0 text-xs font-bold text-white bg-[#0f2a5c]">{initialOf(u)}</span>
                     <span className="min-w-0 flex-1">
-                      <span style={TXT} className={`block truncate text-sm ${active ? 'font-bold' : 'font-semibold'} ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{u.full_name || u.email}</span>
-                      <span style={TXT} className="block truncate text-[11px] text-slate-400 capitalize">{u.role || 'user'}</span>
+                      <span style={TXT} className="block truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{u.full_name || u.email}</span>
+                      <span style={TXT} className="block truncate text-[11px] text-slate-400 capitalize">{roleLabel(u)}</span>
                     </span>
-                    {admin && <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />}
+                    {active && changes > 0 && <span className="bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">edited</span>}
                   </button>
                 );
               })}
             </div>
           </GovCard>
 
-          <div className="w-full min-w-0 max-w-full space-y-4">
+          <div className="min-w-0 border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
             {!selectedUserId ? (
-              <GovCard icon={KeyRound} title="Access Governance">
-                <EmptyState icon={KeyRound} title="Pick a user" hint="Select someone on the left to review and change what they can reach." />
-              </GovCard>
+              <EmptyState icon={KeyRound} title="Pick a person" hint="Select someone on the left to review and change what they can reach." />
             ) : permissionsLoading ? (
               <LoadingState label="Loading access governance…" />
             ) : (
               <>
-                <PermissionMatrixSummary permissions={permissions} />
-                <div className="w-full min-w-0 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2">
-                  <div className="flex items-center gap-2 flex-wrap mb-2">
-                    <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Quick Reset:</span>
-                    {PERMISSION_TEMPLATE_ROLES.map((role) => (
-                      <button
-                        key={role}
-                        type="button"
-                        onClick={() => applyPermissionTemplate(role)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border-2 transition-all hover:shadow-sm capitalize"
-                      >
-                        {role === 'admin' ? 'Admin' : role === 'manager' ? 'Manager' : 'Staff'} Template
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 w-full min-w-0">
-                    {PERM_TABS.map((tab) => {
-                      const TabIcon = PERMISSION_ICON_MAP[tab.icon] || FileText;
-                      const active = activePermTab === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => jumpToSection(tab.id)}
-                          aria-current={active ? 'page' : undefined}
-                          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold text-xs transition-all whitespace-nowrap ${
-                            active
-                              ? 'text-white shadow-md'
-                              : isDark
-                                ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:text-slate-200 hover:border-slate-600'
-                                : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
-                          }`}
-                          style={active ? { background: 'linear-gradient(135deg,#0D3B66,#1F6FB2)' } : {}}
-                        >
-                          <TabIcon className="h-3.5 w-3.5 shrink-0" />
-                          <span>{tab.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 mt-2 border-t border-slate-100 dark:border-slate-700">
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                      <span style={TXT}>
-                        Editing <strong className="text-slate-700 dark:text-slate-200">{editingName}</strong>
-                      </span>
-                      {changes > 0 && <span className="font-bold text-amber-600">{changes} unsaved</span>}
+                <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center bg-[#0f2a5c] text-base font-bold text-white">{selectedUser ? initialOf(selectedUser) : '?'}</span>
+                    <div className="min-w-0">
+                      <div className="truncate text-base font-bold">{editingName}</div>
+                      <div className="truncate text-xs text-slate-500">{selectedUser ? roleLabel(selectedUser) : ''}{deptLabels.length ? ` · ${deptLabels.join(', ')}` : ''}</div>
                     </div>
-                    <Button type="button" onClick={handleSave} disabled={saving || changes === 0} className="whitespace-nowrap">
-                      {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-                      Save Permissions
-                    </Button>
                   </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-500">
+                    Start from a template
+                    <select
+                      value=""
+                      onChange={(e) => { if (e.target.value) applyPermissionTemplate(e.target.value); }}
+                      className="border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <option value="">Choose…</option>
+                      {PERMISSION_TEMPLATE_ROLES.map((role) => <option key={role} value={role}>{role === 'admin' ? 'Admin' : role === 'manager' ? 'Manager' : 'Staff'} template</option>)}
+                    </select>
+                  </label>
                 </div>
+                <div className="flex flex-wrap border-y border-slate-200 dark:border-slate-700">{TABS3.map(tabBtn)}</div>
 
-                {(
-                  <div ref={modulesSectionRef} className="scroll-mt-4">
-                    <GovCard icon={Zap} title="Modules — Page — Action Governance" badge="Complete" color={HUB_COLORS.mediumBlue} bodyClassName="p-3">
-                      <AccessGovernancePanel
-                        key={`modules-${selectedUserId}`}
-                        userId={selectedUserId}
-                        value={permissions}
-                        onChange={setPermissions}
-                        isAdminUser={isAdminUser}
-                        showSave={false}
-                      />
-                    </GovCard>
-                  </div>
-                )}
+                <div className="p-4 space-y-4">
+                  {activePermTab === 'open' && (
+                    <AccessGovernancePanel
+                      key={`modules-${selectedUserId}`}
+                      userId={selectedUserId}
+                      value={permissions}
+                      onChange={setPermissions}
+                      isAdminUser={isAdminUser}
+                      showSave={false}
+                    />
+                  )}
 
-                {(
-                  <div ref={viewSectionRef} className="scroll-mt-4">
-                    <GovCard icon={Eye} title="View Permissions" badge={GLOBAL_PERMS.filter((p) => permissions[p.key]).length} color={HUB_COLORS.mediumBlue}>
-                      <div className="p-3 space-y-2">
-                        {GLOBAL_PERMS.map((item) => <PermToggleRow key={item.key} item={item} permissions={permissions} setPermissions={setPermissions} disabled={isEditingDisabled} />)}
+                  {activePermTab === 'change' && (
+                    <>
+                      <div>
+                        <SectionHeader icon={Pencil} title="Create and edit" color="#F59E0B" count={EDIT_PERMS.filter((p) => permissions[p.key]).length} />
+                        <div className="space-y-2">{EDIT_PERMS.map((item) => <PermToggleRow key={item.key} item={item} permissions={permissions} setPermissions={setPermissions} disabled={isEditingDisabled} />)}</div>
                       </div>
-                    </GovCard>
-                  </div>
-                )}
-
-                {(
-                  <div ref={opsSectionRef} className="scroll-mt-4">
-                    <GovCard icon={Settings} title="Operations Permissions" badge={OPS_PERMS.filter((p) => permissions[p.key]).length} color="#7C3AED">
-                      <div className="p-3 space-y-2">
-                        {OPS_PERMS.map((item) => <PermToggleRow key={item.key} item={item} permissions={permissions} setPermissions={setPermissions} disabled={isEditingDisabled} />)}
+                      <div>
+                        <SectionHeader icon={Settings} title="Approve, assign and manage" color="#7C3AED" count={OPS_PERMS.filter((p) => permissions[p.key]).length} />
+                        <div className="space-y-2">{OPS_PERMS.map((item) => <PermToggleRow key={item.key} item={item} permissions={permissions} setPermissions={setPermissions} disabled={isEditingDisabled} />)}</div>
                       </div>
-                    </GovCard>
-                  </div>
-                )}
+                    </>
+                  )}
 
-                {(
-                  <div ref={editSectionRef} className="scroll-mt-4">
-                    <GovCard icon={Pencil} title="Edit Permissions" badge={EDIT_PERMS.filter((p) => permissions[p.key]).length} color="#F59E0B">
-                      <div className="p-3 space-y-2">
-                        {EDIT_PERMS.map((item) => <PermToggleRow key={item.key} item={item} permissions={permissions} setPermissions={setPermissions} disabled={isEditingDisabled} />)}
+                  {activePermTab === 'see' && (
+                    <>
+                      <div>
+                        <SectionHeader icon={Eye} title="What they can see" color={HUB_COLORS.mediumBlue} count={GLOBAL_PERMS.filter((p) => permissions[p.key]).length} />
+                        <div className="space-y-2">{GLOBAL_PERMS.map((item) => <PermToggleRow key={item.key} item={item} permissions={permissions} setPermissions={setPermissions} disabled={isEditingDisabled} />)}</div>
                       </div>
-                    </GovCard>
-                  </div>
-                )}
-
-                {(
-                  <div ref={crossSectionRef} className="scroll-mt-4">
-                    <GovCard icon={UsersIcon} title="Cross-User Permissions" badge="User Data Access" color={HUB_COLORS.emeraldGreen}>
-                      <div className="p-3">
+                      <div>
+                        <SectionHeader icon={UsersIcon} title="Other people's work" color={HUB_COLORS.emeraldGreen} />
                         <CrossUserTab permissions={permissions} users={users} selectedUserId={selectedUserId} setPermissions={setPermissions} isDark={isDark} disabled={isEditingDisabled} />
                       </div>
-                    </GovCard>
-                  </div>
-                )}
-
-                {(
-                  <div ref={clientsSectionRef} className="scroll-mt-4">
-                    <GovCard icon={Briefcase} title="Client Permissions" badge={(permissions?.assigned_clients || []).length} color="#0F766E">
-                      <div className="p-3">
+                      <div>
+                        <SectionHeader icon={Briefcase} title="Clients" color="#0F766E" count={(permissions?.assigned_clients || []).length} />
                         <ClientsTab permissions={permissions} clients={clients} setPermissions={setPermissions} search={clientSearch} setSearch={setClientSearch} disabled={isEditingDisabled} />
                       </div>
-                    </GovCard>
-                  </div>
-                )}
+                    </>
+                  )}
+                </div>
               </>
             )}
+          </div>
+
+          {selectedUserId && !permissionsLoading && (
+            <div className="space-y-3 xl:sticky xl:top-2">
+              <div className="border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Summary</div>
+                <div className="mt-2 text-2xl font-extrabold">{summary.granted}<span className="ml-1 text-sm font-medium text-slate-500">of {summary.total} permissions on</span></div>
+                <div className="mt-2 h-2 bg-slate-200 dark:bg-slate-700"><div className="h-2 bg-[#1F6FB2]" style={{ width: `${summary.pct}%` }} /></div>
+                <ul className="mt-3 space-y-2 text-[13px]">
+                  {summary.yes.map((t) => <li key={t} className="flex gap-2"><span className="font-bold text-emerald-600">✓</span>{t}</li>)}
+                  {summary.no.map((t) => <li key={t} className="flex gap-2 text-slate-500"><span className="font-bold text-slate-400">✕</span>{t}</li>)}
+                </ul>
+              </div>
+              <div className="border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">High-risk access</div>
+                {summary.risky.length === 0
+                  ? <div className="mt-2 inline-block bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700">None granted</div>
+                  : <div className="mt-2 flex flex-wrap gap-1.5">{summary.risky.map((r) => <span key={r} className="bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700">{r}</span>)}</div>}
+                <p className="mt-2 text-xs text-slate-500">Money, passwords and delete rights show here when switched on.</p>
+              </div>
+              <div className="border border-blue-100 bg-blue-50 p-3 text-xs text-blue-900">A page opens only when its module and the page are both on. Turning a module off hides every page in it.</div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {changes > 0 && selectedUserId && (
+        <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 bg-[#0f2a5c] px-5 py-3 text-white shadow-xl">
+          <div className="text-sm"><b>{changes} unsaved change{changes === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {editingName}</span></div>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setPermissions(baseline)} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
+            <button type="button" onClick={handleSave} disabled={saving} className="border border-white bg-white px-4 py-1.5 text-sm font-semibold text-[#0f2a5c] disabled:opacity-60">{saving ? 'Saving…' : 'Save permissions'}</button>
           </div>
         </div>
       )}

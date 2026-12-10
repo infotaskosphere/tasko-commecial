@@ -16,6 +16,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import api from '@/lib/api';
+import RoleActionMatrix from '@/components/governance/RoleActionMatrix';
 import { toast } from 'sonner';
 import {
   PageShell, PageBanner, StatRow, SectionCard, EmptyState, LoadingState, HUB_COLORS,
@@ -50,6 +51,7 @@ export default function Roles() {
   const [users, setUsers] = useState([]);
   const [selectedKey, setSelectedKey] = useState('manager');
   const [draftPerms, setDraftPerms] = useState({});
+  const [draftMatrix, setDraftMatrix] = useState({});
   const [userSearch, setUserSearch] = useState('');
   const [addingRole, setAddingRole] = useState(false);
   const [editingRole, setEditingRole] = useState(null);
@@ -79,12 +81,24 @@ export default function Roles() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setDraftPerms(selected ? { ...selected.permissions } : {}); }, [selected]);
+  useEffect(() => { setDraftPerms(selected ? { ...selected.permissions } : {}); setDraftMatrix(selected ? { ...(selected.governance_matrix || {}) } : {}); }, [selected]);
 
   const dirty = useMemo(
-    () => selected && Object.keys(draftPerms).some((k) => !!draftPerms[k] !== !!selected.permissions[k]),
-    [draftPerms, selected],
+    () => !!selected && (
+      Object.keys(draftPerms).some((k) => !!draftPerms[k] !== !!selected.permissions[k])
+      || JSON.stringify(draftMatrix) !== JSON.stringify(selected.governance_matrix || {})
+    ),
+    [draftPerms, draftMatrix, selected],
   );
+  const changeCount = useMemo(() => {
+    if (!selected) return 0;
+    const flags = Object.keys(draftPerms).filter((k) => !!draftPerms[k] !== !!selected.permissions[k]).length;
+    const base = selected.governance_matrix || {};
+    const keys = new Set([...Object.keys(base), ...Object.keys(draftMatrix)]);
+    let rows = 0;
+    keys.forEach((k) => { if (JSON.stringify(base[k] || null) !== JSON.stringify(draftMatrix[k] || null)) rows += 1; });
+    return flags + rows;
+  }, [draftPerms, draftMatrix, selected]);
   const isSuperSel = selectedKey === 'super_admin';
   const readOnly = selected?.key === 'admin' || isSuperSel;
 
@@ -128,9 +142,10 @@ export default function Roles() {
     if (!selected || readOnly) return;
     setBusy(true);
     try {
-      const { data } = await api.put(`/role-admin/roles/${selected.key}`, { permissions: draftPerms });
+      const { data } = await api.put(`/role-admin/roles/${selected.key}`, { permissions: draftPerms, governance_matrix: draftMatrix });
       setRoles((prev) => prev.map((r) => (r.key === data.key ? { ...r, ...data } : r)));
       setDraftPerms({ ...data.permissions });
+      setDraftMatrix({ ...(data.governance_matrix || {}) });
       toast.success(`${data.label} permissions saved`);
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not save permissions');
@@ -144,6 +159,7 @@ export default function Roles() {
       const { data } = await api.post(`/role-admin/roles/${selected.key}/reset`);
       setRoles((prev) => prev.map((r) => (r.key === data.key ? { ...r, ...data } : r)));
       setDraftPerms({ ...data.permissions });
+      setDraftMatrix({ ...(data.governance_matrix || {}) });
       toast.success('Back to system defaults');
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not reset');
@@ -321,13 +337,41 @@ export default function Roles() {
       )}
 
       {tab === 'permissions' && (
-        <SectionCard
-          title={isSuperSel ? 'Super Admin — default permissions' : selected ? `${selected.label} — default permissions` : 'Permissions'}
-          icon={ShieldCheck}
-          actions={<div className="flex flex-wrap items-center gap-2"><select className="roles-role-select rounded-md border border-slate-200 bg-transparent px-3 py-1.5 text-sm dark:border-slate-700" value={selectedKey} onChange={(e) => setSelectedKey(e.target.value)}><option value="super_admin">Super Admin</option>{roles.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}</select>{selected?.is_builtin && !readOnly && <Button size="sm" variant="ghost" onClick={resetRole} disabled={busy}><RotateCcw className="mr-1 h-4 w-4" />Reset</Button>}{!readOnly && <Button size="sm" variant="outline" onClick={applyToUsers} disabled={busy}><UsersIcon className="mr-1 h-4 w-4" />Apply to {selected?.user_count || 0} user(s)</Button>}{!readOnly && <Button size="sm" onClick={savePermissions} disabled={busy || !dirty}>{busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Save className="mr-1 h-4 w-4" />}Save</Button>}</div>}
-        >
-          {readOnly ? <EmptyState icon={isSuperSel ? Lock : ShieldCheck} title={isSuperSel ? 'Super Admin always has full access' : 'Admin always has full access'} hint={isSuperSel ? 'Super Admin is the licence owner. Access is everything the licence includes, and it cannot be edited, removed or demoted by other admins. Pick Manager, Staff, or a custom role to edit permissions.' : 'The Admin role is protected so an administrator cannot accidentally remove their own management access. Pick Manager, Staff, or a custom role to edit permissions.'} /> : <><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-slate-500">{grantedCount} permission{grantedCount === 1 ? '' : 's'} granted by default. Toggle modules and individual pages, then press <strong>Save</strong> to persist the changes.</p>{dirty && <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-700">Unsaved changes</span>}</div><div className="space-y-4 pr-1 -mr-1">{surface.map((mod) => { const pageFlags = mod.pages.map((p) => p.flag); const moduleOn = !!draftPerms[mod.flag]; return <div key={mod.module} className="rounded-xl border border-slate-200 dark:border-slate-700"><div className="flex items-start justify-between gap-3 border-b border-slate-100 p-4 dark:border-slate-800"><div className="min-w-0 flex-1"><div className="font-semibold">{mod.label}</div><p className="mt-0.5 text-xs text-slate-500">{mod.description}</p></div><Toggle checked={moduleOn} disabled={busy} onChange={(v) => toggleFlag(mod.flag, v, pageFlags)} label={`${moduleOn ? 'Disable' : 'Enable'} ${mod.label}`} /></div><div className="grid gap-x-6 gap-y-2 p-4 md:grid-cols-2">{mod.pages.map((p) => <div key={p.flag} className="flex items-center justify-between gap-3 py-1"><div className={moduleOn ? 'min-w-0' : 'min-w-0 opacity-50'}><div className="text-sm">{p.label}</div><div className="text-[11px] uppercase tracking-wide text-slate-400">{(p.actions || []).join(' · ')}</div></div><Toggle checked={!!draftPerms[p.flag]} disabled={!moduleOn || busy} onChange={(v) => toggleFlag(p.flag, v)} label={`${draftPerms[p.flag] ? 'Disable' : 'Enable'} ${p.label}`} /></div>)}</div></div>; })}</div></>}
-        </SectionCard>
+        <div className="space-y-3 pb-20">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-900" aria-label="Role">
+              <button type="button" aria-pressed={isSuperSel} onClick={() => setSelectedKey('super_admin')} className={`inline-flex items-center gap-1.5 border-r border-slate-300 px-4 py-2 text-sm font-semibold dark:border-slate-600 ${isSuperSel ? 'bg-[#0f2a5c] text-white' : 'text-slate-600 hover:bg-slate-50 dark:text-slate-300'}`}><Lock className="h-3.5 w-3.5" />Super Admin</button>
+              {roles.map((r) => (
+                <button key={r.key} type="button" aria-pressed={selectedKey === r.key} onClick={() => setSelectedKey(r.key)} className={`border-r border-slate-300 px-4 py-2 text-sm font-semibold dark:border-slate-600 ${selectedKey === r.key ? 'bg-[#0f2a5c] text-white' : 'text-slate-600 hover:bg-slate-50 dark:text-slate-300'}`}>{r.label}</button>
+              ))}
+              <button type="button" onClick={() => { setTab('roles'); setAddingRole(true); setEditingRole(null); }} className="px-4 py-2 text-sm font-semibold text-blue-700 hover:bg-slate-50">＋ New role</button>
+            </div>
+            {selected && !isSuperSel && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">{grantedCount} permissions on</span>
+                <span className="bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">{selected.user_count || 0} user{selected.user_count === 1 ? '' : 's'}</span>
+                {selected.is_builtin && !readOnly && <Button size="sm" variant="outline" onClick={resetRole} disabled={busy}><RotateCcw className="mr-1 h-4 w-4" />Reset to default</Button>}
+                {!readOnly && <Button size="sm" variant="outline" onClick={applyToUsers} disabled={busy}><UsersIcon className="mr-1 h-4 w-4" />Apply to {selected.user_count || 0} user(s)</Button>}
+              </div>
+            )}
+          </div>
+          {readOnly ? (
+            <SectionCard title={isSuperSel ? 'Super Admin — default permissions' : 'Admin — default permissions'} icon={isSuperSel ? Lock : ShieldCheck}>
+              <EmptyState icon={isSuperSel ? Lock : ShieldCheck} title={isSuperSel ? 'Super Admin always has full access' : 'Admin always has full access'} hint={isSuperSel ? 'Super Admin is the licence owner. Access is everything the licence includes, and it cannot be edited, removed or demoted by other admins. Pick Manager, Staff, or a custom role to edit permissions.' : 'The Admin role is protected so an administrator cannot accidentally remove their own management access. Pick Manager, Staff, or a custom role to edit permissions.'} />
+            </SectionCard>
+          ) : (
+            <RoleActionMatrix surface={surface} perms={draftPerms} setPerms={setDraftPerms} matrix={draftMatrix} setMatrix={setDraftMatrix} disabled={busy} />
+          )}
+          {dirty && !readOnly && (
+            <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 bg-[#0f2a5c] px-5 py-3 text-white shadow-xl">
+              <div className="text-sm"><b>{changeCount} unsaved change{changeCount === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {selected?.label}</span></div>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => { setDraftPerms({ ...selected.permissions }); setDraftMatrix({ ...(selected.governance_matrix || {}) }); }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
+                <button type="button" onClick={savePermissions} disabled={busy} className="border border-white bg-white px-4 py-1.5 text-sm font-semibold text-[#0f2a5c] disabled:opacity-60">{busy ? 'Saving…' : 'Save changes'}</button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
     </PageShell>
   );
