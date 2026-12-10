@@ -201,9 +201,10 @@ function BankAccountsInner() {
     setRematching(true);
     try {
       const { data } = await api.post(`/bank-accounts/${selected.id}/rematch-parked`);
+      const fixedNote = data.repaired ? `${data.repaired} receipt(s) that were counted as Sales a second time moved back to Suspense. ` : '';
       toast.success(data.settled || data.suggested
-        ? `${data.settled} parked line(s) settled against invoices/bills · ${data.suggested} suggestion(s) to review`
-        : `Checked ${data.checked} parked line(s): none match an invoice or bill with certainty yet.`);
+        ? `${fixedNote}${data.settled} parked line(s) settled against invoices/bills · ${data.suggested} suggestion(s) to review`
+        : `${fixedNote}Checked ${data.checked} parked line(s): none match an invoice or bill with certainty yet.`);
       await fetchAccounts();
       await fetchTransactions(selected.id);
     } catch (err) {

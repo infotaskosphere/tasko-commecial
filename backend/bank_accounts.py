@@ -642,6 +642,31 @@ async def learn_transaction_match(description: str, matched_type: str, matched_i
         await db.bank_party_rules.update_one(flt, {"$set": {**fields, "hits": 1, "conflicts": int(existing.get("conflicts") or 0) + 1}})
 
 
+def _is_sales_income(acct: Optional[dict]) -> bool:
+    """The operating-sales income head (Sales / Fee Income and its siblings)."""
+    if not acct or str(acct.get("type") or "").lower() != "income":
+        return False
+    return str(acct.get("code") or "") == "4000" or str(acct.get("sub_type") or "") == "operating_income"
+
+
+async def _sales_already_booked(company_id: str) -> bool:
+    """True when this company raises invoices. Their sales income is booked by the invoice itself
+    (Dr Receivable / Cr Sales), so the money arriving in the bank must settle the receivable and
+    must never be booked as sales a second time."""
+    return bool(await db.invoices.find_one(
+        {"company_id": company_id, "status": {"$ne": "cancelled"}, "invoice_type": {"$nin": ["proforma", "estimate"]}},
+        {"_id": 0, "id": 1}))
+
+
+async def _credit_to_sales_blocked(company_id: str, acct: Optional[dict], is_credit: bool) -> bool:
+    return bool(is_credit and _is_sales_income(acct) and await _sales_already_booked(company_id))
+
+
+_SALES_DOUBLE_MSG = ("Sales income is already booked from your invoices, so money received from a customer must settle the "
+                     "invoice (or go to Accounts Receivable), not be posted to Sales again. Pick the invoice, "
+                     "Accounts Receivable, or another income head such as Other Income.")
+
+
 async def _similar_party_rule(company_id: str, key: str, direction: str, rules: Optional[List[dict]] = None) -> Optional[dict]:
     """A taught rule for a party spelled a little differently. Only account-head rules count, and the caller
     treats the result as a SUGGESTION: two similar names are not proof of the same payee."""
@@ -676,7 +701,9 @@ async def _party_rule_match(company_id: str, txn: dict) -> Optional[dict]:
     if not rule:
         sim = await _similar_party_rule(company_id, key, direction)
         if sim:
-            acct = await db.chart_of_accounts.find_one({"id": sim.get("matched_id"), "company_id": company_id}, {"_id": 0, "id": 1, "name": 1})
+            acct = await db.chart_of_accounts.find_one({"id": sim.get("matched_id"), "company_id": company_id}, {"_id": 0, "id": 1, "name": 1, "type": 1, "code": 1, "sub_type": 1})
+            if acct and await _credit_to_sales_blocked(company_id, acct, direction == "credit"):
+                return None
             if acct:
                 return {"type": sim["matched_type"], "id": sim["matched_id"], "label": sim.get("matched_label") or acct.get("name", "Account"),
                         "company_id": company_id, "source": "ml_party_similar"}
@@ -684,9 +711,11 @@ async def _party_rule_match(company_id: str, txn: dict) -> Optional[dict]:
     sure = int(rule.get("hits") or 0) >= 2 or (int(rule.get("hits") or 0) >= 1 and not int(rule.get("conflicts") or 0))
     mtype, mid, mlabel = rule.get("matched_type"), rule.get("matched_id"), rule.get("matched_label")
     if mtype in ("expense", "asset", "liability", "revenue", "equity"):
-        acct = await db.chart_of_accounts.find_one({"id": mid, "company_id": company_id}, {"_id": 0, "id": 1, "name": 1})
+        acct = await db.chart_of_accounts.find_one({"id": mid, "company_id": company_id}, {"_id": 0, "id": 1, "name": 1, "type": 1, "code": 1, "sub_type": 1})
         if not acct:
             return None
+        if await _credit_to_sales_blocked(company_id, acct, direction == "credit"):
+            return None   # an old rule that would book a customer's receipt as sales a second time
         match = {"type": mtype, "id": mid, "label": mlabel or acct.get("name", "Account"), "company_id": company_id}
         if not sure:
             match["source"] = "ml_party"
@@ -906,6 +935,8 @@ async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = N
             mlabel = learned.get("matched_label")
             if mtype in ("expense", "suspense", "asset", "liability", "revenue", "equity"):
                 acct = await db.chart_of_accounts.find_one({"id": mid})
+                if acct and await _credit_to_sales_blocked(company_id, acct, float(txn.get("credit") or 0) > 0):
+                    acct = None
                 if acct:
                     return {
                         "type": mtype,
@@ -1093,6 +1124,8 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
         acct_name = acct.get("name", "Account")
         amt = float(txn.get("debit") or 0) or float(txn.get("credit") or 0)
         is_debit = bool(txn.get("debit"))
+        if await _credit_to_sales_blocked(match.get("company_id") or txn.get("company_id", "") or company_id, acct, not is_debit):
+            raise HTTPException(409, _SALES_DOUBLE_MSG)
         if is_debit:
             lines = [
                 {"account_id": acct["id"], "account_name": acct_name, "debit": amt, "credit": 0},
@@ -1415,7 +1448,16 @@ async def upload_statement(
                         match_cache.setdefault("used", set()).add(match.get("id"))
                     if match.get("learned"):
                         doc["auto_classified"] = "learned"
-                    entry_id = await _auto_post_for_match(bank_acct.get("company_id", ""), doc, match, current_user.id)
+                    try:
+                        entry_id = await _auto_post_for_match(bank_acct.get("company_id", ""), doc, match, current_user.id)
+                    except HTTPException:
+                        # refused (e.g. it would book a customer's receipt as sales twice): leave it unmatched,
+                        # it is parked in Suspense below for a person to settle against the invoice.
+                        entry_id = None
+                        doc.update({"matched_type": None, "matched_id": None, "matched_label": None})
+                        doc.pop("auto_classified", None)
+                        matched_count -= 1
+                        match = None
                     if entry_id:
                         doc["journal_entry_id"] = entry_id
                         posted_count += 1
@@ -1701,6 +1743,41 @@ async def classify_parties(bank_account_id: str, payload: ClassifyPartiesInput, 
     return {"classified": classified, "failed": failed, "taught": taught}
 
 
+async def _repair_receipts_booked_as_sales(bank_account_id: str, company_id: str, current_user) -> int:
+    """Customer receipts that were posted straight to the Sales head on top of the invoice's own sales entry
+    (which counts the same sale twice). Each is reversed and goes back to Suspense, from where the normal
+    re-match settles it against its invoice. Returns how many lines were put right."""
+    if not await _sales_already_booked(company_id):
+        return 0
+    heads = await db.chart_of_accounts.find({"company_id": company_id, "type": "income"}, {"_id": 0, "id": 1, "code": 1, "type": 1, "sub_type": 1}).to_list(500)
+    sales_ids = [h["id"] for h in heads if _is_sales_income(h)]
+    if not sales_ids:
+        return 0
+    suspense_id = await get_default_account_id(company_id, "9998")
+    if not suspense_id:
+        return 0
+    bad = await db.bank_transactions.find(
+        {"bank_account_id": bank_account_id, "matched_type": "revenue", "matched_id": {"$in": sales_ids}, "credit": {"$gt": 0}},
+        {"_id": 0}).to_list(None)
+    fixed = 0
+    for txn in bad:
+        try:
+            await _revert_match_effects(txn)
+            fresh = {**txn, "matched_type": "suspense", "matched_id": suspense_id, "matched_label": "Unclassified (auto-parked)", "journal_entry_id": None}
+            entry_id = await _auto_post_for_match(company_id, fresh, {"type": "suspense", "id": suspense_id, "label": "Unclassified (auto-parked)"}, current_user.id)
+        except HTTPException:
+            continue
+        if not entry_id:
+            continue
+        await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {
+            "matched_type": "suspense", "matched_id": suspense_id, "matched_label": "Unclassified (auto-parked)",
+            "journal_entry_id": entry_id, "auto_suspensed": True, "classified_by_party": False, "suggested_match": None}})
+        await _log_recon_audit(fresh, "unmatched", current_user, previous_match={"type": "revenue", "id": txn.get("matched_id"), "label": txn.get("matched_label")},
+                               reason="Receipt was booked as Sales on top of the invoice; moved back to Suspense")
+        fixed += 1
+    return fixed
+
+
 @router.post("/bank-accounts/{bank_account_id}/rematch-parked")
 async def rematch_parked_lines(bank_account_id: str, current_user: User = Depends(get_current_user)):
     """Try again to settle lines that were parked in Suspense on import.
@@ -1718,6 +1795,7 @@ async def rematch_parked_lines(bank_account_id: str, current_user: User = Depend
         {"bank_account_id": bank_account_id, "matched_type": "suspense", "auto_suspensed": True}, {"_id": 0}
     ).sort([("date", 1), ("stmt_seq", 1)]).to_list(None)
     settled = suggested = 0
+    repaired = await _repair_receipts_booked_as_sales(bank_account_id, company_id, current_user)
     for txn in parked:
         match = await _match_transaction(company_id, txn)
         if not match or match.get("type") in ("suspense",):
@@ -1744,7 +1822,7 @@ async def rematch_parked_lines(bank_account_id: str, current_user: User = Depend
         await _log_recon_audit(fresh, "rematched_from_suspense", current_user,
                                previous_match={"type": "suspense", "id": txn.get("matched_id"), "label": txn.get("matched_label")})
         settled += 1
-    return {"checked": len(parked), "settled": settled, "suggested": suggested}
+    return {"checked": len(parked), "settled": settled, "suggested": suggested, "repaired": repaired}
 
 
 @router.get("/bank-accounts/{bank_account_id}/transactions")

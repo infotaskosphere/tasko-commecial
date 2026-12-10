@@ -161,3 +161,83 @@ def test_split_a_merged_party_note_and_learn_the_split_payee():
         assert m and m["id"] == head["id"] and m.get("learned") is True
         assert await ba._party_rule_match(co, {"description": venus, "reference": "", "debit": 0, "credit": 100}) is None
     asyncio.run(run())
+
+
+def test_customer_receipts_are_never_booked_as_sales_twice():
+    """Invoices already book the sale; a bank credit posted to Sales again doubles revenue."""
+    import io
+    from starlette.datastructures import UploadFile
+    from backend import accounting_core as ac, invoicing as inv
+    from backend.models import User
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    ba_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+
+    async def income():
+        heads = {a["id"]: a for a in await db.chart_of_accounts.find({"company_id": co, "type": "income"}, {"_id": 0}).to_list(None)}
+        return round(sum(l["credit"] - l["debit"] for l in await db.journal_lines.find({"company_id": co}, {"_id": 0}).to_list(None) if l["account_id"] in heads), 2)
+
+    async def run():
+        await ac.ensure_default_chart_of_accounts(co, "system")
+        await db.invoices.insert_one({"id": f"i-{co}", "company_id": co, "invoice_no": "INV-1", "client_name": "Acme Traders", "invoice_type": "tax_invoice",
+                                      "status": "sent", "invoice_date": "2026-04-02", "grand_total": 10000, "total_gst": 0, "amount_due": 10000, "amount_paid": 0})
+        await inv.sync_invoice_journal_entry(f"i-{co}")
+        await db.bank_accounts.insert_one({"id": ba_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        sales = await db.chart_of_accounts.find_one({"company_id": co, "code": "4000"}, {"_id": 0})
+        other = await db.chart_of_accounts.find_one({"company_id": co, "code": "4100"}, {"_id": 0})
+        assert await income() == 10000
+
+        # an old rule that sends this customer's money to Sales is ignored
+        desc = "BY TRANSFER- UPI/CR/1/Acme Traders/SBIN/acme@sbi/Pay-"
+        await ba.learn_transaction_match(desc, "revenue", sales["id"], sales["name"], co, 0, 4000, "")
+        assert await ba._party_rule_match(co, {"description": desc, "credit": 4000, "debit": 0}) is None
+
+        # choosing Sales by hand is refused, another income head is fine
+        t = {"id": "t1", "company_id": co, "date": "2026-05-01", "debit": 0, "credit": 4000}
+        try:
+            await ba._auto_post_for_match(co, dict(t), {"type": "revenue", "id": sales["id"], "label": "Sales", "company_id": co}, "u")
+            assert False, "should have been refused"
+        except Exception as e:
+            assert getattr(e, "status_code", None) == 409
+        assert await ba._auto_post_for_match(co, dict(t, id="t2"), {"type": "revenue", "id": other["id"], "label": "Other", "company_id": co}, "u")
+
+        # a statement credit is not posted to Sales even with such a rule; revenue stays the invoices'
+        before = await income()
+        csv = "Date,Description,Ref,Debit,Credit,Balance\n2026-05-10," + desc + ",r1,0,4000,4000\n"
+        await ba.upload_statement(ba_id, UploadFile(filename="s.csv", file=io.BytesIO(csv.encode())), True, None, user)
+        assert await income() == before
+    asyncio.run(run())
+
+
+def test_receipts_already_posted_as_sales_are_moved_back_to_suspense():
+    from backend import accounting_core as ac, invoicing as inv
+    from backend.models import User
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    ba_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+
+    async def income():
+        heads = {a["id"] for a in await db.chart_of_accounts.find({"company_id": co, "type": "income"}, {"_id": 0}).to_list(None)}
+        return round(sum(l["credit"] - l["debit"] for l in await db.journal_lines.find({"company_id": co}, {"_id": 0}).to_list(None) if l["account_id"] in heads), 2)
+
+    async def run():
+        await ac.ensure_default_chart_of_accounts(co, "system")
+        await db.invoices.insert_one({"id": f"i-{co}", "company_id": co, "invoice_no": "INV-1", "client_name": "Acme", "invoice_type": "tax_invoice",
+                                      "status": "sent", "invoice_date": "2026-04-02", "grand_total": 10000, "total_gst": 0, "amount_due": 10000, "amount_paid": 0})
+        await inv.sync_invoice_journal_entry(f"i-{co}")
+        await db.bank_accounts.insert_one({"id": ba_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        sales = await db.chart_of_accounts.find_one({"company_id": co, "code": "4000"}, {"_id": 0})
+        bank_id = await ac.get_default_account_id(co, "1010")
+        # the old behaviour, written straight into the books
+        entry = await ac.post_journal_entry(co, "2026-05-01", "Receipt — Sales (bank statement)",
+                                            [{"account_id": bank_id, "debit": 10000, "credit": 0}, {"account_id": sales["id"], "debit": 0, "credit": 10000}],
+                                            "bank", "bad1", "u")
+        await db.bank_transactions.insert_one({"id": "bad1", "bank_account_id": ba_id, "company_id": co, "date": "2026-05-01", "description": "UPI/CR/9/Acme",
+                                               "debit": 0, "credit": 10000, "matched_type": "revenue", "matched_id": sales["id"], "matched_label": "Sales", "journal_entry_id": entry["id"]})
+        assert await income() == 20000
+        res = await ba.rematch_parked_lines(ba_id, user)
+        assert res["repaired"] == 1
+        assert await income() == 10000
+        t = await db.bank_transactions.find_one({"id": "bad1"}, {"_id": 0})
+        assert t["matched_type"] in ("suspense", "sale")
+    asyncio.run(run())
