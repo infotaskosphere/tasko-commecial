@@ -35,11 +35,11 @@ function Box({ on, disabled, onClick, label, title }) {
       aria-label={label}
       title={title}
       style={{ borderRadius: 0 }}
-      className={`inline-flex h-6 w-6 items-center justify-center border-[1.5px] transition-colors ${
+      className={`inline-flex h-[18px] w-[18px] items-center justify-center border-[1.5px] transition-colors ${
         on ? 'border-[#0f2a5c] bg-[#0f2a5c] text-white' : 'border-slate-300 bg-white text-transparent hover:border-slate-400 dark:border-slate-600 dark:bg-slate-900'
       } ${disabled ? 'cursor-not-allowed opacity-40' : ''}`}
     >
-      <Check className="h-3.5 w-3.5" />
+      <Check className="h-3 w-3" />
     </button>
   );
 }
