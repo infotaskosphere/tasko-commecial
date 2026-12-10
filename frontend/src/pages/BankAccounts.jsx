@@ -188,7 +188,8 @@ function BankAccountsInner() {
   const [transactions, setTransactions] = useState([]);
   const [txnLoading, setTxnLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [file, setFile] = useState(null);
+  // Statement queue: many files, uploaded one after another (oldest month first).
+  const [queue, setQueue] = useState([]);
   const [showNewAccount, setShowNewAccount] = useState(false);
   const [lastStatement, setLastStatement] = useState(null);
   const [rematching, setRematching] = useState(false);
@@ -488,25 +489,6 @@ function BankAccountsInner() {
     } catch { toast.error('Failed to delete bank account'); }
   };
 
-  // ─── Live progress driver ────────────────────────────────────────
-  const runProgress = () => {
-    const steps = [
-      { label: 'Preparing Document', pct: 5 },
-      { label: 'Converting Pages', pct: 15 },
-      { label: 'Reading Batches (OCR)', pct: 45 },
-      { label: 'Extracting Transactions', pct: 65 },
-      { label: 'Matching Ledger', pct: 82 },
-      { label: 'Posting Entries', pct: 94 },
-    ];
-    let i = 0;
-    setProgress({ ...steps[0], step: 1, total: steps.length });
-    const timer = setInterval(() => {
-      i = Math.min(i + 1, steps.length - 1);
-      setProgress({ ...steps[i], step: i + 1, total: steps.length });
-    }, 1200);
-    return () => clearInterval(timer);
-  };
-
   const fmtFileSize = (bytes) => {
     if (!bytes && bytes !== 0) return '';
     if (bytes < 1024) return `${bytes} B`;
@@ -516,68 +498,112 @@ function BankAccountsInner() {
 
   const handleDragOver = (e) => { e.preventDefault(); setIsDragging(true); };
   const handleDragLeave = (e) => { e.preventDefault(); setIsDragging(false); };
+  const STATEMENT_EXTS = ['csv', 'xlsx', 'xls', 'xlsm', 'txt', 'tsv', 'htm', 'html', 'xml', 'pdf'];
+  const MONTH_NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  // "Sept.pdf" / "statement_04-2026.pdf" -> a sortable month number; -1 when the name says nothing.
+  const monthRank = (name) => {
+    const n = String(name || '').toLowerCase().replace(/\.[a-z0-9]+$/, '');
+    const word = MONTH_NAMES.findIndex((m) => new RegExp(`(^|[^a-z])${m}`).test(n));
+    const year = (n.match(/20\d\d/) || [0])[0] * 1;
+    return word >= 0 ? year * 12 + word : -1;
+  };
+  const orderQueue = (items) => {
+    const pending = items.filter((q) => q.status === 'queued' || q.status === 'failed' || q.status === 'password');
+    const rest = items.filter((q) => !pending.includes(q));
+    const sortable = pending.every((q) => monthRank(q.file.name) >= 0);
+    const sorted = sortable ? [...pending].sort((x, y) => monthRank(x.file.name) - monthRank(y.file.name)) : pending;
+    return [...rest, ...sorted];
+  };
+  const addFiles = (list) => {
+    const incoming = Array.from(list || []);
+    if (!incoming.length) return;
+    const bad = incoming.filter((f) => !STATEMENT_EXTS.includes((f.name.split('.').pop() || '').toLowerCase()));
+    if (bad.length) toast.error(`Unsupported file type: ${bad.map((f) => f.name).join(', ')} — upload CSV, XLS, XLSX or PDF statements.`);
+    setQueue((prev) => {
+      const have = new Set(prev.map((q) => `${q.file.name}|${q.file.size}`));
+      const fresh = incoming
+        .filter((f) => STATEMENT_EXTS.includes((f.name.split('.').pop() || '').toLowerCase()) && !have.has(`${f.name}|${f.size}`))
+        .map((f) => ({ id: `${f.name}-${f.size}-${Math.random().toString(36).slice(2, 7)}`, file: f, status: 'queued', message: '' }));
+      return orderQueue([...prev, ...fresh]);
+    });
+    if (fileRef.current) fileRef.current.value = '';
+  };
+  const removeQueued = (id) => setQueue((prev) => prev.filter((q) => q.id !== id));
+  const clearQueue = () => { setQueue([]); if (fileRef.current) fileRef.current.value = ''; };
+  const patchQueue = (id, patch) => setQueue((prev) => prev.map((q) => (q.id === id ? { ...q, ...patch } : q)));
+
   const handleDrop = (e) => {
     e.preventDefault();
     setIsDragging(false);
-    const dropped = e.dataTransfer?.files?.[0];
-    if (!dropped) return;
-    const ext = (dropped.name.split('.').pop() || '').toLowerCase();
-    if (!['csv', 'xlsx', 'xls', 'xlsm', 'txt', 'tsv', 'htm', 'html', 'xml', 'pdf'].includes(ext)) {
-      toast.error('Unsupported file type — upload a CSV, XLS, XLSX or PDF statement.');
-      return;
-    }
-    setFile(dropped);
+    addFiles(e.dataTransfer?.files);
   };
 
-  const handleUpload = async (pdfPassword) => {
-    if (!file || !selected) { toast.error('Choose a statement file first'); return; }
+  // Reads one statement. Returns { status, message, saved, matched, duplicates, statement }.
+  const uploadOne = async (item, pdfPassword) => {
     const fd = new FormData();
-    fd.append('file', file);
+    fd.append('file', item.file);
     if (typeof pdfPassword === 'string' && pdfPassword) fd.append('password', pdfPassword);
-    setUploading(true);
-    const stop = runProgress();
     try {
       const { data } = await api.post(`/bank-accounts/${selected.id}/upload-statement`, fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
-      setProgress({ label: 'Completed', pct: 100, step: 6, total: 6 });
       const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
       if (data?.success === false || (data?.transactions_saved ?? 0) === 0) {
-        // Backend returned a structured "no rows" response — show the real reason.
-        const msg = warnings[0] || 'No transactions could be read from this file.';
-        toast.error(msg);
-      } else {
-        const cs = data.closing_summary || {};
-        toast.success(`${data.transactions_saved} transactions read · ${data.auto_matched} matched · ${data.auto_posted} posted to ledger`
-          + (cs.posted_to_bank_heads ? ` · ${cs.posted_to_bank_heads} bank charges/interest booked` : '')
-          + (cs.parked_in_suspense ? ` · ${cs.parked_in_suspense} in Suspense for review` : '')
-          + (cs.awaiting_approval ? ` · ${cs.awaiting_approval} awaiting your approval` : ''));
-        warnings.forEach(w => toast.warning ? toast.warning(w) : toast(w));
-        setLastStatement(data.statement ? { ...data.statement, saved: data.transactions_saved, duplicates: data.duplicates_skipped || 0, warnings } : null);
-        setFile(null);
-        if (fileRef.current) fileRef.current.value = '';
-        await fetchAccounts();
-        await fetchTransactions(selected.id);
+        const already = (data?.duplicates_skipped ?? 0) > 0;
+        if (already) return { status: 'done', message: `Already on file · ${data.duplicates_skipped} rows skipped`, saved: 0, matched: 0, duplicates: data.duplicates_skipped, warnings };
+        return { status: 'failed', message: warnings[0] || 'No transactions could be read from this file.', warnings };
       }
+      return {
+        status: 'done',
+        message: `${data.transactions_saved} rows · ${data.auto_matched} matched`,
+        saved: data.transactions_saved, matched: data.auto_matched || 0, duplicates: data.duplicates_skipped || 0, posted: data.auto_posted || 0,
+        warnings, statement: data.statement ? { ...data.statement, saved: data.transactions_saved, duplicates: data.duplicates_skipped || 0, warnings } : null,
+      };
     } catch (err) {
       const det = err?.response?.data?.detail;
       if (det && typeof det === 'object' && det.code === 'pdf_password_required') {
-        const pw = window.prompt(`${det.message}\n\nPDF password:`);
-        if (pw) { setTimeout(() => handleUpload(pw), 950); return; }
-        toast.error(det.message);
-        return;
+        const pw = window.prompt(`${item.file.name}\n${det.message}\n\nPDF password:`);
+        if (pw) return uploadOne(item, pw);
+        return { status: 'password', message: 'Needs password' };
       }
-      // Prefer the real backend message; only fall back to a generic label.
-      const detail = (typeof det === 'string' ? det : det?.message)
-        || err?.response?.data?.warnings?.[0]
-        || err?.message
-        || 'Could not read this statement';
-      toast.error(detail);
-    } finally {
-      stop();
-      setTimeout(() => setProgress(null), 900);
-      setUploading(false);
+      const detail = (typeof det === 'string' ? det : det?.message) || err?.response?.data?.warnings?.[0] || err?.message || 'Could not read this statement';
+      return { status: 'failed', message: detail };
     }
+  };
+
+  const handleUpload = async (onlyId) => {
+    if (!selected) { toast.error('Choose a bank account first'); return; }
+    const todo = queue.filter((q) => (typeof onlyId === 'string' ? q.id === onlyId : q.status !== 'done'));
+    if (!todo.length) { toast.error('Choose a statement file first'); return; }
+    setUploading(true);
+    let last = null;
+    let okCount = 0;
+    let rows = 0;
+    let matched = 0;
+    let posted = 0;
+    for (let i = 0; i < todo.length; i += 1) {
+      const item = todo[i];
+      setProgress({ label: `Statement ${i + 1} of ${todo.length} · ${item.file.name}`, pct: Math.round((i / todo.length) * 100), step: i + 1, total: todo.length });
+      patchQueue(item.id, { status: 'reading', message: '' });
+      const res = await uploadOne(item);
+      patchQueue(item.id, res);
+      if (res.status === 'done') {
+        okCount += 1; rows += res.saved || 0; matched += res.matched || 0; posted += res.posted || 0;
+        if (res.statement) last = res.statement;
+        (res.warnings || []).forEach((w) => (toast.warning ? toast.warning(`${item.file.name}: ${w}`) : toast(w)));
+      }
+    }
+    setProgress({ label: 'Completed', pct: 100, step: todo.length, total: todo.length });
+    setTimeout(() => setProgress(null), 900);
+    if (last) setLastStatement(last);
+    if (okCount) {
+      toast.success(`${okCount} of ${todo.length} statement${todo.length === 1 ? '' : 's'} read · ${rows} transactions · ${matched} matched · ${posted} posted to ledger`);
+      await fetchAccounts();
+      await fetchTransactions(selected.id);
+    } else {
+      toast.error('No statement could be read — see the list for the reason.');
+    }
+    setUploading(false);
   };
 
   const unmatchTxn = async (txnId, silent = false) => {
@@ -1184,34 +1210,58 @@ function BankAccountsInner() {
                         : (isDark ? 'border-slate-700 bg-slate-900/60' : 'border-blue-100 bg-blue-50/60')
                     }`}
                   >
-                    <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls,.xlsm,.txt,.tsv,.htm,.html,.xml,.pdf" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
-                    {!file ? (
+                    <input ref={fileRef} type="file" multiple accept=".csv,.xlsx,.xls,.xlsm,.txt,.tsv,.htm,.html,.xml,.pdf" className="hidden" onChange={e => addFiles(e.target.files)} />
+                    {!queue.length ? (
                       <>
                         <UploadCloud className="h-9 w-9 mx-auto mb-3" style={{ color: COLORS.mediumBlue }} />
-                        <p className={`text-sm font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>Drag &amp; drop your statement here</p>
-                        <p className="text-xs text-slate-400 mt-1">or</p>
+                        <p className={`text-sm font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>Drag &amp; drop your statements here</p>
+                        <p className="text-xs text-slate-400 mt-1">one or many files at once — for example a whole year of monthly PDFs</p>
                         <div className="mt-3">
                           <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} className="rounded-xl">Browse files</Button>
                         </div>
                       </>
                     ) : (
-                      <div className={`flex items-center gap-3 rounded-xl p-3 mb-1 text-left ${isDark ? 'bg-slate-800 border border-slate-700' : 'bg-white border border-slate-200'}`}>
-                        <div className="h-10 w-10 rounded-lg flex items-center justify-center text-white shrink-0" style={{ background: COLORS.mediumBlue }}>
-                          <FileCheck2 className="h-5 w-5" />
+                      <div className="text-left" data-testid="statement-queue">
+                        <p className={`text-sm font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{queue.length} statement{queue.length === 1 ? '' : 's'} ready</p>
+                        <p className="text-[11px] text-slate-400 mb-2">Uploaded one after another, oldest month first when the file names show the month. Add more any time, or drop them on this box.</p>
+                        <div className="max-h-[320px] overflow-y-auto pr-1">
+                          {queue.map((q) => (
+                            <div key={q.id} className={`flex items-center gap-3 p-2.5 mb-1.5 ${isDark ? 'bg-slate-800 border border-slate-700' : 'bg-white border border-slate-200'}`}>
+                              <div className="h-8 w-8 flex items-center justify-center text-white shrink-0 text-[10px] font-bold" style={{ background: q.status === 'failed' ? '#b91c1c' : q.status === 'password' ? '#b45309' : COLORS.mediumBlue }}>
+                                {(q.file.name.split('.').pop() || '').toUpperCase().slice(0, 4)}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className={`text-sm font-semibold truncate ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{q.file.name}</p>
+                                <p className="text-[11px] text-slate-400">{fmtFileSize(q.file.size)}</p>
+                              </div>
+                              <div className={`text-xs font-semibold text-right max-w-[280px] ${q.status === 'done' ? 'text-emerald-600' : q.status === 'failed' ? 'text-red-600' : q.status === 'password' ? 'text-amber-600' : q.status === 'reading' ? 'text-blue-600' : 'text-slate-400'}`}>
+                                {q.status === 'queued' && 'Waiting'}
+                                {q.status === 'reading' && '● Reading and matching…'}
+                                {q.status === 'done' && `✓ Done · ${q.message}`}
+                                {q.status === 'failed' && `✕ ${q.message}`}
+                                {q.status === 'password' && (<span>Needs password · <button type="button" className="underline" onClick={() => handleUpload(q.id)} disabled={uploading}>enter</button></span>)}
+                              </div>
+                              <button type="button" disabled={uploading && q.status === 'reading'} onClick={() => removeQueued(q.id)} aria-label={`Remove ${q.file.name}`} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 shrink-0">
+                                <X className="h-4 w-4 text-slate-400" />
+                              </button>
+                            </div>
+                          ))}
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <p className={`text-sm font-semibold truncate ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{file.name}</p>
-                          <p className="text-[11px] text-slate-400">{fmtFileSize(file.size)} · {(file.name.split('.').pop() || '').toUpperCase()}</p>
-                        </div>
-                        <button type="button" onClick={() => { setFile(null); if (fileRef.current) fileRef.current.value = ''; }} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 shrink-0">
-                          <X className="h-4 w-4 text-slate-400" />
-                        </button>
+                        {queue.some((q) => q.status === 'done' || q.status === 'failed') && (
+                          <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-[11px] text-slate-500">
+                            <div><b className="block text-base text-slate-800 dark:text-slate-100">{queue.filter((q) => q.status === 'done').length} of {queue.length}</b>statements done</div>
+                            <div><b className="block text-base text-slate-800 dark:text-slate-100">{queue.reduce((n, q) => n + (q.saved || 0), 0)}</b>rows read</div>
+                            <div><b className="block text-base text-slate-800 dark:text-slate-100">{queue.reduce((n, q) => n + (q.matched || 0), 0)}</b>matched</div>
+                            <div><b className="block text-base text-slate-800 dark:text-slate-100">{queue.reduce((n, q) => n + (q.duplicates || 0), 0)}</b>already on file (skipped)</div>
+                          </div>
+                        )}
                       </div>
                     )}
-                    <div className="mt-4 flex justify-center gap-2">
-                      {file && <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} className="rounded-xl">Change file</Button>}
-                      <Button onClick={handleUpload} disabled={uploading || !file} className="rounded-xl text-white" style={{ background: COLORS.deepBlue }}>
-                        {uploading ? <MiniLoader height={18} /> : 'Read & Match'}
+                    <div className="mt-4 flex flex-wrap justify-center gap-2">
+                      {queue.length > 0 && <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} disabled={uploading} className="rounded-xl">Add more files</Button>}
+                      {queue.length > 0 && <Button type="button" variant="outline" onClick={clearQueue} disabled={uploading} className="rounded-xl">Clear all</Button>}
+                      <Button onClick={() => handleUpload()} disabled={uploading || !queue.some((q) => q.status !== 'done')} className="rounded-xl text-white" style={{ background: COLORS.deepBlue }}>
+                        {uploading ? <MiniLoader height={18} /> : (queue.filter((q) => q.status !== 'done').length > 1 ? `Read & Match ${queue.filter((q) => q.status !== 'done').length} statements` : 'Read & Match')}
                       </Button>
                       <Button type="button" variant="outline" onClick={rematchParked} disabled={rematching} className="rounded-xl"
                         title="Settle lines parked in Suspense against invoices / bills that now match (fixes money counted twice)">
