@@ -651,7 +651,7 @@ async def _party_rule_match(company_id: str, txn: dict) -> Optional[dict]:
         return None
     sure = int(rule.get("hits") or 0) >= 2 or (int(rule.get("hits") or 0) >= 1 and not int(rule.get("conflicts") or 0))
     mtype, mid, mlabel = rule.get("matched_type"), rule.get("matched_id"), rule.get("matched_label")
-    if mtype in ("expense", "asset", "liability", "revenue"):
+    if mtype in ("expense", "asset", "liability", "revenue", "equity"):
         acct = await db.chart_of_accounts.find_one({"id": mid, "company_id": company_id}, {"_id": 0, "id": 1, "name": 1})
         if not acct:
             return None
@@ -872,7 +872,7 @@ async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = N
             mtype = learned.get("matched_type")
             mid = learned.get("matched_id")
             mlabel = learned.get("matched_label")
-            if mtype in ("expense", "suspense", "asset", "liability", "revenue"):
+            if mtype in ("expense", "suspense", "asset", "liability", "revenue", "equity"):
                 acct = await db.chart_of_accounts.find_one({"id": mid})
                 if acct:
                     return {
@@ -1043,7 +1043,7 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
             )
         return entry["id"] if entry else None
 
-    if match["type"] in ("expense", "suspense", "asset", "liability", "revenue"):
+    if match["type"] in ("expense", "suspense", "asset", "liability", "revenue", "equity"):
         # Match a bank line directly to a chart-of-accounts head (any expense
         # ledger, or the parking "Suspense Account" 9998). match["id"] is the
         # chart_of_accounts.id — NOT an invoice id.
@@ -1499,7 +1499,8 @@ async def upload_statement(
 
 
 # ── Classify by party ────────────────────────────────────────────────────────
-_HEAD_TYPES = ("expense", "asset", "liability", "revenue")
+_HEAD_TYPES = ("expense", "asset", "liability", "revenue", "equity")
+_COA_TO_MATCH_TYPE = {"income": "revenue"}
 
 
 class ClassifyPartyItem(BaseModel):
@@ -1533,11 +1534,13 @@ async def party_groups(bank_account_id: str, current_user: User = Depends(get_cu
         g = groups.setdefault((direction, key), {
             "key": key, "direction": direction, "party": parsed.get("party") or (t.get("description") or "")[:40],
             "channel": parsed.get("channel") or "other", "sample": t.get("description", ""), "count": 0, "total": 0.0,
-            "txn_ids": [], "hint": None, "category": None,
+            "txn_ids": [], "lines": [], "hint": None, "category": None,
         })
         g["count"] += 1
         g["total"] += float(t.get("debit") or t.get("credit") or 0)
         g["txn_ids"].append(t["id"])
+        g["lines"].append({"id": t["id"], "date": t.get("date"), "description": t.get("description", ""),
+                           "amount": float(t.get("debit") or t.get("credit") or 0)})
         sm = t.get("suggested_match") or {}
         if not g["hint"] and sm.get("matched_type") in _HEAD_TYPES and sm.get("matched_id"):
             g["hint"] = {"coa_account_id": sm["matched_id"], "label": sm.get("matched_label", ""), "source": "suggested"}
@@ -1569,7 +1572,9 @@ async def classify_parties(bank_account_id: str, payload: ClassifyPartiesInput, 
         if not head:
             failed += len(item.txn_ids)
             continue
-        htype = head.get("type") if head.get("type") in _HEAD_TYPES else "expense"
+        htype = _COA_TO_MATCH_TYPE.get(head.get("type"), head.get("type"))
+        if htype not in _HEAD_TYPES:
+            htype = "expense"
         match = {"type": htype, "id": head["id"], "label": head.get("name", "Account"), "company_id": company_id}
         txns = await db.bank_transactions.find({"id": {"$in": item.txn_ids}, "bank_account_id": bank_account_id}, {"_id": 0}).sort("date", 1).to_list(None)
         first = None
@@ -2300,7 +2305,7 @@ async def manual_reconcile_transaction_api(
     # Finix learning: a person matched this bank line to a bill, or categorised it to an expense ledger.
     if match["type"] == "purchase":
         await _learn_bank_signal_for_bill(txn, "purchase", match["id"], current_user.id)
-    if match["type"] in ("expense", "asset", "liability", "revenue", "purchase", "sale"):
+    if match["type"] in ("expense", "asset", "liability", "revenue", "equity", "purchase", "sale"):
         try:
             await learn_transaction_match(txn.get("description", ""), match["type"], match["id"], match.get("label") or matched_label,
                                           company_id, txn.get("debit", 0), txn.get("credit", 0), txn.get("reference", ""))

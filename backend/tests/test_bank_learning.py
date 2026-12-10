@@ -70,6 +70,7 @@ def test_classify_by_party_groups_posts_and_teaches():
         assert data["lines"] == 3 and len(data["groups"]) == 2
         top = data["groups"][0]
         assert top["count"] == 2 and top["total"] == 9000 and top["hint"] is None
+        assert [l["amount"] for l in top["lines"]] == [4500, 4500] and top["lines"][0]["description"].startswith("DEBIT-ACH")
         res = await ba.classify_parties(acct_id, ba.ClassifyPartiesInput(items=[ba.ClassifyPartyItem(txn_ids=top["txn_ids"], coa_account_id=head["id"])]), user)
         assert res["classified"] == 2 and res["failed"] == 0 and res["taught"] == 1
         if True:
@@ -79,4 +80,27 @@ def test_classify_by_party_groups_posts_and_teaches():
             assert again["lines"] == 1
             nxt = await ba._party_rule_match(co, dict(rows[0], id="new", description="DEBIT-ACH D- HDFC LIFE-HDFC0000009"))
             assert nxt and nxt["id"] == head["id"] and nxt.get("learned") is True
+    asyncio.run(run())
+
+
+def test_equity_head_can_be_chosen_for_a_party():
+    from backend.models import User
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    acct_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+
+    async def run():
+        await db.bank_accounts.insert_one({"id": acct_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        head = {"id": f"acc-{uuid.uuid4().hex[:6]}", "company_id": co, "name": "Owner's Drawings", "type": "equity", "code": "3200"}
+        await db.chart_of_accounts.insert_one(dict(head))
+        await db.bank_transactions.insert_one({"id": f"t-{acct_id}", "bank_account_id": acct_id, "company_id": co, "date": "2026-05-05",
+                                               "description": "TO TRANSFER- UPI/DR/1/Mehul/SBIN/mehul@sbi/Paid-", "reference": "", "debit": 5000, "credit": 0,
+                                               "matched_type": None, "ignored": False})
+        g = (await ba.party_groups(acct_id, user))["groups"][0]
+        res = await ba.classify_parties(acct_id, ba.ClassifyPartiesInput(items=[ba.ClassifyPartyItem(txn_ids=g["txn_ids"], coa_account_id=head["id"])]), user)
+        assert res["classified"] == 1
+        done = await db.bank_transactions.find_one({"id": f"t-{acct_id}"}, {"_id": 0})
+        assert done["matched_type"] == "equity" and done["matched_label"] == "Owner's Drawings"
+        again = await ba.party_groups(acct_id, user)
+        assert again["lines"] == 0
     asyncio.run(run())

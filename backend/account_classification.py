@@ -134,9 +134,9 @@ def classify(code: str, typ: str, sub_type: str = "", name: str = "") -> Dict[st
             nat, head = REVENUE, H_INVENTORIES
         elif _has(text, "cash", "bank"):
             nat, head = REVENUE, H_CASH
-        elif _has(text, "receivable", "debtor"):
+        elif _has(text, "receivable", "debtor") and not _has(text, "tds", "tcs", "gst", "tax"):
             nat, head = REVENUE, H_RECEIVABLES
-        elif _has(text, "advance", "deposit", "gst", "tds", "tax", "loan"):
+        elif _has(text, "advance", "deposit", "gst", "cgst", "sgst", "igst", "utgst", "tds", "tcs", "tax", "loan"):
             nat, head = REVENUE, H_LOANS_ADV
         else:
             nat, head = REVENUE, H_OTHER_CA
@@ -148,13 +148,13 @@ def classify(code: str, typ: str, sub_type: str = "", name: str = "") -> Dict[st
             nat, head = CAPITAL, H_LT_BORROW
         elif sub == "provision" or _has(text, "provision"):
             nat, head = REVENUE, H_ST_PROV
-        elif _has(text, "payable", "creditor") and not _has(text, "gst", "tds", "tax", "salary", "expense"):
+        elif _has(text, "payable", "creditor") and not _has(text, "gst", "cgst", "sgst", "igst", "utgst", "tds", "tcs", "tax", "salary", "expense", "pf", "esi", "bonus", "provident"):
             nat, head = REVENUE, H_PAYABLES
         else:
             nat, head = REVENUE, H_OTHER_CL
     elif typ == "equity":
         st, nat = BS, CAPITAL
-        head = H_RESERVES if _has(text, "reserve", "surplus", "retained", "profit") else H_CAPITAL
+        head = H_RESERVES if _has(text, "reserve", "surplus", "retained", "profit", "premium") else H_CAPITAL
     elif typ == "income":
         if sub == "other_income" or _has(text, "interest income", "other income", "discount received", "gain"):
             st, nat, head, cost = PL, REVENUE, H_OTHER_INC, "indirect"

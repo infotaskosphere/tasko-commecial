@@ -2,27 +2,44 @@
 // party and every line of that party is classified; Finix remembers the party for future uploads.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowLeft, Check, Landmark, Search } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle2, Landmark, ListChecks, Search, Sparkles, Users } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useDark } from '@/hooks/useDark';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MiniLoader } from '@/components/ui/GifLoader.jsx';
 
 const PAGE = 40;
+const NEW_HEAD = '__new__';
+const NEW_HEAD_TYPES = [
+  { id: 'expense', title: 'Expense', sub: 'operating_expense', range: [5000, 6000] },
+  { id: 'income', title: 'Income', sub: 'other_income', range: [4000, 5000] },
+  { id: 'asset', title: 'Asset', sub: 'current_asset', range: [1000, 2000] },
+  { id: 'liability', title: 'Liability', sub: 'current_liability', range: [2000, 3000] },
+  { id: 'equity', title: 'Capital & Drawings', sub: 'equity', range: [3000, 4000] },
+];
+const APP_FONT = { fontFamily: 'inherit' };
 const CHANNEL = { upi: 'UPI', neft: 'NEFT', rtgs: 'RTGS', imps: 'IMPS', card: 'Card', mandate: 'Mandate', other: 'Other' };
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
-const TYPE_TITLE = { expense: 'Expenses', revenue: 'Income', asset: 'Assets', liability: 'Liabilities' };
+const TYPE_TITLE = { asset: 'Assets', liability: 'Liabilities', equity: 'Capital & Drawings', income: 'Income', revenue: 'Income', expense: 'Expenses' };
+const TYPE_ORDER = ['asset', 'liability', 'equity', 'income', 'revenue', 'expense'];
+const fmtDate = (d) => { try { return new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }); } catch { return d || ''; } };
 
 function Tick({ on, onClick, label }) {
   return (
     <button type="button" onClick={onClick} aria-label={label} aria-pressed={on}
-      style={{ width: 18, height: 18, border: `1.5px solid ${on ? '#16a34a' : '#94a3b8'}`, background: on ? '#16a34a' : '#fff', color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 0, padding: 0 }}>
+      style={{ ...APP_FONT, width: 18, height: 18, border: `1.5px solid ${on ? '#16a34a' : '#94a3b8'}`, background: on ? '#16a34a' : '#fff', color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 0, padding: 0 }}>
       {on ? <Check size={12} strokeWidth={3} /> : null}
     </button>
   );
 }
 
-export default function ClassifyByParty({ account, ledgers = [], onBack, onChanged }) {
+export default function ClassifyByParty({ account, ledgers = [], onBack, onChanged, onHeadAdded }) {
+  const isDark = useDark();
+  const [detail, setDetail] = useState(null);
+  const [newHead, setNewHead] = useState(null); // { group, name, type, code }
+  const [savingHead, setSavingHead] = useState(false);
   const [loading, setLoading] = useState(true);
   const [groups, setGroups] = useState([]);
   const [lineCount, setLineCount] = useState(0);
@@ -58,7 +75,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
 
   const heads = useMemo(() => {
     const by = {};
-    (ledgers || []).filter((a) => a && a.id && a.type !== 'suspense' && a.is_active !== false).forEach((a) => {
+    (ledgers || []).filter((a) => a && a.id && a.type !== 'suspense' && !['9998', '1010'].includes(String(a.code)) && a.is_active !== false).forEach((a) => {
       (by[a.type] = by[a.type] || []).push(a);
     });
     Object.values(by).forEach((l) => l.sort((x, y) => String(x.name).localeCompare(String(y.name))));
@@ -83,6 +100,28 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
     setTicked((t) => ({ ...t, [gid(g)]: !!v }));
   };
 
+  const nextCode = (typeId) => {
+    const t = NEW_HEAD_TYPES.find((x) => x.id === typeId) || NEW_HEAD_TYPES[0];
+    const used = (ledgers || []).map((a) => Number(a.code)).filter((c) => c >= t.range[0] && c < t.range[1]);
+    const next = used.length ? Math.max(...used) + 10 : t.range[0] + 100;
+    return String(Math.min(next, t.range[1] - 1));
+  };
+  const openNewHead = (g) => setNewHead({ group: g, name: '', type: g.direction === 'credit' ? 'income' : 'expense', code: nextCode(g.direction === 'credit' ? 'income' : 'expense') });
+  const saveNewHead = async () => {
+    if (!newHead.name.trim() || !newHead.code.trim()) { toast.error('Name and code are required'); return; }
+    const t = NEW_HEAD_TYPES.find((x) => x.id === newHead.type) || NEW_HEAD_TYPES[0];
+    setSavingHead(true);
+    try {
+      const { data } = await api.post('/chart-of-accounts', { company_id: account.company_id || '', code: newHead.code.trim(), name: newHead.name.trim(), type: t.id, sub_type: t.sub });
+      toast.success(`Head "${data.name}" created`);
+      onHeadAdded && onHeadAdded(data);
+      setPick(newHead.group, data.id);
+      setNewHead(null);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || 'Could not create the head');
+    } finally { setSavingHead(false); }
+  };
+
   const apply = async (list) => {
     if (!list.length || busy) return;
     setBusy(true);
@@ -100,21 +139,26 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
     } finally { setBusy(false); }
   };
 
-  const stat = (label, value, color) => (
-    <div style={{ background: '#fff', border: '1px solid #e2e8f0', padding: '10px 16px', minWidth: 170 }}>
-      <span style={{ fontSize: 10, letterSpacing: '.1em', color: '#64748b', fontWeight: 700 }}>{label}</span>
-      <b style={{ display: 'block', fontSize: 20, color: color || '#0f172a' }}>{value}</b>
+  const stat = (label, value, Icon, bg, tone) => (
+    <div className={`border p-4 shadow-sm ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`} style={{ minWidth: 200 }}>
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-[10px] uppercase tracking-widest font-bold text-slate-400">{label}</p>
+          <p className={`text-xl font-bold mt-1 ${tone || (isDark ? 'text-slate-100' : 'text-slate-900')}`}>{value}</p>
+        </div>
+        <div className="h-10 w-10 flex items-center justify-center text-white shrink-0" style={{ background: bg }}><Icon className="h-5 w-5" /></div>
+      </div>
     </div>
   );
   const pill = (on, text, click) => (
     <button type="button" key={text} onClick={click}
-      style={{ padding: '4px 10px', border: `1px solid ${on ? '#1f6fb2' : '#cbd5e1'}`, background: on ? '#1f6fb2' : '#fff', color: on ? '#fff' : '#334155', fontWeight: 700, fontSize: 11, borderRadius: 0 }}>{text}</button>
+      style={{ ...APP_FONT, padding: '4px 10px', border: `1px solid ${on ? '#1f6fb2' : '#cbd5e1'}`, background: on ? '#1f6fb2' : '#fff', color: on ? '#fff' : '#334155', fontWeight: 700, fontSize: 11, borderRadius: 0 }}>{text}</button>
   );
   const applyBtn = (g) => {
     const ready = !!picks[gid(g)];
     return (
       <button type="button" disabled={!ready || busy} onClick={() => apply([g])}
-        style={{ width: 96, height: 32, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, fontWeight: 700, fontSize: 12, borderRadius: 0,
+        style={{ ...APP_FONT, width: 96, height: 32, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, fontWeight: 700, fontSize: 12, borderRadius: 0,
           background: ready ? '#0d3b66' : '#fff', color: ready ? '#fff' : '#94a3b8', border: `1px solid ${ready ? '#0d3b66' : '#cbd5e1'}`, cursor: ready ? 'pointer' : 'not-allowed' }}>
         <Check size={13} strokeWidth={3} /> Apply
       </button>
@@ -129,8 +173,8 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
           <div className="h-12 w-12 border border-white/30 bg-white/15 flex items-center justify-center shrink-0"><Landmark className="h-6 w-6" /></div>
           <div className="min-w-0">
             <p className="text-xs uppercase tracking-[0.25em] text-blue-100 font-bold">Finix · Bank Accounts</p>
-            <h1 className="text-2xl font-bold tracking-tight mt-1">Classify by party</h1>
-            <p className="text-sm text-blue-100 mt-1">Pick a head once per party — every line from that party is classified, and Finix remembers it for next time.</p>
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight mt-1">Classify by party</h1>
+            <p className="text-sm text-blue-100 mt-1 max-w-2xl">Pick a head once per party — every line from that party is classified, and Finix remembers it for next time.</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
@@ -139,11 +183,11 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {stat('LINES WAITING', lineCount)}
-        {stat('PARTIES', groups.length)}
-        {stat('CLASSIFIED THIS SESSION', `${done.parties} parties · ${done.lines} lines`, '#16a34a')}
-        {stat('WILL BE AUTO NEXT TIME', `~${autoPct}%`)}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        {stat('Lines waiting', lineCount, ListChecks, '#1f6fb2')}
+        {stat('Parties', groups.length, Users, '#0d3b66')}
+        {stat('Classified this session', `${done.parties} parties · ${done.lines} lines`, CheckCircle2, '#16a34a')}
+        {stat('Will be auto next time', `~${autoPct}%`, Sparkles, '#7c3aed')}
       </div>
 
       <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 p-3">
@@ -173,7 +217,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
         ) : (
           <table className="w-full text-sm" style={{ minWidth: 860 }}>
             <thead>
-              <tr className="bg-slate-50 text-left" style={{ fontSize: 10, letterSpacing: '.1em', color: '#64748b' }}>
+              <tr className={`text-left text-[10px] uppercase tracking-widest font-bold text-slate-400 ${isDark ? 'bg-slate-800' : 'bg-slate-50'}`}>
                 <th className="p-3" style={{ width: 40 }}>
                   <Tick on={shown.length > 0 && shown.every((g) => ticked[gid(g)])} label="Tick all shown"
                     onClick={() => { const all = shown.every((g) => ticked[gid(g)]); setTicked((t) => { const n = { ...t }; shown.forEach((g) => { n[gid(g)] = !all; }); return n; }); }} />
@@ -194,23 +238,29 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
                   <tr key={id} className="border-t border-slate-100 align-middle">
                     <td className="p-3"><Tick on={!!ticked[id]} label={`Tick ${g.party}`} onClick={() => setTicked((t) => ({ ...t, [id]: !t[id] }))} /></td>
                     <td className="p-3 min-w-0">
-                      <b className="block truncate" style={{ maxWidth: 280 }}>{g.party || 'Unknown'}</b>
-                      <div className="text-[11px] text-slate-500 truncate" style={{ maxWidth: 280 }}>{g.sample}</div>
+                      <p className={`text-sm font-semibold truncate ${isDark ? 'text-slate-100' : 'text-slate-900'}`} style={{ maxWidth: 280 }}>{g.party || 'Unknown'}</p>
+                      <p className="text-xs text-slate-400 mt-0.5 truncate" style={{ maxWidth: 280 }}>{g.sample}</p>
                     </td>
                     <td className="p-3"><span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', background: '#e0f2fe', color: '#075985' }}>{CHANNEL[g.channel] || g.channel}</span></td>
                     <td className="p-3 text-right">{g.count}</td>
-                    <td className="p-3 text-right font-bold" style={{ color: g.direction === 'debit' ? '#e11d48' : '#059669', whiteSpace: 'nowrap' }}>{g.direction === 'debit' ? '− ' : '+ '}{money(g.total)}</td>
+                    <td className="p-3 text-right">
+                      <button type="button" onClick={() => setDetail(g)} title="See every line" className="font-bold underline decoration-dotted underline-offset-4"
+                        style={{ ...APP_FONT, color: g.direction === 'debit' ? '#e11d48' : '#059669', whiteSpace: 'nowrap', background: 'none', border: 0, padding: 0 }}>
+                        {g.direction === 'debit' ? '− ' : '+ '}{money(g.total)}
+                      </button>
+                    </td>
                     <td className="p-3">
-                      <select value={pick} onChange={(e) => setPick(g, e.target.value)} aria-label={`Head for ${g.party}`}
-                        style={{ width: 300, height: 32, border: `1px solid ${pick ? '#1f6fb2' : '#cbd5e1'}`, background: pick ? '#eff6ff' : '#fff', padding: '0 8px', fontSize: 12, fontWeight: pick ? 600 : 400, borderRadius: 0 }}>
+                      <select value={pick} onChange={(e) => (e.target.value === NEW_HEAD ? openNewHead(g) : setPick(g, e.target.value))} aria-label={`Head for ${g.party}`}
+                        style={{ ...APP_FONT, width: 300, height: 32, border: `1px solid ${pick ? '#1f6fb2' : '#cbd5e1'}`, background: pick ? '#eff6ff' : '#fff', padding: '0 8px', fontSize: 13, fontWeight: pick ? 600 : 400, borderRadius: 0 }}>
                         <option value="">Choose head…</option>
-                        {Object.entries(heads).map(([type, list]) => (
+                        <option value={NEW_HEAD}>+ Add new head…</option>
+                        {Object.entries(heads).sort((x, y) => TYPE_ORDER.indexOf(x[0]) - TYPE_ORDER.indexOf(y[0])).map(([type, list]) => (
                           <optgroup key={type} label={TYPE_TITLE[type] || type}>
                             {list.map((a) => <option key={a.id} value={a.id} title={a.code ? `${a.code} · ${a.name}` : a.name}>{a.name}</option>)}
                           </optgroup>
                         ))}
                       </select>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-xs text-slate-400 mt-1">
                         {g.hint ? (g.hint.source === 'learned' ? 'Taught earlier' : 'Suggested from narration') : (g.category ? `Looks like ${g.category}` : 'No suggestion')}
                       </div>
                     </td>
@@ -238,6 +288,55 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
           </Button>
         </span>
       </div>
+
+      <Dialog open={!!newHead} onOpenChange={(o) => { if (!o) setNewHead(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Add new head</DialogTitle></DialogHeader>
+          {newHead && (
+            <div className="space-y-3">
+              <div>
+                <p className="text-[10px] uppercase tracking-widest font-bold text-slate-400 mb-1">Name</p>
+                <Input autoFocus value={newHead.name} onChange={(e) => setNewHead((h) => ({ ...h, name: e.target.value }))} placeholder="e.g. Trademark Filing Fees" className="text-sm" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-widest font-bold text-slate-400 mb-1">Group</p>
+                  <select value={newHead.type} onChange={(e) => setNewHead((h) => ({ ...h, type: e.target.value, code: nextCode(e.target.value) }))}
+                    className="w-full text-sm border border-slate-300 bg-white px-2" style={{ ...APP_FONT, height: 36 }}>
+                    {NEW_HEAD_TYPES.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase tracking-widest font-bold text-slate-400 mb-1">Code</p>
+                  <Input value={newHead.code} onChange={(e) => setNewHead((h) => ({ ...h, code: e.target.value }))} className="text-sm" />
+                </div>
+              </div>
+              <p className="text-xs text-slate-400">The head is added to the Chart of Accounts and chosen for this party.</p>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setNewHead(null)}>Cancel</Button>
+                <Button onClick={saveNewHead} disabled={savingHead}>{savingHead ? <MiniLoader height={16} /> : <><Check className="h-4 w-4 mr-1" /> Create head</>}</Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!detail} onOpenChange={(o) => { if (!o) setDetail(null); }}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{detail?.party} · {detail?.count} lines · {detail ? `${detail.direction === 'debit' ? '− ' : '+ '}${money(detail.total)}` : ''}</DialogTitle>
+          </DialogHeader>
+          <div className="max-h-[60vh] overflow-y-auto border border-slate-200 divide-y divide-slate-100" data-testid="party-lines">
+            {(detail?.lines || []).map((l) => (
+              <div key={l.id} className="flex items-start gap-3 p-3">
+                <span className="text-xs font-semibold text-slate-500 shrink-0" style={{ width: 92 }}>{fmtDate(l.date)}</span>
+                <span className="text-xs text-slate-700 flex-1 min-w-0 break-words">{l.description}</span>
+                <span className="text-sm font-bold shrink-0" style={{ color: detail.direction === 'debit' ? '#e11d48' : '#059669' }}>{money(l.amount)}</span>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

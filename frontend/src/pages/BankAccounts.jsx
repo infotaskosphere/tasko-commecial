@@ -1095,7 +1095,8 @@ function BankAccountsInner() {
       <div className={`min-h-full ${isDark ? 'bg-slate-900' : 'bg-slate-50'}`}>
         <ClassifyByParty account={selected} ledgers={ledgerCache}
           onBack={() => { setShowClassify(false); fetchAccounts(); fetchTransactions(selected.id); }}
-          onChanged={() => { fetchAccounts(); }} />
+          onChanged={() => { fetchAccounts(); }}
+          onHeadAdded={(h) => setLedgerCache(prev => [...prev, h].sort((a, b) => (a.code || '').localeCompare(b.code || '')))} />
       </div>
     );
   }

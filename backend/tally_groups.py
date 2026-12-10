@@ -67,6 +67,13 @@ def group_of(account: dict) -> str:
 
     if code == "9998":
         return "Suspense A/c"
+    nm = str(account.get("name") or "").lower()
+    if typ == "asset" and "investment" in nm:
+        return "Investments"
+    if typ == "asset" and "preliminary" in nm:
+        return "Misc. Expenses (Asset)"
+    if typ == "liability" and any(w in nm for w in ("overdraft", "cash credit", "secured loan", "unsecured loan")):
+        return "Loans (Liability)"
     if typ == "asset":
         if head in (H_PPE,):
             return "Fixed Assets"
@@ -92,7 +99,7 @@ def group_of(account: dict) -> str:
             return "Sundry Creditors"
         if head == H_ST_PROV:
             return "Provisions"
-        if code in ("2100", "2200") or any(w in str(account.get("name") or "").lower() for w in ("gst", "tds", "tcs", "duties", "tax payable")):
+        if code in ("2100", "2200") or any(w in str(account.get("name") or "").lower() for w in ("gst", "cgst", "sgst", "igst", "utgst", "tds", "tcs", "duties", "tax payable", "professional tax", "pf payable", "esi payable")):
             return "Duties & Taxes"
         return "Current Liabilities"
     if typ == "equity":
