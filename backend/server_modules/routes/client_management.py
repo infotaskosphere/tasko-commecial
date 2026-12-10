@@ -8,6 +8,7 @@ backend/server_modules/client_management.py via backend.server_modules.routes.lo
 """
 from backend.dependencies import assert_module_permission
 from backend.dependencies import check_module_permission
+from backend.dependencies import client_in_user_departments
 from backend.dependencies import db
 from backend.dependencies import get_cross_visibility_union
 from backend.dependencies import get_current_user
@@ -187,6 +188,18 @@ async def import_clients_from_csv(
         )
         pending_names.add(company_key)
 
+    await _assert_can_assign_clients(
+        current_user, {d["assigned_to"] for d in pending_docs if d.get("assigned_to")}
+    )
+    _dept_cache: dict = {}
+    for d in pending_docs:
+        key = d.get("assigned_to") or ""
+        if key not in _dept_cache:
+            _dept_cache[key] = await _departments_for_client(
+                None, ({key} if key else set()) | {current_user.id}
+            )
+        d["departments"] = list(_dept_cache[key])
+
     BATCH_SIZE = 250
     for batch_start in range(0, len(pending_docs), BATCH_SIZE):
         batch = pending_docs[batch_start : batch_start + BATCH_SIZE]
@@ -267,8 +280,15 @@ async def create_client(
         client_data = ClientCreate(
             **{k: v for k, v in payload.items() if k in ClientCreate.model_fields}
         )
+        new_assignees = _assignee_ids(payload)
+        await _assert_can_assign_clients(current_user, new_assignees)
         client = Client(**client_data.model_dump(), created_by=current_user.id)
         doc = client.model_dump()
+        # Department scope: given, else the creator's/assignees' departments.
+        doc["departments"] = await _departments_for_client(
+            payload.get("departments"),
+            new_assignees | {current_user.id} if not payload.get("departments") else set(),
+        )
 
         # ── Approval workflow ────────────────────────────────────────────
         # Any user can add a client, but unless they are an admin (or hold
@@ -367,6 +387,76 @@ async def create_client(
             exc_info=True,
         )
         raise HTTPException(status_code=400, detail=str(e))
+
+
+
+def _assignee_ids(data: dict) -> set:
+    """Every user id a client payload assigns the client to (legacy field + per-service list)."""
+    ids = set()
+    if data.get("assigned_to") and data.get("assigned_to") != "unassigned":
+        ids.add(str(data["assigned_to"]))
+    for a in data.get("assignments") or []:
+        uid = (a or {}).get("user_id") if isinstance(a, dict) else None
+        if uid:
+            ids.add(str(uid))
+    return ids
+
+
+async def _assert_can_assign_clients(current_user, new_ids: set) -> None:
+    """Who may assign a client to whom.
+
+      • admin                                   → anyone
+      • user holding can_assign_clients         → themselves + users in their cross-visibility list
+      • everyone else                           → themselves only
+    Only ids being newly added need to pass, so editing other fields never fails.
+    """
+    others = {i for i in new_ids if i != current_user.id}
+    if not others or current_user.role == "admin":
+        return
+    perms = get_user_permissions(current_user)
+    if not perms.get("can_assign_clients", False):
+        raise HTTPException(
+            status_code=403,
+            detail="You are not allowed to assign clients to other users. Ask an admin for the \"Assign clients\" permission.",
+        )
+    allowed = set(await get_cross_visibility_union(current_user.id))
+    if not others <= allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="You can assign clients only to users for whom cross visibility is turned on for you.",
+        )
+
+
+async def _departments_for_client(explicit, assignee_ids: set) -> list:
+    """Departments of a client: the ones given, else the departments of the users it is assigned to."""
+    given = [str(d) for d in (explicit or []) if d]
+    if given:
+        return sorted(set(given))
+    if not assignee_ids:
+        return []
+    found = set()
+    async for row in db.users.find({"id": {"$in": list(assignee_ids)}}, {"_id": 0, "departments": 1}):
+        found.update(d for d in (row.get("departments") or []) if d)
+    return sorted(found)
+
+@api_router.post("/clients/backfill-departments")
+async def backfill_client_departments(current_user: User = Depends(get_current_user)):
+    """Admin: give existing clients without a department the departments of the users they are assigned to
+    (so the new department-scoped visibility does not hide them). Safe to run repeatedly."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    updated = 0
+    cursor = db.clients.find(
+        {"$or": [{"departments": {"$exists": False}}, {"departments": []}]},
+        {"_id": 0, "id": 1, "assigned_to": 1, "assignments": 1, "created_by": 1},
+    )
+    async for c in cursor:
+        ids = _assignee_ids(c) or ({c["created_by"]} if c.get("created_by") else set())
+        depts = await _departments_for_client(None, ids)
+        if depts:
+            await db.clients.update_one({"id": c["id"]}, {"$set": {"departments": depts}})
+            updated += 1
+    return {"updated": updated}
 
 
 _DEPT_SERVICE_MAP: Dict[str, List[str]] = {
@@ -568,8 +658,11 @@ def _build_clients_access_query(current_user, permissions, team_ids=None):
     Visibility rules (Records → Clients):
       • admin                      → every client
       • can_view_all_clients       → every client
-      • everyone else              → only clients assigned to them (plus the
-        ones they created and any explicitly granted in assigned_clients)
+      • everyone else              → clients of their own department(s), plus
+        clients assigned to them, ones they created and any explicitly granted
+        in assigned_clients. A client with no department is admin-only (unless
+        assigned/created). Managers also see clients assigned to their team
+        (same department + cross-visibility users).
     Pending (unapproved) clients are hidden from everyone except their
     creator and users who can approve clients.
     """
@@ -586,6 +679,9 @@ def _build_clients_access_query(current_user, permissions, team_ids=None):
     ]
     if extra_clients:
         or_clauses.append({"id": {"$in": extra_clients}})
+    my_departments = [d for d in (getattr(current_user, "departments", None) or []) if d]
+    if my_departments:
+        or_clauses.append({"departments": {"$in": my_departments}})
     if current_user.role == "manager" and team_ids:
         or_clauses.append({"assigned_to": {"$in": team_ids}})
         or_clauses.append({"assignments.user_id": {"$in": team_ids}})
@@ -761,6 +857,7 @@ async def get_client(client_id: str, current_user: User = Depends(get_current_us
                 (a or {}).get("user_id") in team_ids for a in assignments
             )
 
+        in_department = client_in_user_departments(current_user, client)
         if not (
             can_view_all
             or is_assigned
@@ -768,6 +865,7 @@ async def get_client(client_id: str, current_user: User = Depends(get_current_us
             or in_extra_list
             or in_assignments
             or team_in
+            or in_department
         ):
             raise HTTPException(
                 status_code=403, detail="Not authorized to view this client"
@@ -846,6 +944,7 @@ async def update_client(
         "notes",
         "assigned_to",
         "assignments",
+        "departments",
         "status",
         "contact_persons",
         "dsc_details",
@@ -892,6 +991,18 @@ async def update_client(
         "itr_data",
     }
     update_data = {k: v for k, v in client_data.items() if k in ALLOWED_FIELDS}
+
+    # ── Assignment rules: only newly added assignees are checked ────
+    if "assigned_to" in update_data or "assignments" in update_data:
+        newly_added = _assignee_ids(update_data) - _assignee_ids(existing)
+        await _assert_can_assign_clients(current_user, newly_added)
+    # Departments may be changed by admins only; others keep what the client has.
+    if "departments" in update_data and current_user.role != "admin":
+        update_data.pop("departments")
+    if "departments" not in update_data and not (existing.get("departments") or []):
+        derived = await _departments_for_client(None, _assignee_ids(update_data) | _assignee_ids(existing))
+        if derived:
+            update_data["departments"] = derived
 
     # ── Convert empty strings → None for nullable fields ────────────
     NULLABLE_FIELDS = {

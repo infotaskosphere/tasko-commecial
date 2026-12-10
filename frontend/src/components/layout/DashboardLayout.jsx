@@ -1,5 +1,5 @@
 import UserAvatar from '@/components/UserAvatar';
-import { identityKind, IDENTITY } from '@/lib/userIdentity';
+import { identityKind, IDENTITY, isSuperAdminUser, isPlatformOwnerUser } from '@/lib/userIdentity';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { watchBanner } from '@/lib/bannerStandard';
@@ -333,6 +333,7 @@ const DashboardLayout = ({ children }) => {
     const canManageSettings = hasEffectivePermission(user, 'can_manage_settings') || user?.permissions?.can_access_admin === true;
     if (isSettingsPage && (isPlatformOwner || isAdminUser || canManageSettings)) return true;
     if (item.adminOnly && !isAdminUser && !isPlatformOwner) return false;
+    if (item.path === '/admin/backup-restore' && !isSuperAdminUser(user) && !isPlatformOwnerUser(user)) return false;
     if (item.adminOnly && item.relatedModule) {
       if (isPlatformOwner) return true;
       if (!hasModuleAccess(user, item.relatedModule)) return false;

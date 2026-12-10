@@ -11,7 +11,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Plus, Trash2, Loader2, Search, ShieldCheck, Users as UsersIcon, Save,
-  RotateCcw, Copy, UserPlus, Check, X, Fingerprint, Layers, Pencil,
+  RotateCcw, Copy, UserPlus, Check, X, Fingerprint, Layers, Pencil, Lock,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -291,6 +291,12 @@ export default function Roles() {
 
           <div className="pr-1 -mr-1">
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {/* Super Admin: the licensee admin. Always present, read-only, never editable or removable. */}
+              <div className="border-2 border-slate-800 bg-slate-50 p-4 dark:border-slate-300 dark:bg-slate-900" style={{ borderRadius: 0 }} data-testid="role-super-admin">
+                <div className="flex flex-wrap items-center gap-2 font-semibold"><Lock className="h-4 w-4" /><span>Super Admin</span><span className="shrink-0 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-white dark:bg-slate-200 dark:text-slate-900" style={{ borderRadius: 0 }}>Built-in · Locked</span></div>
+                <p className="mt-1 break-words text-xs text-slate-500">Licence owner. Full access to everything the licence includes. Cannot be edited, deleted or demoted by other admins.</p>
+                <div className="mt-3 text-xs text-slate-500">Read-only</div>
+              </div>
               {roles.map((r) => (
                 <div key={r.key} className={`rounded-xl border p-4 transition-shadow hover:shadow-sm ${selectedKey === r.key ? 'border-blue-500 ring-1 ring-blue-500/30' : 'border-slate-200 dark:border-slate-700'}`}>
                   {editingRole === r.key ? (

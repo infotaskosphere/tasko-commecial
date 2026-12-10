@@ -55,6 +55,18 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_manage_settings": True,
           "can_assign_tasks": True,
           "can_assign_clients": True,
+          # Licensed pages — Admin template shows them on; the licence still caps what is actually usable
+          "can_view_zero_touch_entries": True,
+          "can_view_extended_accounts_reports": True,
+          "can_view_gst_portal_sync": True,
+          "can_view_accounting_integrity": True,
+          "can_access_aiweave": True,
+          "can_view_automation_approvals": True,
+          "can_view_client_discussion": True,
+          "can_view_leave": True,
+          "can_view_payroll": True,
+          "can_view_hr": True,
+          "can_view_performance": True,
           "can_view_staff_activity": True,
           "can_send_reminders": True,
           "can_receive_popup_reminders": True,   # Admin always gets popup reminders
@@ -152,7 +164,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_tasks": True,            # GATE: access /tasks endpoint (scope handled server-side)
           "can_view_clients": True,          # GATE: access /clients endpoint (scope handled server-side)
           "can_view_all_tasks": False,       # SCOPE handled server-side by department query
-          "can_view_all_clients": True,      # Manager can view clients
+          "can_view_all_clients": False,  # Department scope by default; admin-granted override
           "can_view_all_dsc": True,          # Manager can view DSCs
           "can_view_documents": True,        # Records → VIEW (Own + Team)
           "can_view_all_duedates": True,     # Compliance Calendar → VIEW (Own + Team)
@@ -170,11 +182,11 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_manage_users": False,         # ADMIN_GRANTED_ONLY
           "can_manage_settings": True,       # General Settings → VIEW, UPDATE (Own + Team)
           "can_assign_tasks": False,         # ADMIN_GRANTED_ONLY
-          "can_assign_clients": False,       # ADMIN_GRANTED_ONLY
+          "can_assign_clients": True,  # Assign to self + cross-visibility users only (enforced server-side)
           "can_view_staff_activity": False,  # Admin-only — not grantable to manager/staff
           "can_send_reminders": False,       # ADMIN_GRANTED_ONLY
           "can_receive_popup_reminders": False,  # ADMIN_GRANTED_ONLY — also requires cross visibility to be on
-          "can_view_user_page": True,        # People Matrix → VIEW
+          "can_view_user_page": False,  # Users page is admin-only
           "can_view_leave": True,            # People Matrix → Leave VIEW
           "can_view_payroll": True,          # People Matrix → Payroll VIEW
           "can_view_hr": True,               # People Matrix → HR VIEW
@@ -223,15 +235,15 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_access_whatsapp_hub": False,     # ADMIN_GRANTED_ONLY
           "assigned_clients": [],
           # Accounts module governance — ADMIN_GRANTED_ONLY, request via Permission Governance
-          "can_view_purchase": True,
-          "can_view_sale": True,
-          "can_view_bank": True,
-          "can_view_chart_of_accounts": True,
+          "can_view_purchase": False,  # Accounts — ADMIN_GRANTED_ONLY via Permission Governance
+          "can_view_sale": False,  # Accounts — ADMIN_GRANTED_ONLY via Permission Governance
+          "can_view_bank": False,  # Accounts — ADMIN_GRANTED_ONLY via Permission Governance
+          "can_view_chart_of_accounts": False,  # Accounts — ADMIN_GRANTED_ONLY via Permission Governance
           "can_manage_chart_of_accounts": False,
-          "can_view_journal_entries": True,
+          "can_view_journal_entries": False,  # Accounts — ADMIN_GRANTED_ONLY via Permission Governance
           "can_post_journal_entries": False,
-          "can_view_accounting_reports": True,
-          "can_match_bank": True,          # Manager: Match / Edit Match / Unmatch by default (still gated by can_view_bank to reach the page)
+          "can_view_accounting_reports": False,  # Accounts — ADMIN_GRANTED_ONLY via Permission Governance
+          "can_match_bank": False,  # Accounts — ADMIN_GRANTED_ONLY via Permission Governance
           # ── Main permission module hierarchy — In commercial accounts, capped to license
           "can_access_taskosphere": True,
           "can_access_finix": True,

@@ -125,19 +125,23 @@ def _is_admin(user: User) -> bool:
     return str(role_value).lower() == "admin" or is_platform_owner(user)
 
 
+def _is_super_admin_or_owner(user: User) -> bool:
+    """Backup & Restore is limited to the Super Admin (licensee admin) and the Platform Owner."""
+    from backend.super_admin import is_super_admin
+
+    return bool(is_super_admin(user) or is_platform_owner(user))
+
+
 def _require_backup_access(user: User) -> None:
-    if _is_admin(user):
+    if _is_super_admin_or_owner(user):
         return
-    permissions = get_user_permissions(user)
-    if permissions.get("can_view_backup_restore", False):
-        return
-    raise HTTPException(status_code=403, detail="Backup access has not been approved for your account.")
+    raise HTTPException(status_code=403, detail="Backup & Restore is available to the Super Admin only.")
 
 
 def _require_admin(user: User) -> None:
-    if _is_admin(user):
+    if _is_super_admin_or_owner(user):
         return
-    raise HTTPException(status_code=403, detail="Only an administrator can restore an application backup.")
+    raise HTTPException(status_code=403, detail="Only the Super Admin can restore or delete an application backup.")
 
 
 # ---------------------------------------------------------------------------

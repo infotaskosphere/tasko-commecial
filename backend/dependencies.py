@@ -1074,7 +1074,12 @@ def can_edit_task(u,t):return u.role=="admin" or _get_perm(u,"can_edit_tasks") o
 def can_delete_task(u,t):return u.role=="admin" or _get_perm(u,"can_delete_tasks") or t.get("created_by")==u.id
 def can_view_todo(u,t):return u.role=="admin" or t.get("user_id") in(_get_perm(u,"view_other_todos",[]) or []) or t.get("user_id")==u.id
 def can_edit_todo(u,t):return u.role=="admin" or t.get("user_id")==u.id
-def can_view_client(u,c):return u.role=="admin" or _get_perm(u,"can_view_all_clients") or c.get("id") in(_get_perm(u,"assigned_clients",[]) or []) or c.get("assigned_to")==u.id
+def client_in_user_departments(u,c):
+    """Clients carry a `departments` list; a user sees clients of their own department(s). No department → admin only."""
+    cd=c.get("departments") or []
+    ud=getattr(u,"departments",None) or []
+    return bool(cd) and any(d in ud for d in cd)
+def can_view_client(u,c):return u.role=="admin" or _get_perm(u,"can_view_all_clients") or c.get("id") in(_get_perm(u,"assigned_clients",[]) or []) or c.get("assigned_to")==u.id or c.get("created_by")==u.id or any((a or {}).get("user_id")==u.id for a in (c.get("assignments") or [])) or client_in_user_departments(u,c)
 def can_edit_client(u,c):return u.role=="admin" or _get_perm(u,"can_edit_clients") or c.get("id") in(_get_perm(u,"assigned_clients",[]) or []) or c.get("assigned_to")==u.id
 def can_delete_client(u):return u.role=="admin" or _get_perm(u,"can_edit_clients")
 def can_view_report(u,target):return u.role=="admin" or _get_perm(u,"can_view_reports") or target in(_get_perm(u,"view_other_reports",[]) or []) or target==u.id
@@ -1135,7 +1140,15 @@ async def get_same_department_user_ids(user_id,include_managers=False):
     if not user or not user.get("departments"):return []
     roles=["staff"] if not include_managers else ["staff","manager"]
     rows=await db.users.find({"departments":{"$in":user["departments"]},"id":{"$ne":user_id},"role":{"$in":roles}},{"_id":0,"id":1}).to_list(500);return [u["id"] for u in rows]
-async def get_team_user_ids(manager_id):return []
+async def get_team_user_ids(manager_id):
+    """A manager's team: active users in the manager's department(s) plus anyone granted via cross visibility."""
+    me=await db.users.find_one({"id":manager_id},{"_id":0,"departments":1})
+    ids=set(await get_cross_visibility_union(manager_id))
+    depts=[d for d in ((me or {}).get("departments") or []) if d]
+    if depts:
+        async for row in db.users.find({"departments":{"$in":depts},"id":{"$ne":manager_id}},{"_id":0,"id":1}):
+            if row.get("id"):ids.add(row["id"])
+    ids.discard(manager_id);return list(ids)
 async def get_cross_visibility_union(user_id):
     user=await db.users.find_one({"id":user_id})
     if not user:return []

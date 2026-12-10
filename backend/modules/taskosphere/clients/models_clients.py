@@ -58,6 +58,8 @@ class ClientBase(BaseModel):
     services: List[str] = Field(default_factory=list)
     dsc_details: List[ClientDSC] = Field(default_factory=list)
     assigned_to: Optional[str] = None
+    # Department(s) that own this client. Non-admin users see clients of their own department(s).
+    departments: List[str] = Field(default_factory=list)
     notes: Optional[str] = None
     referred_by: Optional[str] = None
     assignments: Optional[List[Dict[str, Any]]] = Field(

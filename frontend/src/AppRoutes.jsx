@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { isSuperAdminUser, isPlatformOwnerUser } from '@/lib/userIdentity';
 import { lazyWithRetry as lazy } from '@/lib/lazyWithRetry.js';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext.jsx';
@@ -235,8 +236,8 @@ function ActivityTrackerGate({ children }) {
 
 function BackupPermission({ children }) {
   const { user } = useAuth();
-  const isAdmin = user?.role?.toLowerCase() === 'admin';
-  if (isAdmin || user?.permissions?.can_view_backup_restore === true) return children;
+  // Backup & Restore is limited to the Super Admin (licensee admin) and the Platform Owner.
+  if (isSuperAdminUser(user) || isPlatformOwnerUser(user)) return children;
   return <Navigate to="/dashboard" replace />;
 }
 
