@@ -47,3 +47,36 @@ def test_taught_party_is_matched_next_time_and_stays_in_its_company():
         m2 = await ba._party_rule_match(co, again)
         assert m2["id"] == head2["id"] and m2.get("source") == "ml_party"
     asyncio.run(run())
+
+
+def test_classify_by_party_groups_posts_and_teaches():
+    from backend.models import User
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    acct_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+
+    async def run():
+        await db.bank_accounts.insert_one({"id": acct_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        head = {"id": f"acc-{uuid.uuid4().hex[:6]}", "company_id": co, "name": "Insurance", "type": "expense", "code": "5600"}
+        await db.chart_of_accounts.insert_one(dict(head))
+        def row(i, desc, amt, d):
+            return {"id": f"t-{acct_id}-{i}", "bank_account_id": acct_id, "company_id": co, "date": f"2026-0{4+i}-05", "description": desc,
+                    "reference": "", "debit": amt, "credit": 0, "matched_type": None, "ignored": False}
+        rows = [row(0, "DEBIT-ACH D- HDFC LIFE-HDFC0000001", 4500, 1), row(1, "DEBIT-ACH D- HDFC LIFE-HDFC0000002", 4500, 1),
+                row(2, "TO TRANSFER- UPI/DR/1/Ramesh/SBIN/rameshtr@sbi/Paid-", 900, 1)]
+        for r in rows:
+            await db.bank_transactions.insert_one(dict(r))
+        data = await ba.party_groups(acct_id, user)
+        assert data["lines"] == 3 and len(data["groups"]) == 2
+        top = data["groups"][0]
+        assert top["count"] == 2 and top["total"] == 9000 and top["hint"] is None
+        res = await ba.classify_parties(acct_id, ba.ClassifyPartiesInput(items=[ba.ClassifyPartyItem(txn_ids=top["txn_ids"], coa_account_id=head["id"])]), user)
+        assert res["classified"] == 2 and res["failed"] == 0 and res["taught"] == 1
+        if True:
+            done = await db.bank_transactions.find_one({"id": top["txn_ids"][0]}, {"_id": 0})
+            assert done["matched_type"] == "expense" and done["matched_id"] == head["id"]
+            again = await ba.party_groups(acct_id, user)
+            assert again["lines"] == 1
+            nxt = await ba._party_rule_match(co, dict(rows[0], id="new", description="DEBIT-ACH D- HDFC LIFE-HDFC0000009"))
+            assert nxt and nxt["id"] == head["id"] and nxt.get("learned") is True
+    asyncio.run(run())

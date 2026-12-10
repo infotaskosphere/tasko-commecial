@@ -25,6 +25,7 @@ import { mirrorBankToSettings, bankFromAccount } from '@/lib/bankSync';
 import { GuidanceNote } from '@/components/ui/GuidanceNote.jsx';
 import { useNavigate } from 'react-router-dom';
 import ExistingRecordsPanel from '@/components/ExistingRecordsPanel.jsx';
+import ClassifyByParty from '@/components/finix/ClassifyByParty.jsx';
 
 const COLORS = { deepBlue: '#0D3B66', mediumBlue: '#1F6FB2', emeraldGreen: '#1FAF5A', amber: '#F59E0B', coral: '#FF6B6B' };
 const fmtC = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -250,6 +251,7 @@ function BankAccountsInner() {
   const [savingPurchase, setSavingPurchase] = useState(false);
 
   // Ledger heads (chart of accounts) for the "Expense Head" tab + inline "Create head"
+  const [showClassify, setShowClassify] = useState(false);
   const [ledgerCache, setLedgerCache] = useState([]);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [dialogTab, setDialogTab] = useState('invoice'); // 'invoice' | 'expense'
@@ -298,11 +300,14 @@ function BankAccountsInner() {
     return reasons.join(' · ') || 'Partial Match (minimum score threshold met)';
   };
 
+  const accountsLoadedRef = useRef(false);
   const fetchAccounts = async () => {
-    setLoading(true);
+    // Full-page loader only on the very first load; later refreshes update in place (no flash, no lost state).
+    if (!accountsLoadedRef.current) setLoading(true);
     try {
       const { data } = await api.get('/bank-accounts');
       setAccounts(data || []);
+      accountsLoadedRef.current = true;
       if (data?.length && !selected) setSelected(data[0]);
     } catch { toast.error('Failed to load bank accounts'); }
     finally { setLoading(false); }
@@ -1085,6 +1090,16 @@ function BankAccountsInner() {
 
   if (loading) return <ContentLoader />;
 
+  if (showClassify && selected) {
+    return (
+      <div className={`min-h-full ${isDark ? 'bg-slate-900' : 'bg-slate-50'}`}>
+        <ClassifyByParty account={selected} ledgers={ledgerCache}
+          onBack={() => { setShowClassify(false); fetchAccounts(); fetchTransactions(selected.id); }}
+          onChanged={() => { fetchAccounts(); }} />
+      </div>
+    );
+  }
+
   return (
     <div className={`min-h-full ${isDark ? 'bg-slate-900' : 'bg-slate-50'}`}>
       <div className="space-y-5 w-full">
@@ -1295,6 +1310,12 @@ function BankAccountsInner() {
                         title="Settle lines parked in Suspense against invoices / bills that now match (fixes money counted twice)">
                         {rematching ? <MiniLoader height={18} /> : 'Re-match parked lines'}
                       </Button>
+                      {canMatch && (
+                        <Button type="button" variant="outline" onClick={() => { loadLedgers(); setShowClassify(true); }} className="rounded-xl"
+                          title="Group the unmatched lines by party and pick a head once per party">
+                          Classify by party
+                        </Button>
+                      )}
                     </div>
                     {lastStatement && (
                       <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-700 p-3 text-left text-[11px]">

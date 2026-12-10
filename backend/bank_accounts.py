@@ -1497,6 +1497,122 @@ async def upload_statement(
     }
 
 
+
+# ── Classify by party ────────────────────────────────────────────────────────
+_HEAD_TYPES = ("expense", "asset", "liability", "revenue")
+
+
+class ClassifyPartyItem(BaseModel):
+    txn_ids: List[str]
+    coa_account_id: str
+
+
+class ClassifyPartiesInput(BaseModel):
+    items: List[ClassifyPartyItem]
+    learn: bool = True
+
+
+@router.get("/bank-accounts/{bank_account_id}/party-groups")
+async def party_groups(bank_account_id: str, current_user: User = Depends(get_current_user)):
+    """Lines still waiting for a head (unmatched, or parked in Suspense on import), grouped by party so a
+    person picks the head once per party. A head Finix already knows for the party (a taught rule, or the
+    suggestion made on import) comes back pre-filled."""
+    if not _perm_view_bank(current_user):
+        raise HTTPException(403, "Access denied.")
+    acct = await db.bank_accounts.find_one({"id": bank_account_id}, {"_id": 0, "company_id": 1})
+    if not acct:
+        raise HTTPException(404, "Bank account not found.")
+    company_id = acct.get("company_id", "")
+    rows = await db.bank_transactions.find({"bank_account_id": bank_account_id}, {"_id": 0}).sort("date", 1).to_list(20000)
+    open_rows = [t for t in rows if not t.get("ignored") and (not t.get("matched_type") or (t.get("matched_type") == "suspense" and t.get("auto_suspensed")))]
+    groups: dict = {}
+    for t in open_rows:
+        direction = "debit" if float(t.get("debit") or 0) > 0 else "credit"
+        parsed = _bn.parse_narration(t.get("description", ""), t.get("reference", ""))
+        key = parsed.get("key") or f"txt:{_norm_text(t.get('description', ''))[:24]}"
+        g = groups.setdefault((direction, key), {
+            "key": key, "direction": direction, "party": parsed.get("party") or (t.get("description") or "")[:40],
+            "channel": parsed.get("channel") or "other", "sample": t.get("description", ""), "count": 0, "total": 0.0,
+            "txn_ids": [], "hint": None, "category": None,
+        })
+        g["count"] += 1
+        g["total"] += float(t.get("debit") or t.get("credit") or 0)
+        g["txn_ids"].append(t["id"])
+        sm = t.get("suggested_match") or {}
+        if not g["hint"] and sm.get("matched_type") in _HEAD_TYPES and sm.get("matched_id"):
+            g["hint"] = {"coa_account_id": sm["matched_id"], "label": sm.get("matched_label", ""), "source": "suggested"}
+        if t.get("category_hint") and not g["category"]:
+            g["category"] = t["category_hint"]
+    out = []
+    for (direction, key), g in groups.items():
+        rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": key, "direction": direction}, {"_id": 0})
+        if rule and rule.get("matched_type") in _HEAD_TYPES:
+            g["hint"] = {"coa_account_id": rule.get("matched_id"), "label": rule.get("matched_label", ""), "source": "learned"}
+        g["total"] = round(g["total"], 2)
+        out.append(g)
+    out.sort(key=lambda g: (-g["count"], -g["total"]))
+    return {"groups": out, "lines": len(open_rows)}
+
+
+@router.post("/bank-accounts/{bank_account_id}/classify-parties")
+async def classify_parties(bank_account_id: str, payload: ClassifyPartiesInput, current_user: User = Depends(get_current_user)):
+    """Give every line of each chosen party the picked ledger head (posting the journal entries) and, when
+    asked, teach Finix the party so future uploads classify it by themselves."""
+    require_finix_action(current_user, "can_view_bank", "edit")
+    acct = await db.bank_accounts.find_one({"id": bank_account_id}, {"_id": 0, "company_id": 1})
+    if not acct:
+        raise HTTPException(404, "Bank account not found.")
+    company_id = acct.get("company_id", "")
+    classified = failed = taught = 0
+    for item in payload.items:
+        head = await db.chart_of_accounts.find_one({"id": item.coa_account_id}, {"_id": 0})
+        if not head:
+            failed += len(item.txn_ids)
+            continue
+        htype = head.get("type") if head.get("type") in _HEAD_TYPES else "expense"
+        match = {"type": htype, "id": head["id"], "label": head.get("name", "Account"), "company_id": company_id}
+        txns = await db.bank_transactions.find({"id": {"$in": item.txn_ids}, "bank_account_id": bank_account_id}, {"_id": 0}).sort("date", 1).to_list(None)
+        first = None
+        for txn in txns:
+            parked = txn.get("matched_type") == "suspense" and txn.get("auto_suspensed")
+            if txn.get("ignored") or (txn.get("matched_type") and not parked):
+                continue
+            try:
+                if parked:
+                    await _revert_match_effects(txn)
+                fresh = {**txn, "matched_type": htype, "matched_id": head["id"], "matched_label": match["label"], "journal_entry_id": None}
+                entry_id = await _auto_post_for_match(company_id, fresh, match, current_user.id)
+            except HTTPException:
+                failed += 1
+                continue
+            if not entry_id:
+                failed += 1
+                continue
+            await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {
+                "matched_type": htype, "matched_id": head["id"], "matched_label": match["label"], "journal_entry_id": entry_id,
+                "auto_suspensed": False, "pending_approval": False, "suggested_match": None, "classified_by_party": True}})
+            await _log_recon_audit(fresh, "matched", current_user, new_match={"type": htype, "id": head["id"], "label": match["label"]},
+                                   reason="Classified by party")
+            classified += 1
+            first = first or txn
+        if payload.learn and first:
+            try:
+                await learn_transaction_match(first.get("description", ""), htype, head["id"], match["label"], company_id,
+                                              first.get("debit", 0), first.get("credit", 0), first.get("reference", ""))
+                key = _bn.parse_narration(first.get("description", ""), first.get("reference", "")).get("key")
+                if key:
+                    direction = "debit" if float(first.get("debit") or 0) > 0 else "credit"
+                    rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": key, "direction": direction}, {"_id": 0})
+                    if rule and int(rule.get("hits") or 0) < 2:
+                        # a whole party classified on purpose counts as confirmed
+                        await db.bank_party_rules.update_one({"company_id": company_id, "key": key, "direction": direction},
+                                                              {"$set": {"hits": 2, "conflicts": 0}})
+                taught += 1
+            except Exception:
+                pass
+    return {"classified": classified, "failed": failed, "taught": taught}
+
+
 @router.post("/bank-accounts/{bank_account_id}/rematch-parked")
 async def rematch_parked_lines(bank_account_id: str, current_user: User = Depends(get_current_user)):
     """Try again to settle lines that were parked in Suspense on import.
