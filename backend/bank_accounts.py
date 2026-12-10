@@ -729,10 +729,30 @@ async def _party_rule_match(company_id: str, txn: dict) -> Optional[dict]:
         if bill and abs(gt - amount) <= max(1.0, amount * 0.05):
             return {"type": "purchase", "id": bill["id"], "label": bill.get("supplier_name") or "Purchase invoice", "grand_total": gt, "source": "ml_party"}
     if mtype == "sale" and txn.get("credit"):
-        inv = await db.invoices.find_one({"company_id": company_id, "status": {"$nin": ["paid", "cancelled"]}, "client_name": mlabel}, {"_id": 0})
-        gt = float((inv or {}).get("grand_total") or (inv or {}).get("total_amount") or (inv or {}).get("total") or 0)
-        if inv and abs(gt - amount) <= max(1.0, amount * 0.05):
-            return {"type": "sale", "id": inv.get("id"), "label": inv.get("client_name") or "Sale invoice", "grand_total": gt, "source": "ml_party"}
+        # A person has said this payer pays this client. Among that client's open invoices, the one of exactly
+        # this amount (oldest first) is settled by itself; anything only close is left as a suggestion.
+        taught = await db.invoices.find_one({"id": mid, "company_id": company_id}, {"_id": 0, "client_name": 1})
+        client = (taught or {}).get("client_name") or mlabel
+        open_inv = await db.invoices.find({"company_id": company_id, "status": {"$nin": ["paid", "cancelled"]}, "client_name": client,
+                                           "invoice_type": {"$nin": ["proforma", "estimate", "credit_note"]}}, {"_id": 0}).to_list(500)
+
+        def _gt(i):
+            due = i.get("amount_due")
+            return float(due) if due is not None else float(i.get("grand_total") or i.get("total_amount") or i.get("total") or 0)
+        exact = sorted([i for i in open_inv if abs(_gt(i) - amount) <= 1.0], key=lambda i: str(i.get("invoice_date") or ""))
+        if exact:
+            inv = exact[0]
+            m = {"type": "sale", "id": inv.get("id"), "label": inv.get("client_name") or "Sale invoice", "grand_total": float(inv.get("grand_total") or 0)}
+            if sure and not await _has_real_receipts(inv.get("id")):
+                m["learned"] = True
+            else:
+                m["source"] = "ml_party"
+            return m
+        near = [i for i in open_inv if abs(_gt(i) - amount) <= max(1.0, amount * 0.05)]
+        if near:
+            inv = near[0]
+            return {"type": "sale", "id": inv.get("id"), "label": inv.get("client_name") or "Sale invoice",
+                    "grand_total": float(inv.get("grand_total") or 0), "source": "ml_party"}
     return None
 
 
@@ -748,6 +768,9 @@ _GENERIC_NAME_WORDS = {
     "INDIA", "ENTERPRISE", "ENTERPRISES", "SERVICES", "SERVICE", "SOLUTIONS", "SOLUTION", "TRADERS",
     "INDUSTRIES", "GROUP", "INTERNATIONAL", "ASSOCIATES", "AGENCY", "OPC", "HUF", "M/S", "MS",
 }
+
+
+_DOC_LOOKBACK_DAYS = 365   # an invoice can be paid long after it was raised
 
 
 def _norm_text(value) -> str:
@@ -770,8 +793,19 @@ def _ref_evidence(desc_compact: str, doc_no: str) -> bool:
     return len(no) >= 5 and no in desc_compact
 
 
-def _pick_document(amount: float, desc: str, candidates: List[dict], amount_of, name_of, no_of):
-    """(document, how) where how is "auto" or a suggestion reason; (None, None) if nothing fits."""
+def _days_apart(a, b) -> Optional[int]:
+    try:
+        return abs((datetime.strptime(str(a)[:10], "%Y-%m-%d") - datetime.strptime(str(b)[:10], "%Y-%m-%d")).days)
+    except Exception:
+        return None
+
+
+def _pick_document(amount: float, desc: str, candidates: List[dict], amount_of, name_of, no_of, date_of=None, txn_date=None):
+    """(document, how) where how is "auto" or a suggestion reason; (None, None) if nothing fits.
+
+    Customers usually pay weeks after the invoice, so an old open document is a fair candidate when the
+    narration names the party or carries its number. With no such evidence only a document dated within
+    30 days of the payment may be suggested (an amount alone proves little over a long period)."""
     desc_norm = _norm_text(desc)
     desc_compact = desc_norm.replace(" ", "")
     scored = []
@@ -781,17 +815,23 @@ def _pick_document(amount: float, desc: str, candidates: List[dict], amount_of, 
             continue
         diff = abs(due - amount)
         evidence = _name_evidence(desc_norm, name_of(c)) or _ref_evidence(desc_compact, no_of(c))
+        gap = _days_apart(date_of(c), txn_date) if (date_of and txn_date) else None
         scored.append({"c": c, "exact": diff <= 1.0, "near": diff <= max(1.0, amount * 0.01),
-                       "part": evidence and amount < due - 1.0, "evidence": evidence})
+                       "part": evidence and amount < due - 1.0, "evidence": evidence,
+                       "recent": gap is None or gap <= 30, "date": str(date_of(c) or "")[:10] if date_of else ""})
     sure = [x for x in scored if x["exact"] and x["evidence"]]
     if len(sure) == 1:
         return sure[0]["c"], "auto"
+    if len(sure) > 1 and len({_norm_text(name_of(x["c"])) for x in sure}) == 1:
+        # the same customer has several open invoices of this very amount (a monthly fee, say): the
+        # money settles the oldest first. Only which one is closed differs, never the totals.
+        return sorted(sure, key=lambda x: x["date"])[0]["c"], "auto"
     for group, why in (
         (sure, "ambiguous"),
         ([x for x in scored if x["near"] and x["evidence"]], "short_payment"),
         ([x for x in scored if x["part"]], "part_payment"),
-        ([x for x in scored if x["exact"]], "amount_only"),
-        ([x for x in scored if x["near"]], "amount_only"),
+        ([x for x in scored if x["exact"] and x["recent"]], "amount_only"),
+        ([x for x in scored if x["near"] and x["recent"]], "amount_only"),
     ):
         if group:
             return group[0]["c"], why
@@ -840,7 +880,7 @@ async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = N
         dt = datetime.strptime(txn_date, "%Y-%m-%d")
     except Exception:
         return None
-    window_from = (dt - timedelta(days=30)).date().isoformat()
+    window_from = (dt - timedelta(days=_DOC_LOOKBACK_DAYS)).date().isoformat()
     window_to = (dt + timedelta(days=30)).date().isoformat()
     desc = txn.get("description") or ""
 
@@ -859,7 +899,8 @@ async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = N
             amount, desc, zte,
             lambda c: c.get("amount_inr") or (c.get("extracted") or {}).get("total_invoice_value"),
             lambda c: (c.get("extracted") or {}).get("vendor_or_customer_name"),
-            lambda c: (c.get("extracted") or {}).get("invoice_number"))
+            lambda c: (c.get("extracted") or {}).get("invoice_number"),
+            lambda c: (c.get("extracted") or {}).get("invoice_date"), txn_date)
         if doc:
             inr_total = doc.get("amount_inr") or float((doc.get("extracted") or {}).get("total_invoice_value") or 0)
             vendor = (doc.get("extracted") or {}).get("vendor_or_customer_name") or "Zero-Touch purchase"
@@ -870,7 +911,8 @@ async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = N
             {"company_id": company_id, "payment_status": {"$ne": "paid"}, "status": {"$ne": "cancelled"}},
             lambda d: d.get("invoice_date"), "invoice_date", window_from, window_to, 2000)
         doc, why = _pick_document(amount, desc, bills, lambda c: c.get("grand_total"),
-                                  lambda c: c.get("supplier_name"), lambda c: c.get("invoice_no"))
+                                  lambda c: c.get("supplier_name"), lambda c: c.get("invoice_no"),
+                                  lambda c: c.get("invoice_date"), txn_date)
         if doc:
             if why == "auto" and float(doc.get("paid_amount") or 0) > 0:
                 why = "already_part_paid"
@@ -888,7 +930,8 @@ async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = N
             amount, desc, zte,
             lambda c: c.get("amount_inr") or (c.get("extracted") or {}).get("total_invoice_value"),
             lambda c: (c.get("extracted") or {}).get("vendor_or_customer_name"),
-            lambda c: (c.get("extracted") or {}).get("invoice_number"))
+            lambda c: (c.get("extracted") or {}).get("invoice_number"),
+            lambda c: (c.get("extracted") or {}).get("invoice_date"), txn_date)
         if doc:
             inr_total = doc.get("amount_inr") or float((doc.get("extracted") or {}).get("total_invoice_value") or 0)
             customer = (doc.get("extracted") or {}).get("vendor_or_customer_name") or "Zero-Touch sale"
@@ -916,7 +959,8 @@ async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = N
                 return float(c.get("grand_total") or 0)
             due = c.get("amount_due")
             return float(due) if due is not None else float(c.get("grand_total") or c.get("total_amount") or c.get("total") or 0)
-        doc, why = _pick_document(amount, desc, invoices, _due, lambda c: c.get("client_name"), lambda c: c.get("invoice_no"))
+        doc, why = _pick_document(amount, desc, invoices, _due, lambda c: c.get("client_name"), lambda c: c.get("invoice_no"),
+                                  lambda c: c.get("invoice_date"), txn_date)
         if doc:
             if why == "auto" and await _has_real_receipts(doc.get("id")):
                 why = "receipt_already_recorded"
@@ -1407,7 +1451,7 @@ async def upload_statement(
     match_cache: Optional[dict] = None
     if _dates:
         try:
-            match_cache = {"range": ((datetime.strptime(_dates[0], "%Y-%m-%d") - timedelta(days=30)).date().isoformat(),
+            match_cache = {"range": ((datetime.strptime(_dates[0], "%Y-%m-%d") - timedelta(days=_DOC_LOOKBACK_DAYS)).date().isoformat(),
                                      (datetime.strptime(_dates[-1], "%Y-%m-%d") + timedelta(days=30)).date().isoformat())}
         except Exception:
             match_cache = None
@@ -1791,11 +1835,11 @@ async def rematch_parked_lines(bank_account_id: str, current_user: User = Depend
     if not bank_acct:
         raise HTTPException(404, "Bank account not found.")
     company_id = bank_acct.get("company_id", "")
+    repaired = await _repair_receipts_booked_as_sales(bank_account_id, company_id, current_user)   # first, so they are re-matched below
     parked = await db.bank_transactions.find(
         {"bank_account_id": bank_account_id, "matched_type": "suspense", "auto_suspensed": True}, {"_id": 0}
     ).sort([("date", 1), ("stmt_seq", 1)]).to_list(None)
     settled = suggested = 0
-    repaired = await _repair_receipts_booked_as_sales(bank_account_id, company_id, current_user)
     for txn in parked:
         match = await _match_transaction(company_id, txn)
         if not match or match.get("type") in ("suspense",):

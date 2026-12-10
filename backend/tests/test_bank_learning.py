@@ -240,4 +240,34 @@ def test_receipts_already_posted_as_sales_are_moved_back_to_suspense():
         assert await income() == 10000
         t = await db.bank_transactions.find_one({"id": "bad1"}, {"_id": 0})
         assert t["matched_type"] in ("suspense", "sale")
+        assert await income() == 10000
+    asyncio.run(run())
+
+
+def test_old_invoices_and_taught_customers_are_settled_by_the_bank_line():
+    co = f"co-{uuid.uuid4().hex[:6]}"
+
+    def inv(i, name, date, total, no):
+        return {"id": f"{co}-{i}", "company_id": co, "invoice_no": no, "client_name": name, "invoice_type": "tax_invoice", "status": "sent",
+                "invoice_date": date, "grand_total": total, "amount_due": total, "amount_paid": 0}
+
+    async def run():
+        # 1. paid 80 days after the invoice, narration names the customer: settles it
+        await db.invoices.insert_one(inv(1, "Dignesh Kalidas Enterprises", "2026-04-01", 25000, "INV-77"))
+        m = await ba._match_transaction(co, {"date": "2026-06-20", "credit": 25000, "debit": 0, "description": "BY TRANSFER- NEFT*PMEC0001*DIGNESH KALIDAS-"})
+        assert m and m["type"] == "sale" and "source" not in m
+        # 2. an old invoice is NOT suggested on amount alone
+        await db.invoices.insert_one(inv(2, "Other Client", "2026-01-01", 9999, "INV-88"))
+        assert await ba._match_transaction(co, {"date": "2026-06-20", "credit": 9999, "debit": 0, "description": "BY TRANSFER- UPI/CR/1/Unknown Person/"}) is None
+        # 3. the same customer with several equal open invoices: the oldest settles
+        await db.invoices.insert_one(inv(3, "Monthly Retainer Client", "2026-03-01", 5000, "R-1"))
+        await db.invoices.insert_one(inv(4, "Monthly Retainer Client", "2026-04-01", 5000, "R-2"))
+        m2 = await ba._match_transaction(co, {"date": "2026-04-20", "credit": 5000, "debit": 0, "description": "UPI/CR/5/Monthly Retainer Client/x"})
+        assert m2 and m2["id"] == f"{co}-3" and "source" not in m2
+        # 4. a customer someone taught: exact amount settles without any name in the narration
+        await db.invoices.insert_one(inv(5, "Zeta Industries", "2026-05-01", 7000, "Z-1"))
+        await ba.learn_transaction_match("UPI/CR/9/ZETAPAY/abc@okbank", "sale", f"{co}-5", "Invoice Z-1", co, 0, 7000, "")
+        await db.invoices.insert_one(inv(6, "Zeta Industries", "2026-06-01", 8100, "Z-2"))
+        m3 = await ba._match_transaction(co, {"date": "2026-06-25", "credit": 8100, "debit": 0, "description": "UPI/CR/10/ZETAPAY/abc@okbank"})
+        assert m3 and m3["type"] == "sale" and m3["id"] == f"{co}-6" and m3.get("learned")
     asyncio.run(run())
