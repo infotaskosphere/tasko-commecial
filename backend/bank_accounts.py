@@ -603,7 +603,8 @@ def normalize_description(desc: str) -> str:
 
 
 async def learn_transaction_match(description: str, matched_type: str, matched_id: str, matched_label: str,
-                                  company_id: str = "", debit: float = 0.0, credit: float = 0.0, reference: str = ""):
+                                  company_id: str = "", debit: float = 0.0, credit: float = 0.0, reference: str = "",
+                                  party_key: str = "", party_name: str = ""):
     """Remember how a person classified a bank line, so the same party is recognised next time.
 
     Two memories, both kept per company: the exact narration pattern (old behaviour) and the PARTY
@@ -620,13 +621,17 @@ async def learn_transaction_match(description: str, matched_type: str, matched_i
             await db.bank_learned_mappings.update_one(flt, {"$set": fields})
         else:
             await db.bank_learned_mappings.insert_one({**flt, **fields})
-    key = _bn.parse_narration(description, reference).get("key")
+    parsed_party = _bn.parse_narration(description, reference)
+    if party_key:                                      # a line a person split out of a group: it has its own party
+        parsed_party = {**parsed_party, "key": party_key, "party": party_name or parsed_party.get("party")}
+    key = parsed_party.get("key")
     if not key or not company_id:
         return
     direction = "debit" if float(debit or 0) > 0 else "credit"
     flt = {"company_id": company_id, "key": key, "direction": direction}
     existing = await db.bank_party_rules.find_one(flt, {"_id": 0})
-    fields = {"matched_type": matched_type, "matched_id": matched_id, "matched_label": matched_label, "updated_at": now}
+    fields = {"matched_type": matched_type, "matched_id": matched_id, "matched_label": matched_label, "updated_at": now,
+              "party": parsed_party.get("party") or ""}
     if not existing:
         await db.bank_party_rules.insert_one({**flt, **fields, "hits": 1, "conflicts": 0, "created_at": now})
     elif existing.get("matched_type") == matched_type and existing.get("matched_id") == matched_id:
@@ -635,6 +640,20 @@ async def learn_transaction_match(description: str, matched_type: str, matched_i
         # The person chose something different: latest choice wins, but the disagreement is remembered so the
         # rule is only suggested (never posted by itself) until it has been confirmed again.
         await db.bank_party_rules.update_one(flt, {"$set": {**fields, "hits": 1, "conflicts": int(existing.get("conflicts") or 0) + 1}})
+
+
+async def _similar_party_rule(company_id: str, key: str, direction: str, rules: Optional[List[dict]] = None) -> Optional[dict]:
+    """A taught rule for a party spelled a little differently. Only account-head rules count, and the caller
+    treats the result as a SUGGESTION: two similar names are not proof of the same payee."""
+    if rules is None:
+        rules = await db.bank_party_rules.find({"company_id": company_id, "direction": direction}, {"_id": 0}).to_list(5000)
+    best = None
+    for r in rules:
+        if r.get("direction") != direction or r.get("matched_type") not in ("expense", "asset", "liability", "revenue", "equity"):
+            continue
+        if _bn.similar_keys(key, r.get("key")) and (not best or int(r.get("hits") or 0) > int(best.get("hits") or 0)):
+            best = r
+    return best
 
 
 async def _party_rule_match(company_id: str, txn: dict) -> Optional[dict]:
@@ -647,7 +666,20 @@ async def _party_rule_match(company_id: str, txn: dict) -> Optional[dict]:
         return None
     direction = "debit" if float(txn.get("debit") or 0) > 0 else "credit"
     rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": key, "direction": direction}, {"_id": 0})
+    if not rule and txn.get("party_key"):
+        rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": txn["party_key"], "direction": direction}, {"_id": 0})
     if not rule:
+        for cand in _bn.split_candidates(txn.get("description", "")):
+            rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": cand, "direction": direction}, {"_id": 0})
+            if rule:
+                break
+    if not rule:
+        sim = await _similar_party_rule(company_id, key, direction)
+        if sim:
+            acct = await db.chart_of_accounts.find_one({"id": sim.get("matched_id"), "company_id": company_id}, {"_id": 0, "id": 1, "name": 1})
+            if acct:
+                return {"type": sim["matched_type"], "id": sim["matched_id"], "label": sim.get("matched_label") or acct.get("name", "Account"),
+                        "company_id": company_id, "source": "ml_party_similar"}
         return None
     sure = int(rule.get("hits") or 0) >= 2 or (int(rule.get("hits") or 0) >= 1 and not int(rule.get("conflicts") or 0))
     mtype, mid, mlabel = rule.get("matched_type"), rule.get("matched_id"), rule.get("matched_label")
@@ -1506,6 +1538,15 @@ _COA_TO_MATCH_TYPE = {"income": "revenue"}
 class ClassifyPartyItem(BaseModel):
     txn_ids: List[str]
     coa_account_id: str
+    learn: Optional[bool] = None      # overrides the request-wide switch (a single line is not a whole party)
+
+
+class SplitPartyInput(BaseModel):
+    txn_ids: List[str]
+
+
+class NoteInput(BaseModel):
+    note: str = ""
 
 
 class ClassifyPartiesInput(BaseModel):
@@ -1530,31 +1571,72 @@ async def party_groups(bank_account_id: str, current_user: User = Depends(get_cu
     for t in open_rows:
         direction = "debit" if float(t.get("debit") or 0) > 0 else "credit"
         parsed = _bn.parse_narration(t.get("description", ""), t.get("reference", ""))
-        key = parsed.get("key") or f"txt:{_norm_text(t.get('description', ''))[:24]}"
+        key = t.get("party_key") or parsed.get("key") or f"txt:{_norm_text(t.get('description', ''))[:24]}"
         g = groups.setdefault((direction, key), {
-            "key": key, "direction": direction, "party": parsed.get("party") or (t.get("description") or "")[:40],
+            "key": key, "direction": direction, "party": t.get("party_name") or parsed.get("party") or (t.get("description") or "")[:40],
             "channel": parsed.get("channel") or "other", "sample": t.get("description", ""), "count": 0, "total": 0.0,
             "txn_ids": [], "lines": [], "hint": None, "category": None,
         })
         g["count"] += 1
+        g["notes"] = g.get("notes", 0) + (1 if t.get("note") else 0)
         g["total"] += float(t.get("debit") or t.get("credit") or 0)
         g["txn_ids"].append(t["id"])
         g["lines"].append({"id": t["id"], "date": t.get("date"), "description": t.get("description", ""),
-                           "amount": float(t.get("debit") or t.get("credit") or 0)})
+                           "amount": float(t.get("debit") or t.get("credit") or 0), "note": t.get("note", ""),
+                           "split": bool(t.get("party_key"))})
         sm = t.get("suggested_match") or {}
         if not g["hint"] and sm.get("matched_type") in _HEAD_TYPES and sm.get("matched_id"):
             g["hint"] = {"coa_account_id": sm["matched_id"], "label": sm.get("matched_label", ""), "source": "suggested"}
         if t.get("category_hint") and not g["category"]:
             g["category"] = t["category_hint"]
     out = []
+    all_rules = await db.bank_party_rules.find({"company_id": company_id}, {"_id": 0}).to_list(5000)
+    exact = {(r.get("direction"), r.get("key")): r for r in all_rules}
     for (direction, key), g in groups.items():
-        rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": key, "direction": direction}, {"_id": 0})
+        rule = exact.get((direction, key))
         if rule and rule.get("matched_type") in _HEAD_TYPES:
             g["hint"] = {"coa_account_id": rule.get("matched_id"), "label": rule.get("matched_label", ""), "source": "learned"}
+        elif not g["hint"] or g["hint"].get("source") == "suggested":
+            sim = await _similar_party_rule(company_id, key, direction, [r for r in all_rules if r.get("direction") == direction])
+            if sim:
+                body = (sim.get("party") or (sim.get("key") or "").split(":", 1)[-1]).strip()
+                g["hint"] = {"coa_account_id": sim.get("matched_id"), "label": sim.get("matched_label", ""), "source": "similar", "similar_to": body}
         g["total"] = round(g["total"], 2)
         out.append(g)
     out.sort(key=lambda g: (-g["count"], -g["total"]))
     return {"groups": out, "lines": len(open_rows)}
+
+
+@router.post("/bank-accounts/{bank_account_id}/split-party")
+async def split_party(bank_account_id: str, payload: SplitPartyInput, current_user: User = Depends(get_current_user)):
+    """Take lines out of a wrongly merged party. Each line is regrouped under the payee named in its own
+    narration; the choice is stored on the line so it stays split on every reload and upload."""
+    require_finix_action(current_user, "can_view_bank", "edit")
+    txns = await db.bank_transactions.find({"id": {"$in": payload.txn_ids}, "bank_account_id": bank_account_id}, {"_id": 0}).to_list(None)
+    done = 0
+    for txn in txns:
+        if txn.get("ignored") or (txn.get("matched_type") and not (txn.get("matched_type") == "suspense" and txn.get("auto_suspensed"))):
+            continue
+        parsed = _bn.parse_narration(txn.get("description", ""), txn.get("reference", ""))
+        current = txn.get("party_name") if txn.get("party_key") else parsed.get("party")
+        name = _bn.split_name(txn.get("description", ""), current or "")
+        key = _bn.split_key(name) if name else f"line:{txn['id']}"
+        await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {"party_key": key, "party_name": name or (txn.get("description") or "")[:40]}})
+        done += 1
+    return {"split": done}
+
+
+@router.post("/bank-transactions/{txn_id}/note")
+async def set_transaction_note(txn_id: str, payload: NoteInput, current_user: User = Depends(get_current_user)):
+    require_finix_action(current_user, "can_view_bank", "edit")
+    txn = await db.bank_transactions.find_one({"id": txn_id}, {"_id": 0, "id": 1})
+    if not txn:
+        raise HTTPException(404, "Bank transaction not found.")
+    note = (payload.note or "").strip()[:1000]
+    await db.bank_transactions.update_one({"id": txn_id}, {"$set": {
+        "note": note, "note_by": getattr(current_user, "name", None) or current_user.id,
+        "note_at": datetime.now(timezone.utc).isoformat()}})
+    return {"id": txn_id, "note": note}
 
 
 @router.post("/bank-accounts/{bank_account_id}/classify-parties")
@@ -1600,11 +1682,12 @@ async def classify_parties(bank_account_id: str, payload: ClassifyPartiesInput, 
                                    reason="Classified by party")
             classified += 1
             first = first or txn
-        if payload.learn and first:
+        if (payload.learn if item.learn is None else item.learn) and first:
             try:
                 await learn_transaction_match(first.get("description", ""), htype, head["id"], match["label"], company_id,
-                                              first.get("debit", 0), first.get("credit", 0), first.get("reference", ""))
-                key = _bn.parse_narration(first.get("description", ""), first.get("reference", "")).get("key")
+                                              first.get("debit", 0), first.get("credit", 0), first.get("reference", ""),
+                                              party_key=first.get("party_key", ""), party_name=first.get("party_name", ""))
+                key = first.get("party_key") or _bn.parse_narration(first.get("description", ""), first.get("reference", "")).get("key")
                 if key:
                     direction = "debit" if float(first.get("debit") or 0) > 0 else "credit"
                     rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": key, "direction": direction}, {"_id": 0})

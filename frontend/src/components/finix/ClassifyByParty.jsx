@@ -2,7 +2,9 @@
 // party and every line of that party is classified; Finix remembers the party for future uploads.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowLeft, Check, CheckCircle2, Landmark, ListChecks, Search, Sparkles, Users } from 'lucide-react';
+import { ArrowLeft, Building2, Check, CheckCircle2, Landmark, ListChecks, Scissors, Search, Sparkles, StickyNote, Users } from 'lucide-react';
+import CompanyBar from '@/components/finix/CompanyBar.jsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useDark } from '@/hooks/useDark';
 import api from '@/lib/api';
@@ -38,9 +40,12 @@ function Tick({ on, onClick, label }) {
   );
 }
 
-export default function ClassifyByParty({ account, ledgers = [], onBack, onChanged, onHeadAdded }) {
+export default function ClassifyByParty({ account, ledgers = [], onBack, onChanged, onHeadAdded, companies = [], accounts = [], onSwitchAccount }) {
   const isDark = useDark();
-  const [detail, setDetail] = useState(null);
+  const [detailId, setDetailId] = useState(null);   // gid of the party whose lines are open
+  const [lineHeads, setLineHeads] = useState({});    // txn id -> head chosen in the lines popup
+  const [lineTicks, setLineTicks] = useState({});    // txn id -> ticked for "Split out"
+  const [lineBusy, setLineBusy] = useState(false);
   const [newHead, setNewHead] = useState(null); // { group, name, type, code }
   const [savingHead, setSavingHead] = useState(false);
   const [recent, setRecent] = useState([]);
@@ -59,6 +64,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
   const [done, setDone] = useState({ parties: 0, lines: 0 });
 
   const gid = (g) => `${g.direction}|${g.key}`;
+  const detail = detailId ? groups.find((g) => `${g.direction}|${g.key}` === detailId) || null : null;
 
   const load = useCallback(async (keep = false) => {
     if (!keep) setLoading(true);
@@ -122,13 +128,68 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
     setTicked((t) => ({ ...t, [gid(g)]: !!v }));
   };
 
+  const openLines = (g) => {
+    const pre = picks[gid(g)] || '';
+    const heads0 = {};
+    (g.lines || []).forEach((l) => { if (pre) heads0[l.id] = pre; });
+    setLineHeads(heads0); setLineTicks({}); setDetailId(gid(g));
+  };
+  const closeLines = () => { setDetailId(null); setLineHeads({}); setLineTicks({}); };
+
+  const saveNote = async (line, text) => {
+    const note = text.trim();
+    if (note === (line.note || '')) return;
+    try {
+      await api.post(`/bank-transactions/${line.id}/note`, { note });
+      setGroups((gs) => gs.map((g) => {
+        if (!(g.lines || []).some((l) => l.id === line.id)) return g;
+        const lines = g.lines.map((l) => (l.id === line.id ? { ...l, note } : l));
+        return { ...g, lines, notes: lines.filter((l) => l.note).length };
+      }));
+      toast.success(note ? 'Note saved' : 'Note removed');
+    } catch (e) { toast.error(e?.response?.data?.detail || 'Could not save the note'); }
+  };
+
+  const splitTicked = async () => {
+    const ids = Object.keys(lineTicks).filter((k) => lineTicks[k]);
+    if (!ids.length || lineBusy) return;
+    setLineBusy(true);
+    try {
+      const { data } = await api.post(`/bank-accounts/${account.id}/split-party`, { txn_ids: ids });
+      toast.success(`${data.split} line${data.split === 1 ? '' : 's'} split out into their own ${data.split === 1 ? 'party' : 'parties'}`);
+      closeLines();
+      await load(true);
+    } catch (e) { toast.error(e?.response?.data?.detail || 'Could not split these lines'); }
+    finally { setLineBusy(false); }
+  };
+
+  const applyLines = async () => {
+    if (!detail || lineBusy) return;
+    const todo = (detail.lines || []).filter((l) => lineHeads[l.id]);
+    if (!todo.length) return;
+    setLineBusy(true);
+    try {
+      const { data } = await api.post(`/bank-accounts/${account.id}/classify-parties`, {
+        // a line only teaches Finix when it is its own party; otherwise it would teach the whole merged group
+        items: todo.map((l) => ({ txn_ids: [l.id], coa_account_id: lineHeads[l.id], learn: l.split ? learn : false })), learn,
+      });
+      setDone((d) => ({ parties: d.parties + (data.classified ? 1 : 0), lines: d.lines + (data.classified || 0) }));
+      if (data.failed) toast.warning(`${data.classified} lines classified · ${data.failed} could not be posted`);
+      else toast.success(`${data.classified} line${data.classified === 1 ? '' : 's'} classified`);
+      setLineHeads((h) => { const n = { ...h }; todo.forEach((l) => { delete n[l.id]; }); return n; });
+      await load(true);
+      onChanged && onChanged();
+    } catch (e) { toast.error(e?.response?.data?.detail || 'Could not classify these lines'); }
+    finally { setLineBusy(false); }
+  };
+
   const nextCode = (typeId) => {
     const t = NEW_HEAD_TYPES.find((x) => x.id === typeId) || NEW_HEAD_TYPES[0];
     const used = (ledgers || []).map((a) => Number(a.code)).filter((c) => c >= t.range[0] && c < t.range[1]);
     const next = used.length ? Math.max(...used) + 10 : t.range[0] + 100;
     return String(Math.min(next, t.range[1] - 1));
   };
-  const openNewHead = (g, text = '') => setNewHead({ group: g, name: text || '', type: g.direction === 'credit' ? 'income' : 'expense', code: nextCode(g.direction === 'credit' ? 'income' : 'expense') });
+  const openNewHead = (g, text = '', after = null) => setNewHead({ group: g, after, name: text || '', type: g.direction === 'credit' ? 'income' : 'expense', code: nextCode(g.direction === 'credit' ? 'income' : 'expense') });
   const saveNewHead = async () => {
     if (!newHead.name.trim() || !newHead.code.trim()) { toast.error('Name and code are required'); return; }
     const t = NEW_HEAD_TYPES.find((x) => x.id === newHead.type) || NEW_HEAD_TYPES[0];
@@ -137,7 +198,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
       const { data } = await api.post('/chart-of-accounts', { company_id: account.company_id || '', code: newHead.code.trim(), name: newHead.name.trim(), type: t.id, sub_type: t.sub });
       toast.success(`Head "${data.name}" created`);
       onHeadAdded && onHeadAdded(data);
-      setPick(newHead.group, data.id);
+      if (newHead.after) newHead.after(data.id); else setPick(newHead.group, data.id);
       setRecent((r) => [data.id, ...r.filter((x) => x !== data.id)].slice(0, 6));
       setRecent((r) => [data.id, ...r.filter((x) => x !== data.id)].slice(0, 6));
       setNewHead(null);
@@ -208,6 +269,26 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
         </div>
       </div>
 
+      <CompanyBar companies={companies} value={account.company_id || ''} allowAll={false}
+        onChange={(id) => {
+          const next = accounts.find((a) => a.company_id === id);
+          if (!next) { toast.error('This company has no bank account yet.'); return; }
+          if (next.id !== account.id) onSwitchAccount && onSwitchAccount(next);
+        }}>
+        {accounts.filter((a) => a.company_id === account.company_id).length > 1 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" title="Switch bank account"><Landmark className="h-4 w-4" /> {account.bank_name || 'Bank account'}</button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-[220px]">
+              {accounts.filter((a) => a.company_id === account.company_id).map((a) => (
+                <DropdownMenuItem key={a.id} onSelect={() => a.id !== account.id && onSwitchAccount && onSwitchAccount(a)}>{a.bank_name}{a.account_number ? ` · ${String(a.account_number).slice(-4)}` : ''}</DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </CompanyBar>
+
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
         {stat('Lines waiting', lineCount, ListChecks, '#1f6fb2')}
         {stat('Parties', groups.length, Users, '#0d3b66')}
@@ -263,13 +344,21 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
                   <tr key={id} className="border-t border-slate-100 align-middle">
                     <td className="p-3"><Tick on={!!ticked[id]} label={`Tick ${g.party}`} onClick={() => setTicked((t) => ({ ...t, [id]: !t[id] }))} /></td>
                     <td className="p-3 min-w-0">
-                      <p className={`text-sm font-semibold truncate ${isDark ? 'text-slate-100' : 'text-slate-900'}`} style={{ maxWidth: 280 }}>{g.party || 'Unknown'}</p>
+                      <p className={`text-sm font-semibold truncate ${isDark ? 'text-slate-100' : 'text-slate-900'}`} style={{ maxWidth: 280 }}>
+                        {g.party || 'Unknown'}
+                        {g.notes > 0 && (
+                          <button type="button" onClick={() => openLines(g)} title="Open the lines and notes"
+                            style={{ ...APP_FONT, marginLeft: 8, background: '#fef3c7', color: '#92400e', fontSize: 10, fontWeight: 700, padding: '2px 7px', border: 0, borderRadius: 0, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <StickyNote size={11} /> {g.notes} {g.notes === 1 ? 'note' : 'notes'}
+                          </button>
+                        )}
+                      </p>
                       <p className="text-xs text-slate-400 mt-0.5 truncate" style={{ maxWidth: 280 }}>{g.sample}</p>
                     </td>
                     <td className="p-3"><span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', background: '#e0f2fe', color: '#075985' }}>{CHANNEL[g.channel] || g.channel}</span></td>
                     <td className="p-3 text-right">{g.count}</td>
                     <td className="p-3 text-right">
-                      <button type="button" onClick={() => setDetail(g)} title="See every line" className="font-bold underline decoration-dotted underline-offset-4"
+                      <button type="button" onClick={() => openLines(g)} title="See every line" className="font-bold underline decoration-dotted underline-offset-4"
                         style={{ ...APP_FONT, color: g.direction === 'debit' ? '#e11d48' : '#059669', whiteSpace: 'nowrap', background: 'none', border: 0, padding: 0 }}>
                         {g.direction === 'debit' ? '− ' : '+ '}{money(g.total)}
                       </button>
@@ -279,7 +368,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
                         suggestedId={g.hint?.coa_account_id} recentIds={recent}
                         onChange={(v) => setPick(g, v)} onAddNew={(text) => openNewHead(g, text)} />
                       <div className="text-xs text-slate-400 mt-1">
-                        {g.hint ? (g.hint.source === 'learned' ? 'Taught earlier' : 'Suggested from narration') : (g.category ? `Looks like ${g.category}` : 'No suggestion')}
+                        {g.hint ? (g.hint.source === 'learned' ? 'Taught earlier' : g.hint.source === 'similar' ? `Similar to ${g.hint.similar_to || 'a party you taught'}` : 'Suggested from narration') : (g.category ? `Looks like ${g.category}` : 'No suggestion')}
                       </div>
                     </td>
                     <td className="p-3">{applyBtn(g)}</td>
@@ -351,20 +440,46 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!detail} onOpenChange={(o) => { if (!o) setDetail(null); }}>
-        <DialogContent className="sm:max-w-2xl">
+      <Dialog open={!!detail} onOpenChange={(o) => { if (!o) closeLines(); }}>
+        <DialogContent className="sm:max-w-4xl">
           <DialogHeader>
             <DialogTitle>{detail?.party} · {detail?.count} lines · {detail ? `${detail.direction === 'debit' ? '− ' : '+ '}${money(detail.total)}` : ''}</DialogTitle>
           </DialogHeader>
-          <div className="max-h-[60vh] overflow-y-auto border border-slate-200 divide-y divide-slate-100" data-testid="party-lines">
-            {(detail?.lines || []).map((l) => (
-              <div key={l.id} className="flex items-start gap-3 p-3">
-                <span className="text-xs font-semibold text-slate-500 shrink-0" style={{ width: 92 }}>{fmtDate(l.date)}</span>
-                <span className="text-xs text-slate-700 flex-1 min-w-0 break-words">{l.description}</span>
-                <span className="text-sm font-bold shrink-0" style={{ color: detail.direction === 'debit' ? '#e11d48' : '#059669' }}>{money(l.amount)}</span>
+          {detail && (
+            <div className="space-y-3">
+              <p className="text-xs text-slate-500">Tick lines that belong to a different payee and split them out, or give each line its own head. Notes are kept on the transaction for future reference.</p>
+              <div className="max-h-[56vh] overflow-y-auto border border-slate-200 divide-y divide-slate-100" data-testid="party-lines">
+                {(detail.lines || []).map((l) => (
+                  <div key={l.id} className="p-3 space-y-2" style={{ background: lineTicks[l.id] ? '#eff6ff' : undefined }}>
+                    <div className="flex items-center gap-3">
+                      <Tick on={!!lineTicks[l.id]} label="Tick line" onClick={() => setLineTicks((t) => ({ ...t, [l.id]: !t[l.id] }))} />
+                      <span className="text-xs font-semibold text-slate-500 shrink-0" style={{ width: 92 }}>{fmtDate(l.date)}</span>
+                      <span className="text-xs text-slate-700 flex-1 min-w-0 break-words">{l.description}</span>
+                      <span className="text-sm font-bold shrink-0" style={{ color: detail.direction === 'debit' ? '#e11d48' : '#059669', width: 84, textAlign: 'right' }}>{money(l.amount)}</span>
+                      <HeadPicker heads={heads} width={230} value={lineHeads[l.id] || ''} ariaLabel="Head for this line" recentIds={recent}
+                        suggestedId={detail.hint?.coa_account_id}
+                        onChange={(v) => setLineHeads((h) => ({ ...h, [l.id]: v }))} onAddNew={(text) => openNewHead(detail, text, (id) => setLineHeads((h) => ({ ...h, [l.id]: id })))} />
+                    </div>
+                    <div className="flex items-center gap-2" style={{ paddingLeft: 30 }}>
+                      <StickyNote size={14} color={l.note ? '#b45309' : '#94a3b8'} className="shrink-0" />
+                      <input defaultValue={l.note || ''} key={`${l.id}-${l.note || ''}`} aria-label="Note for this line" placeholder="Add a note for future reference…"
+                        onBlur={(e) => saveNote(l, e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                        style={{ ...APP_FONT, flex: 1, height: 30, fontSize: 12, padding: '0 8px', borderRadius: 0, border: `1px solid ${l.note ? '#f59e0b' : '#cbd5e1'}`, background: l.note ? '#fffbeb' : '#fff', color: '#0f172a' }} />
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-xs text-slate-500">{Object.values(lineTicks).filter(Boolean).length} line(s) ticked</span>
+                <span className="flex gap-2">
+                  <Button variant="outline" onClick={splitTicked} disabled={lineBusy || !Object.values(lineTicks).some(Boolean)}><Scissors className="h-4 w-4 mr-1" /> Split out ticked lines</Button>
+                  <Button onClick={applyLines} disabled={lineBusy || !Object.values(lineHeads).some(Boolean)} style={{ background: '#16a34a', color: '#fff' }}>
+                    {lineBusy ? <MiniLoader height={16} /> : <><Check className="h-4 w-4 mr-1" /> Apply lines with a head</>}
+                  </Button>
+                </span>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

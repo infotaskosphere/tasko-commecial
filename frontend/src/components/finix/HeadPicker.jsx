@@ -7,11 +7,12 @@ const TYPE_TITLE = { asset: 'Assets', liability: 'Liabilities', equity: 'Capital
 const TYPE_ORDER = ['asset', 'liability', 'equity', 'income', 'revenue', 'expense'];
 const FONT = { fontFamily: 'inherit' };
 
-export default function HeadPicker({ heads, value, onChange, onAddNew, suggestedId, recentIds = [], direction, ariaLabel }) {
+export default function HeadPicker({ heads, value, onChange, onAddNew, suggestedId, recentIds = [], direction, ariaLabel, width = 300 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
   const listRef = useRef(null);
+  const inputRef = useRef(null);
 
   const flat = useMemo(() => Object.values(heads).flat(), [heads]);
   const byId = useMemo(() => Object.fromEntries(flat.map((a) => [a.id, a])), [flat]);
@@ -55,15 +56,15 @@ export default function HeadPicker({ heads, value, onChange, onAddNew, suggested
     <Popover open={open} onOpenChange={(o) => { setOpen(o); if (o) setQ(''); }}>
       <PopoverTrigger asChild>
         <button type="button" aria-label={ariaLabel} aria-haspopup="listbox"
-          style={{ ...FONT, width: 300, height: 32, border: `1px solid ${chosen ? '#1f6fb2' : '#cbd5e1'}`, background: chosen ? '#eff6ff' : '#fff', padding: '0 8px', fontSize: 13, fontWeight: chosen ? 600 : 400, borderRadius: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, textAlign: 'left' }}>
+          style={{ ...FONT, width, height: 32, border: `1px solid ${chosen ? '#1f6fb2' : '#cbd5e1'}`, background: chosen ? '#eff6ff' : '#fff', padding: '0 8px', fontSize: 13, fontWeight: chosen ? 600 : 400, borderRadius: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, textAlign: 'left' }}>
           <span className="truncate" style={{ color: chosen ? '#0f172a' : '#64748b' }}>{chosen ? chosen.name : 'Choose head…'}</span>
           <ChevronDown size={14} />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="p-0" style={{ width: 360 }} onOpenAutoFocus={(e) => e.preventDefault()}>
+      <PopoverContent align="start" className="p-0" style={{ width: 360 }} onOpenAutoFocus={(e) => { e.preventDefault(); setTimeout(() => inputRef.current && inputRef.current.focus(), 0); }}>
         <div className="flex items-center gap-2 border-b border-slate-200 px-3" style={{ height: 38 }}>
           <Search size={14} className="text-slate-400 shrink-0" />
-          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="Search heads by name or code…"
+          <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="Search heads by name or code…"
             aria-label="Search heads" style={{ ...FONT, flex: 1, border: 0, outline: 'none', background: 'transparent', fontSize: 13 }} />
         </div>
         <div ref={listRef} role="listbox" style={{ maxHeight: 320, overflowY: 'auto' }}>

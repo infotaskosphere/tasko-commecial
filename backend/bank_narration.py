@@ -131,3 +131,66 @@ def suggest_category(description: str, debit: float, credit: float) -> Optional[
         if cat_side == side and any(w in text for w in words):
             return {"category": cat, "label": label, "head_keywords": heads}
     return None
+
+
+def key_parts(key: Optional[str]):
+    """("upi", "swiggyicici") from "upi:swiggy@icici"-style keys; letters and digits only."""
+    if not key or ":" not in key:
+        return None, ""
+    kind, body = key.split(":", 1)
+    body = body.split("@", 1)[0]          # a UPI id: compare the name before the bank handle
+    return kind, re.sub(r"[^a-z0-9]", "", body.lower())
+
+
+def similar_keys(a: Optional[str], b: Optional[str]) -> bool:
+    """The same party written a little differently ("swiggy i" / "swiggy", "ntrp pfm" / "ntrp pfmscgamofsbi epay").
+
+    Only keys of the same kind are compared. Short names never match (a 3-letter name is too ambiguous), and
+    the rule is deliberately tight: one name must start with the other and share at least 6 letters. Close
+    spellings of different people ("rameshtraders" / "rajeshtraders") are NOT treated as the same."""
+    ka, x = key_parts(a)
+    kb, y = key_parts(b)
+    if not ka or ka != kb or ka == "txt" or x == y:
+        return False
+    short, long_ = (x, y) if len(x) <= len(y) else (y, x)
+    if len(short) < 6:
+        return False
+    return long_.startswith(short)
+
+
+# ── Splitting one "party" into the real payees ───────────────────────────────────────────────────────────
+_NOISE_SEG = re.compile(r"^(by|to)\s+transfer|^(neft|rtgs|imps|upi|paid|cr|dr|ach|nach|mandate|ifsc|ref)\b", re.I)
+
+
+def _sq(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
+
+
+def _name_segments(description: str):
+    out = []
+    for seg in re.split(r"[*/]", str(description or "")):
+        t = _WS.sub(" ", seg).strip(" .-_")
+        letters = re.sub(r"[^A-Za-z]", "", t)
+        if len(letters) < 3 or _NOISE_SEG.match(t) or re.match(r"[A-Za-z]{4}0", t):
+            continue                                   # too short, a channel word, or an IFSC code
+        if len(re.sub(r"\D", "", t)) >= 4:
+            continue                                   # a reference / UTR number
+        out.append(t)
+    return out
+
+
+def split_name(description: str, current_party: str = "") -> str:
+    """The name of the actual payee inside a line that was grouped under something else (the last readable
+    name that is not the current party): "...*Mr. Rajat .*BAT-" -> "Mr. Rajat"."""
+    cur = _sq(current_party)
+    names = [n for n in _name_segments(description) if _sq(n) != cur]
+    return names[-1] if names else ""
+
+
+def split_key(name: str) -> str:
+    return f"split:{_sq(name)}"
+
+
+def split_candidates(description: str):
+    """Every split key a line could belong to, so a party taught after splitting is recognised again."""
+    return [split_key(n) for n in _name_segments(description) if _sq(n)]

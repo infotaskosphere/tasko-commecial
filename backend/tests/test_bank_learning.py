@@ -104,3 +104,60 @@ def test_equity_head_can_be_chosen_for_a_party():
         again = await ba.party_groups(acct_id, user)
         assert again["lines"] == 0
     asyncio.run(run())
+
+
+def test_similar_party_names_are_suggested_never_auto_posted():
+    assert bn.similar_keys("upi:swiggy", "upi:swiggyi")
+    assert bn.similar_keys("card:ntrppfm", "card:ntrppfmscgamofsbiepay")
+    assert not bn.similar_keys("upi:ram", "upi:rama")                      # too short to trust
+    assert not bn.similar_keys("upi:swiggy", "neft:swiggy")                # different kind of payment
+    assert not bn.similar_keys("upi:rameshtraders", "upi:rajeshtraders")   # different people
+
+    co = f"co-{uuid.uuid4().hex[:6]}"
+
+    async def run():
+        head = {"id": f"acc-{uuid.uuid4().hex[:6]}", "company_id": co, "name": "Staff Welfare", "type": "expense"}
+        await db.chart_of_accounts.insert_one(dict(head))
+        taught = "TO TRANSFER- UPI/DR/1/SWIGGY/ICIC/swiggy@icici/Paid-"
+        await ba.learn_transaction_match(taught, "expense", head["id"], head["name"], co, 300, 0, "")
+        other = {"description": "TO TRANSFER- UPI/DR/2/SWIGGY I/ICIC/swiggyi@icici/Paid-", "reference": "", "debit": 410, "credit": 0}
+        m = await ba._party_rule_match(co, other)
+        assert m and m["id"] == head["id"] and m.get("source") == "ml_party_similar" and not m.get("learned")
+        # another company never sees it
+        assert await ba._party_rule_match("someone-else", other) is None
+    asyncio.run(run())
+
+
+def test_split_a_merged_party_note_and_learn_the_split_payee():
+    from backend.models import User
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    acct_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+    rajat = "BY TRANSFER- NEFT*IDFB0021271 *IDFB6190M946475 7*Mr. Rajat .*BAT-"
+    venus = "BY TRANSFER- NEFT*BARB0SAGR AM*BARBV2623352 0904*VENUS DECORE*BAT-"
+
+    async def run():
+        await db.bank_accounts.insert_one({"id": acct_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        head = {"id": f"acc-{uuid.uuid4().hex[:6]}", "company_id": co, "name": "Sales / Fee Income", "type": "income", "code": "4000"}
+        await db.chart_of_accounts.insert_one(dict(head))
+        for i, (d, amt) in enumerate([(rajat, 13000), (venus, 5900)]):
+            await db.bank_transactions.insert_one({"id": f"t-{acct_id}-{i}", "bank_account_id": acct_id, "company_id": co, "date": f"2026-0{7+i}-05",
+                                                   "description": d, "reference": "", "debit": 0, "credit": amt, "matched_type": None, "ignored": False})
+        groups = (await ba.party_groups(acct_id, user))["groups"]
+        assert len(groups) == 1 and groups[0]["count"] == 2                     # merged under "BAT"
+        r = await ba.set_transaction_note(f"t-{acct_id}-0", ba.NoteInput(note="Advance for stamp duty"), user)
+        assert r["note"] == "Advance for stamp duty"
+        assert (await ba.split_party(acct_id, ba.SplitPartyInput(txn_ids=[f"t-{acct_id}-0"]), user))["split"] == 1
+        groups = (await ba.party_groups(acct_id, user))["groups"]
+        names = sorted(g["party"] for g in groups)
+        assert names == ["BAT", "Mr. Rajat"] and sum(g.get("notes", 0) for g in groups) == 1
+        rg = next(g for g in groups if g["party"] == "Mr. Rajat")
+        assert rg["lines"][0]["note"] == "Advance for stamp duty" and rg["lines"][0]["split"] is True
+        res = await ba.classify_parties(acct_id, ba.ClassifyPartiesInput(items=[ba.ClassifyPartyItem(txn_ids=rg["txn_ids"], coa_account_id=head["id"])]), user)
+        assert res["classified"] == 1 and res["taught"] == 1
+        # the rule belongs to the split payee, not to "BAT": a new line from Mr. Rajat is recognised, Venus Decore is not
+        new_rajat = {"description": rajat.replace("IDFB6190M946475 7", "IDFB9999999999 1"), "reference": "", "debit": 0, "credit": 7000}
+        m = await ba._party_rule_match(co, new_rajat)
+        assert m and m["id"] == head["id"] and m.get("learned") is True
+        assert await ba._party_rule_match(co, {"description": venus, "reference": "", "debit": 0, "credit": 100}) is None
+    asyncio.run(run())

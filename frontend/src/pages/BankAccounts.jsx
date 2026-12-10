@@ -1093,7 +1093,8 @@ function BankAccountsInner() {
   if (showClassify && selected) {
     return (
       <div className={`min-h-full ${isDark ? 'bg-slate-900' : 'bg-slate-50'}`}>
-        <ClassifyByParty account={selected} ledgers={ledgerCache}
+        <ClassifyByParty key={selected.id} account={selected} ledgers={ledgerCache} companies={companies} accounts={accounts}
+          onSwitchAccount={(a) => { setCompanyFilter(a.company_id || ''); setSelected(a); }}
           onBack={() => { setShowClassify(false); fetchAccounts(); fetchTransactions(selected.id); }}
           onChanged={() => { fetchAccounts(); }}
           onHeadAdded={(h) => setLedgerCache(prev => [...prev, h].sort((a, b) => (a.code || '').localeCompare(b.code || '')))} />
@@ -1483,6 +1484,9 @@ function BankAccountsInner() {
                             <p className="text-xs text-slate-400 mt-0.5">
                               {fmtDate(t.date)} {t.reference ? `· ${t.reference}` : ''}
                             </p>
+                            {t.note ? (
+                              <p className="text-xs mt-1 px-2 py-1 border border-amber-300 bg-amber-50 text-amber-900 max-w-xl">📝 {t.note}</p>
+                            ) : null}
                             
                             {/* Visual Discrepancy Badges & AI Suggestions */}
                             <div className="flex flex-wrap items-center gap-2 mt-2">
