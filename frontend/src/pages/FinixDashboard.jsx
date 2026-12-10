@@ -27,6 +27,7 @@ import { useAuth } from '@/contexts/AuthContext.jsx';
 import { isCommercialTenant, isPlatformOwner, canPerformFinixAction } from '@/lib/commercialPermissionMatrix';
 import FinixAICommandCenter from '@/components/finix/FinixAICommandCenter.jsx';
 import FinixLearningPanel from '@/components/finix/FinixLearningPanel.jsx';
+import SurplusIncomeDialog from '@/components/finix/SurplusIncomeDialog.jsx';
 import BooksVsInvoices from '@/components/finix/BooksVsInvoices.jsx';
 
 const fmtC = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -46,7 +47,7 @@ const COMPANIES_CACHE_TTL_MS = 5 * 60_000;
 const METRICS_CACHE_TTL_MS = 60_000;
 const ALL_COMPANIES_ID = '__all__';
 
-const SS_METRICS_PREFIX = 'finix:metrics:';
+const SS_METRICS_PREFIX = 'finix:metrics:v2:';
 // Bump the cache namespace whenever company-visibility rules change so an
 // older browser session cannot retain a pre-isolation company list.
 const SS_COMPANIES_KEY = 'finix:companies:v4';
@@ -146,6 +147,8 @@ function FinixDashboardInner() {
 
   // Financial Metrics
   const [revenue, setRevenue] = useState(0);
+  const [surplus, setSurplus] = useState(0);
+  const [showSurplus, setShowSurplus] = useState(false);
   const [receivables, setReceivables] = useState(0);
   const [cashAndBank, setCashAndBank] = useState(0);
   const [payables, setPayables] = useState(0);
@@ -523,6 +526,8 @@ function FinixDashboardInner() {
         api.get('/reports/trial-balance', { params: { company_id: cid, date_from: df, date_to: dt }, ...bypass }),
         api.get('/reports/profit-loss', { params: { company_id: cid, date_from: df, date_to: dt }, ...bypass }),
         api.get('/reports/balance-sheet', { params: { company_id: cid, as_of: toLocalISODate(new Date()) }, ...bypass }),
+        // Sales book vs every other income, so bank interest / stray credits never inflate "Sales & Revenue".
+        api.get('/reports/income-split', { params: { company_id: cid, date_from: df, date_to: dt }, ...bypass }),
       ]),
       buildMonthlyTrend(cid, force),
       api.get('/finix/ai/health-score', { params: { company_id: cid }, ...bypass }).catch(() => null),
@@ -531,13 +536,14 @@ function FinixDashboardInner() {
       api.get('/finix/ai/cashflow-forecast', { params: { company_id: cid }, ...bypass }).catch(() => null),
     ]);
 
-    const [tbRes, pnlRes, bsRes] = batchSettled;
+    const [tbRes, pnlRes, bsRes, splitRes] = batchSettled;
     const deniedReport = batchSettled.find((r) => r.status === 'rejected' && r.reason?.response?.status === 403);
     if (deniedReport) reportReportsDenied(deniedReport.reason);
 
     let tbData = tbRes.status === 'fulfilled' ? tbRes.value.data : null;
     let pnlData = pnlRes.status === 'fulfilled' ? pnlRes.value.data : null;
     let bsData = bsRes.status === 'fulfilled' ? bsRes.value.data : null;
+    const splitData = splitRes?.status === 'fulfilled' ? splitRes.value.data : null;
 
     let revTotal = pnlData?.total_income || pnlData?.revenue || 0;
     if (!revTotal && tbData?.rows) {
@@ -645,7 +651,8 @@ function FinixDashboardInner() {
     const lastVerifiedAt = null;
     const data = {
       company_id: cid,
-      revenue: revTotal,
+      revenue: splitData ? Number(splitData.sales) || 0 : revTotal,
+      surplus: splitData ? Number(splitData.surplus) || 0 : 0,
       receivables: arTotal,
       cashAndBank: liquidCash,
       payables: apTotal,
@@ -686,6 +693,7 @@ function FinixDashboardInner() {
 
   const applySingleCompanyMetrics = (data) => {
     setRevenue(data.revenue);
+    setSurplus(Number(data.surplus) || 0);
     setReceivables(data.receivables);
     setCashAndBank(data.cashAndBank);
     setPayables(data.payables);
@@ -866,7 +874,7 @@ function FinixDashboardInner() {
   const applyAggregateMetrics = (ok, companyList) => {
     if (!ok.length) {
       toast.error('Could not load figures for any company.');
-      setRevenue(0); setReceivables(0); setCashAndBank(0); setPayables(0);
+      setRevenue(0); setSurplus(0); setReceivables(0); setCashAndBank(0); setPayables(0);
       setNetProfit(0); setExpenses(0); setChartData([]); setExpenseBreakdown([]);
       setValidation(null); setLastVerifiedAt(null); setInsights([]);
       setHealthScore(null); setStatutorySummary(null); setAnomalies([]); setCashflowForecast(null);
@@ -875,6 +883,7 @@ function FinixDashboardInner() {
 
     const sum = (key) => ok.reduce((s, { data }) => s + (Number(data[key]) || 0), 0);
     setRevenue(sum('revenue'));
+    setSurplus(sum('surplus'));
     setReceivables(sum('receivables'));
     setCashAndBank(sum('cashAndBank'));
     setPayables(sum('payables'));
@@ -1531,7 +1540,7 @@ function FinixDashboardInner() {
         <div className="space-y-8">
 
           {/* ── KPI Cards ── */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4 items-stretch">
             
             {/* Card 1: Revenue */}
             <div
@@ -1546,10 +1555,31 @@ function FinixDashboardInner() {
               </div>
               <h2 className="text-xl font-extrabold font-mono tracking-tight break-all">{fmtC(revenue)}</h2>
               <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1">
-                <span className="font-semibold text-emerald-500" title="From the books: this financial year (1 April to today), before GST, credit notes deducted. The Sales page shows totals including GST for every date and all your companies.">This FY · before GST</span>
+                <span className="font-semibold text-emerald-500" title="What your sales invoices booked this financial year (1 April to today), before GST, credit notes deducted. The Sales page shows totals including GST for every date.">Sales book · before GST</span>
                 <span className="font-mono text-slate-400">Net Profit: {fmtC(netProfit)}</span>
               </div>
             </div>
+
+            {/* Card 1b: Surplus income (income that is not from a sales invoice) */}
+            <button
+              type="button"
+              onClick={() => setShowSurplus(true)}
+              title="Open the list of income that did not come from a sales invoice"
+              className={`min-h-[110px] flex flex-col justify-between p-4 rounded-2xl shadow-sm border transition-all duration-300 hover:shadow-md hover:-translate-y-0.5 overflow-hidden text-left ${isDark ? 'border-slate-700' : 'border-cyan-100/80'}`}
+              style={{ fontFamily: 'inherit', background: isDark ? 'linear-gradient(150deg, rgba(6,182,212,0.12) 0%, rgba(30,41,59,0.9) 55%)' : 'linear-gradient(150deg, #ecfeff 0%, #ffffff 60%)' }}
+            >
+              <div className="flex items-center justify-between mb-1 w-full">
+                <span className="text-xs font-bold uppercase tracking-wider text-cyan-600">Surplus Income</span>
+                <div className="p-1.5 rounded-lg shrink-0" style={{ background: isDark ? 'linear-gradient(135deg, rgba(6,182,212,0.3), rgba(6,182,212,0.08))' : 'linear-gradient(135deg, #a5f3fc, #ecfeff)' }}>
+                  <PlusCircle className="w-4 h-4 text-cyan-700" />
+                </div>
+              </div>
+              <h2 className="text-xl font-extrabold font-mono tracking-tight break-all">{fmtC(surplus)}</h2>
+              <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1 w-full">
+                <span className="font-semibold text-cyan-600">Not from sales</span>
+                <span className="text-cyan-700 dark:text-cyan-400 underline-offset-2 hover:underline">View list &rarr;</span>
+              </div>
+            </button>
 
             {/* Card 2: Accounts Receivable */}
             <div
@@ -1606,6 +1636,15 @@ function FinixDashboardInner() {
             </div>
 
           </div>
+
+          <SurplusIncomeDialog
+            open={showSurplus}
+            onOpenChange={setShowSurplus}
+            companies={companyId && companyId !== ALL_COMPANIES_ID ? companies.filter((c) => c.id === companyId) : companies}
+            companyId={companyId && companyId !== ALL_COMPANIES_ID ? companyId : ''}
+            isDark={isDark}
+            onChanged={() => fetchMetrics(companyId, { force: true })}
+          />
 
           {companyId && companyId !== ALL_COMPANIES_ID && (
             <BooksVsInvoices

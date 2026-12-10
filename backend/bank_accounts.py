@@ -1780,6 +1780,64 @@ async def set_transaction_note(txn_id: str, payload: NoteInput, current_user: Us
     return {"id": txn_id, "note": note}
 
 
+class ReclassifyInput(BaseModel):
+    coa_account_id: Optional[str] = None
+    to_suspense: bool = False
+
+
+@router.post("/bank-transactions/{txn_id}/reclassify")
+async def reclassify_transaction(txn_id: str, payload: ReclassifyInput, current_user: User = Depends(get_current_user)):
+    """Move a bank line that was posted to a ledger head onto another head (or back to Suspense, from where
+    Re-match can settle it against its invoice). The old entry is reversed and the new one posted; if the new
+    posting cannot be made the line goes to Suspense so Bank in the books still equals the statement."""
+    require_finix_action(current_user, "can_view_bank", "edit")
+    txn = await db.bank_transactions.find_one({"id": txn_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(404, "Bank transaction not found.")
+    company_id = txn.get("company_id", "")
+    old_type = txn.get("matched_type")
+    if not old_type or not txn.get("journal_entry_id"):
+        raise HTTPException(400, "This line is not posted to a ledger head. Use Classify by party instead.")
+    if old_type in ("sale", "purchase", "zte_sale", "zte_purchase"):
+        raise HTTPException(400, "This line settles an invoice or bill. Use Unmatch on the Bank Accounts page to change that.")
+    suspense_id = await get_default_account_id(company_id, "9998")
+    if payload.to_suspense:
+        head = await db.chart_of_accounts.find_one({"id": suspense_id}, {"_id": 0}) if suspense_id else None
+    else:
+        head = await db.chart_of_accounts.find_one({"id": payload.coa_account_id or "", "company_id": company_id}, {"_id": 0})
+    if not head:
+        raise HTTPException(404, "That ledger head was not found.")
+    if str(head.get("code")) in ("1000", "1010"):
+        raise HTTPException(400, "Cash and bank accounts cannot be the head of a bank line.")
+    is_credit = float(txn.get("credit") or 0) > 0
+    if await _credit_to_sales_blocked(company_id, head, is_credit):
+        raise HTTPException(409, _SALES_DOUBLE_MSG)
+    if head["id"] == txn.get("matched_id"):
+        raise HTTPException(400, "It is already on that head.")
+    is_susp = str(head.get("code")) == "9998" or head.get("type") == "suspense"
+    htype = "suspense" if is_susp else _COA_TO_MATCH_TYPE.get(head.get("type"), head.get("type"))
+    if htype not in _HEAD_TYPES + ("suspense",):
+        htype = "expense"
+    match = {"type": htype, "id": head["id"], "label": head.get("name", "Account"), "company_id": company_id}
+    previous = {"type": old_type, "id": txn.get("matched_id"), "label": txn.get("matched_label")}
+    await _revert_match_effects(txn)          # raises (and changes nothing) if the old entry cannot be reversed
+    fresh = {**txn, "matched_type": htype, "matched_id": head["id"], "matched_label": match["label"], "journal_entry_id": None}
+    try:
+        entry_id = await _auto_post_for_match(company_id, fresh, match, current_user.id)
+    except HTTPException:
+        entry_id = None
+    if not entry_id:
+        await _restore_to_suspense(company_id, txn, current_user)
+        raise HTTPException(409, "That line could not be moved, so it was put in Suspense. Nothing was lost; try again or pick another head.")
+    await db.bank_transactions.update_one({"id": txn_id}, {"$set": {
+        "matched_type": htype, "matched_id": head["id"], "matched_label": match["label"], "journal_entry_id": entry_id,
+        "auto_suspensed": is_susp, "pending_approval": False, "suggested_match": None, "classified_by_party": False,
+        "reclassified_by": current_user.id, "reclassified_at": datetime.now(timezone.utc).isoformat()}})
+    await _log_recon_audit(fresh, "matched", current_user, previous_match=previous, new_match={"type": htype, "id": head["id"], "label": match["label"]},
+                           reason="Reclassified from the dashboard's surplus income list")
+    return {"success": True, "matched_label": match["label"], "journal_entry_id": entry_id}
+
+
 @router.post("/bank-accounts/{bank_account_id}/classify-parties")
 async def classify_parties(bank_account_id: str, payload: ClassifyPartiesInput, current_user: User = Depends(get_current_user)):
     """Give every line of each chosen party the picked ledger head (posting the journal entries) and, when

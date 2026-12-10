@@ -1303,6 +1303,90 @@ async def _trial_balance_impl(company_id: str, as_of: Optional[str], date_from: 
     return {"rows": rows, "total_debit": round(sum_debit, 2), "total_credit": round(sum_credit, 2), "balanced": abs(sum_debit - sum_credit) < 0.02}
 
 
+# ── Income split: sales book vs surplus income ────────────────────────────
+# Sales = what the sales invoices (and Zero-Touch sales) booked on the operating-sales heads.
+# Surplus income = every other credit to an income head: bank interest, other-income heads, bank receipts
+# posted to income, manual journals. A reversal counts with the entry it reverses.
+_SALES_SOURCES = {"sale", "ai_zero_touch"}
+
+
+async def _income_split_impl(company_id: str, date_from: Optional[str], date_to: Optional[str], detail: bool) -> dict:
+    accts = await db.chart_of_accounts.find({"company_id": company_id, "type": "income"}, {"_id": 0}).to_list(2000)
+    by_id = {a["id"]: a for a in accts}
+    empty = {"company_id": company_id, "sales": 0.0, "surplus": 0.0, "total": 0.0, "by_head": [], "items": []}
+    if not by_id:
+        return empty
+    q: dict = {"company_id": company_id, "account_id": {"$in": list(by_id.keys())}}
+    if date_from or date_to:
+        q["entry_date"] = {k: v for k, v in (("$gte", date_from), ("$lte", date_to)) if v}
+    lines = await db.journal_lines.find(q, {"_id": 0, "entry_id": 1, "account_id": 1, "debit": 1, "credit": 1, "entry_date": 1}).to_list(None)
+    if not lines:
+        return empty
+    entry_ids = list({l["entry_id"] for l in lines})
+    entries = {e["id"]: e for e in await db.journal_entries.find({"id": {"$in": entry_ids}}, {"_id": 0}).to_list(None)}
+    # a reversal belongs with the entry it reverses
+    roots = {}
+    missing = [e["source_id"] for e in entries.values() if e.get("source") == "reversal" and e.get("source_id") not in entries]
+    if missing:
+        for e in await db.journal_entries.find({"id": {"$in": missing}}, {"_id": 0}).to_list(None):
+            roots[e["id"]] = e
+    def root_of(eid: str) -> Optional[dict]:
+        e = entries.get(eid) or roots.get(eid)
+        if e and e.get("source") == "reversal":
+            return entries.get(e.get("source_id")) or roots.get(e.get("source_id")) or e
+        return e
+    agg: dict = {}   # (root entry id, account id) -> amount
+    for l in lines:
+        r = root_of(l["entry_id"])
+        if not r:
+            continue
+        key = (r["id"], l["account_id"])
+        agg[key] = agg.get(key, 0.0) + float(l.get("credit") or 0) - float(l.get("debit") or 0)
+    sales = surplus = 0.0
+    heads: dict = {}
+    items = []
+    bank_ids = set()
+    for (rid, aid), amt in agg.items():
+        amt = round(amt, 2)
+        if abs(amt) < 0.005:
+            continue
+        r = entries.get(rid) or roots.get(rid) or {}
+        a = by_id[aid]
+        is_sales = r.get("source") in _SALES_SOURCES and (str(a.get("code")) == "4000" or a.get("sub_type") == "operating_income")
+        if is_sales:
+            sales += amt
+            continue
+        surplus += amt
+        h = heads.setdefault(aid, {"account_id": aid, "code": a.get("code"), "name": a.get("name"), "amount": 0.0})
+        h["amount"] += amt
+        if detail:
+            if r.get("source") == "bank":
+                bank_ids.add(r.get("source_id"))
+            items.append({"entry_id": rid, "date": str(r.get("entry_date") or "")[:10], "narration": r.get("narration", ""), "source": r.get("source") or "manual",
+                          "source_id": r.get("source_id"), "account_id": aid, "code": a.get("code"), "account": a.get("name"), "amount": amt})
+    if detail and bank_ids:
+        txns = {t["id"]: t for t in await db.bank_transactions.find({"id": {"$in": list(bank_ids)}}, {"_id": 0}).to_list(None)}
+        for it in items:
+            t = txns.get(it["source_id"]) if it["source"] == "bank" else None
+            if t:
+                it.update({"bank_txn_id": t["id"], "bank_account_id": t.get("bank_account_id"), "bank_description": t.get("description", ""),
+                           "matched_type": t.get("matched_type"), "note": t.get("note", "")})
+    items.sort(key=lambda i: (i["date"], i["entry_id"]), reverse=True)
+    return {"company_id": company_id, "sales": round(sales, 2), "surplus": round(surplus, 2), "total": round(sales + surplus, 2),
+            "by_head": sorted([{**h, "amount": round(h["amount"], 2)} for h in heads.values() if abs(h["amount"]) >= 0.005], key=lambda h: -abs(h["amount"])),
+            "items": items[:1500], "items_total": len(items)}
+
+
+@router.get("/reports/income-split")
+async def income_split(
+    company_id: str = Query(..., min_length=1), date_from: Optional[str] = Query(None, max_length=10), date_to: Optional[str] = Query(None, max_length=10),
+    detail: bool = Query(False), current_user: User = Depends(get_current_user),
+):
+    if not _perm_reports(current_user):
+        raise HTTPException(403, "Access denied. Request access from your admin in Permission Governance.")
+    return await _income_split_impl(company_id, date_from, date_to, detail)
+
+
 # ── Profit & Loss ─────────────────────────────────────────────────────────
 @router.get("/reports/profit-loss")
 async def profit_and_loss(

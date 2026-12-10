@@ -382,3 +382,47 @@ def test_rematch_never_leaves_bank_short_when_the_new_posting_fails(monkeypatch)
         res = await ba.rematch_parked_lines(ba_id, user)
         assert res["settled"] == 1 and await bank_balance() == 10000
     asyncio.run(run())
+
+
+def test_income_split_and_reclassify_from_the_surplus_list():
+    from backend import accounting_core as ac, invoicing as inv
+    from backend.models import User
+    from fastapi import HTTPException
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    ba_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+
+    T1 = f"t1-{uuid.uuid4().hex[:6]}"
+
+    async def run():
+        await ac.ensure_default_chart_of_accounts(co, "system")
+        await db.invoices.insert_one({"id": f"i-{co}", "company_id": co, "invoice_no": "INV-1", "client_name": "Acme", "invoice_type": "tax_invoice",
+                                      "status": "sent", "invoice_date": "2026-04-02", "grand_total": 11800, "total_gst": 1800, "amount_due": 11800, "amount_paid": 0})
+        await inv.sync_invoice_journal_entry(f"i-{co}")
+        await db.bank_accounts.insert_one({"id": ba_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        mine = {a["code"]: a for a in await db.chart_of_accounts.find({"company_id": co}, {"_id": 0}).to_list(None) if a.get("company_id") == co}
+        other, interest, sales = mine["4100"], mine["4110"], mine["4000"]
+        await db.bank_transactions.insert_one({"id": T1, "bank_account_id": ba_id, "company_id": co, "date": "2026-05-01", "description": "UPI/CR/5/Someone/x",
+                                               "debit": 0, "credit": 3000, "matched_type": None, "ignored": False})
+        entry = await ba._auto_post_for_match(co, {"id": T1, "company_id": co, "date": "2026-05-01", "debit": 0, "credit": 3000},
+                                              {"type": "revenue", "id": other["id"], "label": other["name"], "company_id": co}, "u")
+        await db.bank_transactions.update_one({"id": T1}, {"$set": {"matched_type": "revenue", "matched_id": other["id"], "matched_label": other["name"], "journal_entry_id": entry}})
+        split = await ac._income_split_impl(co, None, None, True)
+        assert split["sales"] == 10000 and split["surplus"] == 3000 and split["total"] == 13000
+        assert [i["bank_txn_id"] for i in split["items"]] == [T1] and split["by_head"][0]["code"] == "4100"
+        # sales head is refused, an ordinary head works, and the surplus shrinks accordingly
+        for body in (ba.ReclassifyInput(coa_account_id=sales["id"]),):
+            try:
+                await ba.reclassify_transaction(T1, body, user); assert False
+            except HTTPException as e:
+                assert e.status_code == 409
+        res = await ba.reclassify_transaction(T1, ba.ReclassifyInput(coa_account_id=interest["id"]), user)
+        assert res["success"]
+        split = await ac._income_split_impl(co, None, None, True)
+        assert split["sales"] == 10000 and split["surplus"] == 3000 and split["by_head"][0]["code"] == "4110"   # moved between surplus heads
+        res = await ba.reclassify_transaction(T1, ba.ReclassifyInput(to_suspense=True), user)
+        split = await ac._income_split_impl(co, None, None, True)
+        assert split["sales"] == 10000 and split["surplus"] == 0 and split["items"] == []   # reversal nets the original out
+        t = await db.bank_transactions.find_one({"id": T1}, {"_id": 0})
+        assert t["matched_type"] == "suspense" and t["auto_suspensed"] is True
+    asyncio.run(run())
