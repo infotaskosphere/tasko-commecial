@@ -146,7 +146,7 @@ export default function Roles() {
       setRoles((prev) => prev.map((r) => (r.key === data.key ? { ...r, ...data } : r)));
       setDraftPerms({ ...data.permissions });
       setDraftMatrix({ ...(data.governance_matrix || {}) });
-      toast.success(`${data.label} permissions saved`);
+      toast.success(`${data.label} permissions saved — new users and templates use them now. Press “Apply to users” to update people who already have this role.`);
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not save permissions');
     } finally { setBusy(false); }
@@ -259,7 +259,7 @@ export default function Roles() {
     <PageShell width="wide" className="roles-page-shell">
       <PageBanner
         eyebrow="ADMIN"
-        title="Roles & Permission Governance"
+        title="Roles"
         subtitle="Define roles, set what each role can do by default, and assign roles to your people."
         icon={Fingerprint}
       />

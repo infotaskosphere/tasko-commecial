@@ -40,6 +40,7 @@ import { useFormMinimizer } from '@/contexts/MinimizedFormsContext';
 import AccessGovernancePanel from '@/components/governance/AccessGovernancePanel';
 import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/ActivityScopePicker';
 import { DEFAULT_ROLE_PERMISSIONS, EMPTY_PERMISSIONS } from '@/lib/permissionTemplates';
+import { fetchRoleTemplates } from '@/lib/roleTemplates';
 import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, permTabs, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
 import { isCommercialTenant, isPlatformOwner as checkIsPlatformOwner } from '@/lib/commercialPermissionMatrix';
 
@@ -2932,8 +2933,10 @@ export default function Users() {
     } finally { setLoading(false); }
   }, [isAdmin, isManager, canManagePermissions, permissions, selectedUserForPerms?.id, selectedUserForPerms?.role, user?.id, refreshUser, fetchUsers]);
 
-  const resetPermissionsToRole = useCallback((role) => {
-    setPermissions({ ...(DEFAULT_ROLE_PERMISSIONS[role] || EMPTY_PERMISSIONS) });
+  const resetPermissionsToRole = useCallback(async (role) => {
+    // Use what an admin saved for this role on Admin > Roles (falls back to the built-in defaults).
+    const live = (await fetchRoleTemplates()).find((r) => r.key === role);
+    setPermissions({ ...(live?.permissions || DEFAULT_ROLE_PERMISSIONS[role] || EMPTY_PERMISSIONS) });
     toast.info(`Reset to ${role} defaults — click Save to apply`);
   }, []);
 

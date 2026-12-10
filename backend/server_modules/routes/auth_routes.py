@@ -655,6 +655,12 @@ async def register(
 
     role_val = requested_role
     default_permissions = DEFAULT_ROLE_PERMISSIONS.get(role_val, {})
+    try:  # honour what an admin saved for this role on Admin > Roles
+        from backend.roles_admin import role_default_permissions
+
+        default_permissions = await role_default_permissions(str(getattr(role_val, "value", role_val)), default_permissions)
+    except Exception:
+        pass
     user_id = str(uuid.uuid4())
 
     def _date_str(v):

@@ -178,6 +178,23 @@ async def _all_roles() -> List[dict]:
     return roles
 
 
+async def role_default_permissions(role_key: str, fallback: Dict[str, Any]) -> Dict[str, Any]:
+    """Starting permissions for a new user of this role: the code defaults, overlaid with whatever
+    an admin saved for the role on Admin > Roles (flags and per-page actions)."""
+    try:
+        doc = await db[ROLE_DEFS].find_one({"key": role_key}, {"_id": 0})
+    except Exception:
+        return dict(fallback or {})
+    merged = dict(fallback or {})
+    if not doc:
+        return merged
+    saved = {k: bool(v) for k, v in (doc.get("permissions") or {}).items() if k in GOVERNABLE_FLAGS}
+    merged.update(_enforce_hierarchy({**{f: bool(merged.get(f, False)) for f in GOVERNABLE_FLAGS}, **saved}))
+    if doc.get("governance_matrix"):
+        merged["governance_matrix"] = doc["governance_matrix"]
+    return merged
+
+
 # ── Catalog ────────────────────────────────────────────────────────────────
 @router.get("/permission-surface")
 async def permission_surface(current_user: User = Depends(get_current_user)):

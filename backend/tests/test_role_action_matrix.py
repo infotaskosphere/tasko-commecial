@@ -20,3 +20,19 @@ def test_matrix_drops_pages_that_are_off():
 def test_matrix_rejects_non_lists():
     key, flag, _ = _first_page()
     assert ra._clean_matrix({key: "view"}, {flag: True}) == {}
+
+
+def test_new_user_defaults_follow_saved_role(monkeypatch):
+    import asyncio
+
+    key, flag, actions = _first_page()
+    mod_flag = next(m["flag"] for k, m in ra.MODULE_HIERARCHY.items() if key.startswith(k + "."))
+
+    class Col:
+        async def find_one(self, *_a, **_k):
+            return {"key": "manager", "permissions": {mod_flag: True, flag: False}, "governance_matrix": {key: [actions[0]]}}
+
+    monkeypatch.setattr(ra, "db", {ra.ROLE_DEFS: Col()})
+    out = asyncio.run(ra.role_default_permissions("manager", {flag: True, mod_flag: True, "can_edit_tasks": True}))
+    assert out[flag] is False and out["can_edit_tasks"] is True
+    assert out["governance_matrix"] == {key: [actions[0]]}

@@ -28,6 +28,7 @@ import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, MODULE_PERM_KEYS } from '@/lib/per
 import { HIGH_RISK_FLAGS } from '@/lib/permissionGuidance';
 import { currentDepartments } from '@/lib/departments';
 import { roleLabel } from '@/lib/userIdentity';
+import { fetchRoleTemplates } from '@/lib/roleTemplates';
 
 const TXT = { overflowWrap: 'break-word', wordBreak: 'normal' };
 const PERMISSION_ICON_MAP = {
@@ -183,7 +184,8 @@ export default function PermissionMatrix() {
   const [baseline, setBaseline] = useState({});
   const [activePermTab, setActivePermTab] = useState('open');
   const [saving, setSaving] = useState(false);
-  const [permissionTemplates] = useState(DEFAULT_ROLE_PERMISSIONS);
+  const [roleTemplates, setRoleTemplates] = useState([]);
+  useEffect(() => { fetchRoleTemplates().then(setRoleTemplates); }, []);
 
   // Refs for the six always-visible governance sections. These power the
   // "Quick Reset" row's tab strip below as an in-page jump-to nav — every
@@ -280,10 +282,11 @@ export default function PermissionMatrix() {
 
   const isEditingDisabled = false;
 
-  const applyPermissionTemplate = (role) => {
-    const template = permissionTemplates?.[role] || DEFAULT_ROLE_PERMISSIONS?.[role] || {};
+  const applyPermissionTemplate = (key) => {
+    const t = roleTemplates.find((r) => r.key === key);
+    const template = t?.permissions || DEFAULT_ROLE_PERMISSIONS?.[key] || {};
     setPermissions({ ...template });
-    toast.info(`Started from the ${role} template — press Save permissions to apply`);
+    toast.info(`Started from the ${t?.label || key} template — press Save permissions to apply`);
   };
 
   const TABS3 = [
@@ -385,7 +388,7 @@ export default function PermissionMatrix() {
                       className="border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
                     >
                       <option value="">Choose…</option>
-                      {PERMISSION_TEMPLATE_ROLES.map((role) => <option key={role} value={role}>{role === 'admin' ? 'Admin' : role === 'manager' ? 'Manager' : 'Staff'} template</option>)}
+                      {(roleTemplates.length ? roleTemplates : PERMISSION_TEMPLATE_ROLES.map((k) => ({ key: k, label: k.charAt(0).toUpperCase() + k.slice(1) }))).map((r) => <option key={r.key} value={r.key}>{r.label} template</option>)}
                     </select>
                   </label>
                 </div>
