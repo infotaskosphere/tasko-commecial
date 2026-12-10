@@ -337,3 +337,48 @@ def test_wider_rulebook_recognises_common_indian_payees():
     assert cat("UPI/DR/2/Facebook Ads/") == "advertising"
     assert cat("DEBIT PROFESSIONAL TAX PTRC") == "property_tax"
     assert cat("NEFT RENT RECEIVED FROM TENANT", 5000) == "rent_received"
+
+
+def test_rematch_never_leaves_bank_short_when_the_new_posting_fails(monkeypatch):
+    """Re-matching reverses the parked (Suspense) entry first; if settling the invoice then fails, the line goes back
+    to Suspense so Bank in the books still equals the statement."""
+    from backend import accounting_core as ac, invoicing as inv
+    from backend.models import User
+    from fastapi import HTTPException
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    ba_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+
+    async def bank_balance():
+        bank = await ac.get_default_account_id(co, "1010")
+        return round(sum(l["debit"] - l["credit"] for l in await db.journal_lines.find({"company_id": co, "account_id": bank}, {"_id": 0}).to_list(None)), 2)
+
+    async def run():
+        await ac.ensure_default_chart_of_accounts(co, "system")
+        await db.invoices.insert_one({"id": f"i-{co}", "company_id": co, "invoice_no": "INV-9", "client_name": "Acme Traders", "invoice_type": "tax_invoice",
+                                      "status": "sent", "invoice_date": "2026-04-02", "grand_total": 10000, "total_gst": 0, "amount_due": 10000, "amount_paid": 0})
+        await inv.sync_invoice_journal_entry(f"i-{co}")
+        await db.bank_accounts.insert_one({"id": ba_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        susp = await ac.get_default_account_id(co, "9998")
+        bank = await ac.get_default_account_id(co, "1010")
+        e = await ac.post_journal_entry(co, "2026-05-01", "Receipt — parked", [{"account_id": bank, "debit": 10000, "credit": 0}, {"account_id": susp, "debit": 0, "credit": 10000}], "bank", "p1", "u")
+        await db.bank_transactions.insert_one({"id": "p1", "bank_account_id": ba_id, "company_id": co, "date": "2026-05-01",
+                                               "description": "BY TRANSFER- NEFT*SBIN0001*ACME TRADERS-", "debit": 0, "credit": 10000, "matched_type": "suspense",
+                                               "matched_id": susp, "auto_suspensed": True, "journal_entry_id": e["id"]})
+        assert await bank_balance() == 10000
+        real = ba._auto_post_for_match
+
+        async def flaky(company_id, txn, match, created_by):
+            if match["type"] == "sale":
+                raise HTTPException(409, "boom")
+            return await real(company_id, txn, match, created_by)
+        monkeypatch.setattr(ba, "_auto_post_for_match", flaky)
+        await ba.rematch_parked_lines(ba_id, user)
+        assert await bank_balance() == 10000                      # Bank still equals the statement
+        t = await db.bank_transactions.find_one({"id": "p1"}, {"_id": 0})
+        assert t["matched_type"] == "suspense" and t["journal_entry_id"] and t["journal_entry_id"] != e["id"]
+        # and with a working post the line settles against the invoice with Bank unchanged
+        monkeypatch.setattr(ba, "_auto_post_for_match", real)
+        res = await ba.rematch_parked_lines(ba_id, user)
+        assert res["settled"] == 1 and await bank_balance() == 10000
+    asyncio.run(run())

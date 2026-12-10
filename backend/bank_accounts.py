@@ -1842,6 +1842,28 @@ async def classify_parties(bank_account_id: str, payload: ClassifyPartiesInput, 
     return {"classified": classified, "failed": failed, "taught": taught}
 
 
+async def _restore_to_suspense(company_id: str, txn: dict, current_user) -> bool:
+    """A parked line's Suspense entry was reversed to re-post it elsewhere, but the new posting did not happen.
+    Put it back in Suspense so Bank in the books still equals the statement; if even that fails, leave the line
+    plainly unmatched (and without an entry) rather than claiming a posting that no longer exists."""
+    suspense_id = await get_default_account_id(company_id, "9998")
+    entry_id = None
+    if suspense_id:
+        fresh = {**txn, "matched_type": "suspense", "matched_id": suspense_id, "matched_label": "Unclassified (auto-parked)", "journal_entry_id": None}
+        try:
+            entry_id = await _auto_post_for_match(company_id, fresh, {"type": "suspense", "id": suspense_id, "label": "Unclassified (auto-parked)"}, current_user.id)
+        except HTTPException:
+            entry_id = None
+    if entry_id:
+        await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {
+            "matched_type": "suspense", "matched_id": suspense_id, "matched_label": "Unclassified (auto-parked)",
+            "journal_entry_id": entry_id, "auto_suspensed": True, "classified_by_party": False, "suggested_match": None}})
+        return True
+    await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {
+        "matched_type": None, "matched_id": None, "matched_label": None, "journal_entry_id": None, "auto_suspensed": False}})
+    return False
+
+
 async def _repair_receipts_booked_as_sales(bank_account_id: str, company_id: str, current_user) -> int:
     """Customer receipts that were posted straight to the Sales head on top of the invoice's own sales entry
     (which counts the same sale twice). Each is reversed and goes back to Suspense, from where the normal
@@ -1862,16 +1884,11 @@ async def _repair_receipts_booked_as_sales(bank_account_id: str, company_id: str
     for txn in bad:
         try:
             await _revert_match_effects(txn)
-            fresh = {**txn, "matched_type": "suspense", "matched_id": suspense_id, "matched_label": "Unclassified (auto-parked)", "journal_entry_id": None}
-            entry_id = await _auto_post_for_match(company_id, fresh, {"type": "suspense", "id": suspense_id, "label": "Unclassified (auto-parked)"}, current_user.id)
         except HTTPException:
             continue
-        if not entry_id:
+        if not await _restore_to_suspense(company_id, txn, current_user):
             continue
-        await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {
-            "matched_type": "suspense", "matched_id": suspense_id, "matched_label": "Unclassified (auto-parked)",
-            "journal_entry_id": entry_id, "auto_suspensed": True, "classified_by_party": False, "suggested_match": None}})
-        await _log_recon_audit(fresh, "unmatched", current_user, previous_match={"type": "revenue", "id": txn.get("matched_id"), "label": txn.get("matched_label")},
+        await _log_recon_audit(txn, "unmatched", current_user, previous_match={"type": "revenue", "id": txn.get("matched_id"), "label": txn.get("matched_label")},
                                reason="Receipt was booked as Sales on top of the invoice; moved back to Suspense")
         fixed += 1
     return fixed
@@ -1907,12 +1924,18 @@ async def rematch_parked_lines(bank_account_id: str, current_user: User = Depend
             continue
         if match["type"] == "sale" and await _has_real_receipts(match["id"]):
             continue  # a receipt entered by hand already holds this money: leave it for a person
+        reverted = False
         try:
             await _revert_match_effects(txn)
+            reverted = True
             fresh = {**txn, "matched_type": match["type"], "matched_id": match["id"], "matched_label": match["label"],
                      "journal_entry_id": None}
             entry_id = await _auto_post_for_match(company_id, fresh, match, current_user.id)
         except HTTPException:
+            entry_id = None
+        if not entry_id:
+            if reverted:
+                await _restore_to_suspense(company_id, txn, current_user)   # never leave Bank short by the reversed entry
             continue
         await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {
             "matched_type": match["type"], "matched_id": match["id"], "matched_label": match["label"],
