@@ -963,7 +963,7 @@ const BulkMessageModal = React.memo(({ open, onClose, mode, filteredClients, isD
             {/* Service + Client Type filters */}
             <div className="px-3 py-2 border-b flex-shrink-0 space-y-1.5" style={{ borderColor: isDark ? '#1e3a5f' : '#f1f5f9' }}>
               <div className="flex items-center gap-1.5">
-                <span className="text-[9px] font-bold uppercase tracking-widest flex-shrink-0 w-12" style={{ color: isDark ? '#475569' : '#94a3b8' }}>Service</span>
+                <span className="text-[9px] font-bold uppercase tracking-widest flex-shrink-0 w-16" style={{ color: isDark ? '#475569' : '#94a3b8' }}>Service</span>
                 <select
                   value={waServiceFilter}
                   onChange={e => setWaServiceFilter(e.target.value)}
@@ -977,7 +977,7 @@ const BulkMessageModal = React.memo(({ open, onClose, mode, filteredClients, isD
                 </select>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[9px] font-bold uppercase tracking-widest flex-shrink-0 w-12" style={{ color: isDark ? '#475569' : '#94a3b8' }}>Type</span>
+                <span className="text-[9px] font-bold uppercase tracking-widest flex-shrink-0 w-16" style={{ color: isDark ? '#475569' : '#94a3b8' }}>Type</span>
                 <select
                   value={waClientTypeFilter}
                   onChange={e => setWaClientTypeFilter(e.target.value)}

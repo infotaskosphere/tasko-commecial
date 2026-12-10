@@ -4,6 +4,7 @@ import { X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import "./dialog.css"
+import { watchCloseButton } from "@/lib/popupGuard"
 
 /*
  * App-wide popup shell. Every popup built from these parts shares the look of
@@ -93,6 +94,13 @@ const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]):not([ty
 const PopupContent = React.forwardRef(({ className, children, hideClose = false, onOpenAutoFocus, ...props }, ref) => {
   const [local, setRef] = useMergedRef(ref)
   usePaddingVars(local)
+  // Start guarding when the popup node actually mounts (it only exists while open).
+  const stopGuard = React.useRef(null)
+  const guardedRef = React.useCallback((node) => {
+    setRef(node)
+    if (stopGuard.current) { stopGuard.current(); stopGuard.current = null }
+    if (node) stopGuard.current = watchCloseButton(node)
+  }, [setRef])
   // The close button now comes first in the DOM (in the header band). Keep
   // the old behaviour of focusing the first control in the body on open.
   const handleOpenAutoFocus = React.useCallback((event) => {
@@ -110,7 +118,7 @@ const PopupContent = React.forwardRef(({ className, children, hideClose = false,
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
-        ref={setRef}
+        ref={guardedRef}
         data-app-dialog=""
         className={cn(POPUP_CLASSES, className)}
         aria-describedby={undefined}

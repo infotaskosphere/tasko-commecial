@@ -162,3 +162,21 @@
 [data-app-dialog].dialog-close-on-band > [data-dialog-close]:hover {
   background: rgba(255, 255, 255, 0.25);
 }
+
+/* ── Close button: red, square, everywhere ───────────────────────────────── */
+[data-app-dialog] [data-dialog-close],
+[data-app-dialog] .dialog-band-close,
+[data-app-dialog].dialog-close-on-band > [data-dialog-close] {
+  color: #fff !important;
+  opacity: 1 !important;
+  background: #dc2626 !important;
+  border: 1px solid #b91c1c !important;
+  border-radius: 0 !important;
+  height: 32px;
+  width: 32px;
+}
+[data-app-dialog] [data-dialog-close]:hover,
+[data-app-dialog] .dialog-band-close:hover,
+[data-app-dialog].dialog-close-on-band > [data-dialog-close]:hover {
+  background: #b91c1c !important;
+}
