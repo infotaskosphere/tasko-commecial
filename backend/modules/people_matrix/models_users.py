@@ -631,6 +631,9 @@ class UserPermissions(BaseModel):
     # backend/governance_core.py for the exact fallback rules — this keeps
     # every page that predates this system working exactly as before).
     governance_matrix: Dict[str, List[str]] = Field(default_factory=dict)
+    # `data_scope`: {"view"|"create"|"edit"|"delete": "none"|"self"|"team"|"office"} — how far an action reaches
+    # (see backend/data_scope.py). Absent = legacy flags decide.
+    data_scope: Dict[str, str] = Field(default_factory=dict)
     # `visibility_matrix`: { "<resource_type>": {"scope": "own"|"selected_users"
     #   |"selected_departments"|"selected_roles"|"organization", "selected": [...]}}
     # Generalizes the existing view_other_tasks / assigned_clients / etc.

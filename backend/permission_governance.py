@@ -255,6 +255,14 @@ async def _cap_permissions_to_license(
                     matrix[key] = [a for a in actions if a in held]
 
     result["governance_matrix"] = matrix
+
+    # Reach of View / Create / Edit / Delete (self, team, office) - never wider than the actor holds.
+    from backend.data_scope import clamp_scope, clean_data_scope
+
+    scope = clean_data_scope(result.get("data_scope"))
+    if actor_permissions is not None and (actor_permissions or {}).get("data_scope"):
+        scope = clamp_scope(scope, actor_permissions.get("data_scope"))
+    result["data_scope"] = scope
     return result
 
 

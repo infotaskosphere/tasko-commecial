@@ -6,6 +6,8 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/task_routes.py via backend.server_modules.routes.load_into().
 """
+from backend.data_scope import owner_ids_of
+from backend.data_scope import scope_allows
 from backend.dependencies import assert_module_permission
 from backend.dependencies import assert_record_visibility
 from backend.dependencies import check_module_permission
@@ -99,10 +101,18 @@ async def create_task(
         sub_assignees=task_data.sub_assignees,
         client_id=task_data.client_id,
     )
+    # Create reach (None / Self / Team / Office) set under Permission Governance; explicit choice wins.
+    _create_scope = await scope_allows(
+        current_user, get_user_permissions(current_user), "create",
+        {task_data.assigned_to or current_user.id}, get_team_user_ids,
+    )
+    if _create_scope is False:
+        raise HTTPException(status_code=403, detail="Your create access does not cover this person")
     if (
         task_data.assigned_to
         and task_data.assigned_to != current_user.id
         and current_user.role != "admin"
+        and _create_scope is not True
     ):
         perms = get_user_permissions(current_user)
         # GLITCH FIX: a user who has been granted cross-visibility to another
@@ -487,7 +497,13 @@ async def patch_task(
     existing_task = await db.tasks.find_one({"id": task_id}, {"_id": 0})
     if not existing_task:
         raise HTTPException(status_code=404, detail="Task not found")
-    is_authorized = current_user.role.lower() == "admin" or is_own_record(
+    _edit_scope = await scope_allows(
+        current_user, get_user_permissions(current_user), "edit",
+        owner_ids_of(existing_task), get_team_user_ids,
+    )
+    if _edit_scope is False:
+        raise HTTPException(status_code=403, detail="Your edit access does not cover this task")
+    is_authorized = _edit_scope is True or current_user.role.lower() == "admin" or is_own_record(
         current_user, existing_task
     )
     if not is_authorized:
@@ -585,13 +601,20 @@ async def delete_task(task_id: str, current_user: User = Depends(get_current_use
         raise HTTPException(status_code=404, detail="Task not found")
     # Issue #7: use can_delete_tasks (not can_edit_tasks)
     # Issue #1: must also satisfy visibility (own or team)
-    assert_module_permission(current_user, "tasks", "delete")
-    team_ids = (
-        await get_team_user_ids(current_user.id)
-        if current_user.role == "manager"
-        else []
+    _delete_scope = await scope_allows(
+        current_user, get_user_permissions(current_user), "delete",
+        owner_ids_of(existing), get_team_user_ids,
     )
-    assert_record_visibility(current_user, existing, team_ids)
+    if _delete_scope is False:
+        raise HTTPException(status_code=403, detail="Your delete access does not cover this task")
+    if _delete_scope is not True:
+        assert_module_permission(current_user, "tasks", "delete")
+        team_ids = (
+            await get_team_user_ids(current_user.id)
+            if current_user.role == "manager"
+            else []
+        )
+        assert_record_visibility(current_user, existing, team_ids)
     await db.tasks.delete_one({"id": task_id})
     await create_audit_log(
         current_user=current_user,

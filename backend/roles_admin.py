@@ -156,9 +156,10 @@ def _compose(key: str, doc: Optional[dict], builtin: bool, base_role: str) -> di
         "description": (doc or {}).get("description") or meta.get("description") or "",
         "base_role": base_role,
         "is_builtin": builtin,
-        "is_customized": bool(doc and (doc.get("permissions") or doc.get("governance_matrix"))),
+        "is_customized": bool(doc and (doc.get("permissions") or doc.get("governance_matrix") or doc.get("data_scope"))),
         "permissions": permissions,
         "governance_matrix": _clean_matrix((doc or {}).get("governance_matrix"), permissions),
+        "data_scope": clean_data_scope((doc or {}).get("data_scope")),
         "updated_at": (doc or {}).get("updated_at"),
     }
 
@@ -192,6 +193,8 @@ async def role_default_permissions(role_key: str, fallback: Dict[str, Any]) -> D
     merged.update(_enforce_hierarchy({**{f: bool(merged.get(f, False)) for f in GOVERNABLE_FLAGS}, **saved}))
     if doc.get("governance_matrix"):
         merged["governance_matrix"] = doc["governance_matrix"]
+    if doc.get("data_scope"):
+        merged["data_scope"] = clean_data_scope(doc["data_scope"])
     return merged
 
 
@@ -220,6 +223,9 @@ async def list_roles(current_user: User = Depends(get_current_user)):
     return await _all_roles()
 
 
+from backend.data_scope import clean_data_scope
+
+
 class RoleIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
     key: Optional[str] = None
@@ -228,6 +234,7 @@ class RoleIn(BaseModel):
     base_role: str = "staff"
     permissions: Dict[str, Any] = Field(default_factory=dict)
     governance_matrix: Optional[Dict[str, Any]] = None
+    data_scope: Optional[Dict[str, Any]] = None
     clone_from: Optional[str] = None
 
 
@@ -237,6 +244,7 @@ class RoleUpdate(BaseModel):
     description: Optional[str] = None
     permissions: Optional[Dict[str, Any]] = None
     governance_matrix: Optional[Dict[str, Any]] = None
+    data_scope: Optional[Dict[str, Any]] = None
 
 
 def _slug(text: str) -> str:
@@ -265,9 +273,11 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
         permissions.update({k: bool(v) for k, v in (payload.permissions or {}).items() if k in GOVERNABLE_FLAGS})
         permissions = _enforce_hierarchy(permissions)
         matrix_in = payload.governance_matrix if payload.governance_matrix is not None else source.get("governance_matrix")
+        scope_in = payload.data_scope if payload.data_scope is not None else source.get("data_scope")
     else:
         permissions = _clean_permissions(payload.permissions)
         matrix_in = payload.governance_matrix
+        scope_in = payload.data_scope
 
     doc = {
         "key": key,
@@ -276,6 +286,7 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
         "base_role": payload.base_role,
         "permissions": permissions,
         "governance_matrix": _clean_matrix(matrix_in, permissions),
+        "data_scope": clean_data_scope(scope_in),
         "created_by": current_user.id,
         "created_at": _now(),
         "updated_at": _now(),
@@ -313,6 +324,8 @@ async def update_role(key: str, payload: RoleUpdate, current_user: User = Depend
         final_perms = updates.get("permissions") or _compose(key, existing, is_builtin, base_role)["permissions"]
         matrix_src = payload.governance_matrix if payload.governance_matrix is not None else (existing or {}).get("governance_matrix")
         updates["governance_matrix"] = _clean_matrix(matrix_src, final_perms)
+    if payload.data_scope is not None:
+        updates["data_scope"] = clean_data_scope(payload.data_scope)
 
     await db[ROLE_DEFS].update_one({"key": key}, {"$set": updates}, upsert=True)
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, old_data=existing, new_data=updates)
@@ -368,6 +381,8 @@ async def apply_role_to_users(key: str, current_user: User = Depends(get_current
     sets = {f"permissions.{f}": v for f, v in role["permissions"].items()}
     if role.get("governance_matrix"):
         sets["permissions.governance_matrix"] = role["governance_matrix"]
+    if role.get("data_scope"):
+        sets["permissions.data_scope"] = role["data_scope"]
     for u in users:
         await db.users.update_one({"id": u["id"]}, {"$set": sets})
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"applied_to": len(users)})
@@ -468,6 +483,8 @@ async def assign_role(user_id: str, payload: AssignRoleIn, current_user: User = 
         updates.update({f"permissions.{f}": v for f, v in role["permissions"].items()})
         if role.get("governance_matrix"):
             updates["permissions.governance_matrix"] = role["governance_matrix"]
+        if role.get("data_scope"):
+            updates["permissions.data_scope"] = role["data_scope"]
     await db.users.update_one({"id": user_id}, {"$set": updates})
     await create_audit_log(
         current_user, "UPDATE", "users", record_id=user_id,
@@ -509,6 +526,8 @@ async def create_employee(payload: EmployeeIn, current_user: User = Depends(get_
     base_template.update(role["permissions"])
     if role.get("governance_matrix"):
         base_template["governance_matrix"] = role["governance_matrix"]
+    if role.get("data_scope"):
+        base_template["data_scope"] = role["data_scope"]
 
     doc = {
         "id": str(uuid.uuid4()),

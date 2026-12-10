@@ -6,6 +6,8 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/client_management.py via backend.server_modules.routes.load_into().
 """
+from backend.data_scope import owner_ids_of
+from backend.data_scope import scope_allows
 from backend.dependencies import assert_module_permission
 from backend.dependencies import check_module_permission
 from backend.dependencies import client_in_user_departments
@@ -276,6 +278,12 @@ async def create_client(
     "pending" and it only joins the master list once an approver signs it off
     from Records ▸ Client Approvals.
     """
+    _create_scope = await scope_allows(
+        current_user, get_user_permissions(current_user), "create",
+        set(_assignee_ids(payload)) | {current_user.id}, get_team_user_ids,
+    )
+    if _create_scope is False:
+        raise HTTPException(status_code=403, detail="Your create access does not allow adding clients")
     try:
         client_data = ClientCreate(
             **{k: v for k, v in payload.items() if k in ClientCreate.model_fields}
@@ -901,7 +909,10 @@ async def update_client(
         raise HTTPException(status_code=404, detail="Client not found")
 
     perms = get_user_permissions(current_user)
-    if current_user.role != "admin":
+    _edit_scope = await scope_allows(current_user, perms, "edit", owner_ids_of(existing), get_team_user_ids)
+    if _edit_scope is False:
+        raise HTTPException(status_code=403, detail="Your edit access does not cover this client")
+    if current_user.role != "admin" and _edit_scope is not True:
         can_edit_all = perms.get("can_edit_clients", False)
         is_assigned = existing.get("assigned_to") == current_user.id
         is_created_by = existing.get("created_by") == current_user.id
@@ -1177,14 +1188,16 @@ async def delete_client(client_id: str, current_user: User = Depends(get_current
     - Requires can_delete_data permission (admin always passes).
     """
     perms = get_user_permissions(current_user)
-    if current_user.role != "admin" and not perms.get("can_delete_data", False):
-        raise HTTPException(
-            status_code=403, detail="You do not have permission to delete clients"
-        )
-
     existing = await db.clients.find_one({"id": client_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Client not found")
+    _delete_scope = await scope_allows(current_user, perms, "delete", owner_ids_of(existing), get_team_user_ids)
+    if _delete_scope is False or (
+        _delete_scope is None and current_user.role != "admin" and not perms.get("can_delete_data", False)
+    ):
+        raise HTTPException(
+            status_code=403, detail="You do not have permission to delete clients"
+        )
 
     # Nullify any leads that were converted to this client
     await db.leads.update_many(

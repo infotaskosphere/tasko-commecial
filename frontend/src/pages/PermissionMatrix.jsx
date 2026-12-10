@@ -31,11 +31,11 @@ import { roleLabel } from '@/lib/userIdentity';
 import { fetchRoleTemplates } from '@/lib/roleTemplates';
 import UserAvatar from '@/components/UserAvatar';
 import RoleActionMatrix from '@/components/governance/RoleActionMatrix';
+import DataScopeTable from '@/components/governance/DataScopeTable';
 
 const SCOPE_LISTS = ['view_other_tasks', 'view_other_attendance', 'view_other_reports', 'view_other_todos', 'view_other_activity', 'view_other_visits'];
 const OFFICE_FLAGS = ['can_view_all_tasks', 'can_view_all_clients', 'can_view_all_leads'];
 const SCOPE_FLAGS = new Set(OFFICE_FLAGS);
-const deriveScope = (p) => (p?.can_view_all_tasks === true ? 'office' : SCOPE_LISTS.some((k) => (p?.[k] || []).length) ? 'team' : 'self');
 
 const TXT = { overflowWrap: 'break-word', wordBreak: 'normal' };
 const PERMISSION_ICON_MAP = {
@@ -193,7 +193,6 @@ export default function PermissionMatrix() {
   const [saving, setSaving] = useState(false);
   const [roleTemplates, setRoleTemplates] = useState([]);
   const [surface, setSurface] = useState([]);
-  const [scopeMode, setScopeMode] = useState(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   useEffect(() => { api.get('/role-admin/permission-surface').then(({ data }) => setSurface(data?.modules || data || [])).catch(() => {}); }, []);
@@ -241,7 +240,7 @@ export default function PermissionMatrix() {
         const next = data || {};
         setPermissions(next);
         setBaseline(next);
-        setScopeMode(null);
+        
       } catch {
         if (alive) toast.error('Could not load this user\'s permissions');
       } finally {
@@ -269,7 +268,9 @@ export default function PermissionMatrix() {
     keys.forEach((key) => {
       const a = permissions?.[key];
       const b = baseline?.[key];
-      if (Array.isArray(a) || Array.isArray(b)) {
+      if ((a && typeof a === 'object' && !Array.isArray(a)) || (b && typeof b === 'object' && !Array.isArray(b))) {
+        if (JSON.stringify(a || {}) !== JSON.stringify(b || {})) count += 1;
+      } else if (Array.isArray(a) || Array.isArray(b)) {
         const aa = Array.isArray(a) ? [...a].sort() : [];
         const bb = Array.isArray(b) ? [...b].sort() : [];
         if (JSON.stringify(aa) !== JSON.stringify(bb)) count += 1;
@@ -313,35 +314,10 @@ export default function PermissionMatrix() {
   }, [surface, permissions]);
   const risky = useMemo(() => [...HIGH_RISK_FLAGS].filter((f) => permissions?.[f] === true), [permissions]);
 
-  const mode = scopeMode || deriveScope(permissions);
-  const teamIds = permissions?.view_other_tasks || [];
-  const chooseScope = (next) => {
-    setScopeMode(next);
-    setPermissions((prev) => {
-      const out = { ...prev };
-      OFFICE_FLAGS.forEach((f) => { out[f] = next === 'office'; });
-      if (next === 'self') SCOPE_LISTS.forEach((k) => { out[k] = []; });
-      return out;
-    });
-  };
-  const toggleTeamPerson = (id) => setPermissions((prev) => {
-    const has = (prev.view_other_tasks || []).includes(id);
-    const out = { ...prev };
-    SCOPE_LISTS.forEach((k) => {
-      const cur = Array.isArray(prev[k]) ? prev[k] : [];
-      out[k] = has ? cur.filter((x) => x !== id) : [...new Set([...cur, id])];
-    });
-    return out;
-  });
+  const setScopeMap = (fn) => setPermissions((prev) => ({ ...prev, data_scope: typeof fn === 'function' ? fn(prev?.data_scope || {}) : fn }));
 
   const deptLabels = (selectedUser?.departments || []).map((d) => currentDepartments().label(d)).filter(Boolean);
   const otherPerms = [...GLOBAL_PERMS.filter((i) => !SCOPE_FLAGS.has(i.key)), ...OPS_PERMS, ...EDIT_PERMS];
-  const SCOPES = [
-    { id: 'self', title: 'Self view', text: 'Only what is assigned to or created by them' },
-    { id: 'team', title: 'Team view', text: 'Own work plus the people you pick (cross view)' },
-    { id: 'office', title: 'Full office view', text: 'All tasks, clients and leads of the company' },
-  ];
-
   return (
     <PageShell>
       <PageBanner icon={ShieldCheck} eyebrow="Admin" title="Permission Governance" subtitle="Pick a person, tick what they can do. Everything else is optional." />
@@ -410,34 +386,7 @@ export default function PermissionMatrix() {
                   ) : <LoadingState label="Loading pages…" />}
                 </section>
 
-                <section className="border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900" data-testid="scope-card">
-                  <div className="border-b border-slate-200 p-4 dark:border-slate-700"><h3 className="text-sm font-bold">2 · Whose data can they see?</h3><p className="text-xs text-slate-500">Applies to tasks, clients and leads, plus attendance, reports, todos, activity and visits.</p></div>
-                  <div className="grid gap-3 p-4 md:grid-cols-3">
-                    {SCOPES.map((o) => (
-                      <button key={o.id} type="button" onClick={() => chooseScope(o.id)} aria-pressed={mode === o.id}
-                        className={`border p-3 text-left ${mode === o.id ? 'border-[#0f2a5c] bg-blue-50/70 dark:bg-slate-800' : 'border-slate-300 hover:bg-slate-50 dark:border-slate-600'}`}>
-                        <span className="flex items-center gap-2 text-sm font-semibold"><span className={`flex h-4 w-4 items-center justify-center border-[1.5px] ${mode === o.id ? 'border-[#0f2a5c] bg-[#0f2a5c] text-white' : 'border-slate-300'}`}>{mode === o.id && <Check className="h-3 w-3" />}</span>{o.title}</span>
-                        <span className="mt-1 block text-[11px] text-slate-500">{o.text}</span>
-                      </button>
-                    ))}
-                  </div>
-                  {mode === 'team' && (
-                    <div className="border-t border-slate-100 p-4 dark:border-slate-800">
-                      <div className="mb-2 text-xs font-semibold text-slate-600">Whose work can {selectedUser?.full_name || 'they'} see? <span className="font-normal text-slate-400">· {teamIds.length} picked</span></div>
-                      <div className="flex flex-wrap gap-2">
-                        {users.filter((u) => u.id !== selectedUserId).map((u) => {
-                          const active = teamIds.includes(u.id);
-                          return (
-                            <button key={u.id} type="button" onClick={() => toggleTeamPerson(u.id)} aria-pressed={active}
-                              className={`border px-3 py-1.5 text-xs font-semibold ${active ? 'border-[#0f2a5c] bg-[#0f2a5c] text-white' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'}`}>
-                              {active ? '✓ ' : ''}{u.full_name || u.email}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </section>
+                <DataScopeTable title="2 · Whose data can they see and change?" perms={permissions} setPerms={setPermissions} scope={permissions?.data_scope || {}} setScope={setScopeMap} users={users} selectedUserId={selectedUserId} allowPeople name={selectedUser?.full_name || 'they'} />
 
                 <section className="border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
                   <button type="button" onClick={() => setAdvancedOpen((v) => !v)} aria-expanded={advancedOpen} className="flex w-full items-center justify-between p-4 text-left">
@@ -471,7 +420,7 @@ export default function PermissionMatrix() {
         <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 bg-[#0f2a5c] px-5 py-3 text-white shadow-xl">
           <div className="text-sm"><b>{changes} unsaved change{changes === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {editingName}</span></div>
           <div className="flex gap-2">
-            <button type="button" onClick={() => { setPermissions(baseline); setScopeMode(null); }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
+            <button type="button" onClick={() => { setPermissions(baseline);  }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
             <button type="button" onClick={handleSave} disabled={saving} className="border px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-60">{saving ? 'Saving…' : 'Save permissions'}</button>
           </div>
         </div>

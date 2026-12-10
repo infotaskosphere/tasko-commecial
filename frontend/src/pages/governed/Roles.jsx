@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import api from '@/lib/api';
 import RoleActionMatrix from '@/components/governance/RoleActionMatrix';
+import DataScopeTable from '@/components/governance/DataScopeTable';
 import { toast } from 'sonner';
 import {
   PageShell, PageBanner, StatRow, SectionCard, EmptyState, LoadingState, HUB_COLORS,
@@ -52,6 +53,7 @@ export default function Roles() {
   const [selectedKey, setSelectedKey] = useState('manager');
   const [draftPerms, setDraftPerms] = useState({});
   const [draftMatrix, setDraftMatrix] = useState({});
+  const [draftScope, setDraftScope] = useState({});
   const [userSearch, setUserSearch] = useState('');
   const [addingRole, setAddingRole] = useState(false);
   const [editingRole, setEditingRole] = useState(null);
@@ -81,14 +83,15 @@ export default function Roles() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setDraftPerms(selected ? { ...selected.permissions } : {}); setDraftMatrix(selected ? { ...(selected.governance_matrix || {}) } : {}); }, [selected]);
+  useEffect(() => { setDraftPerms(selected ? { ...selected.permissions } : {}); setDraftMatrix(selected ? { ...(selected.governance_matrix || {}) } : {}); setDraftScope(selected ? { ...(selected.data_scope || {}) } : {}); }, [selected]);
 
   const dirty = useMemo(
     () => !!selected && (
       Object.keys(draftPerms).some((k) => !!draftPerms[k] !== !!selected.permissions[k])
       || JSON.stringify(draftMatrix) !== JSON.stringify(selected.governance_matrix || {})
+      || JSON.stringify(draftScope) !== JSON.stringify(selected.data_scope || {})
     ),
-    [draftPerms, draftMatrix, selected],
+    [draftPerms, draftMatrix, draftScope, selected],
   );
   const changeCount = useMemo(() => {
     if (!selected) return 0;
@@ -97,8 +100,10 @@ export default function Roles() {
     const keys = new Set([...Object.keys(base), ...Object.keys(draftMatrix)]);
     let rows = 0;
     keys.forEach((k) => { if (JSON.stringify(base[k] || null) !== JSON.stringify(draftMatrix[k] || null)) rows += 1; });
-    return flags + rows;
-  }, [draftPerms, draftMatrix, selected]);
+    const baseScope = selected.data_scope || {};
+    const scopeRows = ['view', 'create', 'edit', 'delete'].filter((a) => (draftScope[a] || null) !== (baseScope[a] || null)).length;
+    return flags + rows + scopeRows;
+  }, [draftPerms, draftMatrix, draftScope, selected]);
   const isSuperSel = selectedKey === 'super_admin';
   const readOnly = selected?.key === 'admin' || isSuperSel;
 
@@ -142,10 +147,11 @@ export default function Roles() {
     if (!selected || readOnly) return;
     setBusy(true);
     try {
-      const { data } = await api.put(`/role-admin/roles/${selected.key}`, { permissions: draftPerms, governance_matrix: draftMatrix });
+      const { data } = await api.put(`/role-admin/roles/${selected.key}`, { permissions: draftPerms, governance_matrix: draftMatrix, data_scope: draftScope });
       setRoles((prev) => prev.map((r) => (r.key === data.key ? { ...r, ...data } : r)));
       setDraftPerms({ ...data.permissions });
       setDraftMatrix({ ...(data.governance_matrix || {}) });
+      setDraftScope({ ...(data.data_scope || {}) });
       toast.success(`${data.label} permissions saved — new users and templates use them now. Press “Apply to users” to update people who already have this role.`);
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not save permissions');
@@ -160,6 +166,7 @@ export default function Roles() {
       setRoles((prev) => prev.map((r) => (r.key === data.key ? { ...r, ...data } : r)));
       setDraftPerms({ ...data.permissions });
       setDraftMatrix({ ...(data.governance_matrix || {}) });
+      setDraftScope({ ...(data.data_scope || {}) });
       toast.success('Back to system defaults');
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not reset');
@@ -360,13 +367,16 @@ export default function Roles() {
               <EmptyState icon={isSuperSel ? Lock : ShieldCheck} title={isSuperSel ? 'Super Admin always has full access' : 'Admin always has full access'} hint={isSuperSel ? 'Super Admin is the licence owner. Access is everything the licence includes, and it cannot be edited, removed or demoted by other admins. Pick Manager, Staff, or a custom role to edit permissions.' : 'The Admin role is protected so an administrator cannot accidentally remove their own management access. Pick Manager, Staff, or a custom role to edit permissions.'} />
             </SectionCard>
           ) : (
-            <RoleActionMatrix surface={surface} perms={draftPerms} setPerms={setDraftPerms} matrix={draftMatrix} setMatrix={setDraftMatrix} disabled={busy} />
+            <div className="space-y-4">
+              <RoleActionMatrix surface={surface} perms={draftPerms} setPerms={setDraftPerms} matrix={draftMatrix} setMatrix={setDraftMatrix} disabled={busy} />
+              <DataScopeTable perms={draftPerms} setPerms={setDraftPerms} scope={draftScope} setScope={setDraftScope} disabled={busy} name="this role" />
+            </div>
           )}
           {dirty && !readOnly && (
             <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 bg-[#0f2a5c] px-5 py-3 text-white shadow-xl">
               <div className="text-sm"><b>{changeCount} unsaved change{changeCount === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {selected?.label}</span></div>
               <div className="flex gap-2">
-                <button type="button" onClick={() => { setDraftPerms({ ...selected.permissions }); setDraftMatrix({ ...(selected.governance_matrix || {}) }); }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
+                <button type="button" onClick={() => { setDraftPerms({ ...selected.permissions }); setDraftMatrix({ ...(selected.governance_matrix || {}) }); setDraftScope({ ...(selected.data_scope || {}) }); }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
                 <button type="button" onClick={savePermissions} disabled={busy} className="border border-white bg-white px-4 py-1.5 text-sm font-semibold text-[#0f2a5c] disabled:opacity-60">{busy ? 'Saving…' : 'Save changes'}</button>
               </div>
             </div>
