@@ -4964,7 +4964,7 @@ export default function Clients() {
     company_name: '', client_type: 'proprietor', client_type_other: '',
     contact_persons: [{ name: '', email: '', phone: '', designation: '', birthday: '', din: '' }],
     email: '', phone: '', birthday: '', address: '', city: '', state: '', pincode: '', services: [],
-    dsc_details: [], assignments: [{ ...EMPTY_ASSIGNMENT }], notes: '', status: 'active', referred_by: '', auditor: '',
+    dsc_details: [], assignments: [{ ...EMPTY_ASSIGNMENT }], departments: [], notes: '', status: 'active', referred_by: '', auditor: '',
     // Tax & Billing
     gstin: '', pan: '', gst_treatment: 'regular', place_of_supply: '',
     default_payment_terms: 'Due on receipt', credit_limit: '', opening_balance: '',
@@ -5608,6 +5608,7 @@ export default function Clients() {
         pincode: formData.pincode?.trim() || null,
         services: finalServices, notes: formData.notes?.trim() || null,
         assigned_to: cleanedAssignments[0]?.user_id || null, assignments: cleanedAssignments,
+        ...(isAdmin ? { departments: formData.departments || [] } : {}),
         status: formData.status, contact_persons: cleanedContacts, dsc_details: cleanedDSC,
         referred_by: finalReferredBy || null,
         auditor: finalAuditor || null,
@@ -5762,7 +5763,7 @@ export default function Clients() {
 
   const resetForm = useCallback(() => {
     setAddressTab('primary');
-    setFormData({ company_name: '', client_type: 'proprietor', client_type_other: '', contact_persons: [{ name: '', email: '', phone: '', designation: '', birthday: '', din: '' }], email: '', phone: '', birthday: '', address: '', city: '', state: '', pincode: '', services: [], dsc_details: [], assignments: [{ ...EMPTY_ASSIGNMENT }], notes: '', status: 'active', referred_by: '', auditor: '', gstin: '', pan: '', gst_treatment: 'regular', place_of_supply: '', default_payment_terms: 'Due on receipt', credit_limit: '', opening_balance: '', opening_balance_type: 'Dr', tally_ledger_name: '', tally_group: 'Sundry Debtors', website: '', msme_number: '', gst_address: '', gst_city: '', gst_state: '', gst_pin: '', cin: '', llpin: '', proprietor_name: '', date_of_incorporation: '', mca_fetch_date: '', mca_registration_number: '', mca_roc_name: '', mca_rd_name: '', mca_company_category: '', mca_company_subcategory: '', mca_listed: null, mca_active_compliance: '', mca_authorized_capital: '', mca_paid_up_capital: '', mca_last_agm_date: '', mca_balance_sheet_date: '', mca_books_address: '', mca_charges: [], mca_loan_details: [] });
+    setFormData({ company_name: '', client_type: 'proprietor', client_type_other: '', contact_persons: [{ name: '', email: '', phone: '', designation: '', birthday: '', din: '' }], email: '', phone: '', birthday: '', address: '', city: '', state: '', pincode: '', services: [], dsc_details: [], assignments: [{ ...EMPTY_ASSIGNMENT }], departments: [], notes: '', status: 'active', referred_by: '', auditor: '', gstin: '', pan: '', gst_treatment: 'regular', place_of_supply: '', default_payment_terms: 'Due on receipt', credit_limit: '', opening_balance: '', opening_balance_type: 'Dr', tally_ledger_name: '', tally_group: 'Sundry Debtors', website: '', msme_number: '', gst_address: '', gst_city: '', gst_state: '', gst_pin: '', cin: '', llpin: '', proprietor_name: '', date_of_incorporation: '', mca_fetch_date: '', mca_registration_number: '', mca_roc_name: '', mca_rd_name: '', mca_company_category: '', mca_company_subcategory: '', mca_listed: null, mca_active_compliance: '', mca_authorized_capital: '', mca_paid_up_capital: '', mca_last_agm_date: '', mca_balance_sheet_date: '', mca_books_address: '', mca_charges: [], mca_loan_details: [] });
     setOtherService(''); setEditingClient(null); setFormErrors({}); setContactErrors([]); setReferrerInput(''); setReferrerSelectValue(''); setAuditorInput(''); setAuditorSelectValue('');
     setSmartImportFiles({ gst: null, udyam: null, mca: null });
     setSmartImportError('');
@@ -7270,7 +7271,13 @@ export default function Clients() {
                           </div>
                           <div className="mb-4">
                             <label className={labelCls}>User</label>
-                            <Select value={assignment.user_id || 'unassigned'} onValueChange={v => updateAssignmentUser(idx, v === 'unassigned' ? '' : v)}>
+                            <Select value={assignment.user_id || 'unassigned'} onValueChange={v => {
+                              const uid = v === 'unassigned' ? '' : v;
+                              updateAssignmentUser(idx, uid);
+                              // Department defaults to the assigned user's department(s) until an admin picks one.
+                              const picked = users.find(u => u.id === uid);
+                              if (picked?.departments?.length) setFormData(p => ((p.departments || []).length ? p : { ...p, departments: [...picked.departments] }));
+                            }}>
                               <SelectTrigger className={`h-11 rounded-xl text-sm ${isDark ? 'bg-slate-700 border-slate-600 text-slate-100' : 'bg-white border-slate-200'}`}><SelectValue placeholder="Select team member" /></SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="unassigned">— Unassigned —</SelectItem>
@@ -7299,6 +7306,26 @@ export default function Clients() {
                           </div>
                         </div>
                       ))}</div>
+                    </div>
+                  )}
+                  {/* Department — decides which non-admin users can see this client */}
+                  {(isAdmin || (formData.departments || []).length > 0) && (
+                    <div>
+                      <label className={labelCls}>Department <span className="text-slate-300 font-normal normal-case tracking-normal">(who can see this client)</span></label>
+                      <div className="flex flex-wrap gap-2 mt-1">
+                        {currentDepartments().staffOptionsWith(formData.departments || []).map(o => {
+                          const sel = (formData.departments || []).includes(o.value);
+                          return (
+                            <button key={o.value} type="button" disabled={!isAdmin}
+                              onClick={() => setFormData(p => ({ ...p, departments: sel ? (p.departments || []).filter(d => d !== o.value) : [...(p.departments || []), o.value] }))}
+                              style={{ borderRadius: 0 }}
+                              className={`h-8 px-3 text-xs font-semibold border transition-colors ${sel ? 'bg-[#0f2a5c] text-white border-[#0f2a5c]' : (isDark ? 'bg-slate-700 text-slate-200 border-slate-600' : 'bg-white text-slate-700 border-slate-300')} ${isAdmin ? '' : 'opacity-70 cursor-default'}`}>
+                              {o.full}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-400">Prefilled from the assigned user's department. {isAdmin ? 'Left empty, the client is visible to admins only.' : 'Only admins can change it.'}</p>
                     </div>
                   )}
                   {/* Footer */}
