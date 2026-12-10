@@ -48,6 +48,7 @@ from backend.modules.finix_ai.banking.models_banking import BankAccountCreate, M
 from backend.models import User
 from backend import bank_statement_parser as _bsp
 from backend import bank_line_rules as _blr
+from backend import bank_narration as _bn
 from backend.accounting_core import get_default_account_id, try_auto_post
 from backend.platform_owner import is_platform_owner
 from backend.tenant_runtime import (
@@ -601,24 +602,77 @@ def normalize_description(desc: str) -> str:
     return s.strip()
 
 
-async def learn_transaction_match(description: str, matched_type: str, matched_id: str, matched_label: str):
-    normalized = normalize_description(description)
-    if len(normalized) < 4:
-        return
+async def learn_transaction_match(description: str, matched_type: str, matched_id: str, matched_label: str,
+                                  company_id: str = "", debit: float = 0.0, credit: float = 0.0, reference: str = ""):
+    """Remember how a person classified a bank line, so the same party is recognised next time.
+
+    Two memories, both kept per company: the exact narration pattern (old behaviour) and the PARTY
+    (UPI id / NEFT remitter / card merchant / mandate biller) in `bank_party_rules`, which survives
+    the wrapping, truncation and changing reference numbers that make exact text never repeat."""
     now = datetime.now(timezone.utc).isoformat()
-    await db.bank_learned_mappings.update_one(
-        {"pattern": normalized},
-        {
-            "$set": {
-                "matched_type": matched_type,
-                "matched_id": matched_id,
-                "matched_label": matched_label,
-                "updated_at": now
-            },
-            "$inc": {"score": 1}
-        },
-        upsert=True
-    )
+    normalized = normalize_description(description)
+    if len(normalized) >= 4:
+        flt = {"pattern": normalized, "company_id": company_id or ""}
+        old = await db.bank_learned_mappings.find_one(flt, {"_id": 0})
+        fields = {"matched_type": matched_type, "matched_id": matched_id, "matched_label": matched_label, "updated_at": now,
+                  "score": int((old or {}).get("score") or 0) + 1}
+        if old:
+            await db.bank_learned_mappings.update_one(flt, {"$set": fields})
+        else:
+            await db.bank_learned_mappings.insert_one({**flt, **fields})
+    key = _bn.parse_narration(description, reference).get("key")
+    if not key or not company_id:
+        return
+    direction = "debit" if float(debit or 0) > 0 else "credit"
+    flt = {"company_id": company_id, "key": key, "direction": direction}
+    existing = await db.bank_party_rules.find_one(flt, {"_id": 0})
+    fields = {"matched_type": matched_type, "matched_id": matched_id, "matched_label": matched_label, "updated_at": now}
+    if not existing:
+        await db.bank_party_rules.insert_one({**flt, **fields, "hits": 1, "conflicts": 0, "created_at": now})
+    elif existing.get("matched_type") == matched_type and existing.get("matched_id") == matched_id:
+        await db.bank_party_rules.update_one(flt, {"$set": {**fields, "hits": int(existing.get("hits") or 0) + 1}})
+    else:
+        # The person chose something different: latest choice wins, but the disagreement is remembered so the
+        # rule is only suggested (never posted by itself) until it has been confirmed again.
+        await db.bank_party_rules.update_one(flt, {"$set": {**fields, "hits": 1, "conflicts": int(existing.get("conflicts") or 0) + 1}})
+
+
+async def _party_rule_match(company_id: str, txn: dict) -> Optional[dict]:
+    """A match learned for this party. Account heads post by themselves once a person has taught them
+    (unless the rule was contradicted and not yet re-confirmed); a bill/invoice party only matches an open
+    document of about the same amount."""
+    parsed = _bn.parse_narration(txn.get("description", ""), txn.get("reference", ""))
+    key = parsed.get("key")
+    if not key or not company_id:
+        return None
+    direction = "debit" if float(txn.get("debit") or 0) > 0 else "credit"
+    rule = await db.bank_party_rules.find_one({"company_id": company_id, "key": key, "direction": direction}, {"_id": 0})
+    if not rule:
+        return None
+    sure = int(rule.get("hits") or 0) >= 2 or (int(rule.get("hits") or 0) >= 1 and not int(rule.get("conflicts") or 0))
+    mtype, mid, mlabel = rule.get("matched_type"), rule.get("matched_id"), rule.get("matched_label")
+    if mtype in ("expense", "asset", "liability", "revenue"):
+        acct = await db.chart_of_accounts.find_one({"id": mid, "company_id": company_id}, {"_id": 0, "id": 1, "name": 1})
+        if not acct:
+            return None
+        match = {"type": mtype, "id": mid, "label": mlabel or acct.get("name", "Account"), "company_id": company_id}
+        if not sure:
+            match["source"] = "ml_party"
+        else:
+            match["learned"] = True
+        return match
+    amount = float(txn.get("debit") or txn.get("credit") or 0)
+    if mtype == "purchase" and txn.get("debit"):
+        bill = await db.purchase_invoices.find_one({"company_id": company_id, "payment_status": {"$ne": "paid"}, "supplier_name": mlabel}, {"_id": 0})
+        gt = float((bill or {}).get("grand_total") or 0)
+        if bill and abs(gt - amount) <= max(1.0, amount * 0.05):
+            return {"type": "purchase", "id": bill["id"], "label": bill.get("supplier_name") or "Purchase invoice", "grand_total": gt, "source": "ml_party"}
+    if mtype == "sale" and txn.get("credit"):
+        inv = await db.invoices.find_one({"company_id": company_id, "status": {"$nin": ["paid", "cancelled"]}, "client_name": mlabel}, {"_id": 0})
+        gt = float((inv or {}).get("grand_total") or (inv or {}).get("total_amount") or (inv or {}).get("total") or 0)
+        if inv and abs(gt - amount) <= max(1.0, amount * 0.05):
+            return {"type": "sale", "id": inv.get("id"), "label": inv.get("client_name") or "Sale invoice", "grand_total": gt, "source": "ml_party"}
+    return None
 
 
 # ── Matching + auto journal posting ───────────────────────────────────────
@@ -687,7 +741,33 @@ async def _has_real_receipts(invoice_id: str) -> bool:
     return bool(await db.payments.find_one({"invoice_id": invoice_id, "auto_generated": {"$ne": True}}, {"_id": 0, "id": 1}))
 
 
-async def _match_transaction(company_id: str, txn: dict) -> Optional[dict]:
+async def _match_transaction(company_id: str, txn: dict, cache: Optional[dict] = None) -> Optional[dict]:
+    """The best match for a bank line: a certain invoice/bill match first; otherwise what a person has already
+    taught Finix about this party (account heads post by themselves); otherwise weaker suggestions."""
+    doc_match = await _match_documents(company_id, txn, cache)
+    if doc_match and not doc_match.get("source"):
+        return doc_match
+    party = await _party_rule_match(company_id, txn)
+    if party and party.get("learned"):
+        return party
+    return doc_match or party
+
+
+async def _fetch_candidates(cache: Optional[dict], name: str, collection, base_query: dict, date_of, date_field: str,
+                            window_from: str, window_to: str, limit: int) -> List[dict]:
+    """Open documents dated within the window. During a statement import the whole statement's window is read
+    once and filtered per line (one query per kind instead of one per row); documents already settled by an
+    earlier line of the same import are left out."""
+    if cache is None:
+        return await collection.find({**base_query, date_field: {"$gte": window_from, "$lte": window_to}}, {"_id": 0}).to_list(limit)
+    if name not in cache:
+        lo, hi = cache["range"]
+        cache[name] = await collection.find({**base_query, date_field: {"$gte": lo, "$lte": hi}}, {"_id": 0}).to_list(limit * 4)
+    used = cache.setdefault("used", set())
+    return [d for d in cache[name] if window_from <= str(date_of(d) or "")[:10] <= window_to and d.get("id") not in used]
+
+
+async def _match_documents(company_id: str, txn: dict, cache: Optional[dict] = None) -> Optional[dict]:
     """Find the invoice / bill (or a legacy Zero-Touch document) a bank line settles,
     within +/-30 days of the document date and in the bank account's own company.
 
@@ -710,12 +790,10 @@ async def _match_transaction(company_id: str, txn: dict) -> Optional[dict]:
 
     if txn["debit"] > 0:
         amount = txn["debit"]
-        zte = await db.zte_processed_documents.find(
-            {"company_id": company_id, "status": "posted", "settled": {"$ne": True},
-             "extracted.document_type": "PURCHASE",
-             "extracted.invoice_date": {"$gte": window_from, "$lte": window_to}},
-            {"_id": 0},
-        ).to_list(2000)
+        zte = await _fetch_candidates(
+            cache, "zte_purchase", db.zte_processed_documents,
+            {"company_id": company_id, "status": "posted", "settled": {"$ne": True}, "extracted.document_type": "PURCHASE"},
+            lambda d: (d.get("extracted") or {}).get("invoice_date"), "extracted.invoice_date", window_from, window_to, 2000)
         doc, why = _pick_document(
             amount, desc, zte,
             lambda c: c.get("amount_inr") or (c.get("extracted") or {}).get("total_invoice_value"),
@@ -726,11 +804,10 @@ async def _match_transaction(company_id: str, txn: dict) -> Optional[dict]:
             vendor = (doc.get("extracted") or {}).get("vendor_or_customer_name") or "Zero-Touch purchase"
             return _as_suggestion({"type": "zte_purchase", "id": doc["id"], "label": vendor, "ap_amount": inr_total}, why)
 
-        bills = await db.purchase_invoices.find(
-            {"company_id": company_id, "payment_status": {"$ne": "paid"}, "status": {"$ne": "cancelled"},
-             "invoice_date": {"$gte": window_from, "$lte": window_to}},
-            {"_id": 0},
-        ).to_list(2000)
+        bills = await _fetch_candidates(
+            cache, "bills", db.purchase_invoices,
+            {"company_id": company_id, "payment_status": {"$ne": "paid"}, "status": {"$ne": "cancelled"}},
+            lambda d: d.get("invoice_date"), "invoice_date", window_from, window_to, 2000)
         doc, why = _pick_document(amount, desc, bills, lambda c: c.get("grand_total"),
                                   lambda c: c.get("supplier_name"), lambda c: c.get("invoice_no"))
         if doc:
@@ -742,12 +819,10 @@ async def _match_transaction(company_id: str, txn: dict) -> Optional[dict]:
 
     elif txn["credit"] > 0:
         amount = txn["credit"]
-        zte = await db.zte_processed_documents.find(
-            {"company_id": company_id, "status": "posted", "settled": {"$ne": True},
-             "extracted.document_type": "SALE",
-             "extracted.invoice_date": {"$gte": window_from, "$lte": window_to}},
-            {"_id": 0},
-        ).to_list(2000)
+        zte = await _fetch_candidates(
+            cache, "zte_sale", db.zte_processed_documents,
+            {"company_id": company_id, "status": "posted", "settled": {"$ne": True}, "extracted.document_type": "SALE"},
+            lambda d: (d.get("extracted") or {}).get("invoice_date"), "extracted.invoice_date", window_from, window_to, 2000)
         doc, why = _pick_document(
             amount, desc, zte,
             lambda c: c.get("amount_inr") or (c.get("extracted") or {}).get("total_invoice_value"),
@@ -758,12 +833,11 @@ async def _match_transaction(company_id: str, txn: dict) -> Optional[dict]:
             customer = (doc.get("extracted") or {}).get("vendor_or_customer_name") or "Zero-Touch sale"
             return _as_suggestion({"type": "zte_sale", "id": doc["id"], "label": customer, "ar_amount": inr_total}, why)
 
-        invoices = await db.invoices.find(
+        invoices = await _fetch_candidates(
+            cache, "invoices", db.invoices,
             {"company_id": company_id, "status": {"$ne": "cancelled"},
-             "invoice_type": {"$nin": ["proforma", "estimate", "credit_note"]},
-             "invoice_date": {"$gte": window_from, "$lte": window_to}},
-            {"_id": 0},
-        ).to_list(5000)
+             "invoice_type": {"$nin": ["proforma", "estimate", "credit_note"]}},
+            lambda d: d.get("invoice_date"), "invoice_date", window_from, window_to, 5000)
         # An invoice marked "paid" with no real receipt (typical of imported invoices) only has a
         # receipt the system created to match its status. The real money arrives as this bank line:
         # it must settle that invoice (replacing the system receipt), not be parked in Suspense,
@@ -793,7 +867,7 @@ async def _match_transaction(company_id: str, txn: dict) -> Optional[dict]:
     # ── FALLBACK: Check Machine Learning Learned Mappings ──
     normalized = normalize_description(txn.get("description", ""))
     if normalized:
-        learned = await db.bank_learned_mappings.find_one({"pattern": normalized})
+        learned = await db.bank_learned_mappings.find_one({"pattern": normalized, "company_id": company_id or ""})
         if learned:
             mtype = learned.get("matched_type")
             mid = learned.get("matched_id")
@@ -1263,6 +1337,16 @@ async def upload_statement(
                     f"{last['date']} is {float(last['balance_after']):,.2f}: a statement for the days in between "
                     "may be missing.")
 
+    # One read of open invoices/bills for the whole statement (+/-30 days) instead of one per line.
+    _dates = sorted(r["date"] for r in parsed_rows if r.get("date"))
+    match_cache: Optional[dict] = None
+    if _dates:
+        try:
+            match_cache = {"range": ((datetime.strptime(_dates[0], "%Y-%m-%d") - timedelta(days=30)).date().isoformat(),
+                                     (datetime.strptime(_dates[-1], "%Y-%m-%d") + timedelta(days=30)).date().isoformat())}
+        except Exception:
+            match_cache = None
+
     for idx, row in enumerate(parsed_rows):
         doc = {
             "id": str(uuid.uuid4()), "bank_account_id": bank_account_id, "company_id": bank_acct.get("company_id", ""),
@@ -1280,7 +1364,7 @@ async def upload_statement(
         uploaded_counts[key] = uploaded_counts.get(key, 0) + 1
 
         if auto_match:
-            match = await _match_transaction(bank_acct.get("company_id", ""), doc)
+            match = await _match_transaction(bank_acct.get("company_id", ""), doc, match_cache)
             if match:
                 if match.get("source") in ("ml_learned", "ml_learned_bill", "ml_learned_invoice") or "source" in match:
                     doc["suggested_match"] = {
@@ -1295,6 +1379,10 @@ async def upload_statement(
                     doc["matched_id"] = match["id"]
                     doc["matched_label"] = match["label"]
                     matched_count += 1
+                    if match_cache is not None and match.get("type") in ("purchase", "sale", "zte_purchase", "zte_sale"):
+                        match_cache.setdefault("used", set()).add(match.get("id"))
+                    if match.get("learned"):
+                        doc["auto_classified"] = "learned"
                     entry_id = await _auto_post_for_match(bank_acct.get("company_id", ""), doc, match, current_user.id)
                     if entry_id:
                         doc["journal_entry_id"] = entry_id
@@ -1322,6 +1410,17 @@ async def upload_statement(
                     doc["suggested_match"] = {"matched_type": rule["kind"], "matched_id": head["id"],
                                               "matched_label": head.get("name") or rule["label"],
                                               "pending_approval": True, "reason": f"bank_rule:{rule['category']}"}
+                if not doc.get("matched_type") and not doc.get("suggested_match"):
+                    # Common billers and merchants (loan EMI, telecom, subscriptions, government fees ...):
+                    # suggest the matching head so one tap teaches Finix the party for good.
+                    cat = _bn.suggest_category(doc["description"], doc["debit"], doc["credit"])
+                    if cat:
+                        doc["category_hint"] = cat["label"]
+                        cat_head = _blr.pick_head({"kind": "revenue" if doc["credit"] > 0 else "expense", "head_keywords": cat["head_keywords"]}, bank_coa)
+                        if cat_head:
+                            doc["suggested_match"] = {"matched_type": "revenue" if doc["credit"] > 0 else "expense", "matched_id": cat_head["id"],
+                                                      "matched_label": cat_head.get("name") or cat["label"],
+                                                      "pending_approval": True, "reason": f"category:{cat['category']}"}
             if auto_match and not doc.get("matched_type") and not match:
                 # ── No confident match: park to Suspense instead of dropping the line ──
                 # A statement line that matches nothing used to stay completely
@@ -1710,7 +1809,8 @@ async def manual_match_transaction(txn_id: str, payload: ManualMatchInput, curre
 
     # Learn this pattern for machine learning feedback loops
     try:
-        await learn_transaction_match(txn.get("description", ""), payload.matched_type, payload.matched_id, payload.matched_label)
+        await learn_transaction_match(txn.get("description", ""), payload.matched_type, payload.matched_id, payload.matched_label,
+                                      txn.get("company_id", ""), txn.get("debit", 0), txn.get("credit", 0), txn.get("reference", ""))
     except Exception:
         pass
     await _learn_bank_signal_for_bill(txn, payload.matched_type, payload.matched_id, current_user.id)
@@ -1796,7 +1896,8 @@ async def edit_match_transaction(txn_id: str, payload: ManualMatchInput, current
 
     # Learn this pattern for machine learning feedback loops
     try:
-        await learn_transaction_match(txn.get("description", ""), payload.matched_type, payload.matched_id, payload.matched_label)
+        await learn_transaction_match(txn.get("description", ""), payload.matched_type, payload.matched_id, payload.matched_label,
+                                      txn.get("company_id", ""), txn.get("debit", 0), txn.get("credit", 0), txn.get("reference", ""))
     except Exception:
         pass
     await _learn_bank_signal_for_bill(txn, payload.matched_type, payload.matched_id, current_user.id)
@@ -2083,7 +2184,13 @@ async def manual_reconcile_transaction_api(
     # Finix learning: a person matched this bank line to a bill, or categorised it to an expense ledger.
     if match["type"] == "purchase":
         await _learn_bank_signal_for_bill(txn, "purchase", match["id"], current_user.id)
-    elif match["type"] == "expense":
+    if match["type"] in ("expense", "asset", "liability", "revenue", "purchase", "sale"):
+        try:
+            await learn_transaction_match(txn.get("description", ""), match["type"], match["id"], match.get("label") or matched_label,
+                                          company_id, txn.get("debit", 0), txn.get("credit", 0), txn.get("reference", ""))
+        except Exception:
+            pass
+    if match["type"] == "expense":
         try:
             from backend.accounting_ai import invoice_learning as _il
             await _il.learn_from_bank_categorization(

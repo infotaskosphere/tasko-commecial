@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
 import {
@@ -186,6 +186,8 @@ function BankAccountsInner() {
   const [companyFilter, setCompanyFilter] = useState('');
   const [selected, setSelected] = useState(null);
   const [transactions, setTransactions] = useState([]);
+  const transactionsRef = useRef([]);
+  useEffect(() => { transactionsRef.current = transactions; }, [transactions]);
   const [txnLoading, setTxnLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   // Statement queue: many files, uploaded one after another (oldest month first).
@@ -308,7 +310,8 @@ function BankAccountsInner() {
 
   const fetchTransactions = async (bankAccountId) => {
     if (!bankAccountId) return;
-    setTxnLoading(true);
+    // Only blank the list with a loader on the very first load; refreshes keep the rows visible (no flicker).
+    setTxnLoading(prev => prev || transactionsRef.current.length === 0);
     try {
       const { data } = await api.get(`/bank-accounts/${bankAccountId}/transactions`);
       setTransactions(data || []);
@@ -328,14 +331,15 @@ function BankAccountsInner() {
     return { totalBalance, accountCount: accounts.length, matched, unmatched: transactions.length - matched };
   }, [accounts, transactions]);
 
+  const deferredSearch = useDeferredValue(txnSearchText);
   const visibleTxns = useMemo(() => {
     let list = transactions;
     if (filter === 'matched') list = transactions.filter(t => t.matched_type);
     else if (filter === 'unmatched') list = transactions.filter(t => !t.matched_type && !t.ignored);
     else if (filter === 'ignored') list = transactions.filter(t => t.ignored);
 
-    if (txnSearchText.trim()) {
-      const q = txnSearchText.toLowerCase();
+    if (deferredSearch.trim()) {
+      const q = deferredSearch.toLowerCase();
       list = list.filter(t => {
         const desc = (t.description || '').toLowerCase();
         const ref = (t.reference || '').toLowerCase();
@@ -346,8 +350,12 @@ function BankAccountsInner() {
       });
     }
     return list;
-  }, [transactions, filter, txnSearchText]);
+  }, [transactions, filter, deferredSearch]);
 
+  const PAGE_ROWS = 50;
+  const [rowLimit, setRowLimit] = useState(PAGE_ROWS);
+  useEffect(() => { setRowLimit(PAGE_ROWS); }, [filter, deferredSearch, selected?.id]);
+  const shownTxns = useMemo(() => visibleTxns.slice(0, rowLimit), [visibleTxns, rowLimit]);
   const suggestionsFor = (txn) => {
     if (!invoiceCache.length || !txn) return [];
     const isDebit = Number(txn.debit || 0) > 0;
@@ -358,6 +366,19 @@ function BankAccountsInner() {
       .slice(0, 6);
   };
 
+  // Best invoice suggestion, computed once per shown row (not on every render)
+  const topByTxn = useMemo(() => {
+    const m = {};
+    if (!invoiceCache.length) return m;
+    for (const t of shownTxns) {
+      if (t.matched_type || t.ignored) continue;
+      m[t.id] = suggestionsFor(t)[0] || null;
+    }
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownTxns, invoiceCache]);
+
+
   const copilotStats = useMemo(() => {
     const unmatched = transactions.filter(t => !t.matched_type && !t.ignored);
     let totalScore = 0;
@@ -365,9 +386,15 @@ function BankAccountsInner() {
     let highConfCount = 0;
 
     unmatched.forEach(t => {
-      const suggestions = suggestionsFor(t);
-      if (suggestions.length && suggestions[0].score >= 80) {
-        totalScore += suggestions[0].score;
+      const isDebit = Number(t.debit || 0) > 0;
+      let best = 0;
+      for (const inv of invoiceCache) {
+        if (isDebit ? !inv.isPurchase : !!inv.isPurchase) continue;
+        const sc = scoreInvoiceMatch(t, inv);
+        if (sc > best) best = sc;
+      }
+      if (best >= 80) {
+        totalScore += best;
         counted++;
         highConfCount++;
       } else {
@@ -546,6 +573,7 @@ function BankAccountsInner() {
     try {
       const { data } = await api.post(`/bank-accounts/${selected.id}/upload-statement`, fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 600000, // a year of lines is read, matched and posted in one request
       });
       const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
       if (data?.success === false || (data?.transactions_saved ?? 0) === 0) {
@@ -598,8 +626,7 @@ function BankAccountsInner() {
     if (last) setLastStatement(last);
     if (okCount) {
       toast.success(`${okCount} of ${todo.length} statement${todo.length === 1 ? '' : 's'} read · ${rows} transactions · ${matched} matched · ${posted} posted to ledger`);
-      await fetchAccounts();
-      await fetchTransactions(selected.id);
+      await Promise.all([fetchAccounts(), fetchTransactions(selected.id)]);
     } else {
       toast.error('No statement could be read — see the list for the reason.');
     }
@@ -712,6 +739,7 @@ function BankAccountsInner() {
 
   useEffect(() => {
     if (selected) {
+      setTransactions([]);
       fetchTransactions(selected.id);
       loadInvoices(true);
       loadLedgers(true);
@@ -1401,8 +1429,8 @@ function BankAccountsInner() {
                         <p className="text-sm font-semibold text-slate-400">No transactions to show</p>
                         <p className="text-xs text-slate-400 mt-1">Upload a statement above or switch the filter.</p>
                       </div>
-                    ) : visibleTxns.map(t => {
-                      const top = invoiceCache.length ? suggestionsFor(t)[0] : null;
+                    ) : shownTxns.map(t => {
+                      const top = topByTxn[t.id] || null;
                       const hasSuggestion = t.suggested_match && t.suggested_match.pending_approval;
                       const isUnmatched = !t.matched_type && !t.ignored;
                       
@@ -1444,7 +1472,7 @@ function BankAccountsInner() {
                                 </span>
                               ) : hasSuggestion ? (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
-                                  <Sparkles className="h-3 w-3 text-indigo-600 animate-pulse" /> Suggested Match (Pending Approval)
+                                  <Sparkles className="h-3 w-3 text-indigo-600" /> Suggested Match (Pending Approval)
                                 </span>
                               ) : t.credit ? (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
@@ -1491,7 +1519,7 @@ function BankAccountsInner() {
                               <div className="mt-3 p-3 rounded-2xl border border-dashed border-emerald-500/30 bg-emerald-500/[0.02] max-w-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all">
                                 <div className="space-y-0.5">
                                   <div className="flex items-center gap-1.5">
-                                    <Sparkles className="h-3.5 w-3.5 text-emerald-500 animate-pulse" />
+                                    <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
                                     <span className={`text-xs font-bold ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
                                       AI Suggested: {top.score}% confidence match
                                     </span>
@@ -1559,6 +1587,14 @@ function BankAccountsInner() {
                         </div>
                       );
                     })}
+                    {!txnLoading && visibleTxns.length > shownTxns.length && (
+                      <div className="p-3 text-center">
+                        <Button size="sm" variant="outline" className="h-8 text-xs"
+                          onClick={() => setRowLimit(n => n + PAGE_ROWS * 2)}>
+                          Show more ({visibleTxns.length - shownTxns.length} remaining)
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </>

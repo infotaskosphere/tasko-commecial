@@ -28,7 +28,7 @@ TENANT_COLLECTIONS = {
     # filtered by company_id like every other tenant collection.
     "audit_logs",
     # Additional tenant business / operational collections discovered by static audit
-    "activity_logs", "api_usage", "automation_settings", "bank_learned_mappings",
+    "activity_logs", "api_usage", "automation_settings", "bank_learned_mappings", "bank_party_rules",
     "billing_history", "client", "client_email_templates", "client_portal_reset_tokens",
     "computer_activity", "copilot_actions", "copilot_sessions", "customer_usage",
     "dashboard_cache", "desktop_activity", "desktop_agents", "desktop_browser",
@@ -106,7 +106,7 @@ SHARED_TENANT_MASTER_COLLECTIONS = frozenset({"clients", "users"})
 BANKING_MULTI_COMPANY_COLLECTIONS = frozenset({
     "bank_accounts", "bank_transactions", "bank_rules", "bank_reconciliation",
     "bank_reconciliation_matches", "bank_reconciliation_audit", "bank_statistics",
-    "bank_transaction_history", "bank_learning", "bank_learned_mappings",
+    "bank_transaction_history", "bank_learning", "bank_learned_mappings", "bank_party_rules",
     "bank_statement_templates", "cashflow_history",
 })
 _bank_master_scope: ContextVar[bool] = ContextVar("taskosphere_bank_master_scope", default=False)
