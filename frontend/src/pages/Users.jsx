@@ -2984,6 +2984,8 @@ export default function Users() {
     if (activeTab === 'pending')  return match && u.status === 'pending_approval';
     if (activeTab === 'rejected') return match && u.status === 'rejected';
     if (activeTab === 'all')      return match;
+    if (activeTab === 'super_admin') return match && isSuperAdminUser(u);
+    if (activeTab === 'admin') return match && u.role?.toLowerCase() === 'admin' && !isSuperAdminUser(u);
     return match && u.role?.toLowerCase() === activeTab;
   }), [users, searchQuery, activeTab]);
 
@@ -3039,7 +3041,8 @@ export default function Users() {
   const tabs = [
     { id: 'all',      label: 'All',      count: users.length },
     { id: 'pending',  label: 'Pending',  count: pendingUsers.length },
-    { id: 'admin',    label: 'Admins',   count: users.filter(u => u.role === 'admin').length },
+    { id: 'super_admin', label: 'Super Admin', count: users.filter(u => isSuperAdminUser(u)).length },
+    { id: 'admin',    label: 'Admins',   count: users.filter(u => u.role === 'admin' && !isSuperAdminUser(u)).length },
     { id: 'manager',  label: 'Managers', count: users.filter(u => u.role === 'manager').length },
     { id: 'staff',    label: 'Staff',    count: users.filter(u => u.role === 'staff').length },
     { id: 'rejected', label: 'Rejected', count: users.filter(u => u.status === 'rejected').length },
