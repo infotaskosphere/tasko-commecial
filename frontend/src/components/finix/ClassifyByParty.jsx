@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MiniLoader } from '@/components/ui/GifLoader.jsx';
 
-const PAGE = 40;
+const PAGE_SIZES = [25, 50, 100];
 const NEW_HEAD = '__new__';
 const NEW_HEAD_TYPES = [
   { id: 'expense', title: 'Expense', sub: 'operating_expense', range: [5000, 6000] },
@@ -20,6 +20,8 @@ const NEW_HEAD_TYPES = [
   { id: 'equity', title: 'Capital & Drawings', sub: 'equity', range: [3000, 4000] },
 ];
 const APP_FONT = { fontFamily: 'inherit' };
+const pageBtn = (on) => ({ ...APP_FONT, minWidth: 30, height: 28, padding: '0 8px', fontSize: 12, fontWeight: 700, borderRadius: 0,
+  border: `1px solid ${on ? '#1f6fb2' : '#cbd5e1'}`, background: on ? '#1f6fb2' : '#fff', color: on ? '#fff' : '#334155' });
 const CHANNEL = { upi: 'UPI', neft: 'NEFT', rtgs: 'RTGS', imps: 'IMPS', card: 'Card', mandate: 'Mandate', other: 'Other' };
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 const TYPE_TITLE = { asset: 'Assets', liability: 'Liabilities', equity: 'Capital & Drawings', income: 'Income', revenue: 'Income', expense: 'Expenses' };
@@ -49,7 +51,8 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
   const [dir, setDir] = useState('all');
   const [onlyHint, setOnlyHint] = useState(false);
   const [search, setSearch] = useState('');
-  const [limit, setLimit] = useState(PAGE);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState({ parties: 0, lines: 0 });
 
@@ -71,7 +74,7 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
     } finally { setLoading(false); }
   }, [account.id]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setLimit(PAGE); }, [dir, onlyHint, search]);
+  useEffect(() => { setPage(1); }, [dir, onlyHint, search, pageSize]);
 
   const heads = useMemo(() => {
     const by = {};
@@ -88,7 +91,17 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
       && (!onlyHint || g.hint)
       && (!q || `${g.party} ${g.sample} ${g.key}`.toLowerCase().includes(q)));
   }, [groups, dir, onlyHint, search]);
-  const shown = visible.slice(0, limit);
+  const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
+  const curPage = Math.min(page, pageCount);
+  const shown = visible.slice((curPage - 1) * pageSize, curPage * pageSize);
+  const pageNumbers = (() => {
+    const out = [];
+    for (let i = 1; i <= pageCount; i += 1) {
+      if (i === 1 || i === pageCount || Math.abs(i - curPage) <= 1) out.push(i);
+      else if (out[out.length - 1] !== '…') out.push('…');
+    }
+    return out;
+  })();
 
   const repeatLines = useMemo(() => groups.filter((g) => g.count >= 2).reduce((s, g) => s + g.count, 0), [groups]);
   const autoPct = lineCount ? Math.round((repeatLines / lineCount) * 100) : 0;
@@ -272,10 +285,22 @@ export default function ClassifyByParty({ account, ledgers = [], onBack, onChang
           </table>
         )}
       </div>
-      {!loading && visible.length > shown.length && (
-        <div className="text-xs text-slate-500 px-1 flex items-center gap-3">
-          Showing {shown.length} of {visible.length} parties
-          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setLimit((n) => n + PAGE * 2)}>Show more</Button>
+      {!loading && visible.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-slate-500" data-testid="party-pagination">
+          <span>Showing {(curPage - 1) * pageSize + 1}–{Math.min(curPage * pageSize, visible.length)} of {visible.length} parties</span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1">Rows</span>
+            <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} aria-label="Rows per page"
+              style={{ ...APP_FONT, height: 28, border: '1px solid #cbd5e1', background: '#fff', fontSize: 12, padding: '0 6px', borderRadius: 0 }}>
+              {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            <span style={{ width: 8 }} />
+            <button type="button" disabled={curPage <= 1} onClick={() => setPage(curPage - 1)} style={{ ...pageBtn(false), opacity: curPage <= 1 ? 0.45 : 1 }}>Prev</button>
+            {pageNumbers.map((n, i) => (n === '…'
+              ? <span key={`d${i}`} style={{ padding: '0 4px' }}>…</span>
+              : <button type="button" key={n} onClick={() => setPage(n)} aria-current={n === curPage ? 'page' : undefined} style={pageBtn(n === curPage)}>{n}</button>))}
+            <button type="button" disabled={curPage >= pageCount} onClick={() => setPage(curPage + 1)} style={{ ...pageBtn(false), opacity: curPage >= pageCount ? 0.45 : 1 }}>Next</button>
+          </span>
         </div>
       )}
 
