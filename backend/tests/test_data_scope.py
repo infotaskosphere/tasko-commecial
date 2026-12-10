@@ -40,3 +40,20 @@ def test_owner_ids_and_clamp():
     assert owner_ids_of({"created_by": "a", "assigned_to": "b", "sub_assignees": ["c"], "assignments": [{"user_id": "d"}]}) == {"a", "b", "c", "d"}
     assert clamp_scope({"edit": "office", "delete": "team"}, {"edit": "team", "delete": "self"}) == {"edit": "team", "delete": "self"}
     assert clamp_scope({"edit": "office"}, None) == {"edit": "office"}
+
+
+def test_lead_and_todo_routes_use_scope(monkeypatch):
+    from fastapi import HTTPException
+    from backend import leads
+    from backend.server_modules.routes import users_todos_admin as ut
+
+    me = NS(id="a", role="staff", permissions={"data_scope": {"edit": "self", "delete": "none"}})
+    assert asyncio.run(leads._lead_scope_gate(me, "edit", {"a"})) is True
+    for fn in (lambda: asyncio.run(leads._lead_scope_gate(me, "edit", {"b"})),
+               lambda: asyncio.run(leads._lead_scope_gate(me, "delete", {"a"}))):
+        try:
+            fn()
+            assert False
+        except HTTPException as e:
+            assert e.status_code == 403
+    assert hasattr(ut, "scope_allows")

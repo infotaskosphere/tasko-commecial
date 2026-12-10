@@ -18,11 +18,25 @@ from backend.dependencies import (
     _get_perm,
     assert_module_permission,
     check_module_permission,
+    get_team_user_ids,
+    get_user_permissions,
 )
+from backend.data_scope import owner_ids_of, scope_allows
 
 from backend.notifications import create_notification
 
 router = APIRouter(prefix="/leads", tags=["Leads Management"])
+
+
+async def _lead_scope_gate(user, action, owners):
+    """Reach (None/Self/Team/Office) chosen under Permission Governance wins; otherwise the old flag rule applies.
+    Returns True when the scope itself grants the action on this record."""
+    scoped = await scope_allows(user, get_user_permissions(user), action, owners, get_team_user_ids)
+    if scoped is False:
+        raise HTTPException(status_code=403, detail=f"Your {action} access does not cover this lead")
+    if scoped is None:
+        assert_module_permission(user, "leads", action)
+    return scoped is True
 
 logger = logging.getLogger(__name__)
 
@@ -295,9 +309,10 @@ async def import_leads(
 @router.post("", response_model=Lead)
 async def create_lead(
     lead_data: LeadCreate,
-    current_user=Depends(check_module_permission("leads", "create")),
+    current_user=Depends(get_current_user),
 ):
     """Create a new lead."""
+    await _lead_scope_gate(current_user, "create", {current_user.id})
     now = datetime.now(timezone.utc)
     lead_dict = lead_data.model_dump()
     lead_dict.update({
@@ -410,7 +425,7 @@ async def get_lead(lead_id: str, current_user=Depends(check_module_permission("l
 async def update_lead(
     lead_id: str,
     updates: LeadUpdate,
-    current_user=Depends(check_module_permission("leads", "edit")),
+    current_user=Depends(get_current_user),
 ):
     """Update a lead."""
     obj_id = validate_obj_id(lead_id)
@@ -419,7 +434,8 @@ async def update_lead(
     if not existing:
         raise HTTPException(status_code=404, detail="Lead not found")
 
-    if not can_edit_lead(current_user, existing):
+    scope_grants = await _lead_scope_gate(current_user, "edit", owner_ids_of(existing))
+    if not scope_grants and not can_edit_lead(current_user, existing):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to edit this lead"
@@ -628,13 +644,14 @@ async def convert_lead_to_client(
 
 
 @router.delete("/{lead_id}")
-async def delete_lead(lead_id: str, current_user=Depends(check_module_permission("leads", "delete"))):
-    """Delete a lead permanently. Issue #7: requires leads.delete (can_manage_users flag)."""
-    # can_delete_lead check is already handled by check_module_permission above
-
+async def delete_lead(lead_id: str, current_user=Depends(get_current_user)):
+    """Delete a lead permanently. Issue #7: requires leads.delete (can_manage_users flag) unless a delete reach is set."""
     obj_id = validate_obj_id(lead_id)
 
-    existing = await db.leads.find_one({"_id": obj_id}, {"_id": 0, "company_name": 1})
+    existing = await db.leads.find_one({"_id": obj_id}, {"_id": 0, "company_name": 1, "created_by": 1, "assigned_to": 1})
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    await _lead_scope_gate(current_user, "delete", owner_ids_of(existing))
 
     result = await db.leads.delete_one({"_id": obj_id})
     if result.deleted_count == 0:

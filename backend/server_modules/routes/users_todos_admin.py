@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/users_todos_admin.py via backend.server_modules.routes.load_into().
 """
+from backend.data_scope import scope_allows
 from backend.dependencies import check_module_permission
 from backend.dependencies import client
 from backend.dependencies import db
@@ -44,6 +45,8 @@ from backend.server_modules.routes.auth_routes import get_password_hash
 async def create_todo(
     todo_data: TodoCreate, current_user: User = Depends(get_current_user)
 ):
+    if await scope_allows(current_user, get_user_permissions(current_user), "create", {current_user.id}, get_team_user_ids) is False:
+        raise HTTPException(status_code=403, detail="Your create access does not allow adding todos")
     now = datetime.now(timezone.utc)
     todo = Todo(user_id=current_user.id, **todo_data.model_dump())
     doc = todo.model_dump()
@@ -267,7 +270,8 @@ async def delete_todo(todo_id: str, current_user: User = Depends(get_current_use
     todo = await db.todos.find_one({"_id": obj_id})
     if not todo:
         raise HTTPException(status_code=404, detail="Todo not found")
-    if current_user.role != "admin" and todo["user_id"] != current_user.id:
+    _scope = await scope_allows(current_user, get_user_permissions(current_user), "delete", {todo["user_id"]}, get_team_user_ids)
+    if _scope is False or (_scope is None and current_user.role != "admin" and todo["user_id"] != current_user.id):
         raise HTTPException(status_code=403, detail="Not authorized")
     await db.todos.delete_one({
         "_id": obj_id,
@@ -286,7 +290,8 @@ async def update_todo(
         raise HTTPException(status_code=400, detail="Invalid Todo ID")
     if not todo:
         raise HTTPException(status_code=404, detail="Todo not found")
-    if current_user.role != "admin" and todo["user_id"] != current_user.id:
+    _scope = await scope_allows(current_user, get_user_permissions(current_user), "edit", {todo["user_id"]}, get_team_user_ids)
+    if _scope is False or (_scope is None and current_user.role != "admin" and todo["user_id"] != current_user.id):
         raise HTTPException(status_code=403, detail="Not authorized")
     now = datetime.now(IST)
     if updates.get("is_completed") is True:
