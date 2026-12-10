@@ -34,7 +34,7 @@ export const MODULES = Object.freeze({
 });
 
 export const COMMERCIAL_ADMIN_GLOBAL_PATHS = Object.freeze([
-  "/admin-dashboard","/settings/backup","/permission-matrix","/master-data","/roles","/contact-details","/departments","/settings","/settings/general","/settings/email","/settings/whatsapp",
+  "/admin-dashboard","/settings/backup","/permission-matrix","/master-data","/roles","/admin/users","/contact-details","/departments","/settings","/settings/general","/settings/email","/settings/whatsapp",
 ]);
 export const COMMERCIAL_ADMIN_LINKED_PAGES = Object.freeze({
   "/activity-tracker": { module: "taskosphere", flags: ["can_view_staff_activity", "can_view_reports"] },

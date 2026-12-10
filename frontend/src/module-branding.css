@@ -33,3 +33,5 @@ body:has(#top-module-switcher-bar #nav-tab-accounts.font-semibold) main > div > 
 /* Keep the Users workspace on the same flat, squared People Matrix language. */
 body[data-business-route="/users"] main [class*="rounded-xl"],body[data-business-route="/users"] main [class*="rounded-2xl"]{border-radius:0!important}
 body[data-business-route="/users"] main [class*="rounded-full"]{border-radius:999px!important}
+body[data-business-route="/admin/users"] main [class*="rounded-xl"],body[data-business-route="/admin/users"] main [class*="rounded-2xl"]{border-radius:0!important}
+body[data-business-route="/admin/users"] main [class*="rounded-full"]{border-radius:999px!important}

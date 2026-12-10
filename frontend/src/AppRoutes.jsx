@@ -360,6 +360,7 @@ export default function AppRoutes() {
           <Route path="/admin-dashboard" element={<AdminOnly><AdminDashboard /></AdminOnly>} />
           <Route path="/permission-matrix" element={<AdminOnly><PermissionMatrix /></AdminOnly>} />
           <Route path="/master-data" element={<AdminOnly><PageGuard module="admin" page="can_view_master_data"><MasterData /></PageGuard></AdminOnly>} />
+          <Route path="/admin/users" element={<AdminOnly><PeopleMatrixPageFrame page="users"><Users /></PeopleMatrixPageFrame></AdminOnly>} />
           <Route path="/roles" element={<AdminOnly><PageGuard module="admin" page="can_view_roles"><Roles /></PageGuard></AdminOnly>} />
           <Route path="/contact-details" element={<AdminOnly><ContactDetails /></AdminOnly>} />
           <Route path="/departments" element={<AdminOnly><Departments /></AdminOnly>} />

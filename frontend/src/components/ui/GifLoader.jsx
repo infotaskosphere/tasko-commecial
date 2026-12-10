@@ -50,6 +50,7 @@ const PAGE_INSIGHTS = {
   "/bulk-import": ["TIP", "Validate column mapping and sample rows before importing a large file."],
   "/due-dates": ["TIP", "Sort upcoming due dates by urgency and owner before starting the day's work."],
   "/people-matrix": ["FUN FACT", "One people workspace can connect users, leave, payroll, HR and recruitment workflows."],
+  "/admin/users": ["TIP", "Assign access deliberately so each person sees the work they need."],
   "/users": ["TIP", "Assign access deliberately so each person sees the work they need."],
   "/leave": ["TIP", "Keep leave approvals current so team availability remains accurate."],
   "/payroll": ["TIP", "Review employee and attendance inputs before finalising payroll."],
