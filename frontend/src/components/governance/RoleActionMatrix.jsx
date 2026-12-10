@@ -186,10 +186,10 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
           </div>
         )}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-[13px]">
+          <table className="w-full min-w-[780px] border-collapse text-[13px]">
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-800/60">
-                <th className="px-5 py-2.5 text-left text-[10.5px] font-bold uppercase tracking-wider text-slate-500">Page</th>
+                <th style={{ width: 210 }} className="px-5 py-2.5 text-left text-[10.5px] font-bold uppercase tracking-wider text-slate-500">Page</th>
                 <th className="px-2 py-2.5 text-center text-[10.5px] font-bold uppercase tracking-wider text-slate-500">On</th>
                 {usedColumns.map((a) => (
                   <th key={a} className="px-2 py-2.5 text-center text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
@@ -204,7 +204,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
                 const acts = actionsOf(current, p);
                 return (
                   <tr key={p.flag} className="border-t border-slate-100 dark:border-slate-800">
-                    <td className="px-5 py-2.5">
+                    <td className="min-w-[190px] px-5 py-2.5">
                       <span className={`font-semibold ${pageOn ? '' : 'text-slate-400'}`}>{p.label}</span>
                       {isHighRisk(p.flag) && <span className="ml-2 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">High risk</span>}
                     </td>
