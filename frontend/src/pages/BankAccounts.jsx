@@ -202,6 +202,29 @@ function BankAccountsInner() {
   const [showNewAccount, setShowNewAccount] = useState(false);
   const [lastStatement, setLastStatement] = useState(null);
   const [rematching, setRematching] = useState(false);
+  const [resetPlan, setResetPlan] = useState(null);      // preview of "start this statement again"
+  const [resetText, setResetText] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const openReset = async () => {
+    if (!selected) return;
+    setResetText('');
+    try {
+      const { data } = await api.get(`/bank-accounts/${selected.id}/reset-preview`);
+      setResetPlan(data);
+    } catch (err) { toast.error(err.response?.data?.detail || 'Could not prepare the reset'); }
+  };
+  const runReset = async () => {
+    if (!selected) return;
+    setResetBusy(true);
+    try {
+      const { data } = await api.post(`/bank-accounts/${selected.id}/reset`, { confirm: resetText });
+      toast.success(`Statement cleared: ${data.transactions_removed} lines and ${data.journal_entries_removed} entries removed. Upload the statement again.`);
+      setResetPlan(null);
+      await fetchAccounts();
+      try { await fetchTransactions?.(selected.id); } catch { /* list refreshes on next open */ }
+    } catch (err) { toast.error(err.response?.data?.detail || 'Reset failed — nothing was changed'); }
+    finally { setResetBusy(false); }
+  };
   const rematchParked = async () => {
     if (!selected) return;
     setRematching(true);
@@ -1343,6 +1366,12 @@ function BankAccountsInner() {
                           Classify by party
                         </Button>
                       )}
+                      {canDeleteBank && (
+                        <Button type="button" variant="outline" onClick={openReset} className="rounded-none border-red-300 text-red-700 hover:bg-red-50"
+                          title="Remove this account's statement lines and the entries they created, then upload the statement again">
+                          Start statement again
+                        </Button>
+                      )}
                     </div>
                     {lastStatement && (
                       <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-700 p-3 text-left text-[11px]">
@@ -1671,6 +1700,60 @@ function BankAccountsInner() {
 
       {/* Match / Edit Match dialog */}
       {/* "Is the shortfall TDS?" — asked once, before a bank line is matched to an invoice / bill that it under-pays */}
+      <Dialog open={!!resetPlan} onOpenChange={(o) => { if (!o && !resetBusy) setResetPlan(null); }}>
+        <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden" data-testid="bank-reset-dialog">
+          <DialogTitle className="sr-only">Start this bank statement again</DialogTitle>
+          <DialogDescription className="sr-only">Removes what the statement created so it can be uploaded fresh.</DialogDescription>
+          {resetPlan && (
+            <>
+              <div className="bg-[#0d3b66] text-white px-5 py-4">
+                <p className="text-[10px] uppercase tracking-widest text-white/60">Bank accounts · {resetPlan.bank_account}</p>
+                <h2 className="font-bold text-lg">Start this bank statement again</h2>
+                <p className="text-xs text-white/70">Removes what the statement created, so you can upload it fresh.</p>
+              </div>
+              <div className="p-5 space-y-4 text-sm">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-2">Will be removed</p>
+                  <table className="w-full border-collapse"><tbody>
+                    <tr><td className="border border-slate-200 px-3 py-2">Statement lines</td><td className="border border-slate-200 px-3 py-2 text-right font-bold">{resetPlan.transactions}</td></tr>
+                    <tr><td className="border border-slate-200 px-3 py-2">Accounting entries they created (matches, suspense, TDS, corrections)</td><td className="border border-slate-200 px-3 py-2 text-right font-bold">{resetPlan.journal_entries}</td></tr>
+                  </tbody></table>
+                </div>
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-2">Will be put back to open</p>
+                  <table className="w-full border-collapse"><tbody>
+                    <tr><td className="border border-slate-200 px-3 py-2">Sales invoices the bank had marked paid</td><td className="border border-slate-200 px-3 py-2 text-right font-bold">{resetPlan.sales_invoices_set_back}</td></tr>
+                    <tr><td className="border border-slate-200 px-3 py-2">Purchase bills the bank had marked paid</td><td className="border border-slate-200 px-3 py-2 text-right font-bold">{resetPlan.purchase_bills_set_back}</td></tr>
+                  </tbody></table>
+                </div>
+                <div className="border border-emerald-200 bg-emerald-50 text-emerald-800 px-3 py-2.5 text-[13px] leading-relaxed">
+                  <b>✓ Kept as they are:</b> {(resetPlan.keeps || []).join(' · ')}
+                </div>
+                {resetPlan.can_reset ? (
+                  <div>
+                    <label className="text-[13px] text-slate-600">Type <b>RESET</b> to confirm</label>
+                    <Input value={resetText} onChange={(e) => setResetText(e.target.value)} placeholder="RESET" autoComplete="off"
+                      className="mt-1.5 rounded-none tracking-widest" data-testid="bank-reset-confirm" />
+                    <p className="text-[11.5px] text-slate-500 mt-2">After this, upload the bank statement again, then the purchase invoices. This cannot be undone.</p>
+                  </div>
+                ) : (
+                  <div className="border border-red-200 bg-red-50 text-red-700 px-3 py-2.5 text-[13px]">
+                    {resetPlan.blocked_by_lock} accounting entr{resetPlan.blocked_by_lock === 1 ? 'y is' : 'ies are'} in a locked period. Unlock the period first, then reset.
+                  </div>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50">
+                <Button type="button" variant="outline" className="rounded-none" disabled={resetBusy} onClick={() => setResetPlan(null)}>Cancel</Button>
+                <Button type="button" className="rounded-none text-white bg-red-700 hover:bg-red-800" data-testid="bank-reset-go"
+                  disabled={resetBusy || !resetPlan.can_reset || resetText.trim().toUpperCase() !== 'RESET'} onClick={runReset}>
+                  {resetBusy ? <MiniLoader height={18} /> : '✓ Reset statement data'}
+                </Button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!tdsAsk} onOpenChange={(o) => { if (!o) setTdsAsk(null); }}>
         <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden">
           <DialogTitle className="sr-only">Is the shortfall TDS?</DialogTitle>

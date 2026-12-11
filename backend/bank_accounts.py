@@ -372,6 +372,103 @@ async def delete_bank_account(bank_account_id: str, current_user: User = Depends
     return {"success": True}
 
 
+
+# ── Reset a bank account's statement data (start the upload again) ─────────
+class ResetBankInput(BaseModel):
+    confirm: str = ""
+
+
+async def _reset_plan(bank_account_id: str) -> dict:
+    acct = await db.bank_accounts.find_one({"id": bank_account_id}, {"_id": 0})
+    if not acct:
+        raise HTTPException(404, "Bank account not found.")
+    txns = await db.bank_transactions.find({"bank_account_id": bank_account_id}, {"_id": 0}).to_list(200000)
+    txn_ids = [t["id"] for t in txns if t.get("id")]
+    entry_ids = {t["journal_entry_id"] for t in txns if t.get("journal_entry_id")}
+    if txn_ids:
+        for e in await db.journal_entries.find({"source": "bank", "source_id": {"$in": txn_ids}}, {"_id": 0, "id": 1}).to_list(200000):
+            entry_ids.add(e["id"])
+    if entry_ids:
+        for e in await db.journal_entries.find({"source": "reversal", "source_id": {"$in": list(entry_ids)}}, {"_id": 0, "id": 1}).to_list(200000):
+            entry_ids.add(e["id"])
+    entries = await db.journal_entries.find({"id": {"$in": list(entry_ids)}}, {"_id": 0}).to_list(200000) if entry_ids else []
+    company_id = acct.get("company_id") or next((t.get("company_id") for t in txns if t.get("company_id")), "")
+    locked_hits = []
+    if entries:
+        from backend.accounting_lock import active_lock_through, _coerce_date
+        through = await active_lock_through(company_id)
+        if through is not None:
+            locked_hits = [e["id"] for e in entries if (_coerce_date(e.get("entry_date")) is not None and _coerce_date(e.get("entry_date")) <= through)]
+    kinds = {"sale": 0, "purchase": 0, "zte": 0, "other": 0}
+    for t in txns:
+        mt = t.get("matched_type") or ""
+        if mt == "sale": kinds["sale"] += 1
+        elif mt == "purchase": kinds["purchase"] += 1
+        elif mt.startswith("zte_"): kinds["zte"] += 1
+        elif mt: kinds["other"] += 1
+    return {"acct": acct, "txns": txns, "entry_ids": sorted(entry_ids), "company_id": company_id,
+            "locked": locked_hits, "kinds": kinds}
+
+
+@router.get("/bank-accounts/{bank_account_id}/reset-preview")
+async def reset_bank_preview(bank_account_id: str, current_user: User = Depends(get_current_user)):
+    """What a reset would remove and restore — nothing is changed."""
+    require_finix_action(current_user, "can_view_bank", "delete")
+    if not _perm_view_bank(current_user):
+        raise HTTPException(403, "Access denied.")
+    plan = await _reset_plan(bank_account_id)
+    k = plan["kinds"]
+    return {
+        "bank_account": plan["acct"].get("bank_name") or plan["acct"].get("account_name") or "Bank account",
+        "transactions": len(plan["txns"]),
+        "journal_entries": len(plan["entry_ids"]),
+        "sales_invoices_set_back": k["sale"], "purchase_bills_set_back": k["purchase"],
+        "zero_touch_documents_set_back": k["zte"],
+        "blocked_by_lock": len(plan["locked"]),
+        "can_reset": not plan["locked"],
+        "keeps": ["Sales invoices and every payment recorded on them", "Purchase bills and their payments",
+                  "Manual journal entries", "Chart of accounts, parties and settings"],
+    }
+
+
+@router.post("/bank-accounts/{bank_account_id}/reset")
+async def reset_bank_account(bank_account_id: str, payload: ResetBankInput, current_user: User = Depends(get_current_user)):
+    """Clears one bank account's imported statement so it can be uploaded again.
+
+    Removes the statement lines and every journal entry they created (matches, suspense, reclassify,
+    TDS), and puts invoices/bills the bank had settled back to the status they had before. Sales invoices,
+    their recorded payments, purchase bills and manual journals are never touched. Refused if any of the
+    entries lies in a locked accounting period. This is a deliberate, audited exception to the rule that
+    system entries are not deleted, so the ledger ends up as if the statement had never been uploaded."""
+    require_finix_action(current_user, "can_view_bank", "delete")
+    if not _perm_view_bank(current_user):
+        raise HTTPException(403, "Access denied.")
+    if (payload.confirm or "").strip().upper() != "RESET":
+        raise HTTPException(400, "Type RESET to confirm.")
+    plan = await _reset_plan(bank_account_id)
+    if plan["locked"]:
+        raise HTTPException(400, f"{len(plan['locked'])} journal entr{'y is' if len(plan['locked']) == 1 else 'ies are'} in a locked "
+                                 "accounting period. Unlock the period first, then reset.")
+    from backend.accounting_lock import snapshot_journal, restore_journal, audit_ledger_event
+    entry_ids = plan["entry_ids"]
+    snap = await snapshot_journal(entry_ids) if entry_ids else {"entries": [], "lines": []}
+    txns = plan["txns"]
+    await audit_ledger_event(plan["company_id"], "bank_account_reset", current_user,
+                             {"bank_account_id": bank_account_id, "transactions": len(txns), "journal_entries": len(entry_ids)})
+    try:
+        for t in txns:                                        # invoices/bills the bank had settled go back
+            if t.get("matched_type"):
+                await _revert_match_effects(t, reverse_journal=False)
+        if entry_ids:
+            await db.journal_lines.delete_many({"entry_id": {"$in": entry_ids}})
+            await db.journal_entries.delete_many({"id": {"$in": entry_ids}})
+        await db.bank_transactions.delete_many({"bank_account_id": bank_account_id})
+    except Exception:
+        await restore_journal(snap)
+        raise
+    return {"success": True, "transactions_removed": len(txns), "journal_entries_removed": len(entry_ids)}
+
+
 # ── Statement parsing ─────────────────────────────────────────────────────
 def _parse_amount(val) -> float:
     v = _bsp.parse_amount(val)
@@ -1061,14 +1158,14 @@ async def _snapshot_prev_match_status(match: dict) -> Optional[str]:
     return None
 
 
-async def _revert_match_effects(txn: dict):
+async def _revert_match_effects(txn: dict, reverse_journal: bool = True):
     """Reverses only the reconciliation side-effects of a match — the journal
     entry it posted and the paid/settled flag it set on the matched record —
     restoring the record's exact prior status. Never touches the invoice,
     purchase bill, receipt, GST filing, or audit history themselves; the
     record stays fully intact and simply becomes available to match again.
     Shared by Unmatch and Edit Match so both behave identically."""
-    if txn.get("journal_entry_id"):
+    if txn.get("journal_entry_id") and reverse_journal:
         from backend.accounting_lock import reverse_journal_entry
         try:
             await reverse_journal_entry(
