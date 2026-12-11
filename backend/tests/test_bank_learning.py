@@ -426,3 +426,66 @@ def test_income_split_and_reclassify_from_the_surplus_list():
         t = await db.bank_transactions.find_one({"id": T1}, {"_id": 0})
         assert t["matched_type"] == "suspense" and t["auto_suspensed"] is True
     asyncio.run(run())
+
+
+def test_parked_lines_are_not_matched_and_can_be_classified(monkeypatch):
+    """A line parked in Suspense is listed as Suspense (not Matched); approving a suggestion on it replaces the parking
+    entry; if the real posting fails the line stays in Suspense and Bank still equals the statement."""
+    from backend import accounting_core as ac
+    from backend.models import User
+    from backend.modules.finix_ai.banking.models_banking import ManualMatchInput
+    from fastapi import HTTPException
+    co = f"co-{uuid.uuid4().hex[:6]}"
+    ba_id = f"ba-{uuid.uuid4().hex[:6]}"
+    user = User(id="u-admin", email="a@b.c", name="Admin", role="admin", permissions={})
+    P1, P2 = f"p1-{uuid.uuid4().hex[:6]}", f"p2-{uuid.uuid4().hex[:6]}"
+
+    async def bank_balance():
+        bank = await ac.get_default_account_id(co, "1010")
+        return round(sum(l["debit"] - l["credit"] for l in await db.journal_lines.find({"company_id": co, "account_id": bank}, {"_id": 0}).to_list(None)), 2)
+
+    async def run():
+        await ac.ensure_default_chart_of_accounts(co, "system")
+        await db.bank_accounts.insert_one({"id": ba_id, "company_id": co, "bank_name": "SBI", "opening_balance": 0})
+        susp = await ac.get_default_account_id(co, "9998")
+        bank = await ac.get_default_account_id(co, "1010")
+        heads = {a["code"]: a for a in await db.chart_of_accounts.find({"company_id": co}, {"_id": 0}).to_list(None) if a.get("company_id") == co}
+        target = next(a for a in heads.values() if a.get("type") == "expense")
+        e = await ac.post_journal_entry(co, "2026-05-01", "Parked", [{"account_id": susp, "debit": 500, "credit": 0}, {"account_id": bank, "debit": 0, "credit": 500}], "bank", P1, "u")
+        await db.bank_transactions.insert_one({"id": P1, "bank_account_id": ba_id, "company_id": co, "date": "2026-05-01", "description": "Stationery mart",
+                                               "debit": 500, "credit": 0, "matched_type": "suspense", "matched_id": susp, "auto_suspensed": True,
+                                               "journal_entry_id": e["id"], "suggested_match": {"matched_type": "expense", "matched_id": target["id"], "matched_label": target["name"], "pending_approval": True}})
+        await db.bank_transactions.insert_one({"id": P2, "bank_account_id": ba_id, "company_id": co, "date": "2026-05-02", "description": "Other",
+                                               "debit": 0, "credit": 0, "matched_type": None})
+        assert await bank_balance() == -500
+        # listing: Suspense is not "matched"
+        assert [t["id"] for t in await ba.list_transactions(ba_id, "matched", user)] == []
+        assert [t["id"] for t in await ba.list_transactions(ba_id, "suspense", user)] == [P1]
+        assert [t["id"] for t in await ba.list_transactions(ba_id, "unmatched", user)] == [P2]
+        # a failing real posting keeps the line parked and Bank unchanged
+        real = ba._auto_post_for_match
+
+        async def flaky(company_id, txn, match, created_by):
+            if match["type"] != "suspense":
+                raise HTTPException(409, "boom")
+            return await real(company_id, txn, match, created_by)
+        monkeypatch.setattr(ba, "_auto_post_for_match", flaky)
+        body = ManualMatchInput(matched_type="expense", matched_id=target["id"], matched_label=target["name"], post_journal=True)
+        try:
+            await ba.manual_match_transaction(P1, body, user)
+            assert False, "should have raised"
+        except HTTPException:
+            pass
+        assert await bank_balance() == -500
+        t = await db.bank_transactions.find_one({"id": P1}, {"_id": 0})
+        assert t["matched_type"] == "suspense" and t["journal_entry_id"]
+        # a working post replaces the parking entry; Bank unchanged, Suspense cleared
+        monkeypatch.setattr(ba, "_auto_post_for_match", real)
+        await ba.manual_match_transaction(P1, body, user)
+        assert await bank_balance() == -500
+        t = await db.bank_transactions.find_one({"id": P1}, {"_id": 0})
+        assert t["matched_type"] == "expense" and t["auto_suspensed"] is False and t["journal_entry_id"]
+        sus_net = sum(l["debit"] - l["credit"] for l in await db.journal_lines.find({"company_id": co, "account_id": susp}, {"_id": 0}).to_list(None))
+        assert round(sus_net, 2) == 0
+        assert [x["id"] for x in await ba.list_transactions(ba_id, "matched", user)] == [P1]
+    asyncio.run(run())

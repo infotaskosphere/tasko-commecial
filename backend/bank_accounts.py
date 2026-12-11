@@ -2014,7 +2014,9 @@ async def list_transactions(
         raise HTTPException(403, "Access denied.")
     q: dict = {"bank_account_id": bank_account_id}
     if matched == "matched":
-        q["matched_type"] = {"$ne": None}
+        q["matched_type"] = {"$nin": [None, "suspense"]}   # parked lines are not matched
+    elif matched == "suspense":
+        q["matched_type"] = "suspense"
     elif matched == "unmatched":
         q["matched_type"] = None
     items = await db.bank_transactions.find(q, {"_id": 0}).sort("date", -1).to_list(20000)
@@ -2241,8 +2243,12 @@ async def manual_match_transaction(txn_id: str, payload: ManualMatchInput, curre
         raise HTTPException(404, "Bank transaction not found.")
     if txn.get("matched_type") == payload.matched_type and txn.get("matched_id") == payload.matched_id:
         raise HTTPException(400, "This transaction is already matched to that record.")
-    if txn.get("matched_type"):
+    # A line parked in Suspense is waiting to be classified, not matched: matching it replaces the parking entry.
+    parked = txn.get("matched_type") == "suspense"
+    if txn.get("matched_type") and not parked:
         raise HTTPException(400, "This transaction is already matched — use Edit Match to change it.")
+    if parked and not payload.post_journal:
+        raise HTTPException(400, "A line parked in Suspense is already in the books; classify it with the journal posting on.")
 
     if payload.post_journal and payload.matched_type in ("sale", "purchase"):
         other_txn_id = await _already_settled_by_other_txn(payload.matched_type, payload.matched_id, txn_id)
@@ -2258,11 +2264,26 @@ async def manual_match_transaction(txn_id: str, payload: ManualMatchInput, curre
             )
 
     update = {"matched_type": payload.matched_type, "matched_id": payload.matched_id, "matched_label": payload.matched_label}
+    if parked:
+        update["auto_suspensed"] = payload.matched_type == "suspense"
     if payload.post_journal:
-        entry_id = await _auto_post_for_match(
-            txn.get("company_id", ""), txn,
-            {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label}, current_user.id,
-        )
+        reverted = False
+        try:
+            if parked:
+                await _revert_match_effects(txn)    # the Suspense entry comes out, the real posting goes in
+                reverted = True
+                txn = {**txn, "matched_type": payload.matched_type, "matched_id": payload.matched_id,
+                       "matched_label": payload.matched_label, "journal_entry_id": None}
+            entry_id = await _auto_post_for_match(
+                txn.get("company_id", ""), txn,
+                {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label}, current_user.id,
+            )
+            if parked and not entry_id:
+                raise HTTPException(409, "That match could not be posted to the books, so the line stays in Suspense.")
+        except HTTPException:
+            if reverted:
+                await _restore_to_suspense(txn.get("company_id", ""), txn, current_user)   # Bank must never be left short
+            raise
         update["prev_match_status"] = txn.get("prev_match_status")
         update["prev_amount_paid"] = txn.get("prev_amount_paid")
         if entry_id:
@@ -2341,16 +2362,21 @@ async def edit_match_transaction(txn_id: str, payload: ManualMatchInput, current
     await _revert_match_effects(txn)
 
     update = {"matched_type": payload.matched_type, "matched_id": payload.matched_id, "matched_label": payload.matched_label,
-              "journal_entry_id": None, "prev_match_status": None}
+              "journal_entry_id": None, "prev_match_status": None, "auto_suspensed": payload.matched_type == "suspense"}
     # txn still carries the OLD journal_entry_id/matched_* in memory — clear
     # them before re-posting so _auto_post_for_match snapshots the record's
     # freshly-reverted status, not the stale one.
     txn["journal_entry_id"] = None
     if payload.post_journal:
-        entry_id = await _auto_post_for_match(
-            txn.get("company_id", ""), txn,
-            {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label}, current_user.id,
-        )
+        try:
+            entry_id = await _auto_post_for_match(
+                txn.get("company_id", ""), txn,
+                {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label}, current_user.id,
+            )
+        except HTTPException:
+            # the old entry is already reversed: park the line so Bank still equals the statement, then report
+            await _restore_to_suspense(txn.get("company_id", ""), txn, current_user)
+            raise
         update["prev_match_status"] = txn.get("prev_match_status")
         if entry_id:
             update["journal_entry_id"] = entry_id
@@ -2396,7 +2422,8 @@ async def unmatch_transaction(txn_id: str, payload: UnmatchInput = UnmatchInput(
     await _revert_match_effects(txn)
     await db.bank_transactions.update_one(
         {"id": txn_id},
-        {"$set": {"matched_type": None, "matched_id": None, "matched_label": None, "journal_entry_id": None, "prev_match_status": None}}
+        {"$set": {"matched_type": None, "matched_id": None, "matched_label": None, "journal_entry_id": None,
+                  "prev_match_status": None, "auto_suspensed": False}}
     )
     await _log_recon_audit(txn, "unmatched", current_user, previous_match=previous_match, reason=payload.reason)
     return {"success": True}

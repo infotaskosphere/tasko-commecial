@@ -28,6 +28,11 @@ import ExistingRecordsPanel from '@/components/ExistingRecordsPanel.jsx';
 import ClassifyByParty from '@/components/finix/ClassifyByParty.jsx';
 
 const COLORS = { deepBlue: '#0D3B66', mediumBlue: '#1F6FB2', emeraldGreen: '#1FAF5A', amber: '#F59E0B', coral: '#FF6B6B' };
+// A bank line is in one of four states. "Parked" = posted to the Suspense account (9998) because nobody has said
+// what the money is for yet; it is NOT matched, and the books are not right until it is classified.
+const isParked = (t) => t.matched_type === 'suspense';
+const isSettled = (t) => !!t.matched_type && !isParked(t);
+const DOC_TYPES = ['sale', 'purchase', 'zte_sale', 'zte_purchase'];
 const fmtC = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const fmtDate = (value) => { if (!value) return '—'; try { return format(parseISO(value), 'dd MMM yyyy'); } catch { return value; } };
 
@@ -333,14 +338,17 @@ function BankAccountsInner() {
 
   const stats = useMemo(() => {
     const totalBalance = accounts.reduce((s, a) => s + Number(a.current_balance || 0), 0);
-    const matched = transactions.filter(t => t.matched_type).length;
-    return { totalBalance, accountCount: accounts.length, matched, unmatched: transactions.length - matched };
+    // A line parked in Suspense is NOT matched: its money sits in the Suspense account until it is classified.
+    const matched = transactions.filter(isSettled).length;
+    const parked = transactions.filter(isParked).length;
+    return { totalBalance, accountCount: accounts.length, matched, parked, unmatched: transactions.length - matched - parked };
   }, [accounts, transactions]);
 
   const deferredSearch = useDeferredValue(txnSearchText);
   const visibleTxns = useMemo(() => {
     let list = transactions;
-    if (filter === 'matched') list = transactions.filter(t => t.matched_type);
+    if (filter === 'matched') list = transactions.filter(t => isSettled(t) && !t.ignored);
+    else if (filter === 'suspense') list = transactions.filter(t => isParked(t) && !t.ignored);
     else if (filter === 'unmatched') list = transactions.filter(t => !t.matched_type && !t.ignored);
     else if (filter === 'ignored') list = transactions.filter(t => t.ignored);
 
@@ -377,7 +385,7 @@ function BankAccountsInner() {
     const m = {};
     if (!invoiceCache.length) return m;
     for (const t of shownTxns) {
-      if (t.matched_type || t.ignored) continue;
+      if (isSettled(t) || t.ignored) continue;   // parked lines still get an invoice suggestion
       m[t.id] = suggestionsFor(t)[0] || null;
     }
     return m;
@@ -386,7 +394,7 @@ function BankAccountsInner() {
 
 
   const copilotStats = useMemo(() => {
-    const unmatched = transactions.filter(t => !t.matched_type && !t.ignored);
+    const unmatched = transactions.filter(t => !isSettled(t) && !t.ignored);
     let totalScore = 0;
     let counted = 0;
     let highConfCount = 0;
@@ -589,8 +597,8 @@ function BankAccountsInner() {
       }
       return {
         status: 'done',
-        message: `${data.transactions_saved} rows · ${data.auto_matched} matched`,
-        saved: data.transactions_saved, matched: data.auto_matched || 0, duplicates: data.duplicates_skipped || 0, posted: data.auto_posted || 0,
+        message: `${data.transactions_saved} rows · ${data.auto_matched} matched${data.auto_suspensed ? ` · ${data.auto_suspensed} in Suspense` : ''}`,
+        saved: data.transactions_saved, matched: data.auto_matched || 0, parked: data.auto_suspensed || 0, duplicates: data.duplicates_skipped || 0, posted: data.auto_posted || 0,
         warnings, statement: data.statement ? { ...data.statement, saved: data.transactions_saved, duplicates: data.duplicates_skipped || 0, warnings } : null,
       };
     } catch (err) {
@@ -615,6 +623,7 @@ function BankAccountsInner() {
     let rows = 0;
     let matched = 0;
     let posted = 0;
+    let parkedN = 0;
     for (let i = 0; i < todo.length; i += 1) {
       const item = todo[i];
       setProgress({ label: `Statement ${i + 1} of ${todo.length} · ${item.file.name}`, pct: Math.round((i / todo.length) * 100), step: i + 1, total: todo.length });
@@ -622,7 +631,7 @@ function BankAccountsInner() {
       const res = await uploadOne(item);
       patchQueue(item.id, res);
       if (res.status === 'done') {
-        okCount += 1; rows += res.saved || 0; matched += res.matched || 0; posted += res.posted || 0;
+        okCount += 1; rows += res.saved || 0; matched += res.matched || 0; parkedN += res.parked || 0; posted += res.posted || 0;
         if (res.statement) last = res.statement;
         (res.warnings || []).forEach((w) => (toast.warning ? toast.warning(`${item.file.name}: ${w}`) : toast(w)));
       }
@@ -631,7 +640,7 @@ function BankAccountsInner() {
     setTimeout(() => setProgress(null), 900);
     if (last) setLastStatement(last);
     if (okCount) {
-      toast.success(`${okCount} of ${todo.length} statement${todo.length === 1 ? '' : 's'} read · ${rows} transactions · ${matched} matched · ${posted} posted to ledger`);
+      toast.success(`${okCount} of ${todo.length} statement${todo.length === 1 ? '' : 's'} read · ${rows} transactions · ${matched} matched · ${parkedN} in Suspense (to classify) · ${posted} posted to ledger`);
       await Promise.all([fetchAccounts(), fetchTransactions(selected.id)]);
     } else {
       toast.error('No statement could be read — see the list for the reason.');
@@ -1140,13 +1149,14 @@ function BankAccountsInner() {
             { label: 'Bank Accounts', value: stats.accountCount, icon: Landmark, color: COLORS.mediumBlue },
             { label: 'Total Balance', value: fmtC(stats.totalBalance), icon: CheckCircle2, color: COLORS.emeraldGreen },
             { label: 'Matched (this account)', value: stats.matched, icon: Link2, color: COLORS.deepBlue },
-            { label: 'Unmatched (this account)', value: Math.max(stats.unmatched, 0), icon: AlertTriangle, color: stats.unmatched ? COLORS.amber : COLORS.emeraldGreen },
+            { label: 'Unmatched (this account)', value: Math.max(stats.unmatched, 0), icon: AlertTriangle, color: stats.unmatched || stats.parked ? COLORS.amber : COLORS.emeraldGreen, note: stats.parked ? `+ ${stats.parked} in Suspense` : '' },
           ].map((s) => (
             <div key={s.label} className={`rounded-2xl border p-4 shadow-sm ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-[10px] uppercase tracking-widest font-bold text-slate-400">{s.label}</p>
                   <p className={`text-xl font-bold mt-1 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>{s.value}</p>
+                  {s.note ? <p className="text-[10px] font-bold text-amber-600 mt-0.5">{s.note}</p> : null}
                 </div>
                 <div className="h-10 w-10 rounded-xl flex items-center justify-center text-white" style={{ background: s.color }}>
                   <s.icon className="h-5 w-5" />
@@ -1427,7 +1437,7 @@ function BankAccountsInner() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {['all','matched','unmatched','ignored'].map(f => (
+                        {['all','matched','suspense','unmatched','ignored'].map(f => (
                           <button key={f} onClick={() => setFilter(f)}
                             className={`text-[11px] font-bold px-3 py-1 rounded-full border transition ${filter === f ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200 hover:border-blue-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'}`}>
                             {f[0].toUpperCase() + f.slice(1)}
@@ -1457,12 +1467,17 @@ function BankAccountsInner() {
                       const top = topByTxn[t.id] || null;
                       const hasSuggestion = t.suggested_match && t.suggested_match.pending_approval;
                       const isUnmatched = !t.matched_type && !t.ignored;
+                      const parked = isParked(t) && !t.ignored;
+                      const needsHead = isUnmatched || parked;
                       
                       // Compute special background styles based on status
                       let rowBgClass = isDark ? 'hover:bg-slate-700/40' : 'hover:bg-slate-50';
                       let borderClass = '';
                       
-                      if (isUnmatched) {
+                      if (parked) {
+                        rowBgClass = isDark ? 'bg-amber-950/10 hover:bg-amber-950/20' : 'bg-amber-50/40 hover:bg-amber-50/70';
+                        borderClass = 'border-l-4 border-amber-500';
+                      } else if (isUnmatched) {
                         if (hasSuggestion) {
                           rowBgClass = isDark ? 'bg-indigo-950/15 hover:bg-indigo-950/25' : 'bg-indigo-50/50 hover:bg-indigo-50/80';
                           borderClass = 'border-l-4 border-indigo-500';
@@ -1493,6 +1508,10 @@ function BankAccountsInner() {
                             <div className="flex flex-wrap items-center gap-2 mt-2">
                               {t.ignored ? (
                                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200">Ignored</span>
+                              ) : parked ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                                  <AlertCircle className="h-3 w-3 text-amber-600" /> In Suspense · not classified yet
+                                </span>
                               ) : t.matched_type ? (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                                   <Link2 className="h-3 w-3" /> Matched · {t.matched_label || t.matched_type} {t.journal_entry_id ? '· posted' : ''}
@@ -1511,7 +1530,7 @@ function BankAccountsInner() {
                                 </span>
                               )}
 
-                              {!t.matched_type && !hasSuggestion && top && top.score >= 30 && (
+                              {!isSettled(t) && !hasSuggestion && top && top.score >= 30 && (
                                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
                                   Suggested Invoice: {invNumber(top.inv) || '—'} · {invParty(top.inv) || '—'} · {top.score}%
                                 </span>
@@ -1542,7 +1561,7 @@ function BankAccountsInner() {
                             )}
 
                             {/* Informative Help Text for discrepancies with integrated AI Suggestion & Quick Match */}
-                            {isUnmatched && !hasSuggestion && top && top.score >= 70 ? (
+                            {needsHead && !hasSuggestion && top && top.score >= 70 ? (
                               <div className="mt-3 p-3 rounded-2xl border border-dashed border-emerald-500/30 bg-emerald-500/[0.02] max-w-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all">
                                 <div className="space-y-0.5">
                                   <div className="flex items-center gap-1.5">
@@ -1565,6 +1584,12 @@ function BankAccountsInner() {
                                   <Check className="h-3.5 w-3.5" /> Quick Match
                                 </button>
                               </div>
+                            ) : parked && !hasSuggestion ? (
+                              <p className="text-xs text-amber-700 mt-2 italic">
+                                {t.credit
+                                  ? `${fmtC(t.credit)} is in the books but parked in Suspense, so it is not in any real ledger yet. Match it to a sale invoice or pick the correct head.`
+                                  : `${fmtC(t.debit)} is in the books but parked in Suspense, so it is not in any real ledger yet. Match it to a bill or pick the correct expense head.`}
+                              </p>
                             ) : isUnmatched && !hasSuggestion ? (
                               <p className="text-xs text-slate-400 mt-2 italic">
                                 {t.credit 
@@ -1578,12 +1603,12 @@ function BankAccountsInner() {
                               {t.matched_type ? (
                                 <>
                                   {canMatch && (
-                                    <button onClick={() => openMatch(t, 'edit')} className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400 hover:text-blue-600 inline-flex items-center gap-1"><Edit3 className="h-3 w-3" /> Edit Match</button>
+                                    <button onClick={() => openMatch(t, 'edit')} className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400 hover:text-blue-600 inline-flex items-center gap-1">{parked ? <><Search className="h-3 w-3" /> Match</> : <><Edit3 className="h-3 w-3" /> Edit Match</>}</button>
                                   )}
-                                  {canMatch && (
+                                  {canMatch && !parked && (
                                     <button onClick={() => unmatchTxn(t.id)} className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-200 hover:border-rose-400 hover:text-rose-600 inline-flex items-center gap-1"><Unlink className="h-3 w-3" /> Unmatch</button>
                                   )}
-                                  {t.matched_id && (
+                                  {t.matched_id && DOC_TYPES.includes(t.matched_type) && (
                                     <button onClick={() => navigate(`/invoicing?open=${t.matched_id}`)} className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-200 hover:border-slate-400 inline-flex items-center gap-1"><Eye className="h-3 w-3" /> Invoice</button>
                                   )}
                                   {t.journal_entry_id && (
