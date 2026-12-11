@@ -912,7 +912,7 @@ export default function DocumentRegister() {
       <div className="space-y-5">
 
         {/* ── Controls bar ── */}
-        <div className="flex flex-col sm:flex-row gap-3 flex-wrap items-center">
+        <div className="flex flex-col tablet:flex-row gap-3 flex-wrap items-center">
           <Select value={rowsPerPage.toString()} onValueChange={v => { setRowsPerPage(Number(v)); setCurrentPageIn(1); setCurrentPageOut(1); }}>
             <SelectTrigger className={`w-[140px] focus:border-indigo-500 ${isDark ? 'bg-slate-800 border-slate-600 text-slate-100' : 'bg-white border-slate-200'}`}>
               <SelectValue placeholder="Rows per page" />

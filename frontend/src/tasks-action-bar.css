@@ -143,3 +143,8 @@ body #root#root#root main .gender-tabs[role="tablist"] > [role="tab"]:hover:not(
 }
 .gender-tabs.gender-tabs[role="tablist"] > [role="tab"][aria-selected="true"] { background: #0d3b66 !important; color: #fff !important; }
 .gender-tabs.gender-tabs[role="tablist"] > [role="tab"]:hover:not([aria-selected="true"]) { background: #f1f5f9 !important; }
+
+/* Phones: show every action (wrapped into rows) instead of hiding some behind a sideways scroll. */
+@media (max-width: 640px) {
+  #root main .ts-task-actionbar { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); overflow-x: visible; }
+}

@@ -3301,7 +3301,7 @@ export default function Users() {
 
           {/* Tabs + Search — unified control panel */}
           <motion.div variants={itemVariants}
-            className={`flex flex-col lg:flex-row lg:items-center gap-3 p-3 rounded-2xl border shadow-sm ${
+            className={`flex flex-col lg:flex-row lg:flex-wrap xl:flex-nowrap lg:items-center gap-3 p-3 rounded-2xl border shadow-sm ${
               isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-white border-slate-200/80'
             }`}>
             <div className="flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0 -mx-1 px-1 lg:flex-shrink-0">
@@ -3319,7 +3319,7 @@ export default function Users() {
               ))}
             </div>
             <div className={`hidden lg:block h-8 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
-            <div className="relative flex-1 group">
+            <div className="relative flex-1 min-w-[220px] group">
               <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-blue-500 transition-colors" />
               <Input placeholder="Search by name or email…" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
                 className={`pl-11 h-11 rounded-xl text-sm border-0 ${isDark ? 'bg-slate-900/60 text-slate-100 placeholder:text-slate-500 focus-visible:ring-2 focus-visible:ring-blue-600' : 'bg-slate-50 placeholder:text-slate-400 focus-visible:ring-2 focus-visible:ring-blue-200'}`} />

@@ -71,3 +71,13 @@ html.dark #root #top-module-switcher-bar button[id^="nav-tab-"]:not([data-active
 /* Phones: banner sub-lines may wrap instead of being clipped by the banner edge (titles stay on one line). */
 @media(max-width:640px){#root main [style*="linear-gradient"]:not([id^="section-"]):has(h1) :is(div,p){white-space:normal!important}}
 @media(max-width:640px){#root main [style*="linear-gradient"]:has(h1)>div:has(h1)>:last-child>div:has(h1,p){flex-shrink:1!important;min-width:0!important;white-space:normal!important}}
+
+/* Phones: banner action buttons wrap onto extra rows instead of being clipped at the banner edge. */
+@media(max-width:640px){
+#root#root main .ts-page-header-actions:has(>button,>a,>[role="button"]),#root#root main .commercial-header-actions:has(>button,>a,>[role="button"]),#root#root main [style*="linear-gradient"]:has(h1)>div:has(h1)>:last-child:has(>button,>a,>[role="button"]){display:flex!important;flex-wrap:wrap!important;width:100%!important;max-width:100%!important;grid-template-columns:none!important;overflow:visible!important}
+#root#root main .ts-page-header-actions>:is(button,a,[role="button"]),#root#root main .commercial-header-actions>:is(button,a,[role="button"]),#root#root main [style*="linear-gradient"]:has(h1)>div:has(h1)>:last-child>:is(button,a,[role="button"]){flex:1 1 auto!important;flex-shrink:1!important;width:auto!important;min-width:0!important;max-width:100%!important}
+}
+
+/* Decorative corner blobs inside banners must never widen the page (caused a sideways scroll on tablets and phones). */
+#root main div.absolute.rounded-full:empty:is([class*="right-"],[class*="-mr-"]){right:0!important;margin-right:0!important}
+#root main div.absolute.inset-0:is(.opacity-10,.opacity-5,.pointer-events-none){overflow:hidden!important}

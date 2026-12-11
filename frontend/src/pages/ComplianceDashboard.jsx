@@ -165,7 +165,7 @@ export default function ComplianceDashboard() {
 
   const stats = [
     { label: 'Compliance Types', value: summary?.total_compliance_types ?? '—', loading },
-    { label: 'Overall Filed', value: summary ? `${summary.overall_pct}%` : '—', loading },
+    { label: 'Overall Filed', value: summary && summary.overall_pct != null ? `${summary.overall_pct}%` : '—', loading },
     { label: 'Overdue', value: summary?.overdue ?? '—', loading },
   ];
 
