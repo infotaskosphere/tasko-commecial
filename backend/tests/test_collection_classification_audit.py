@@ -21,6 +21,7 @@ GLOBAL_OR_SYSTEM_COLLECTIONS = {
     "commercial_plans",
     "commercial_website_config",
     "counters",
+    "demo_requests",
     "feature_flags",
     "fx_rate_cache",
     "gst_api_config",
