@@ -117,7 +117,7 @@ _CATEGORIES = [
     ("govt_fees", "Government fee / tax payment", "debit", ("sbiepay", "ntrp pfm", "pfmscgamofsbi", "mca", "gst challan", "gstn", "income tax", "cbdt", "epfo", "esic", "traces"), ["government fee", "statutory", "filing fee", "roc fee", "fees and"]),
     ("fuel_travel", "Fuel / travel", "debit", ("petrol", "fuel", "irctc", "makemytrip", "redbus", "uber", "ola ", "indigo", "air india", "fastag", "hpcl", "bpcl", "iocl"), ["travel", "fuel", "conveyance"]),
     ("food", "Food / meals", "debit", ("zomato", "swiggy", "restaurant", "cafe", "hotel"), ["food", "meals", "staff welfare", "refreshment"]),
-    ("salary", "Salary / staff payment", "debit", ("salary", "payroll", "stipend", "wages"), ["salary", "wages"]),
+    ("salary", "Salary / staff payment", "debit", ("salary", "payroll", "stipend", "wages"), ["salaries", "wages", "salary"]),
     ("rent", "Rent", "debit", ("rent",), ["rent"]),
     ("cash_withdrawal", "Cash withdrawal", "debit", ("atm wdl", "atm withdrawal", "cash wdl", "self cheque", "cash withdrawal"), ["cash"]),
     ("cash_deposit", "Cash deposit", "credit", ("cash deposit", "cdm", "cash dep"), ["cash"]),
@@ -138,6 +138,11 @@ _CATEGORIES = [
     ("commission_received", "Commission received", "credit", ("commission received", "referral fee", "referral income", "cashback", "incentive received"), ["commission received", "other income"]),
     ("tax_refund", "Tax refund", "credit", ("refund", "income tax", "gst refund"), ["refund", "tax"]),
 ]
+
+
+# Categories that are balance-sheet movements, not income or expense: cash moved between Bank and Cash in Hand, and
+# loan instalments (which repay a liability, not buy a service). Posting them to a P&L head would mis-state profit.
+CATEGORY_HEAD_CODE = {"cash_withdrawal": ("1000", "asset"), "cash_deposit": ("1000", "asset"), "loan_emi": ("2720", "liability")}
 
 
 def suggest_category(description: str, debit: float, credit: float) -> Optional[Dict]:

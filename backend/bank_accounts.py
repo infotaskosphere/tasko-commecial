@@ -1557,9 +1557,12 @@ async def upload_statement(
                     cat = _bn.suggest_category(doc["description"], doc["debit"], doc["credit"])
                     if cat:
                         doc["category_hint"] = cat["label"]
-                        cat_head = _blr.pick_head({"kind": "revenue" if doc["credit"] > 0 else "expense", "head_keywords": cat["head_keywords"]}, bank_coa)
+                        fixed = _bn.CATEGORY_HEAD_CODE.get(cat["category"])      # cash / loan EMI: a balance-sheet head
+                        cat_head = next((c for c in bank_coa if fixed and str(c.get("code")) == fixed[0]), None) if fixed else \
+                            _blr.pick_head({"kind": "revenue" if doc["credit"] > 0 else "expense", "head_keywords": cat["head_keywords"]}, bank_coa)
                         if cat_head:
-                            doc["suggested_match"] = {"matched_type": "revenue" if doc["credit"] > 0 else "expense", "matched_id": cat_head["id"],
+                            mtype = fixed[1] if fixed else ("revenue" if doc["credit"] > 0 else "expense")
+                            doc["suggested_match"] = {"matched_type": mtype, "matched_id": cat_head["id"],
                                                       "matched_label": cat_head.get("name") or cat["label"],
                                                       "pending_approval": True, "reason": f"category:{cat['category']}"}
             if auto_match and not doc.get("matched_type") and not match:

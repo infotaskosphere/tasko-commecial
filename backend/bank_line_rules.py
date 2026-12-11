@@ -24,7 +24,7 @@ _LOAN_WORDS = re.compile(r"\b(loan|emi|overdraft|\bod\b|cc a/c|cash credit|housi
 
 _CHARGE = re.compile(
     r"\b(chrgs?|chgs?|charges?|charged|fees?|penalty|penal|commission|service tax|sms alert|sms banking|"
-    r"atm (wdl|withdrawal|txn|usage)|min(imum)?\.? ?(avg\.?|average)? ?bal|amc|folio|stop payment|"
+    r"atm (txn|usage)|min(imum)?\.? ?(avg\.?|average)? ?bal|amc|folio|stop payment|"
     r"cheque (book|return)|chq (book|return|ret)|inward return|outward return|ecs return|nach return|"
     r"debit card (fee|annual)|annual (fee|maintenance)|locker rent|processing fee|non ?maintenance)\b", re.I)
 _GST_ON_CHARGES = re.compile(r"\b(gst|igst|cgst|sgst|ugst|service tax|cess)\b", re.I)

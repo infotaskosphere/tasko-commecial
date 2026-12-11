@@ -489,3 +489,15 @@ def test_parked_lines_are_not_matched_and_can_be_classified(monkeypatch):
         assert round(sus_net, 2) == 0
         assert [x["id"] for x in await ba.list_transactions(ba_id, "matched", user)] == [P1]
     asyncio.run(run())
+
+
+def test_cash_withdrawals_and_loan_emis_are_not_posted_to_expense_heads():
+    """An ATM cash withdrawal moves money between Bank and Cash; a loan EMI repays a liability. Neither is a P&L cost."""
+    from backend import bank_line_rules as blr
+    assert blr.classify_bank_line("ATM WDL CASH 123", 3000, 0) is None          # not 'bank charges'
+    assert blr.classify_bank_line("ATM WDL CHGS", 23.6, 0)["category"] == "bank_charges"
+    cat = bn.suggest_category("EMI LOAN HDFC 123456", 7000, 0)
+    assert bn.CATEGORY_HEAD_CODE[cat["category"]] == ("2720", "liability")
+    cat = bn.suggest_category("ATM WDL CASH", 3000, 0)
+    assert bn.CATEGORY_HEAD_CODE[cat["category"]] == ("1000", "asset")
+    assert bn.suggest_category("SALARY JUNE", 20000, 0)["head_keywords"][0] == "salaries"
