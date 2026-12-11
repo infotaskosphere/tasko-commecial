@@ -8,6 +8,7 @@ import api from "@/lib/api";
 import { getPublicWebsiteConfig } from "@/lib/websiteApi";
 import { lookupLicensedCompany, createLicensedAdmin } from "@/lib/licenseApi";
 import { Input } from "@/components/ui/input";
+import RequestDemo from "@/components/website/RequestDemo";
 import { toast } from "sonner";
 
 const spring = { type: "spring", stiffness: 280, damping: 26, mass: 0.9 };
@@ -60,6 +61,7 @@ async function describeLoginFailure(error) {
 }
 
 export default function Login() {
+  const [demoOpen, setDemoOpen] = useState(false);
   const navigate = useNavigate();
   const { login, refreshUser } = useAuth();
   const [accountChoice, setAccountChoice] = useState(null); // { token, accounts } when one email has several accounts
@@ -215,6 +217,7 @@ export default function Login() {
   ];
 
   return (
+    <>
     <div className="min-h-screen overflow-x-hidden bg-[#f6f9fc] text-slate-900">
       {accountChoice && (
         <AccountChooser
@@ -228,7 +231,7 @@ export default function Login() {
           <Link to="/" className="inline-flex items-center"><img src="/onenexa-logo.png" alt="ONENEXA" className="h-12 w-auto max-w-[230px] object-contain" /></Link>
           <nav className="flex items-center gap-5">
             <Link to="/" className="hidden items-center gap-2 whitespace-nowrap text-sm font-semibold text-slate-500 hover:text-[#102f62] tablet:inline-flex"><Globe2 size={15} /> Explore ONENEXA</Link>
-            <Link to="/" className="whitespace-nowrap border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#102f62] transition hover:border-slate-300 hover:bg-slate-50">Request a demo</Link>
+            <button type="button" onClick={() => setDemoOpen(true)} className="whitespace-nowrap border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#102f62] transition hover:border-slate-300 hover:bg-slate-50">Request a demo</button>
           </nav>
         </header>
         <div className="grid flex-1 lg:grid-cols-[minmax(0,1fr)_410px]">
@@ -290,7 +293,7 @@ export default function Login() {
                 </form>
                 <AnimatePresence>{serverWaking && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="mt-4 overflow-hidden"><div className="border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">Server is waking up{wakingDots}. This may take a few seconds.</div></motion.div>}</AnimatePresence>
                 <div className="mt-8 border-t border-slate-200 pt-5"><div className="flex items-start gap-3"><ShieldCheck size={17} className="mt-0.5 shrink-0 text-emerald-600" /><div><p className="text-xs font-bold text-slate-800">Secure workspace access</p><p className="mt-1 text-xs leading-5 text-slate-500">{config?.login_card_note || "Access is protected by the permissions assigned to your account."}</p></div></div></div>
-                <p className="mt-6 text-center text-xs text-slate-500">New to ONENEXA? <Link to="/" className="font-bold text-[#1769ff]">Request a demo</Link></p>
+                <p className="mt-6 text-center text-xs text-slate-500">New to ONENEXA? <button type="button" onClick={() => setDemoOpen(true)} className="font-bold text-[#1769ff]">Request a demo</button></p>
               </> : <>
                 {!licensedCustomer ? <form onSubmit={handleLookup} className="space-y-5">
                   <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-500">Company name</span><div className="relative"><Building2 size={17} className="absolute left-3 top-3.5 text-slate-400" /><Input value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Registered company name" className="h-12 rounded-none pl-10" /></div></label>
@@ -312,5 +315,7 @@ export default function Login() {
         </div>
       </div>
     </div>
+    <RequestDemo open={demoOpen} onOpenChange={setDemoOpen} />
+    </>
   );
 }

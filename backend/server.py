@@ -85,6 +85,7 @@ except ImportError:
     _gemini_ai = None
 from backend.passwords import router as passwords_router
 from backend.auth_password_reset import router as auth_password_reset_router
+from backend.demo_requests import router as demo_requests_router
 from backend.client_portal import router as client_portal_router
 from backend.activity_monitor import router as activity_monitor_router
 from backend.activity_log_ingestion import router as activity_log_router
@@ -346,6 +347,7 @@ register_legacy_router_mounts(
         mis_report_router,
         passwords_router,
         auth_password_reset_router,
+        demo_requests_router,
         website_tracking_router,
         quotation_router,
         purchases_router,
