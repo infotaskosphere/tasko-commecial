@@ -3488,6 +3488,22 @@ async def _read_purchase_upload(file: UploadFile, current_user: User, company_id
                         warnings.append(_pr._w(chk["field"], chk["code"], chk["severity"], chk["message"]))
         except Exception:
             logger.exception("Finix learning could not be applied to the preview")
+    tax_text = result.pop("tax_text", "") or ""
+    if suggested_company:
+        try:
+            from backend import bill_tax_intel as _bti
+            tds = await _bti.suggest_tds(db, suggested_company["id"], result, tax_text)
+            if tds:
+                (result.setdefault("tax_intel", {}))["tds"] = tds
+                if tds.get("applicable"):
+                    warnings.append(_pr._w("tds", "tds_applies", "info",
+                                           f"TDS {tds['label']} looks applicable: {float(tds['rate'] or 0) * 100:g}% = ₹{tds['amount']:,.2f} to deduct before paying "
+                                           f"(₹{tds.get('paid_earlier_this_year', 0):,.2f} already billed by this supplier this year). {tds.get('note') or ''}".strip()))
+                elif tds.get("requires_review") or tds.get("note"):
+                    warnings.append(_pr._w("tds", "tds_check", "info",
+                                           f"Check TDS {tds['label']}: {tds.get('note') or tds.get('engine_reason') or tds['reason']}"))
+        except Exception:
+            logger.exception("TDS suggestion failed for the purchase preview")
     dup = await _find_duplicate_purchase(result.get("supplier_name") or "", result.get("supplier_gstin") or "", result.get("invoice_no") or "")
     if dup:
         warnings.insert(0, _pr._w("invoice_no", "duplicate", "error",

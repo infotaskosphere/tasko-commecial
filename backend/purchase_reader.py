@@ -1361,7 +1361,9 @@ Return ONE JSON object and nothing else (no markdown fences, no commentary) with
  "taxable_amount": 0, "cgst_amount": 0, "sgst_amount": 0, "igst_amount": 0, "cess_amount": 0,
  "total_gst": 0, "round_off": 0, "grand_total": 0,
  "amount_in_words": "", "document_type": "tax_invoice|proforma|receipt|utility_bill|credit_note|bill_of_supply",
- "place_of_supply": "", "currency": "INR", "confidence": 0.0, "uncertain_fields": []
+ "place_of_supply": "", "currency": "INR", "confidence": 0.0, "uncertain_fields": [],
+ "hsn_sac": "", "gst_rate": 0, "reverse_charge": false,
+ "line_items": [{"description": "", "hsn_sac": "", "quantity": 0, "unit": "", "rate": 0, "taxable_amount": 0, "gst_rate": 0}]
 }
 RULES — follow them strictly:
 1. supplier = the party that ISSUED the invoice (letterhead, "For <name>" signature, bank details, "GST No." in the header or footer).
@@ -1379,6 +1381,10 @@ RULES — follow them strictly:
 7. Multi-page invoice: line items may be on page 1 and totals on the last page — read ALL pages.
 8. SELF-CHECK before answering: taxable_amount + total_gst + round_off must equal grand_total (±1). If it does not, re-read the numbers.
 9. If a value is not on the document use "" (or 0 for amounts). Never guess. List any field you are unsure about in uncertain_fields.
+10. hsn_sac = the main HSN (goods) or SAC (services) code, digits only, 4, 6 or 8 digits, copied from the HSN/SAC column or label. "" if not printed.
+    gst_rate = the GST percentage (e.g. 18), NOT an amount; 0 if the bill shows no GST. For several rates use the rate of the largest line.
+11. line_items = one entry per item/service row (max 25), each with its own HSN/SAC digits, taxable_amount (rupees, before GST) and gst_rate (percentage).
+    Skip total, freight-summary and tax rows. Use [] if the rows cannot be read.
 """
 
 
@@ -1430,6 +1436,11 @@ def normalise_ai_result(raw: Dict[str, Any]) -> Dict[str, Any]:
     if r["document_type"] not in ("tax_invoice", "proforma", "receipt", "utility_bill", "credit_note", "bill_of_supply"):
         r["document_type"] = "tax_invoice"
     r["all_gstins"] = [g for g in (r["supplier_gstin"], r["buyer_gstin"]) if g]
+    r["hsn_sac"] = re.sub(r"\D", "", str(raw.get("hsn_sac") or ""))
+    r["gst_rate"] = to_num(raw.get("gst_rate"))
+    r["reverse_charge"] = bool(raw.get("reverse_charge")) if isinstance(raw.get("reverse_charge"), bool) else str(raw.get("reverse_charge") or "").strip().lower() in ("yes", "true", "y")
+    items = raw.get("line_items")
+    r["line_items"] = [i for i in items if isinstance(i, dict)][:25] if isinstance(items, list) else []
     return r
 
 
@@ -1538,6 +1549,9 @@ def merge_results(primary: Optional[Dict[str, Any]], ai: Optional[Dict[str, Any]
         if alt and alt != out["buyer_gstin"]:
             out["supplier_gstin"] = alt
 
+    for k in ("line_items", "hsn_sac", "reverse_charge"):          # only the AI reads these from a scan
+        if ai.get(k) and not out.get(k):
+            out[k] = ai[k]
     if (not out.get("document_type") or out["document_type"] == "tax_invoice") and ai.get("document_type") not in (None, "", "tax_invoice"):
         out["document_type"] = ai["document_type"]
     out["all_gstins"] = list(dict.fromkeys([*(out.get("all_gstins") or []), *(ai.get("all_gstins") or [])]))
@@ -1579,6 +1593,7 @@ async def read_purchase_invoice(contents: bytes, filename: str, known_parties: O
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     method, pages_n = "none", 0
     text = ""
+    full_text = ""
     if ext == "pdf":
         text, pages_n = extract_pdf_text(contents)
     elif ext in ("txt", "csv"):
@@ -1598,6 +1613,7 @@ async def read_purchase_invoice(contents: bytes, filename: str, known_parties: O
             if ocr_text.strip() and ocr_quality(ocr_text) >= 4:
                 parsed = parse_invoice_text(ocr_text, known_parties)
                 method = "ocr"
+                full_text = ocr_text
             elif ocr_text.strip():
                 logger.info("OCR text for %s is too noisy (quality=%s) - not trusting it", filename, ocr_quality(ocr_text))
 
@@ -1612,6 +1628,13 @@ async def read_purchase_invoice(contents: bytes, filename: str, known_parties: O
     result = merge_results(parsed, ai) if (parsed or ai) else _blank_result(filename)
     if not result:
         result = _blank_result(filename)
+    full_text = full_text or text
+    try:
+        from backend import bill_tax_intel
+        result["tax_intel"] = bill_tax_intel.analyse(result, full_text)
+        result["tax_text"] = full_text[:20000]          # used once by the caller for the TDS hint, then dropped
+    except Exception:
+        logger.exception("Tax intelligence failed for %s", filename)
 
     result.setdefault("due_date", "")
     result.setdefault("place_of_supply", "")
@@ -1622,6 +1645,7 @@ async def read_purchase_invoice(contents: bytes, filename: str, known_parties: O
     result["ocr_available"] = tesseract_available()
     result["ai_available"] = ai_configured()
     warnings = validate_extraction(result)
+    warnings.extend((result.get("tax_intel") or {}).get("warnings") or [])
     warnings.extend(result.pop("merge_notes", []) or [])
     if method == "none":
         why = ("the scan is too faint / not in English and the AI reader could not read it either"

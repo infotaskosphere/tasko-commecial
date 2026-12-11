@@ -17,6 +17,7 @@ Rules this module follows:
 """
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
@@ -524,7 +525,7 @@ async def cashflow_forecast(company_id: str, today: Optional[date] = None) -> di
     else:
         status = "Comfortable" if runway >= 6 else ("Manageable" if runway >= 3 else "Tight")
 
-    return {
+    result = {
         "company_id": company_id, "source": "general ledger",
         "current_cash": cash, "bank_statement_cash": bank_statement_cash,
         "cash_difference_vs_bank_accounts": round(cash - bank_statement_cash, 2),
@@ -543,6 +544,22 @@ async def cashflow_forecast(company_id: str, today: Optional[date] = None) -> di
             {"period": "+90 Days", "cash": proj[2], "inflow": round(inflow[2], 2), "outflow": round(outflow[2], 2)},
         ],
     }
+    try:   # week-by-week view; the 30/60/90 figures then come from it so the two never disagree
+        from backend.accounting_ai import cashflow_v2
+        v2 = await cashflow_v2.weekly_forecast(company_id, today, ledger, cash)
+        w = v2["weeks"]
+        result.update({
+            "weekly": w, "lowest_point": v2["lowest_point"], "shortfall": v2["shortfall"], "recurring": v2["recurring"],
+            "statutory_dues": v2["statutory"], "collection": v2["collection"], "weekly_assumptions": v2["assumptions"],
+            "forecast_30d": w[3]["closing"], "forecast_60d": w[8]["closing"], "forecast_90d": w[12]["closing"],
+            "forecast_30d_low": w[3]["closing_low"], "forecast_90d_low": w[12]["closing_low"],
+            "chart": [{"period": "Today", "cash": cash, "inflow": 0, "outflow": 0}] + [
+                {"period": f"+{(i + 1) * 7} Days", "cash": x["closing"], "low": x["closing_low"], "high": x["closing_high"],
+                 "inflow": x["inflow"]["total"], "outflow": x["outflow"]["total"]} for i, x in enumerate(w)],
+        })
+    except Exception:
+        logging.getLogger("finix_metrics").exception("Weekly cash-flow forecast failed; showing the 30/60/90-day estimate")
+    return result
 
 
 # ── anomalies ────────────────────────────────────────────────────────────────
