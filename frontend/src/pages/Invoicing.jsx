@@ -1,4 +1,5 @@
 import '@/tasks-action-bar.css';
+import Gstr1Check from '@/components/invoicing/Gstr1Check';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import Papa from 'papaparse/papaparse.js';
 import { getJsPDF, getHtml2Canvas, getXLSX } from '@/lib/lazyLibs';
@@ -770,6 +771,8 @@ const GSTReportsModal = ({ open, onClose, invoices = [], companies = [], clients
   const [b2clLimit, setB2clLimit] = useState(100000);
   const [g3b, setG3b] = useState(null);
   const [g3bError, setG3bError] = useState('');
+  const [g1Check, setG1Check] = useState(null);
+  const [g1CheckError, setG1CheckError] = useState('');
   // A GST return is filed per GSTIN: with several companies one must be picked.
   const needsOneCompany = companyFilter === 'all' && (companies || []).length > 1;
   useEffect(() => {
@@ -780,9 +783,12 @@ const GSTReportsModal = ({ open, onClose, invoices = [], companies = [], clients
   }, [open, month]);
   useEffect(() => {
     if (!open) return;
-    setG3b(null); setG3bError('');
+    setG3b(null); setG3bError(''); setG1Check(null); setG1CheckError('');
     const cid = companyFilter === 'all' ? ((companies || []).length === 1 ? companies[0].id : '') : companyFilter;
     if (!cid) return;
+    api.get('/gst-returns/gstr1', { params: { company_id: cid, month } })
+      .then(({ data }) => setG1Check(data))
+      .catch((e) => setG1CheckError(e?.response?.data?.detail || 'Could not check GSTR-1'));
     api.get('/gst-returns/gstr3b', { params: { company_id: cid, month } })
       .then(({ data }) => setG3b(data))
       .catch((e) => setG3bError(e?.response?.data?.detail || 'Could not build GSTR-3B'));
@@ -1544,6 +1550,7 @@ const GSTReportsModal = ({ open, onClose, invoices = [], companies = [], clients
             </div>
           ) : tab === 'gstr1' ? (
             <div className="space-y-5">
+              <Gstr1Check data={g1Check} error={g1CheckError} loading={!g1Check && !g1CheckError && !needsOneCompany} />
               {/* Summary pills */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 {[
