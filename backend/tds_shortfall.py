@@ -103,3 +103,15 @@ def verify(taxable: float, due: float, amount: float, tds_amount: float, section
     if not hit:
         raise ValueError(f"₹{tds_amount:,.2f} does not match the {section} rate on the taxable value. Record it as a part payment instead.")
     return hit
+
+
+def verify_manual(due: float, amount: float, tds_amount: float, section: str) -> None:
+    """TDS typed in on a receipt: the customer's own figure may differ from the standard rate (lower-deduction
+    certificate, rounding, a different base), so only the arithmetic is checked. Raises ValueError (shown to the user)."""
+    section = (section or "").strip().upper()
+    if section not in SECTIONS:
+        raise ValueError("Choose the TDS section (194C, 194J, 194I or 194H).")
+    if float(tds_amount or 0) <= 0:
+        raise ValueError("TDS amount must be greater than zero.")
+    if round(float(amount) + float(tds_amount), 2) > round(float(due), 2) + 0.01:
+        raise ValueError("Amount received plus TDS is more than what is due on this invoice.")

@@ -1,7 +1,6 @@
 import '@/tasks-action-bar.css';
 import SalesAudit from '@/components/finix/SalesAudit.jsx';
 import Gstr1Check from '@/components/invoicing/Gstr1Check';
-import TdsShortfallPrompt from '@/components/tds/TdsShortfallPrompt';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import Papa from 'papaparse/papaparse.js';
 import { getJsPDF, getHtml2Canvas, getXLSX } from '@/lib/lazyLibs';
@@ -3395,13 +3394,16 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState([]);
   const [histLoading, setHistLoading] = useState(false);
-  const [tds, setTds] = useState({ apply: false });
-  const [tdsOffered, setTdsOffered] = useState(false);
+  // TDS the customer deducted: typed on the receipt, settled together with the amount received.
+  const [tdsOn, setTdsOn] = useState(false);
+  const [tdsSection, setTdsSection] = useState('194J');
+  const [tdsAmt, setTdsAmt] = useState('');
+  const [amtTouched, setAmtTouched] = useState(false);
 
   useEffect(() => {
     if (open && invoice) {
       setForm(p => ({ ...p, amount: invoice.amount_due?.toFixed(2) || '' }));
-      setTds({ apply: false }); setTdsOffered(false);
+      setTdsOn(false); setTdsSection('194J'); setTdsAmt(''); setAmtTouched(false);
       setHistLoading(true);
       api.get('/payments', { params: { invoice_id: invoice.id } })
         .then(r => setHistory(r.data || []))
@@ -3414,20 +3416,41 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
     e.preventDefault();
     const amt = parseFloat(form.amount);
     if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return; }
-    if (amt > amountDue + 0.01) {
-      if (!window.confirm(`Amount ₹${amt.toLocaleString()} exceeds balance due ₹${amountDue.toLocaleString()}. Record anyway?`)) return;
+    if (tdsOn && !(tdsNum > 0)) { toast.error('Enter the TDS amount, or untick "Customer deducted TDS"'); return; }
+    if (settled > amountDue + 0.01) {
+      toast.error(`Amount received plus TDS (${fmtC(settled)}) is more than the balance due (${fmtC(amountDue)}).`); return;
     }
     setLoading(true);
     try {
       await api.post('/payments', { invoice_id: invoice.id, amount: amt, payment_date: form.payment_date, payment_mode: form.payment_mode, reference_no: form.reference_no, notes: form.notes,
-        ...(tds.apply ? { tds_section: tds.section, tds_amount: tds.amount } : {}) });
-      toast.success(tds.apply ? 'Payment and TDS recorded!' : 'Payment recorded!'); onSuccess?.(); onClose();
+        ...(tdsOn && tdsNum > 0 ? { tds_section: tdsSection, tds_amount: tdsNum } : {}) });
+      toast.success(tdsOn && tdsNum > 0 ? 'Receipt and TDS recorded!' : 'Payment recorded!'); onSuccess?.(); onClose();
     } catch (err) { toast.error(err.response?.data?.detail || 'Failed to record payment'); }
     finally { setLoading(false); }
   };
 
+  const TDS_RATE = { '194C': 1, '194J': 10, '194I': 10, '194H': 2 };
+  const money = (n) => Math.round(n * 100) / 100;
+  // Standard TDS on the part of the invoice still due (taxable value, not GST) — only a suggestion; the user can type over it.
+  const suggestTds = (section) => {
+    const grand = Number(invoice?.grand_total) || 0;
+    const taxableDue = grand > 0 ? (Number(invoice?.total_taxable) || grand) * ((invoice?.amount_due || 0) / grand) : 0;
+    return Math.round(taxableDue * (TDS_RATE[section] || 0) / 100);
+  };
+  const applyTds = (section, tdsText) => {
+    setTdsAmt(tdsText);
+    if (!amtTouched) setForm(p => ({ ...p, amount: String(Math.max(0, money((invoice?.amount_due || 0) - (parseFloat(tdsText) || 0)))) }));
+  };
+  const toggleTds = (on) => {
+    setTdsOn(on);
+    if (on) applyTds(tdsSection, String(suggestTds(tdsSection)));
+    else { setTdsAmt(''); setAmtTouched(false); setForm(p => ({ ...p, amount: invoice?.amount_due?.toFixed(2) || '' })); }
+  };
+
   const quickFill = (pct) => {
-    const amt = Math.round(amountDue * pct / 100 * 100) / 100;
+    const base = Math.max(0, (invoice?.amount_due || 0) - (tdsOn ? parseFloat(tdsAmt) || 0 : 0));
+    const amt = Math.round(base * pct / 100 * 100) / 100;
+    setAmtTouched(true);
     setForm(p => ({ ...p, amount: String(amt) }));
   };
 
@@ -3435,9 +3458,11 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
 
   const enteredAmt = parseFloat(form.amount) || 0;
   const amountDue  = invoice?.amount_due || 0;
-  const balanceAfter = Math.max(0, amountDue - enteredAmt);
-  const isPartial = enteredAmt > 0 && enteredAmt < amountDue - 0.01;
-  const isFull    = enteredAmt >= amountDue - 0.01;
+  const tdsNum     = tdsOn ? (parseFloat(tdsAmt) || 0) : 0;
+  const settled    = money(enteredAmt + tdsNum);
+  const balanceAfter = Math.max(0, money(amountDue - settled));
+  const isPartial = enteredAmt > 0 && settled < amountDue - 0.01;
+  const isFull    = enteredAmt > 0 && settled >= amountDue - 0.01;
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden">
@@ -3491,41 +3516,72 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
           {/* ── Amount + quick-fill ── */}
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">Payment Amount (₹) *</label>
+              <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">Amount Received in Bank (₹) *</label>
               <div className="relative mb-2">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">₹</span>
                 <Input type="number" step="0.01" min="0.01" className="pl-8 h-11 rounded-none" value={form.amount}
-                  onChange={e => setForm(p => ({ ...p, amount: e.target.value }))} required />
+                  onChange={e => { setAmtTouched(true); setForm(p => ({ ...p, amount: e.target.value })); }} required />
               </div>
               {/* Quick-fill buttons */}
               <div className="grid grid-cols-4 gap-2">
                 {[['Full', 100], ['75%', 75], ['50%', 50], ['25%', 25]].map(([label, pct]) => (
                   <button key={label} type="button" onClick={() => quickFill(pct)}
                     className={`py-2 px-1 rounded-none text-xs font-bold transition-all border ${
-                      (pct === 100 && isFull) || (pct !== 100 && isPartial && Math.abs(enteredAmt - Math.round(amountDue*pct/100*100)/100) < 0.01)
+                      (pct === 100 && isFull) || (pct !== 100 && isPartial && Math.abs(enteredAmt - Math.round(Math.max(0, amountDue - tdsNum)*pct/100*100)/100) < 0.01)
                         ? (isDark ? 'border-blue-500 bg-blue-900/30 text-blue-300' : 'border-blue-500 bg-blue-50 text-blue-700')
                         : (isDark ? 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-500' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50')
                     }`}>
                     <p>{label}</p>
-                    <p className={`text-[10px] font-normal mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-400'}`}>{fmtC(Math.round(amountDue*pct/100*100)/100)}</p>
+                    <p className={`text-[10px] font-normal mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-400'}`}>{fmtC(Math.round(Math.max(0, amountDue - tdsNum)*pct/100*100)/100)}</p>
                   </button>
                 ))}
               </div>
-              {/* Live balance-after indicator */}
-              {enteredAmt > 0 && !tdsOffered && (
-                <div className={`mt-2 flex items-center justify-between text-xs px-3 py-2 rounded-none ${
-                  isFull
-                    ? (isDark ? 'bg-emerald-900/20 text-emerald-400' : 'bg-emerald-50 text-emerald-700')
-                    : (isDark ? 'bg-amber-900/20 text-amber-400' : 'bg-amber-50 text-amber-700')
-                }`}>
-                  <span>{isFull ? '✓ Invoice will be fully paid' : `Partial — balance remaining:`}</span>
-                  {!isFull && <span className="font-bold">{fmtC(balanceAfter)}</span>}
+              {/* TDS deducted by the customer */}
+              <div className={`mt-3 border ${tdsOn ? 'border-amber-600' : (isDark ? 'border-slate-700' : 'border-slate-300')} ${tdsOn ? (isDark ? 'bg-amber-950/30' : 'bg-amber-50') : ''}`} data-testid="receipt-tds">
+                <div role="checkbox" aria-checked={tdsOn} tabIndex={0} onClick={() => toggleTds(!tdsOn)}
+                  onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleTds(!tdsOn); } }}
+                  className="flex items-center gap-2.5 px-3 py-2.5 cursor-pointer">
+                  <span className={`h-4 w-4 flex-shrink-0 border-2 flex items-center justify-center ${tdsOn ? 'bg-[#0d3b66] border-[#0d3b66]' : 'border-slate-500'}`}>
+                    {tdsOn && <span className="text-white text-[11px] font-black leading-none">✓</span>}
+                  </span>
+                  <span className="text-xs font-bold">Customer deducted TDS</span>
+                </div>
+                {tdsOn && (
+                  <div className="grid grid-cols-2 gap-3 px-3 pb-3">
+                    <div>
+                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">TDS Section</label>
+                      <Select value={tdsSection} onValueChange={v => { setTdsSection(v); applyTds(v, String(suggestTds(v))); }}>
+                        <SelectTrigger className="h-11 rounded-none" data-testid="receipt-tds-section"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="194J">194J · Professional fees</SelectItem>
+                          <SelectItem value="194C">194C · Contractors</SelectItem>
+                          <SelectItem value="194I">194I · Rent</SelectItem>
+                          <SelectItem value="194H">194H · Commission</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">TDS Amount (₹)</label>
+                      <Input type="number" step="0.01" min="0.01" className="h-11 rounded-none" value={tdsAmt} data-testid="receipt-tds-amount"
+                        onChange={e => applyTds(tdsSection, e.target.value)} />
+                    </div>
+                    <p className="col-span-2 text-[11px] text-slate-500">Suggested at the standard rate on the taxable value. Type the figure on the customer's TDS certificate if it differs.</p>
+                  </div>
+                )}
+              </div>
+
+              {/* What this receipt settles */}
+              {enteredAmt > 0 && (
+                <div className={`mt-2 border text-xs ${isDark ? 'border-slate-700' : 'border-slate-200'}`} data-testid="receipt-summary">
+                  <div className="flex justify-between px-3 py-1.5"><span>Received in bank</span><span className="font-semibold">{fmtC(enteredAmt)}</span></div>
+                  {tdsNum > 0 && <div className={`flex justify-between px-3 py-1.5 border-t ${isDark ? 'border-slate-700' : 'border-slate-200'}`}><span>+ TDS deducted ({tdsSection}, to TDS Receivable)</span><span className="font-semibold">{fmtC(tdsNum)}</span></div>}
+                  <div className={`flex justify-between px-3 py-1.5 border-t font-bold ${isDark ? 'border-slate-700 bg-slate-800/50' : 'border-slate-200 bg-slate-50'}`}><span>Settled against invoice</span><span>{fmtC(settled)}</span></div>
+                  <div className={`flex justify-between px-3 py-1.5 border-t ${isDark ? 'border-slate-700' : 'border-slate-200'} ${isFull ? (isDark ? 'bg-emerald-900/20 text-emerald-400' : 'bg-emerald-50 text-emerald-700') : (isDark ? 'bg-amber-900/20 text-amber-400' : 'bg-amber-50 text-amber-700')}`}>
+                    <span>{isFull ? '✓ Invoice will be fully paid' : 'Partial — balance remaining'}</span>
+                    {!isFull && <span className="font-bold">{fmtC(balanceAfter)}</span>}
+                  </div>
                 </div>
               )}
-              <div className="mt-2">
-                <TdsShortfallPrompt side="sale" invoiceId={invoice.id} amount={form.amount} date={form.payment_date}
-                  onChange={setTds} onDetect={setTdsOffered} />
-              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -3558,8 +3614,8 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
             <div className="flex gap-3 pt-1">
               <Button type="button" variant="ghost" onClick={onClose} className="flex-1 h-11 rounded-none">Cancel</Button>
               <Button type="submit" disabled={loading} className="flex-1 h-11 rounded-none text-white font-semibold"
-                style={{ background: (isFull || tds.apply) ? `linear-gradient(135deg, ${COLORS.emeraldGreen}, #15803d)` : `linear-gradient(135deg, ${COLORS.amber}, #d97706)` }}>
-                {loading ? 'Recording…' : tds.apply ? '✓ Record Payment + TDS' : isFull ? '✓ Record Full Payment' : '✓ Record Partial Payment'}
+                style={{ background: isFull ? `linear-gradient(135deg, ${COLORS.emeraldGreen}, #15803d)` : `linear-gradient(135deg, ${COLORS.amber}, #d97706)` }}>
+                {loading ? 'Recording…' : tdsNum > 0 ? (isFull ? '✓ Record Receipt + TDS' : '✓ Record Part Receipt + TDS') : isFull ? '✓ Record Full Payment' : '✓ Record Partial Payment'}
               </Button>
             </div>
           </form>
@@ -7338,6 +7394,12 @@ const fetchAll = useCallback(async () => {
                     </td>
                     <td className="px-4 py-3.5">
                       <p className={`text-sm font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{fmtC(inv.grand_total)}</p>
+                      {Number(inv.tds_received) > 0.009 && (
+                        <p className={`text-[10px] font-semibold mt-0.5 inline-block px-1.5 py-0.5 ${isDark ? 'bg-sky-900/30 text-sky-300' : 'bg-sky-50 text-sky-700'}`} data-testid="row-tds"
+                          title={`Received ${fmtC(paid - inv.tds_received)} + TDS ${fmtC(inv.tds_received)}`}>
+                          Received {fmtC(Math.max(0, paid - inv.tds_received))} + TDS {fmtC(inv.tds_received)}
+                        </p>
+                      )}
                       {isReceived ? (
                         <p className={`text-[10px] font-semibold mt-0.5 inline-block px-1.5 py-0.5 rounded ${isDark ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-600'}`}>
                           Paid in full

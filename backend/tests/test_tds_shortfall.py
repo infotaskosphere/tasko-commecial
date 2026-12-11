@@ -93,11 +93,18 @@ def test_sales_receipt_with_tds(inv):
         # an amount that fits no rate is not offered as TDS
         none = await inv.m.tds_shortfall_check(inv.m.TdsShortfallCheck(side="sale", invoice_id="S1", amount=40000), USER)
         assert none["matches"] == []
-        # a wrong split is refused and nothing is saved
-        with pytest.raises(HTTPException):
-            await inv.m.record_payment(inv.m.PaymentCreate(invoice_id="S1", amount=40000, payment_date="2026-12-11",
-                                                          payment_mode="bank", tds_section="194J", tds_amount=7200), USER)
+        # received + TDS above what is due, or an unknown section, is refused and nothing is saved
+        for bad in (dict(amount=43200, tds_section="194J", tds_amount=7200), dict(amount=40000, tds_section="194Z", tds_amount=3000)):
+            with pytest.raises(HTTPException):
+                await inv.m.record_payment(inv.m.PaymentCreate(invoice_id="S1", payment_date="2026-12-11", payment_mode="bank", **bad), USER)
         assert await inv.db.payments.count_documents({}) == 0
+        # TDS typed on the receipt need not match a standard rate: 40,000 in bank + 3,000 TDS leaves 4,200 due
+        part = await inv.m.record_payment(inv.m.PaymentCreate(invoice_id="S1", amount=40000, payment_date="2026-12-11",
+                                                             payment_mode="bank", tds_section="194J", tds_amount=3000), USER)
+        row = await inv.db.invoices.find_one({"id": "S1"})
+        assert row["status"] == "partially_paid" and row["amount_due"] == 4200 and row["tds_received"] == 3000
+        await inv.m.delete_payment(part["id"], USER)
+        assert (await inv.db.invoices.find_one({"id": "S1"}))["tds_received"] == 0
         res = await inv.m.record_payment(inv.m.PaymentCreate(invoice_id="S1", amount=43200, payment_date="2026-12-11",
                                                             payment_mode="bank", tds_section="194J", tds_amount=4000), USER)
         assert res["tds_payment_id"]

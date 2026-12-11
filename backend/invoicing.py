@@ -6103,12 +6103,12 @@ async def record_payment(data: PaymentCreate, current_user: User = Depends(check
 
     await assert_period_open(str(inv.get("company_id") or ""), pay_date.isoformat(), "record this payment")
 
-    # The customer deducted TDS and the user confirmed it: the shortfall must really fit a TDS rate.
+    # The customer deducted TDS and the user entered it on the receipt (amount received + TDS must fit the balance due).
     tds_amt = round(float(data.tds_amount or 0), 2)
     tds_sec = (data.tds_section or "").strip().upper()
     if tds_amt > 0:
         try:
-            _tds_sf.verify(float(inv.get("total_taxable") or 0), outstanding, amount, tds_amt, tds_sec, pay_date)
+            _tds_sf.verify_manual(outstanding, amount, tds_amt, tds_sec)
         except ValueError as ex:
             raise HTTPException(400, str(ex))
 
@@ -6312,8 +6312,10 @@ async def recalculate_invoice_accounting(invoice_id: str) -> Optional[dict]:
         await sync_invoice_journal_entry(invoice_id)
         return None
 
-    payments = await db.payments.find({"invoice_id": invoice_id}, {"_id": 0, "amount": 1}).to_list(2000)
+    payments = await db.payments.find({"invoice_id": invoice_id}, {"_id": 0, "amount": 1, "payment_mode": 1}).to_list(2000)
     payments_total = round(sum(float(p.get("amount") or 0) for p in payments), 2)
+    # Shown on the Sales list as "Received + TDS"; TDS legs are settlement, not money in the bank.
+    tds_total = round(sum(float(p.get("amount") or 0) for p in payments if p.get("payment_mode") == "tds"), 2)
 
     notes = await db.invoices.find(
         {"original_invoice_id": invoice_id, "invoice_type": {"$in": ["credit_note", "debit_note"]}},
@@ -6342,6 +6344,7 @@ async def recalculate_invoice_accounting(invoice_id: str) -> Optional[dict]:
         {"id": invoice_id},
         {"$set": {
             "amount_paid": payments_total,
+            "tds_received": tds_total,
             "amount_due": outstanding,
             "status": new_status,
             "updated_at": datetime.now(timezone.utc).isoformat(),
