@@ -1701,17 +1701,17 @@ function BankAccountsInner() {
       {/* Match / Edit Match dialog */}
       {/* "Is the shortfall TDS?" — asked once, before a bank line is matched to an invoice / bill that it under-pays */}
       <Dialog open={!!resetPlan} onOpenChange={(o) => { if (!o && !resetBusy) setResetPlan(null); }}>
-        <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden" data-testid="bank-reset-dialog">
+        <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden !flex flex-col max-h-[92dvh] gap-0" data-testid="bank-reset-dialog">
           <DialogTitle className="sr-only">Start this bank statement again</DialogTitle>
           <DialogDescription className="sr-only">Removes what the statement created so it can be uploaded fresh.</DialogDescription>
           {resetPlan && (
             <>
-              <div className="bg-[#0d3b66] text-white px-5 py-4">
+              <div className="bg-[#0d3b66] text-white px-5 py-4 shrink-0 pr-14">
                 <p className="text-[10px] uppercase tracking-widest text-white/60">Bank accounts · {resetPlan.bank_account}</p>
                 <h2 className="font-bold text-lg">Start this bank statement again</h2>
                 <p className="text-xs text-white/70">Removes what the statement created, so you can upload it fresh.</p>
               </div>
-              <div className="p-5 space-y-4 text-sm">
+              <div className="p-5 space-y-4 text-sm overflow-y-auto min-h-0 flex-1">
                 <div>
                   <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-2">Will be removed</p>
                   <table className="w-full border-collapse"><tbody>
@@ -1742,7 +1742,7 @@ function BankAccountsInner() {
                   </div>
                 )}
               </div>
-              <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50">
+              <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50 shrink-0">
                 <Button type="button" variant="outline" className="rounded-none" disabled={resetBusy} onClick={() => setResetPlan(null)}>Cancel</Button>
                 <Button type="button" className="rounded-none text-white bg-red-700 hover:bg-red-800" data-testid="bank-reset-go"
                   disabled={resetBusy || !resetPlan.can_reset || resetText.trim().toUpperCase() !== 'RESET'} onClick={runReset}>
