@@ -12,6 +12,7 @@ import { ContentLoader } from '@/components/ui/GifLoader.jsx';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import CashForecastWeekly from '@/components/finix/CashForecastWeekly.jsx';
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, Legend, BarChart, Bar
@@ -1858,7 +1859,7 @@ function FinixDashboardInner() {
                     Cash Flow Trajectory &amp; Runway Forecast
                   </h3>
                   <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Projected 30-60-90 day cash position from open receivables (collection-rate assumptions applied) and payables due, starting from the ledger cash balance
+                    {Array.isArray(cashflowForecast.weekly) && cashflowForecast.weekly.length ? 'Week-by-week cash for the next 13 weeks: invoices on the day each customer usually pays, bills on their due dates, repeating costs and GST/TDS/PF on their due dates, starting from the ledger cash balance' : 'Projected 30-60-90 day cash position from open receivables (collection-rate assumptions applied) and payables due, starting from the ledger cash balance'}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
@@ -1876,6 +1877,10 @@ function FinixDashboardInner() {
                 </div>
               </div>
 
+              {Array.isArray(cashflowForecast.weekly) && cashflowForecast.weekly.length ? (
+                <CashForecastWeekly forecast={cashflowForecast} isDark={isDark} fmtC={fmtC} />
+              ) : (
+              <>
               <div className="h-56 w-full font-mono text-xs">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={cashflowForecast.chart} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
@@ -1915,6 +1920,8 @@ function FinixDashboardInner() {
                   <div className="font-bold font-mono text-sm mt-0.5 text-purple-500">{fmtC(cashflowForecast.forecast_90d)}</div>
                 </div>
               </div>
+              </>
+              )}
             </div>
           )}
 

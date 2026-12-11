@@ -3558,6 +3558,7 @@ async def _read_purchase_upload(file: UploadFile, current_user: User, company_id
         "extraction_method": result.get("extraction_method") or "none",
         "amount_in_words_value": result.get("amount_in_words_value"),
         "advance_info": result.get("advance_info"),
+        "tax_intel": {k: v for k, v in (result.get("tax_intel") or {}).items() if k != "warnings"} or None,
         "suggested": {
             "company_id": (suggested_company or {}).get("id", ""), "company_name": (suggested_company or {}).get("name", ""),
             "client_id": (suggested_client or {}).get("id", ""), "client_name": (suggested_client or {}).get("name", ""),

@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { MiniLoader } from '@/components/ui/GifLoader.jsx';
 import api from '@/lib/api';
 import InvoiceForm from '@/components/purchase/InvoiceForm.jsx';
+import TaxCheckPanel from '@/components/purchase/TaxCheckPanel.jsx';
 import {
   COLORS, CONFIDENCE_LABEL, METHOD_LABEL, errorDetail, errorMessage, fmtNum, liveIssues, num,
 } from '@/lib/purchase';
@@ -28,6 +29,8 @@ const NOTE_CODES = new Set([
   'layout_filled', 'layout_differs', 'gst_rate_unusual', 'invoice_no_unusual', 'ledger_learned_auto', 'ledger_learned_review',
   // foreign-currency booking and bills carried over from the old Zero Touch page
   'foreign_currency', 'fx_unavailable', 'inbox_note',
+  // tax read from the bill (the Tax check panel shows the TDS suggestion itself)
+  'mixed_rate', 'rate_mismatch', 'lines_not_total', 'hsn_missing',
 ]);
 const OVERRIDABLE = new Set(['mismatch', 'duplicate']);
 
@@ -354,6 +357,8 @@ export default function InvoicePreviewDialog({
                 )}
               </fieldset>
             </div>
+
+            <TaxCheckPanel intel={preview.tax_intel} />
 
             <InvoiceForm
               form={form}
