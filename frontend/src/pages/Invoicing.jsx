@@ -1,4 +1,5 @@
 import '@/tasks-action-bar.css';
+import SalesAudit from '@/components/finix/SalesAudit.jsx';
 import Gstr1Check from '@/components/invoicing/Gstr1Check';
 import TdsShortfallPrompt from '@/components/tds/TdsShortfallPrompt';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
@@ -7228,7 +7229,12 @@ const fetchAll = useCallback(async () => {
                 <SelectItem value="received">Received ({receivedCount})</SelectItem>
               </SelectContent>
             </Select>
-            <div className="ml-auto flex items-center gap-4 text-xs">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-2 text-xs">
+              {(() => {
+                const cid = companyFilter !== 'all' ? companyFilter : ((companies || []).length === 1 ? companies[0].id : '');
+                const fy = fyRange(yearFilter === 'all' ? null : yearFilter) || { from: `${new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1}-04-01`, to: `${(new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1) + 1}-03-31` };
+                return cid ? <SalesAudit variant="button" companyId={cid} dateFrom={fy.from} dateTo={fy.to} /> : null;
+              })()}
               <span className={`font-bold ${isDark ? 'text-red-400' : 'text-red-600'}`}>
                 {fmtC(enrichedFiltered.reduce((s, i) => s + calcDue(i), 0))} due
               </span>

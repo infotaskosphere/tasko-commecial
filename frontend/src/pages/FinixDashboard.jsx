@@ -30,6 +30,7 @@ import FinixAICommandCenter from '@/components/finix/FinixAICommandCenter.jsx';
 import FinixLearningPanel from '@/components/finix/FinixLearningPanel.jsx';
 import SurplusIncomeDialog from '@/components/finix/SurplusIncomeDialog.jsx';
 import BooksVsInvoices from '@/components/finix/BooksVsInvoices.jsx';
+import SalesAudit from '@/components/finix/SalesAudit.jsx';
 
 const fmtC = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -1559,6 +1560,11 @@ function FinixDashboardInner() {
                 <span className="font-semibold text-emerald-500" title="What your sales invoices booked this financial year (1 April to today), before GST, credit notes deducted. The Sales page shows totals including GST for every date.">Sales book · before GST</span>
                 <span className="font-mono text-slate-400">Net Profit: {fmtC(netProfit)}</span>
               </div>
+              {companyId && companyId !== ALL_COMPANIES_ID && (
+                <div className="mt-2">
+                  <SalesAudit variant="chip" companyId={companyId} dateFrom={currentFinancialYearRange(new Date()).from} dateTo={currentFinancialYearRange(new Date()).to} onFixed={() => fetchMetrics(companyId, { force: true })} />
+                </div>
+              )}
             </div>
 
             {/* Card 1b: Surplus income (income that is not from a sales invoice) */}

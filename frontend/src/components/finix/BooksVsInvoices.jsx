@@ -60,7 +60,7 @@ export default function BooksVsInvoices({ companyId, dateFrom, dateTo, isDark, o
 
   if (!companyId) return null;
   const card = `rounded-2xl border shadow-sm ${isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-white border-slate-200'}`;
-  if (!data) {
+  if (!data || !Array.isArray(data.rows)) {
     return (
       <div className={`${card} p-4 text-xs text-slate-500 flex items-center gap-2`}>
         {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scale className="w-4 h-4" />}

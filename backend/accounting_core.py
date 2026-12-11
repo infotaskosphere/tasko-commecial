@@ -1387,6 +1387,19 @@ async def income_split(
     return await _income_split_impl(company_id, date_from, date_to, detail)
 
 
+@router.get("/reports/sales-audit")
+async def sales_audit(
+    company_id: str = Query(..., min_length=1), date_from: Optional[str] = Query(None, max_length=10), date_to: Optional[str] = Query(None, max_length=10),
+    current_user: User = Depends(get_current_user),
+):
+    """Why the Sales page total and the Accounting Reports income differ, step by step."""
+    if not _perm_reports(current_user):
+        raise HTTPException(403, "Access denied. Request access from your admin in Permission Governance.")
+    from backend.sales_audit import build_sales_audit
+    await _reconcile_one_book(company_id)
+    return await build_sales_audit(company_id, date_from, date_to)
+
+
 # ── Profit & Loss ─────────────────────────────────────────────────────────
 @router.get("/reports/profit-loss")
 async def profit_and_loss(

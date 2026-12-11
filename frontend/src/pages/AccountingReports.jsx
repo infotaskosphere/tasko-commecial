@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import SalesAudit from '@/components/finix/SalesAudit.jsx';
 import '@/tasks-action-bar.css';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useNavigate } from 'react-router-dom';
@@ -394,7 +395,7 @@ function ReportCard({ title, children, isDark }) {
   );
 }
 
-function Row({ label, value, isDark, bold, onClick }) {
+function Row({ label, value, isDark, bold, onClick, suffix }) {
   const clickable = typeof onClick === 'function';
   return (
     <div
@@ -402,6 +403,7 @@ function Row({ label, value, isDark, bold, onClick }) {
       className={`flex items-center justify-between py-1.5 gap-3 ${clickable ? 'cursor-pointer rounded-lg px-2 -mx-2 transition-colors hover:bg-blue-50 dark:hover:bg-slate-700/60' : ''}`}
     >
       <span className={`text-sm ${bold ? 'font-bold' : ''} ${isDark ? 'text-slate-200' : 'text-slate-700'} min-w-0 truncate ${clickable ? 'hover:underline' : ''}`}>{label}</span>
+      {suffix}
       <span className={`text-sm font-mono shrink-0 ${bold ? 'font-bold' : ''} ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>{fmtC(value)}</span>
     </div>
   );
@@ -1124,7 +1126,8 @@ function AccountingReportsInner() {
           <div className="grid md:grid-cols-2 gap-4">
             <ReportCard title={`Income — ${dateFrom} to ${dateTo}`} isDark={isDark}>
               {(pnl?.income || []).length === 0 ? <p className="text-sm text-slate-400 py-4">No income posted in this period.</p> :
-                pnl.income.map(r => <Row key={r.code} label={r.name} value={r.amount} isDark={isDark} onClick={() => openLedger(r.code)} />)}
+                pnl.income.map(r => <Row key={r.code} label={r.name} value={r.amount} isDark={isDark} onClick={() => openLedger(r.code)}
+                  suffix={String(r.code) === '4000' && (companyId || companies.length === 1) ? <span onClick={(e) => e.stopPropagation()} className="mr-auto"><SalesAudit variant="link" companyId={companyId || companies[0]?.id} dateFrom={dateFrom} dateTo={dateTo} /></span> : null} />)}
               <Row label="Total Income" value={pnl?.total_income} isDark={isDark} bold />
             </ReportCard>
             <ReportCard title={`Expenses — ${dateFrom} to ${dateTo}`} isDark={isDark}>
