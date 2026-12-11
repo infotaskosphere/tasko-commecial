@@ -7671,6 +7671,42 @@ def gst_set_off(liability: dict, credit: dict) -> dict:
     return {"credit_used": used, "cash_payable": liab, "credit_carried_forward": cred}
 
 
+@router.get("/gst-returns/gstr1")
+async def gstr1_summary(
+    company_id: str = Query(..., description="One company: a GST return is filed per GSTIN"),
+    month: str = Query(..., description="YYYY-MM"),
+    current_user: User = Depends(check_module_permission("invoicing", "view")),
+):
+    """GSTR-1 for one company and month, worked out from the sales invoices, credit and debit notes in the books."""
+    if not _perm(current_user):
+        raise HTTPException(403, "Access denied")
+    company_id = (company_id or "").strip()
+    if not company_id or company_id == "all":
+        raise HTTPException(400, "Pick one company: GST returns are filed separately for each GSTIN.")
+    if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", month or ""):
+        raise HTTPException(400, "Month must be YYYY-MM.")
+    from backend.gstr1_books import build_gstr1
+    from backend.bill_tax_intel import slabs_on
+    y, m = int(month[:4]), int(month[5:7])
+    start = f"{month}-01"
+    end = (date(y + (m // 12), (m % 12) + 1, 1) - timedelta(days=1)).isoformat()
+    docs = await db.invoices.find(
+        {"company_id": company_id, "invoice_date": {"$gte": start, "$lte": end},
+         "invoice_type": {"$in": ["tax_invoice", "credit_note", "debit_note"]}},
+        {"_id": 0}).sort("invoice_date", 1).to_list(50000)
+    comp = await db.companies.find_one({"id": company_id}, {"_id": 0, "name": 1, "gstin": 1}) or {}
+    rates = set(slabs_on(end)) | {0.0, 0.25, 1.5, 3.0}
+    out = build_gstr1(docs, comp.get("gstin") or "", month, valid_rates=rates)
+    if not (comp.get("gstin") or "").strip():
+        out["issues"].insert(0, {"code": "no_company_gstin", "severity": "fix", "invoice_no": "", "client": "",
+                                 "message": "This company has no GSTIN saved, so the supplier state cannot be checked."})
+        out["ready_to_file"] = False
+    out.update({"company_id": company_id, "company_name": comp.get("name", ""), "period": {"from": start, "to": end},
+                "notes": ["Worked out from the invoices in the books. It matches GSTR-3B table 3.1(a) and 3.1(c) for the same month.",
+                          "Exports and supplies through e-commerce operators are not separated yet; check them before filing."]})
+    return out
+
+
 @router.get("/gst-returns/gstr3b")
 async def gstr3b_summary(
     company_id: str = Query(..., description="One company: a GST return is filed per GSTIN"),
