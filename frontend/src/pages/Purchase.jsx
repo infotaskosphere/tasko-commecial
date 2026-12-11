@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import SearchableSelect from '@/components/ui/SearchableSelect.jsx';
 import api from '@/lib/api';
+import TdsShortfallPrompt from '@/components/tds/TdsShortfallPrompt';
 import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import { clientOptions, companyOptions, fetchPurchaseMasters, normalizeClients } from '@/lib/companies';
 import { useDark } from '@/hooks/useDark';
@@ -151,6 +152,7 @@ function Purchase() {
 
   // payment
   const [payingInvoice, setPayingInvoice] = useState(null);
+  const [payTds, setPayTds] = useState({ apply: false });
   const [payForm, setPayForm] = useState({ amount: 0, payment_date: format(new Date(), 'yyyy-MM-dd'), payment_mode: 'bank', bank_account_id: '', reference_no: '', notes: '' });
   const [savingPayment, setSavingPayment] = useState(false);
   const [bankAccounts, setBankAccounts] = useState([]);
@@ -421,6 +423,7 @@ function Purchase() {
   // ── payments ──
   const startPayment = (inv) => {
     setPayingInvoice(inv);
+    setPayTds({ apply: false });
     setPayForm({ amount: Number(inv.amount_due ?? inv.grand_total ?? 0), payment_date: format(new Date(), 'yyyy-MM-dd'), payment_mode: 'bank', bank_account_id: '', reference_no: '', notes: '' });
     setBankAccounts([]);
     api.get('/bank-accounts', { params: { company_id: inv.company_id || '' } })
@@ -444,11 +447,13 @@ function Purchase() {
     setSavingPayment(true);
     try {
       const dueNow = Number(payingInvoice.amount_due ?? payingInvoice.grand_total ?? 0);
-      const status = amt >= dueNow - 0.01 ? 'paid' : 'partially_paid';
+      const withTds = payTds.apply ? payTds : null;
+      const status = amt + (withTds ? withTds.amount : 0) >= dueNow - 0.01 ? 'paid' : 'partially_paid';
       const { data } = await api.patch(`/purchase-invoices/${payingInvoice.id}/status`, {
         status, amount: amt, payment_date: payForm.payment_date, payment_mode: payForm.payment_mode,
         bank_account_id: payForm.payment_mode !== 'cash' ? (payForm.bank_account_id || null) : null,
         reference_no: payForm.reference_no, notes: payForm.notes,
+        ...(withTds ? { tds_section: withTds.section, tds_amount: withTds.amount } : {}),
       });
       toast.success(data.status === 'paid' ? 'Marked as paid — payment entry posted to ledger' : 'Payment recorded — ledger updated');
       setPayingInvoice(null);
@@ -1156,29 +1161,30 @@ function Purchase() {
 
       {/* ── payment ── */}
       <Dialog open={payingInvoice !== null} onOpenChange={(open) => { if (!open) setPayingInvoice(null); }}>
-        <DialogContent className={`sm:max-w-md ${isDark ? 'bg-slate-900 text-slate-100 border-slate-800' : 'bg-white text-slate-900'}`}>
+        <DialogContent className={`sm:max-w-md rounded-none sm:rounded-none ${isDark ? 'bg-slate-900 text-slate-100 border-slate-800' : 'bg-white text-slate-900'}`}>
           <DialogHeader>
             <DialogTitle className="text-xl font-bold flex items-center gap-2"><Wallet className="h-5 w-5 text-emerald-500" /> Record Payment</DialogTitle>
           </DialogHeader>
           {payingInvoice && (
             <div className="space-y-4 my-2">
-              <div className={`rounded-xl p-3 text-sm ${isDark ? 'bg-slate-800' : 'bg-slate-50'}`}>
+              <div className={`rounded-none p-3 text-sm ${isDark ? 'bg-slate-800' : 'bg-slate-50'}`}>
                 <p className="font-semibold">{payingInvoice.invoice_no || 'No invoice no.'} — {payingInvoice.supplier_name}</p>
                 <p className="text-slate-400 text-xs mt-1">Bill total {fmtC(payingInvoice.grand_total)}{Number(payingInvoice.amount_returned || 0) > 0 ? ` · Returned ${fmtC(payingInvoice.amount_returned)}` : ''} · Due {fmtC(payingInvoice.amount_due ?? payingInvoice.grand_total)}</p>
               </div>
               <div>
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Amount Paid (₹)</label>
-                <Input type="number" step="0.01" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="mt-1 rounded-xl" />
+                <Input type="number" step="0.01" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="mt-1 rounded-none" />
               </div>
+              <TdsShortfallPrompt side="purchase" invoiceId={payingInvoice.id} amount={payForm.amount} date={payForm.payment_date} onChange={setPayTds} />
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Payment Date</label>
-                  <Input type="date" value={payForm.payment_date} onChange={(e) => setPayForm({ ...payForm, payment_date: e.target.value })} className="mt-1 rounded-xl" />
+                  <Input type="date" value={payForm.payment_date} onChange={(e) => setPayForm({ ...payForm, payment_date: e.target.value })} className="mt-1 rounded-none" />
                 </div>
                 <div>
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Mode</label>
                   <Select value={payForm.payment_mode} onValueChange={(v) => setPayForm({ ...payForm, payment_mode: v })}>
-                    <SelectTrigger className={`mt-1 rounded-xl ${isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-slate-50'}`}><SelectValue /></SelectTrigger>
+                    <SelectTrigger className={`mt-1 rounded-none ${isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-slate-50'}`}><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="bank">Bank / NEFT / UPI</SelectItem>
                       <SelectItem value="cash">Cash</SelectItem>
@@ -1190,7 +1196,7 @@ function Purchase() {
                 <div>
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Bank Account</label>
                   <Select value={payForm.bank_account_id} onValueChange={(v) => setPayForm({ ...payForm, bank_account_id: v })}>
-                    <SelectTrigger className={`mt-1 rounded-xl ${isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-slate-50'}`}><SelectValue placeholder="Select bank account" /></SelectTrigger>
+                    <SelectTrigger className={`mt-1 rounded-none ${isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-slate-50'}`}><SelectValue placeholder="Select bank account" /></SelectTrigger>
                     <SelectContent>
                       {bankAccounts.map((a) => <SelectItem key={a.id} value={a.id}>{a.bank_name} · {a.account_number_masked}{a.is_primary ? ' (Primary)' : ''}</SelectItem>)}
                     </SelectContent>
@@ -1199,15 +1205,15 @@ function Purchase() {
               )}
               <div>
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Reference No. (optional)</label>
-                <Input value={payForm.reference_no} onChange={(e) => setPayForm({ ...payForm, reference_no: e.target.value })} className="mt-1 rounded-xl" placeholder="UTR / cheque no." />
+                <Input value={payForm.reference_no} onChange={(e) => setPayForm({ ...payForm, reference_no: e.target.value })} className="mt-1 rounded-none" placeholder="UTR / cheque no." />
               </div>
-              <p className="text-xs text-slate-400">This posts a ledger entry — Dr Accounts Payable, Cr {payForm.payment_mode === 'cash' ? 'Cash in Hand' : 'Bank Accounts'}.</p>
+              <p className="text-xs text-slate-400">This posts a ledger entry — Dr Accounts Payable, Cr {payForm.payment_mode === 'cash' ? 'Cash in Hand' : 'Bank Accounts'}{payTds.apply ? ` and Cr TDS Payable (${payTds.section})` : ''}.</p>
             </div>
           )}
           <div className="flex justify-end gap-2 pt-4 border-t" style={{ borderColor: border }}>
-            <Button variant="outline" onClick={() => setPayingInvoice(null)} className="rounded-xl">Cancel</Button>
-            <Button onClick={handleSavePayment} disabled={savingPayment} className="rounded-xl text-white" style={{ background: COLORS.emeraldGreen }}>
-              {savingPayment ? <MiniLoader height={18} /> : 'Save Payment'}
+            <Button variant="outline" onClick={() => setPayingInvoice(null)} className="rounded-none">Cancel</Button>
+            <Button onClick={handleSavePayment} disabled={savingPayment} className="rounded-none text-white" style={{ background: COLORS.emeraldGreen }}>
+              {savingPayment ? <MiniLoader height={18} /> : (payTds.apply ? 'Save Payment + TDS' : 'Save Payment')}
             </Button>
           </div>
         </DialogContent>

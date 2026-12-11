@@ -1386,6 +1386,9 @@ class PaymentCreate(BaseModel):
     # Distinguishes an advance from a later partial receipt while keeping
     # both as canonical records in db.payments for the Party Ledger.
     payment_type: str = "payment"
+    # Set only after the user confirms "treat the shortfall as TDS" (see tds_shortfall.py).
+    tds_section: Optional[str] = None
+    tds_amount: float = 0.0
 
 
 class Payment(PaymentCreate):
@@ -2804,6 +2807,7 @@ def _purchase_scope_query(current_user: User) -> dict:
 # (reading / preview / confirm / export live further below)
 # ═══════════════════════════════════════════════════════════
 
+from backend import tds_shortfall as _tds_sf
 from backend import purchase_reader as _pr
 from backend import purchase_exports as _px
 from backend.accounting_ai import invoice_learning as _il
@@ -4507,12 +4511,33 @@ async def update_purchase_invoice_status(
             "notes": (payload.get("notes") or "").strip(),
             "created_by": current_user.id, "created_at": now_iso,
         }
+        # We deducted TDS and the user confirmed it: the shortfall must really fit a TDS rate.
+        tds_amt = round(float(payload.get("tds_amount") or 0), 2)
+        tds_sec = str(payload.get("tds_section") or "").strip().upper()
+        if tds_amt > 0:
+            try:
+                _tds_sf.verify(float(inv.get("taxable_amount") or 0), round(max(grand_total - already_paid, 0), 2),
+                               amount, tds_amt, tds_sec, _pdate[:10])
+            except ValueError as ex:
+                raise HTTPException(400, str(ex))
         await db.purchase_payments.insert_one(dict(payment_doc))
         await sync_purchase_payment_journal_entry(payment_doc["id"])
+        tds_leg_id = None
+        if tds_amt > 0:
+            tds_leg = {**payment_doc, "id": str(uuid.uuid4()), "amount": tds_amt, "payment_mode": "tds",
+                       "tds_section": tds_sec, "linked_payment_id": payment_doc["id"],
+                       "notes": f"TDS under {tds_sec} deducted from the supplier"}
+            await db.purchase_payments.insert_one(dict(tds_leg))
+            if await sync_purchase_payment_journal_entry(tds_leg["id"]) != "posted":
+                for pid_ in (tds_leg["id"], payment_doc["id"]):          # all or nothing
+                    await db.purchase_payments.delete_one({"id": pid_})
+                    await sync_purchase_payment_journal_entry(pid_)
+                raise HTTPException(409, "The TDS entry could not be posted to the ledger, so nothing was saved.")
+            tds_leg_id = tds_leg["id"]
 
         updated = await recalculate_purchase_outstanding(invoice_id) or {}
         return {"id": invoice_id, "status": updated.get("status"), "amount_paid": updated.get("amount_paid"),
-                "amount_due": updated.get("amount_due"), "payment_id": payment_doc["id"]}
+                "amount_due": updated.get("amount_due"), "payment_id": payment_doc["id"], "tds_payment_id": tds_leg_id}
 
     if new_status == "cancelled" and already_returned > 0:
         raise HTTPException(409, "This bill has purchase returns recorded against it. Delete the returns before cancelling the bill.")
@@ -4573,6 +4598,9 @@ async def delete_purchase_payment(payment_id: str, current_user: User = Depends(
         "payment_id": payment_id, "purchase_invoice_id": invoice_id, "amount": payment.get("amount"),
         "payment_date": payment.get("payment_date"),
     }, document_id=payment_id)
+    for leg in await db.purchase_payments.find({"linked_payment_id": payment_id}, {"_id": 0, "id": 1}).to_list(10):
+        await db.purchase_payments.delete_one({"id": leg["id"]})            # the TDS entry that came with this payment
+        await sync_purchase_payment_journal_entry(leg["id"])
     result = await db.purchase_payments.delete_one({"id": payment_id})
     if result.deleted_count == 0:
         raise HTTPException(404, f"Payment {payment_id} not found")
@@ -6075,7 +6103,16 @@ async def record_payment(data: PaymentCreate, current_user: User = Depends(check
 
     await assert_period_open(str(inv.get("company_id") or ""), pay_date.isoformat(), "record this payment")
 
-    payment_data = {**data.model_dump(), "id": str(uuid.uuid4()),
+    # The customer deducted TDS and the user confirmed it: the shortfall must really fit a TDS rate.
+    tds_amt = round(float(data.tds_amount or 0), 2)
+    tds_sec = (data.tds_section or "").strip().upper()
+    if tds_amt > 0:
+        try:
+            _tds_sf.verify(float(inv.get("total_taxable") or 0), outstanding, amount, tds_amt, tds_sec, pay_date)
+        except ValueError as ex:
+            raise HTTPException(400, str(ex))
+
+    payment_data = {**data.model_dump(exclude={"tds_section", "tds_amount"}), "id": str(uuid.uuid4()),
                     "amount": amount, "payment_type": payment_type,
                     "company_id": inv.get("company_id") or "",
                     "client_name": inv.get("client_name") or "",
@@ -6092,6 +6129,21 @@ async def record_payment(data: PaymentCreate, current_user: User = Depends(check
         raise HTTPException(409, "The payment could not be posted to the ledger and was not saved"
                                  + (f": {failure['message']}" if failure and failure.get("message") else "."))
     payment_data.pop("_id", None)
+    if tds_amt > 0:
+        tds_leg = {"id": str(uuid.uuid4()), "invoice_id": data.invoice_id, "amount": tds_amt,
+                   "payment_date": data.payment_date, "payment_mode": "tds", "payment_type": "payment",
+                   "reference_no": reference, "tds_section": tds_sec, "linked_payment_id": payment_data["id"],
+                   "notes": f"TDS under {tds_sec} deducted by the customer",
+                   "company_id": inv.get("company_id") or "", "client_name": inv.get("client_name") or "",
+                   "created_by": current_user.id, "created_at": datetime.now(timezone.utc).isoformat()}
+        await db.payments.insert_one({**tds_leg})
+        if await sync_payment_journal_entry(tds_leg["id"]) != "posted":
+            for pid_ in (tds_leg["id"], payment_data["id"]):          # all or nothing
+                await db.payments.delete_one({"id": pid_})
+                await sync_payment_journal_entry(pid_)
+            raise HTTPException(409, "The TDS entry could not be posted to the ledger, so nothing was saved.")
+        payment_data["tds_payment_id"] = tds_leg["id"]
+        payment_data["tds_amount"] = tds_amt
     # Single source of truth: recompute Outstanding/Paid/auto-status from
     # Invoice Amount + Payments + Credit Notes + Debit Notes.
     await recalculate_invoice_accounting(data.invoice_id)
@@ -6120,6 +6172,11 @@ async def delete_payment(pid: str, current_user: User = Depends(check_module_per
         "payment_id": pid, "invoice_id": invoice_id, "amount": payment.get("amount"),
         "payment_date": payment.get("payment_date"), "reference_no": payment.get("reference_no"),
     }, document_id=pid)
+
+    # A receipt that carried TDS has a linked TDS entry: remove it together with the receipt.
+    for leg in await db.payments.find({"linked_payment_id": pid}, {"_id": 0, "id": 1}).to_list(10):
+        await db.payments.delete_one({"id": leg["id"]})
+        await sync_payment_journal_entry(leg["id"])
 
     # Delete from DB
     result = await db.payments.delete_one({"id": pid})
@@ -6736,6 +6793,14 @@ async def sync_payment_journal_entry(payment_id: str) -> str:
 
     debit_acct_id = cash_id if payment_mode == "cash" else bank_id
     debit_acct_name = "Cash in Hand" if payment_mode == "cash" else "Bank Accounts"
+    if payment_mode == "tds":
+        # TDS the customer deducted: not cash. It is a credit we claim in the income-tax return.
+        debit_acct_id = await get_default_account_id(company_id, _tds_sf.RECEIVABLE_CODE)
+        debit_acct_name = "TDS Receivable"
+        if not debit_acct_id:
+            return await _apply_source_journal(
+                "payment", payment_id, None, company_id=company_id,
+                failure="The company's chart of accounts is missing 1250 (TDS Receivable), so the TDS could not be posted.")
     bank_account_id = payment.get("bank_account_id")
     if payment_mode == "bank" and bank_account_id:
         bank_doc = await db.bank_accounts.find_one({"id": bank_account_id})
@@ -6744,7 +6809,9 @@ async def sync_payment_journal_entry(payment_id: str) -> str:
 
     invoice_ref = f"Inv {invoice_no}" if invoice_no else "(no invoice linked)"
     lines = [
-        {"account_id": debit_acct_id, "account_name": debit_acct_name, "debit": amount, "credit": 0.0, "memo": f"Receipt from {client_name} via {payment_mode.upper()}"},
+        {"account_id": debit_acct_id, "account_name": debit_acct_name, "debit": amount, "credit": 0.0,
+         "memo": (f"TDS deducted by {client_name} ({payment.get('tds_section') or 'TDS'})" if payment_mode == "tds"
+                  else f"Receipt from {client_name} via {payment_mode.upper()}")},
         {"account_id": ar_id, "account_name": "Accounts Receivable", "debit": 0.0, "credit": amount, "memo": f"Payment by {client_name} {invoice_ref}"},
     ]
     narration = (
@@ -6867,9 +6934,21 @@ async def sync_purchase_payment_journal_entry(payment_id: str) -> str:
 
     credit_acct_id = cash_id if payment_mode == "cash" else bank_id
     credit_acct_name = "Cash in Hand" if payment_mode == "cash" else "Bank Accounts"
+    memo = f"Payment for Bill {invoice_no} via {payment_mode.upper()}"
+    if payment_mode == "tds":
+        # TDS we held back from the supplier: a liability until it is deposited with the government.
+        sec = str(payment.get("tds_section") or "")
+        credit_acct_id = (await get_default_account_id(company_id, _tds_sf.payable_code(sec))
+                          or await get_default_account_id(company_id, _tds_sf.PAYABLE_FALLBACK))
+        credit_acct_name = f"TDS Payable - {_tds_sf.SECTIONS.get(sec, {}).get('label', 'TDS')} ({sec})" if sec else "TDS Payable"
+        memo = f"TDS {sec} deducted on Bill {invoice_no} from {supplier_name}"
+        if not credit_acct_id:
+            return await _apply_source_journal(
+                "purchase_payment", payment_id, None, company_id=company_id,
+                failure="The company's chart of accounts is missing the TDS Payable account, so the TDS could not be posted.")
     lines = [
         {"account_id": payable_id, "account_name": "Accounts Payable", "debit": amount, "credit": 0.0, "memo": f"Bill {invoice_no} paid to {supplier_name}"},
-        {"account_id": credit_acct_id, "account_name": credit_acct_name, "debit": 0.0, "credit": amount, "memo": f"Payment for Bill {invoice_no} via {payment_mode.upper()}"},
+        {"account_id": credit_acct_id, "account_name": credit_acct_name, "debit": 0.0, "credit": amount, "memo": memo},
     ]
     return await _apply_source_journal("purchase_payment", payment_id, {
         "company_id": company_id, "entry_date": payment_date,
@@ -7669,6 +7748,59 @@ def gst_set_off(liability: dict, credit: dict) -> dict:
                  ("cgst", "cgst"), ("cgst", "igst"), ("sgst", "sgst"), ("sgst", "igst"), ("cess", "cess")):
         use(c, t)
     return {"credit_used": used, "cash_payable": liab, "credit_carried_forward": cred}
+
+
+class TdsShortfallCheck(BaseModel):
+    side: Literal["sale", "purchase"]
+    invoice_id: str
+    amount: float
+    payment_date: str = ""
+
+
+@router.post("/tds/shortfall-check")
+async def tds_shortfall_check(data: TdsShortfallCheck, current_user: User = Depends(get_current_user)):
+    """Is the gap between what is due and what is being paid explained by a TDS rate? Read-only: books nothing."""
+    if data.side == "sale":
+        if not _perm(current_user):
+            raise HTTPException(403, "Access denied")
+        inv = await db.invoices.find_one({"id": data.invoice_id}, {"_id": 0})
+        if not inv:
+            raise HTTPException(404, "Invoice not found")
+        due, taxable = await _invoice_outstanding(inv), float(inv.get("total_taxable") or 0)
+        codes = [str(i.get("hsn_sac") or "") for i in (inv.get("items") or [])]
+        party = inv.get("client_name") or ""
+        gstin = inv.get("client_gstin") or ""
+        text = ""
+    else:
+        if not _perm_purchase(current_user):
+            raise HTTPException(403, "Access denied")
+        inv = await db.purchase_invoices.find_one({"id": data.invoice_id}, {"_id": 0})
+        if not inv:
+            raise HTTPException(404, "Purchase invoice not found")
+        _assert_purchase_access(inv, current_user)
+        from backend.purchase_returns import returned_total
+        due = round(max(float(inv.get("grand_total") or 0) - float(inv.get("amount_paid") or 0)
+                        - await returned_total(data.invoice_id), 0), 2)
+        taxable = float(inv.get("taxable_amount") or 0)
+        codes, party, gstin = [], inv.get("supplier_name") or "", inv.get("supplier_gstin") or ""
+        text = inv.get("raw_text_excerpt") or ""
+    res = _tds_sf.detect(taxable, due, float(data.amount or 0), data.payment_date or date.today().isoformat())
+    suggested = None
+    if res["matches"]:
+        try:
+            from backend.bill_tax_intel import tds_section_hint
+            hint = tds_section_hint({"supplier_name": party, "supplier_gstin": gstin, "document_type": "tax_invoice",
+                                     "tax_intel": {"hsn_sac": [{"code": c} for c in codes if c]}}, text)
+            suggested = (hint or {}).get("section")
+        except Exception:
+            suggested = None
+        names = [m["section"] for m in res["matches"]]
+        if suggested in names:                      # the section the bill's own SAC points to goes first
+            res["matches"].sort(key=lambda m: m["section"] != suggested)
+    res.update({"side": data.side, "due": due, "amount": round(float(data.amount or 0), 2),
+                "suggested_section": suggested,
+                "account": "TDS Receivable" if data.side == "sale" else "TDS Payable"})
+    return res
 
 
 @router.get("/gst-returns/gstr1")

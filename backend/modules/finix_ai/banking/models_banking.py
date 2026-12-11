@@ -47,6 +47,9 @@ class ManualMatchInput(BaseModel):
     post_journal: bool = True
     confidence: Optional[float] = None
     reason: str = ""
+    # Set only after the user confirms "treat the shortfall as TDS" on a sale / purchase match.
+    tds_section: Optional[str] = None
+    tds_amount: float = 0.0
 
 
 class UnmatchInput(BaseModel):

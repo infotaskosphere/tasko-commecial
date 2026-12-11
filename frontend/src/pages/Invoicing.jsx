@@ -1,5 +1,6 @@
 import '@/tasks-action-bar.css';
 import Gstr1Check from '@/components/invoicing/Gstr1Check';
+import TdsShortfallPrompt from '@/components/tds/TdsShortfallPrompt';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import Papa from 'papaparse/papaparse.js';
 import { getJsPDF, getHtml2Canvas, getXLSX } from '@/lib/lazyLibs';
@@ -3393,10 +3394,13 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState([]);
   const [histLoading, setHistLoading] = useState(false);
+  const [tds, setTds] = useState({ apply: false });
+  const [tdsOffered, setTdsOffered] = useState(false);
 
   useEffect(() => {
     if (open && invoice) {
       setForm(p => ({ ...p, amount: invoice.amount_due?.toFixed(2) || '' }));
+      setTds({ apply: false }); setTdsOffered(false);
       setHistLoading(true);
       api.get('/payments', { params: { invoice_id: invoice.id } })
         .then(r => setHistory(r.data || []))
@@ -3414,8 +3418,9 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
     }
     setLoading(true);
     try {
-      await api.post('/payments', { invoice_id: invoice.id, amount: amt, payment_date: form.payment_date, payment_mode: form.payment_mode, reference_no: form.reference_no, notes: form.notes });
-      toast.success('Payment recorded!'); onSuccess?.(); onClose();
+      await api.post('/payments', { invoice_id: invoice.id, amount: amt, payment_date: form.payment_date, payment_mode: form.payment_mode, reference_no: form.reference_no, notes: form.notes,
+        ...(tds.apply ? { tds_section: tds.section, tds_amount: tds.amount } : {}) });
+      toast.success(tds.apply ? 'Payment and TDS recorded!' : 'Payment recorded!'); onSuccess?.(); onClose();
     } catch (err) { toast.error(err.response?.data?.detail || 'Failed to record payment'); }
     finally { setLoading(false); }
   };
@@ -3434,14 +3439,14 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
   const isFull    = enteredAmt >= amountDue - 0.01;
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-lg rounded-2xl p-0 overflow-hidden">
+      <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden">
         <DialogTitle className="sr-only">Record Payment</DialogTitle>
         <DialogDescription className="sr-only">Record payment for {invoice.invoice_no}</DialogDescription>
 
         {/* ── Header ── */}
         <div className="px-6 py-5" style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}>
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center"><IndianRupee className="h-5 w-5 text-white" /></div>
+            <div className="w-10 h-10 rounded-none bg-white/15 flex items-center justify-center"><IndianRupee className="h-5 w-5 text-white" /></div>
             <div>
               <p className="text-white/60 text-[10px] uppercase tracking-widest">Record Payment</p>
               <h2 className="text-white font-bold text-lg">{invoice.invoice_no}</h2>
@@ -3450,7 +3455,7 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
           </div>
           <div className="mt-4 grid grid-cols-3 gap-3">
             {[['Invoice Total', invoice.grand_total, 'text-white'], ['Paid So Far', invoice.amount_paid, 'text-emerald-300'], ['Balance Due', amountDue, 'text-amber-300']].map(([l, v, cls]) => (
-              <div key={l} className="bg-white/10 rounded-xl px-3 py-2">
+              <div key={l} className="bg-white/10 rounded-none px-3 py-2">
                 <p className="text-white/50 text-[9px] uppercase tracking-wider">{l}</p>
                 <p className={`font-bold text-sm ${cls}`}>{fmtC(v)}</p>
               </div>
@@ -3462,7 +3467,7 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
 
           {/* ── Payment history ── */}
           {(histLoading || history.length > 0) && (
-            <div className={`rounded-xl border p-3 ${isDark ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-slate-50/60'}`}>
+            <div className={`rounded-none border p-3 ${isDark ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-slate-50/60'}`}>
               <p className={`text-[10px] font-bold uppercase tracking-widest mb-2 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Payment History</p>
               {histLoading ? (
                 <p className="text-xs text-slate-400 py-1">Loading…</p>
@@ -3471,7 +3476,7 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
                   {history.map((p, i) => (
                     <div key={p.id || i} className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase flex-shrink-0 ${isDark ? 'bg-slate-700 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>{p.payment_mode || 'other'}</span>
+                        <span className={`px-2 py-0.5 rounded-none text-[10px] font-bold uppercase flex-shrink-0 ${isDark ? 'bg-slate-700 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>{p.payment_mode || 'other'}</span>
                         <span className={`truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{p.payment_date}{p.reference_no ? ` · ${p.reference_no}` : ''}</span>
                       </div>
                       <span className={`font-bold flex-shrink-0 ml-2 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`}>{fmtC(p.amount)}</span>
@@ -3488,14 +3493,14 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
               <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">Payment Amount (₹) *</label>
               <div className="relative mb-2">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">₹</span>
-                <Input type="number" step="0.01" min="0.01" className="pl-8 h-11 rounded-xl" value={form.amount}
+                <Input type="number" step="0.01" min="0.01" className="pl-8 h-11 rounded-none" value={form.amount}
                   onChange={e => setForm(p => ({ ...p, amount: e.target.value }))} required />
               </div>
               {/* Quick-fill buttons */}
               <div className="grid grid-cols-4 gap-2">
                 {[['Full', 100], ['75%', 75], ['50%', 50], ['25%', 25]].map(([label, pct]) => (
                   <button key={label} type="button" onClick={() => quickFill(pct)}
-                    className={`py-2 px-1 rounded-xl text-xs font-bold transition-all border ${
+                    className={`py-2 px-1 rounded-none text-xs font-bold transition-all border ${
                       (pct === 100 && isFull) || (pct !== 100 && isPartial && Math.abs(enteredAmt - Math.round(amountDue*pct/100*100)/100) < 0.01)
                         ? (isDark ? 'border-blue-500 bg-blue-900/30 text-blue-300' : 'border-blue-500 bg-blue-50 text-blue-700')
                         : (isDark ? 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-500' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50')
@@ -3506,8 +3511,8 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
                 ))}
               </div>
               {/* Live balance-after indicator */}
-              {enteredAmt > 0 && (
-                <div className={`mt-2 flex items-center justify-between text-xs px-3 py-2 rounded-lg ${
+              {enteredAmt > 0 && !tdsOffered && (
+                <div className={`mt-2 flex items-center justify-between text-xs px-3 py-2 rounded-none ${
                   isFull
                     ? (isDark ? 'bg-emerald-900/20 text-emerald-400' : 'bg-emerald-50 text-emerald-700')
                     : (isDark ? 'bg-amber-900/20 text-amber-400' : 'bg-amber-50 text-amber-700')
@@ -3516,18 +3521,22 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
                   {!isFull && <span className="font-bold">{fmtC(balanceAfter)}</span>}
                 </div>
               )}
+              <div className="mt-2">
+                <TdsShortfallPrompt side="sale" invoiceId={invoice.id} amount={form.amount} date={form.payment_date}
+                  onChange={setTds} onDetect={setTdsOffered} />
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">Payment Date *</label>
-                <Input type="date" className="h-11 rounded-xl" value={form.payment_date}
+                <Input type="date" className="h-11 rounded-none" value={form.payment_date}
                   onChange={e => setForm(p => ({ ...p, payment_date: e.target.value }))} required />
               </div>
               <div>
                 <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">Payment Mode</label>
                 <Select value={form.payment_mode} onValueChange={v => setForm(p => ({ ...p, payment_mode: v }))}>
-                  <SelectTrigger className="h-11 rounded-xl"><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="h-11 rounded-none"><SelectValue /></SelectTrigger>
                   <SelectContent>{PAY_MODES.map(m => <SelectItem key={m} value={m}>{m.toUpperCase()}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
@@ -3535,21 +3544,21 @@ const PaymentModal = ({ invoice, open, onClose, onSuccess, isDark }) => {
 
             <div>
               <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">Reference / UTR No.</label>
-              <Input className="h-11 rounded-xl" placeholder="Transaction / cheque reference"
+              <Input className="h-11 rounded-none" placeholder="Transaction / cheque reference"
                 value={form.reference_no} onChange={e => setForm(p => ({ ...p, reference_no: e.target.value }))} />
             </div>
 
             <div>
               <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block">Notes</label>
-              <Textarea className="rounded-xl text-sm min-h-[60px] resize-none" value={form.notes}
+              <Textarea className="rounded-none text-sm min-h-[60px] resize-none" value={form.notes}
                 onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} />
             </div>
 
             <div className="flex gap-3 pt-1">
-              <Button type="button" variant="ghost" onClick={onClose} className="flex-1 h-11 rounded-xl">Cancel</Button>
-              <Button type="submit" disabled={loading} className="flex-1 h-11 rounded-xl text-white font-semibold"
-                style={{ background: isFull ? `linear-gradient(135deg, ${COLORS.emeraldGreen}, #15803d)` : `linear-gradient(135deg, ${COLORS.amber}, #d97706)` }}>
-                {loading ? 'Recording…' : isFull ? '✓ Record Full Payment' : '✓ Record Partial Payment'}
+              <Button type="button" variant="ghost" onClick={onClose} className="flex-1 h-11 rounded-none">Cancel</Button>
+              <Button type="submit" disabled={loading} className="flex-1 h-11 rounded-none text-white font-semibold"
+                style={{ background: (isFull || tds.apply) ? `linear-gradient(135deg, ${COLORS.emeraldGreen}, #15803d)` : `linear-gradient(135deg, ${COLORS.amber}, #d97706)` }}>
+                {loading ? 'Recording…' : tds.apply ? '✓ Record Payment + TDS' : isFull ? '✓ Record Full Payment' : '✓ Record Partial Payment'}
               </Button>
             </div>
           </form>

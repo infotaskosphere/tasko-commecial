@@ -9,11 +9,12 @@ import {
 import GifLoader, { MiniLoader, ContentLoader } from '@/components/ui/GifLoader.jsx';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import api from '@/lib/api';
+import TdsShortfallPrompt from '@/components/tds/TdsShortfallPrompt';
 import { normalizeCompanies } from "@/lib/companies";
 import CompanyBar from '@/components/finix/CompanyBar.jsx';
 
@@ -244,6 +245,8 @@ function BankAccountsInner() {
   const [filter, setFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState({});
   const [matchDialog, setMatchDialog] = useState(null);
+  const [tdsAsk, setTdsAsk] = useState(null);          // { txn, inv, score } waiting for the TDS question
+  const [tdsChoice, setTdsChoice] = useState({ apply: false });
   const [auditDialog, setAuditDialog] = useState(null);
   const [progress, setProgress] = useState(null);
   const [invoiceCache, setInvoiceCache] = useState([]);
@@ -917,12 +920,22 @@ function BankAccountsInner() {
     }
   };
 
-  const confirmMatch = async (txn, inv, score) => {
+  // `tds` is undefined on the first click: we first ask the server whether the shortfall looks like TDS.
+  // After the person answers the question it is { apply, section, amount }, and the match goes through.
+  const confirmMatch = async (txn, inv, score, tds) => {
     try {
       const isDebit = Number(txn.debit || 0) > 0;
       const matched_type = isDebit ? 'purchase' : 'sale';
       const matched_label = `${invNumber(inv) || '—'} · ${invParty(inv) || '—'}`.trim();
-      const payload = { matched_type, matched_id: inv.id, matched_label, post_journal: true, confidence: score ?? null };
+      if (tds === undefined) {
+        try {
+          const { data } = await api.post('/tds/shortfall-check', {
+            side: matched_type, invoice_id: inv.id, amount: Number(isDebit ? txn.debit : txn.credit) || 0, payment_date: txn.date || '' });
+          if (data?.matches?.length) { setTdsChoice({ apply: false }); setTdsAsk({ txn, inv, score }); return; }
+        } catch { /* no check possible: carry on as an ordinary match */ }
+      }
+      const payload = { matched_type, matched_id: inv.id, matched_label, post_journal: true, confidence: score ?? null,
+        ...(tds?.apply ? { tds_section: tds.section, tds_amount: tds.amount } : {}) };
       if (txn.matched_type) {
         await api.post(`/bank-transactions/${txn.id}/edit-match`, payload);
         toast.success('Match updated · ledger updated');
@@ -930,6 +943,7 @@ function BankAccountsInner() {
         await api.post(`/bank-transactions/${txn.id}/match`, payload);
         toast.success('Matched · ledger updated');
       }
+      setTdsAsk(null);
       setMatchDialog(null);
       await fetchTransactions(selected.id);
 
@@ -1656,6 +1670,34 @@ function BankAccountsInner() {
       </div>
 
       {/* Match / Edit Match dialog */}
+      {/* "Is the shortfall TDS?" — asked once, before a bank line is matched to an invoice / bill that it under-pays */}
+      <Dialog open={!!tdsAsk} onOpenChange={(o) => { if (!o) setTdsAsk(null); }}>
+        <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden">
+          <DialogTitle className="sr-only">Is the shortfall TDS?</DialogTitle>
+          <DialogDescription className="sr-only">The bank line is less than the invoice or bill.</DialogDescription>
+          {tdsAsk && (
+            <>
+              <div className="bg-[#0d3b66] text-white px-5 py-4">
+                <p className="text-[10px] uppercase tracking-widest text-white/60">{Number(tdsAsk.txn.debit || 0) > 0 ? 'Paid less than the bill' : 'Received less than the invoice'}</p>
+                <h2 className="font-bold text-lg">{invNumber(tdsAsk.inv) || '—'} · {invParty(tdsAsk.inv) || '—'}</h2>
+                <p className="text-xs text-white/70">Bank line {fmtDate(tdsAsk.txn.date)} · {fmtC(Number(tdsAsk.txn.debit || 0) || Number(tdsAsk.txn.credit || 0))}</p>
+              </div>
+              <div className="p-5 space-y-4">
+                <TdsShortfallPrompt side={Number(tdsAsk.txn.debit || 0) > 0 ? 'purchase' : 'sale'} invoiceId={tdsAsk.inv.id}
+                  amount={Number(tdsAsk.txn.debit || 0) || Number(tdsAsk.txn.credit || 0)} date={tdsAsk.txn.date} onChange={setTdsChoice} />
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button type="button" variant="outline" className="rounded-none" onClick={() => setTdsAsk(null)}>Cancel</Button>
+                  <Button type="button" className="rounded-none text-white bg-emerald-700 hover:bg-emerald-800"
+                    onClick={() => confirmMatch(tdsAsk.txn, tdsAsk.inv, tdsAsk.score, tdsChoice.apply ? tdsChoice : { apply: false })}>
+                    ✓ {tdsChoice.apply ? 'Confirm match + TDS' : 'Confirm match'}
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!matchDialog} onOpenChange={(o) => { if (!o) setMatchDialog(null); }}>
         <DialogContent className="sm:max-w-3xl">
           <DialogHeader>

@@ -50,6 +50,7 @@ from backend.models import User
 from backend import bank_statement_parser as _bsp
 from backend import bank_line_rules as _blr
 from backend import bank_narration as _bn
+from backend import tds_shortfall as _tds_sf
 from backend.accounting_core import get_default_account_id, try_auto_post
 from backend.platform_owner import is_platform_owner
 from backend.tenant_runtime import (
@@ -1217,13 +1218,24 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
         payable_acct_id = await get_default_account_id(company_id, "2000")  # Accounts Payable
         if not payable_acct_id:
             return None
+        # TDS the user confirmed we held back from this payment: the bill is cleared in full, the bank pays the
+        # net amount and the difference is owed to the government (TDS Payable) until it is deposited.
+        tds_amt = round(float(match.get("tds_amount") or 0), 2)
+        tds_sec = str(match.get("tds_section") or "")
+        lines = [
+            {"account_id": payable_acct_id, "account_name": "Accounts Payable", "debit": round(txn["debit"] + tds_amt, 2), "credit": 0},
+            {"account_id": bank_acct_id, "account_name": "Bank Accounts", "debit": 0, "credit": txn["debit"]},
+        ]
+        if tds_amt > 0:
+            tds_acct_id = (await get_default_account_id(company_id, _tds_sf.payable_code(tds_sec))
+                           or await get_default_account_id(company_id, _tds_sf.PAYABLE_FALLBACK))
+            if not tds_acct_id:
+                raise HTTPException(409, "The company's chart of accounts has no TDS Payable account, so the TDS could not be posted.")
+            lines.append({"account_id": tds_acct_id, "account_name": f"TDS Payable ({tds_sec})", "debit": 0, "credit": tds_amt})
         entry = await try_auto_post(
-            company_id, txn["date"], f"Payment to {match['label']} — settles Purchase Bill (bank statement)",
-            [
-                {"account_id": payable_acct_id, "account_name": "Accounts Payable", "debit": txn["debit"], "credit": 0},
-                {"account_id": bank_acct_id, "account_name": "Bank Accounts", "debit": 0, "credit": txn["debit"]},
-            ],
-            "bank", txn["id"], created_by,
+            company_id, txn["date"], f"Payment to {match['label']} — settles Purchase Bill (bank statement)"
+            + (f", TDS {tds_sec} ₹{tds_amt:,.2f} held back" if tds_amt > 0 else ""),
+            lines, "bank", txn["id"], created_by,
         )
         if entry:
             # Close the purchase invoice itself — this is what actually makes
@@ -1232,7 +1244,7 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
             bill = await db.purchase_invoices.find_one({"id": match["id"]}, {"_id": 0, "grand_total": 1, "paid_amount": 1})
             prev_paid = float((bill or {}).get("paid_amount") or 0)
             txn["prev_amount_paid"] = prev_paid
-            paid_now = round(prev_paid + float(txn["debit"]), 2)
+            paid_now = round(prev_paid + float(txn["debit"]) + tds_amt, 2)
             bill_total = float((bill or {}).get("grand_total") or match.get("grand_total") or txn["debit"])
             # A short payment leaves the bill part-paid, not paid.
             pay_status = "paid" if paid_now >= bill_total - 1.0 else "partially_paid"
@@ -1293,13 +1305,23 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
             for p in auto_pmts:
                 await sync_payment_journal_entry(p["id"])
 
+        # TDS the customer deducted and the user confirmed: the invoice is cleared in full, the bank gets the net
+        # amount and the difference is a credit we claim in the income-tax return (TDS Receivable).
+        tds_amt = round(float(match.get("tds_amount") or 0), 2)
+        tds_sec = str(match.get("tds_section") or "")
+        lines = [
+            {"account_id": bank_acct_id, "account_name": "Bank Accounts", "debit": txn["credit"], "credit": 0},
+            {"account_id": ar_acct_id, "account_name": "Accounts Receivable", "debit": 0, "credit": round(txn["credit"] + tds_amt, 2)},
+        ]
+        if tds_amt > 0:
+            tds_acct_id = await get_default_account_id(company_id, _tds_sf.RECEIVABLE_CODE)
+            if not tds_acct_id:
+                raise HTTPException(409, "The company's chart of accounts has no TDS Receivable account (1250), so the TDS could not be posted.")
+            lines.insert(1, {"account_id": tds_acct_id, "account_name": f"TDS Receivable ({tds_sec})", "debit": tds_amt, "credit": 0})
         entry = await try_auto_post(
-            company_id, txn["date"], f"Receipt from {match['label']} — settles Invoice {match.get('label')} (bank statement)",
-            [
-                {"account_id": bank_acct_id, "account_name": "Bank Accounts", "debit": txn["credit"], "credit": 0},
-                {"account_id": ar_acct_id, "account_name": "Accounts Receivable", "debit": 0, "credit": txn["credit"]},
-            ],
-            "bank", txn["id"], created_by,
+            company_id, txn["date"], f"Receipt from {match['label']} — settles Invoice {match.get('label')} (bank statement)"
+            + (f", TDS {tds_sec} ₹{tds_amt:,.2f} deducted by customer" if tds_amt > 0 else ""),
+            lines, "bank", txn["id"], created_by,
         )
         if entry:
             # Same convention as PATCH /invoices/{id}/status when a user
@@ -1311,7 +1333,7 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
             # bank money is what has been received; a short receipt is part-paid.
             prev_paid = 0.0 if auto_pmts else float((inv_doc or {}).get("amount_paid") or 0)
             txn["prev_amount_paid"] = prev_paid
-            paid_now = round(min(prev_paid + float(txn["credit"]), grand_total), 2)
+            paid_now = round(min(prev_paid + float(txn["credit"]) + tds_amt, grand_total), 2)
             due_now = round(max(grand_total - paid_now, 0.0), 2)
             new_status = "paid" if due_now <= 1.0 else "partially_paid"
             history_entry = {
@@ -2238,6 +2260,28 @@ async def run_ai_auto_match(payload: Optional[AIAutoMatchInput] = None, current_
     }
 
 
+async def _confirmed_bank_tds(txn: dict, payload) -> Optional[dict]:
+    """The TDS split the user confirmed on a sale / purchase match, re-checked against the document. None if none."""
+    tds_amt = round(float(getattr(payload, "tds_amount", 0) or 0), 2)
+    if tds_amt <= 0:
+        return None
+    if payload.matched_type not in ("sale", "purchase") or not payload.post_journal:
+        raise HTTPException(400, "TDS can only be split off when the line is matched to an invoice or bill with the journal on.")
+    sale = payload.matched_type == "sale"
+    doc = await (db.invoices if sale else db.purchase_invoices).find_one({"id": payload.matched_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Matched record not found.")
+    amount = float(txn.get("credit") if sale else txn.get("debit") or 0)
+    paid = float((doc.get("amount_paid") if sale else doc.get("paid_amount")) or 0)
+    due = round(float(doc.get("grand_total") or 0) - paid, 2)
+    taxable = float((doc.get("total_taxable") if sale else doc.get("taxable_amount")) or 0)
+    try:
+        _tds_sf.verify(taxable, due, amount, tds_amt, payload.tds_section or "", txn.get("date"))
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    return {"tds_amount": tds_amt, "tds_section": (payload.tds_section or "").strip().upper()}
+
+
 @router.post("/bank-transactions/{txn_id}/match")
 async def manual_match_transaction(txn_id: str, payload: ManualMatchInput, current_user: User = Depends(get_current_user)):
     require_finix_action(current_user, "can_view_bank", "edit")
@@ -2266,9 +2310,12 @@ async def manual_match_transaction(txn_id: str, payload: ManualMatchInput, curre
                 f"a duplicate bank line, ignore or delete this transaction.",
             )
 
+    tds = await _confirmed_bank_tds(txn, payload)
     update = {"matched_type": payload.matched_type, "matched_id": payload.matched_id, "matched_label": payload.matched_label}
     if parked:
         update["auto_suspensed"] = payload.matched_type == "suspense"
+    if tds:
+        update.update(tds)
     if payload.post_journal:
         reverted = False
         try:
@@ -2279,7 +2326,8 @@ async def manual_match_transaction(txn_id: str, payload: ManualMatchInput, curre
                        "matched_label": payload.matched_label, "journal_entry_id": None}
             entry_id = await _auto_post_for_match(
                 txn.get("company_id", ""), txn,
-                {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label}, current_user.id,
+                {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label, **(tds or {})},
+                current_user.id,
             )
             if parked and not entry_id:
                 raise HTTPException(409, "That match could not be posted to the books, so the line stays in Suspense.")
@@ -2362,10 +2410,12 @@ async def edit_match_transaction(txn_id: str, payload: ManualMatchInput, current
             )
 
     previous_match = {"type": txn.get("matched_type"), "id": txn.get("matched_id"), "label": txn.get("matched_label")}
-    await _revert_match_effects(txn)
+    await _revert_match_effects(txn)      # also frees the invoice/bill, so the TDS check below sees its true balance
+    tds = await _confirmed_bank_tds(txn, payload)
 
     update = {"matched_type": payload.matched_type, "matched_id": payload.matched_id, "matched_label": payload.matched_label,
-              "journal_entry_id": None, "prev_match_status": None, "auto_suspensed": payload.matched_type == "suspense"}
+              "journal_entry_id": None, "prev_match_status": None, "auto_suspensed": payload.matched_type == "suspense",
+              "tds_amount": (tds or {}).get("tds_amount", 0.0), "tds_section": (tds or {}).get("tds_section", "")}
     # txn still carries the OLD journal_entry_id/matched_* in memory — clear
     # them before re-posting so _auto_post_for_match snapshots the record's
     # freshly-reverted status, not the stale one.
@@ -2374,7 +2424,8 @@ async def edit_match_transaction(txn_id: str, payload: ManualMatchInput, current
         try:
             entry_id = await _auto_post_for_match(
                 txn.get("company_id", ""), txn,
-                {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label}, current_user.id,
+                {"type": payload.matched_type, "id": payload.matched_id, "label": payload.matched_label, **(tds or {})},
+                current_user.id,
             )
         except HTTPException:
             # the old entry is already reversed: park the line so Bank still equals the statement, then report
@@ -2426,7 +2477,7 @@ async def unmatch_transaction(txn_id: str, payload: UnmatchInput = UnmatchInput(
     await db.bank_transactions.update_one(
         {"id": txn_id},
         {"$set": {"matched_type": None, "matched_id": None, "matched_label": None, "journal_entry_id": None,
-                  "prev_match_status": None, "auto_suspensed": False}}
+                  "prev_match_status": None, "auto_suspensed": False, "tds_amount": 0.0, "tds_section": ""}}
     )
     await _log_recon_audit(txn, "unmatched", current_user, previous_match=previous_match, reason=payload.reason)
     return {"success": True}
