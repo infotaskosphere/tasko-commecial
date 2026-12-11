@@ -8,6 +8,7 @@ const MODULES = [
   { name: "CompliGenie", logo: "/compligenie-logo.png", description: "Never miss a compliance obligation.", route: "/compliance-dashboard", tone: "orange" },
   { name: "LeadSense", logo: "/leadsense-logo.png", description: "Manage leads and convert opportunities.", route: "/client-proposals-dashboard", tone: "purple" },
   { name: "People Matrix", logo: "/people-matrix-logo.png", description: "HRMS, attendance, payroll and people.", route: "/people-matrix", tone: "pink" },
+  { name: "AIWeave", logo: "/aiweave-logo-lite.png", description: "AI document intelligence for your records.", route: "/aiweave", tone: "violet" },
 ];
 
 const BENEFITS = [
@@ -176,7 +177,7 @@ export default function ModernOneNexaHome() {
         <section id="modules" className="border-y border-slate-200 bg-white py-20">
           <div className="mx-auto w-full max-w-7xl px-5 sm:px-8">
             <div className="mx-auto mb-12 max-w-3xl text-center"><p className="text-[11px] font-bold uppercase tracking-[.18em] text-blue-600">Our products</p><h2 className="mt-2 text-3xl font-black tracking-[-.045em] text-slate-950 sm:text-4xl">Powerful modules for every business need</h2><p className="mt-4 text-base leading-7 text-slate-600">Choose the products you need. Every module is available at the same simple annual price.</p></div>
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-5">{MODULES.map(module => <ModuleCard key={module.name} module={module} />)}</div>
+            <div className="grid gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">{MODULES.map(module => <ModuleCard key={module.name} module={module} />)}</div>
           </div>
         </section>
 
@@ -190,14 +191,14 @@ export default function ModernOneNexaHome() {
         <section id="pricing" className="bg-white py-20">
           <div className="mx-auto w-full max-w-7xl px-5 sm:px-8">
             <div className="mx-auto mb-12 max-w-3xl text-center"><p className="text-[11px] font-bold uppercase tracking-[.18em] text-blue-600">Simple pricing</p><h2 className="mt-2 text-3xl font-black tracking-[-.045em] text-slate-950 sm:text-4xl">Every module. ₹2,999 per year.</h2><p className="mt-4 text-base text-slate-600">No confusing packages. Activate the products your business needs and expand whenever you are ready.</p></div>
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-5">{MODULES.map(module=><ModuleCard key={"price-"+module.name} module={module} compact />)}</div>
+            <div className="grid gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">{MODULES.map(module=><ModuleCard key={"price-"+module.name} module={module} compact />)}</div>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-xs font-semibold text-slate-500"><span>✓ One simple annual price</span><span>✓ Activate only what you need</span><span>✓ Add modules anytime</span></div>
           </div>
         </section>
 
         <section className="bg-slate-50 py-12"><div className="mx-auto grid w-full max-w-7xl gap-3 px-5 sm:grid-cols-2 sm:px-8 lg:grid-cols-4">{BENEFITS.map(({title,icon:Icon})=><div key={title} className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4"><Icon size={18} className="shrink-0 text-blue-600"/><span className="text-sm font-bold text-slate-800">{title}</span></div>)}</div></section>
 
-        <section id="faq" className="bg-white py-20"><div className="mx-auto w-full max-w-4xl px-5 sm:px-8"><div className="text-center"><p className="text-[11px] font-bold uppercase tracking-[.18em] text-blue-600">FAQs</p><h2 className="mt-2 text-3xl font-black tracking-[-.04em]">Questions, answered.</h2></div><div className="mt-10 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">{[["What does OneNexa include?","OneNexa connects Taskosphere, Finix, CompliGenie, LeadSense and People Matrix in one business platform."],["What is the price?","Each listed module is ₹2,999 per year."],["Can I activate only one module?","Yes. Modules can be activated according to the capabilities your business needs."],["Can I add more modules later?","Yes. You can expand your OneNexa workspace by adding additional modules." ]].map(([question,answer])=><details key={question} className="p-5"><summary className="cursor-pointer list-none font-bold text-slate-900">{question}</summary><p className="mt-3 text-sm leading-6 text-slate-600">{answer}</p></details>)}</div></div></section>
+        <section id="faq" className="bg-white py-20"><div className="mx-auto w-full max-w-4xl px-5 sm:px-8"><div className="text-center"><p className="text-[11px] font-bold uppercase tracking-[.18em] text-blue-600">FAQs</p><h2 className="mt-2 text-3xl font-black tracking-[-.04em]">Questions, answered.</h2></div><div className="mt-10 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">{[["What does OneNexa include?","OneNexa connects Taskosphere, Finix, CompliGenie, LeadSense, People Matrix and AIWeave in one business platform."],["What is the price?","Each listed module is ₹2,999 per year."],["Can I activate only one module?","Yes. Modules can be activated according to the capabilities your business needs."],["Can I add more modules later?","Yes. You can expand your OneNexa workspace by adding additional modules." ]].map(([question,answer])=><details key={question} className="p-5"><summary className="cursor-pointer list-none font-bold text-slate-900">{question}</summary><p className="mt-3 text-sm leading-6 text-slate-600">{answer}</p></details>)}</div></div></section>
 
         <section className="relative overflow-hidden bg-[linear-gradient(135deg,#102A56_0%,#0b426d_55%,#087f75_100%)] py-16 text-white"><div className="mx-auto max-w-4xl px-5 text-center sm:px-8"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-emerald-200">Ready to transform your business?</p><h2 className="mt-3 text-3xl font-black tracking-[-.045em] sm:text-5xl">Get started with OneNexa today.</h2><p className="mx-auto mt-4 max-w-2xl text-white/75">All modules are just ₹2,999 per year. Bring your business functions together in one modern workspace.</p><div className="mt-8 flex flex-wrap justify-center gap-3"><Link to="/login" className="inline-flex items-center rounded-xl bg-white px-6 py-3.5 text-sm font-bold text-[#102A56]">Get Started <ArrowRight size={16} className="ml-2"/></Link><a href="#modules" className="inline-flex items-center rounded-xl border border-white/25 bg-white/10 px-6 py-3.5 text-sm font-bold text-white">View Modules</a></div></div></section>
       </main>

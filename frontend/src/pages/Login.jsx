@@ -211,6 +211,7 @@ export default function Login() {
     { name: "People Matrix", category: "People & HR", logo: "/people-matrix-logo.png" },
     { name: "CompliGenie", category: "Compliance", logo: "/compligenie-logo.png" },
     { name: "LeadSense", category: "Growth & leads", logo: "/leadsense-logo.png" },
+    { name: "AIWeave", category: "AI document intelligence", logo: "/aiweave-logo-lite.png" },
   ];
 
   return (
@@ -226,8 +227,8 @@ export default function Login() {
         <header className="flex h-[82px] shrink-0 items-center justify-between border-b border-slate-200/80 bg-white px-6 sm:px-10 xl:px-14">
           <Link to="/" className="inline-flex items-center"><img src="/onenexa-logo.png" alt="ONENEXA" className="h-12 w-auto max-w-[230px] object-contain" /></Link>
           <nav className="flex items-center gap-5">
-            <Link to="/" className="hidden items-center gap-2 text-sm font-semibold text-slate-500 hover:text-[#102f62] sm:inline-flex"><Globe2 size={15} /> Explore ONENEXA</Link>
-            <Link to="/" className="border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#102f62] transition hover:border-slate-300 hover:bg-slate-50">Request a demo</Link>
+            <Link to="/" className="hidden items-center gap-2 whitespace-nowrap text-sm font-semibold text-slate-500 hover:text-[#102f62] tablet:inline-flex"><Globe2 size={15} /> Explore ONENEXA</Link>
+            <Link to="/" className="whitespace-nowrap border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#102f62] transition hover:border-slate-300 hover:bg-slate-50">Request a demo</Link>
           </nav>
         </header>
         <div className="grid flex-1 lg:grid-cols-[minmax(0,1fr)_410px]">
@@ -243,7 +244,7 @@ export default function Login() {
               <section className="mt-12 border-y border-slate-200/80 py-7">
                 <p className="text-[10px] font-bold uppercase tracking-[.2em] text-slate-400">OneNexa product ecosystem</p>
                 <p className="mt-1 text-sm font-semibold text-[#173c70]">Purpose-built products. One connected platform.</p>
-                <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+                <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3">
                   {productSuite.map((product) => <div key={product.name} className="group min-w-0 border border-slate-200 bg-white/90 px-4 py-4 transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-[0_14px_32px_rgba(15,23,42,.07)]">
                     <div className="flex h-12 items-center"><img src={product.logo} alt={product.name} className="max-h-10 max-w-[132px] object-contain" loading="lazy" /></div>
                     <div className="mt-3 border-t border-slate-100 pt-3"><p className="text-xs font-extrabold text-[#173c70]">{product.name}</p><p className="mt-1 text-[10px] text-slate-400">{product.category}</p></div>

@@ -67,3 +67,7 @@ body[data-business-route="/users"] #root main [style*="linear-gradient"]>div:has
 @media(max-width:640px){#root #top-module-switcher-bar button[id^="nav-tab-"]{width:104px!important;min-width:104px!important;max-width:104px!important}body[data-business-route="/accounting-reports"] [role="tablist"]{grid-template-columns:repeat(3,minmax(125px,1fr))!important;overflow-x:auto!important}body[data-business-route="/chart-of-accounts"] .ts-chart-account-tabs{grid-template-columns:repeat(3,minmax(125px,1fr))!important;overflow-x:auto!important}}
 html.dark #root #top-module-switcher-bar{background:#0B1329!important;border-bottom-color:#1E293B!important}
 html.dark #root #top-module-switcher-bar button[id^="nav-tab-"]:not([data-active="true"]):not([aria-current="page"]){color:#94A3B8!important}
+
+/* Phones: banner sub-lines may wrap instead of being clipped by the banner edge (titles stay on one line). */
+@media(max-width:640px){#root main [style*="linear-gradient"]:not([id^="section-"]):has(h1) :is(div,p){white-space:normal!important}}
+@media(max-width:640px){#root main [style*="linear-gradient"]:has(h1)>div:has(h1)>:last-child>div:has(h1,p){flex-shrink:1!important;min-width:0!important;white-space:normal!important}}
