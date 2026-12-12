@@ -4487,7 +4487,7 @@ export const InvoiceForm = ({ open, onClose, editingInv, companies, clients, lea
         try { localStorage.removeItem(INV_DRAFT_KEY); } catch {}
       } else {
         savedInvoice = await api.post('/invoices', payload);
-        try { localStorage.removeItem(INV_DRAFT_KEY); } catch {}
+        if (!prefill) { try { localStorage.removeItem(INV_DRAFT_KEY); } catch {} }   // a form opened from a bank line never touched the Sales draft
       }
 
       // Partial Payment is an actual receipt, not a display-only deduction.
@@ -4547,7 +4547,7 @@ export const InvoiceForm = ({ open, onClose, editingInv, companies, clients, lea
       onClose();
     } catch (err) { toast.error(err.response?.data?.detail || 'Failed to save invoice'); }
     finally { setLoading(false); }
-  }, [form, totals, editingInv, onSuccess, onSaved, onClose]);
+  }, [form, totals, editingInv, onSuccess, onSaved, prefill, onClose]);
 
   const labelCls = "text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block";
   const inputCls = `h-11 rounded-xl text-sm border-slate-200 dark:border-slate-600 focus:border-blue-400 ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-white'}`;

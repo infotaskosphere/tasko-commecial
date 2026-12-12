@@ -99,3 +99,31 @@ def test_invoice_numbers_continue_the_sales_sequence(inv, monkeypatch):
             await make(n1)                                        # the same number cannot be used twice
         assert e.value.status_code == 400
     run(go())
+
+
+def test_created_invoice_larger_than_the_bank_line_stays_part_paid_and_unmatch_restores(inv, monkeypatch):
+    import backend.bank_accounts as ba
+    from backend.modules.finix_ai.banking.models_banking import ManualMatchInput
+    monkeypatch.setattr(ba, "require_finix_action", lambda *a, **k: None)
+
+    async def go():
+        await _chart(inv)
+        await inv.db.bank_transactions.insert_one({"id": "T1", "company_id": "C1", "bank_account_id": "B1", "date": "2026-11-28",
+                                                   "description": "UPI", "debit": 0.0, "credit": 29500.0})
+        item = {**ITEM, "gst_rate": 18, "cgst_rate": 9, "sgst_rate": 9, "cgst_amount": 2655, "sgst_amount": 2655, "total_amount": 34810}
+        created = await inv.m.create_invoice(inv.m.InvoiceCreate(invoice_type="tax_invoice", company_id="C1", invoice_no="INV/26-27/300", client_name="SUMIT",
+                                             invoice_date="2026-11-28", items=[item], status="sent", total_taxable=29500, total_gst=5310,
+                                             grand_total=34810, amount_due=34810), USER)
+        sid = created.id if hasattr(created, "id") else created["id"]
+        await ba.manual_match_transaction("T1", ManualMatchInput(matched_type="sale", matched_id=sid, matched_label="x"), USER)
+        s = await inv.db.invoices.find_one({"id": sid})
+        b = await _balances(inv.db)
+        print("PART", s["status"], s["amount_paid"], s["amount_due"], b)
+        assert s["status"] == "partially_paid" and s["amount_paid"] == 29500 and s["amount_due"] == 5310
+        assert b["1010"] == 29500 and b["1100"] == 5310 and b["4000"] == -29500 and b["2100"] == -5310 if "2100" in b else True
+        await ba.unmatch_transaction("T1", ba.UnmatchInput(), USER)
+        s = await inv.db.invoices.find_one({"id": sid})
+        b = await _balances(inv.db)
+        assert s["status"] == "sent" and s["amount_due"] == 34810 and b.get("1010", 0) == 0
+        assert b["1100"] == 34810                                  # the sale itself stays in the books, only the receipt is undone
+    run(go())
