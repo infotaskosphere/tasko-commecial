@@ -3027,6 +3027,19 @@ async def _find_purchases_sorted(q: dict, sort_by: str, sort_dir: str, skip: int
     return await cur.to_list(limit)
 
 
+async def _heal_bank_settled_purchases(q: dict) -> int:
+    """Bills settled from the bank before the register fields were kept in step still show Outstanding: fix them once."""
+    fixed = 0
+    stale = {**q, "paid_bank_txn_id": {"$exists": True}, "status": "outstanding", "payment_status": {"$in": ["paid", "partially_paid"]}}
+    for b in await db.purchase_invoices.find(stale, {"_id": 0, "id": 1, "grand_total": 1, "paid_amount": 1, "payment_status": 1}).to_list(500):
+        paid = round(float(b.get("paid_amount") or 0), 2)
+        total = float(b.get("grand_total") or 0)
+        await db.purchase_invoices.update_one({"id": b["id"]}, {"$set": {
+            "status": b["payment_status"], "amount_paid": paid, "amount_due": round(max(0.0, total - paid), 2)}})
+        fixed += 1
+    return fixed
+
+
 @router.get("/purchase-invoices")
 async def list_purchase_invoices(
     client_id: Optional[str] = Query(None),
@@ -3055,6 +3068,7 @@ async def list_purchase_invoices(
         current_user, company_id=company_id, client_id=client_id, search=search, status=status_filter,
         supplier=supplier, date_from=date_from, date_to=date_to, amount_min=amount_min, amount_max=amount_max,
         ledger=ledger, source=source, tally=tally, review=review, gst_type=gst_type)
+    await _heal_bank_settled_purchases(q)
     total = await db.purchase_invoices.count_documents(q)
     items = await _find_purchases_sorted(q, sort_by, sort_dir, (page - 1) * page_size, page_size)
     names = await _company_name_map(current_user)

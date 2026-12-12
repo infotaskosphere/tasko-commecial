@@ -271,6 +271,8 @@ function BankAccountsInner() {
   const [matchDialog, setMatchDialog] = useState(null);
   const [linkAsk, setLinkAsk] = useState(null);        // { txn, invoiceId, label, data } — tie a bank line to a receipt entered by hand
   const [linkBusy, setLinkBusy] = useState(false);
+  const lastMatchError = useRef('');
+  const [matchFail, setMatchFail] = useState(null);       // { txn, doc, kind, reason }: document saved but the bank line is not matched yet
   const [createFor, setCreateFor] = useState(null);       // bank line we are creating an invoice / bill for
   const [dlgMode, setDlgMode] = useState('match');        // Edit Match pop-up: 'match' (post to the books) | 'link' (tie to receipts already recorded)
   const [linkTicks, setLinkTicks] = useState({});         // invoice id -> { inv, receipts } for the ticked invoices
@@ -1007,7 +1009,7 @@ function BankAccountsInner() {
         try {
           const { data } = await api.post('/tds/shortfall-check', {
             side: matched_type, invoice_id: inv.id, amount: Number(isDebit ? txn.debit : txn.credit) || 0, payment_date: txn.date || '' });
-          if (data?.matches?.length) { setTdsChoice({ apply: false }); setTdsAsk({ txn, inv, score }); return; }
+          if (data?.matches?.length) { setTdsChoice({ apply: false }); setTdsAsk({ txn, inv, score }); return 'tds'; }
         } catch { /* no check possible: carry on as an ordinary match */ }
       }
       const payload = { matched_type, matched_id: inv.id, matched_label, post_journal: true, confidence: score ?? null,
@@ -1025,9 +1027,12 @@ function BankAccountsInner() {
 
       // Trigger auto matching for similar items
       await checkAndAutoMatchSimilar(txn, inv, 'invoice');
+      return true;
     } catch (err) {
-      if (isReceiptExists(err)) { offerReceiptLink(txn, inv.id, `${invNumber(inv) || ''} · ${invParty(inv) || ''}`); return; }
+      if (isReceiptExists(err)) { offerReceiptLink(txn, inv.id, `${invNumber(inv) || ''} · ${invParty(inv) || ''}`); return 'link'; }
       toast.error(err.response?.data?.detail || 'Failed to match');
+      lastMatchError.current = err.response?.data?.detail || 'Failed to match';
+      return false;
     }
   };
 
@@ -1057,24 +1062,32 @@ function BankAccountsInner() {
   };
 
   // One-click: park directly to Suspense from the transaction row, no dialog.
-  // A document was just created for this bank line: match the line to it (posts the ledger once).
+  // A document was just created for this bank line: match the line to it with the normal match flow, so the TDS
+  // question, the duplicate-receipt guard and the ledger posting all behave exactly as for any other match.
   const matchToCreated = async (kind, doc) => {
     const txn = createFor;
     if (!txn || !doc?.id) return;
-    const label = kind === 'sale'
-      ? `${doc.invoice_no || '—'} · ${doc.client_name || '—'}`
-      : `${doc.invoice_no || '—'} · ${doc.supplier_name || '—'}`;
-    const payload = { matched_type: kind, matched_id: doc.id, matched_label: label, post_journal: true };
-    try {
-      if (txn.matched_type) await api.post(`/bank-transactions/${txn.id}/edit-match`, payload);
-      else await api.post(`/bank-transactions/${txn.id}/match`, payload);
-      toast.success('Created and matched · ledger updated');
-    } catch (err) {
-      toast.error(`${kind === 'sale' ? 'Invoice' : 'Bill'} was created, but matching failed: ${err.response?.data?.detail || 'try Match on this line'}`);
-    }
-    setMatchDialog(null);
     setCreateFor(null);
-    if (selected?.id) await fetchTransactions(selected.id);
+    lastMatchError.current = '';
+    const out = await confirmMatch(txn, doc, null);
+    if (out === false) setMatchFail({ txn, doc, kind, reason: lastMatchError.current });
+    else if (out === true) toast.success(`${kind === 'sale' ? 'Invoice' : 'Bill'} created and matched`);
+  };
+
+  const retryMatchFail = async () => {
+    const f = matchFail; if (!f) return;
+    lastMatchError.current = '';
+    const out = await confirmMatch(f.txn, f.doc, null);
+    if (out === false) setMatchFail({ ...f, reason: lastMatchError.current }); else setMatchFail(null);
+  };
+
+  const deleteCreatedDoc = async () => {
+    const f = matchFail; if (!f) return;
+    if (!window.confirm(`Delete ${f.kind === 'sale' ? 'invoice' : 'bill'} ${invNumber(f.doc)}? It was created from this bank line and is not matched.`)) return;
+    try {
+      await api.delete(f.kind === 'sale' ? `/invoices/${f.doc.id}` : `/purchase-invoices/${f.doc.id}`);
+      toast.success('Deleted'); setMatchFail(null);
+    } catch (err) { toast.error(err.response?.data?.detail || 'Could not delete it'); }
   };
 
   const parkToSuspense = async (txn) => {
@@ -1775,6 +1788,23 @@ function BankAccountsInner() {
 
       <CreateFromBankLine txn={createFor} companyId={selected?.company_id} companies={companies} isDark={isDark}
         onClose={() => setCreateFor(null)} onCreated={matchToCreated} />
+
+      <Dialog open={!!matchFail} onOpenChange={(o) => { if (!o) setMatchFail(null); }}>
+        <DialogContent className="rounded-none p-0 sm:max-w-md" data-testid="match-fail-dialog">
+          <DialogHeader className="px-5 py-4 text-white bg-gradient-to-r from-[#0d3b66] to-[#2a75b3]">
+            <DialogTitle className="text-white">Saved, but not matched yet</DialogTitle>
+            <DialogDescription className="text-blue-100">{matchFail?.kind === 'sale' ? 'Invoice' : 'Bill'} {invNumber(matchFail?.doc)} exists.</DialogDescription>
+          </DialogHeader>
+          <div className="px-5 pb-5 space-y-3 text-sm">
+            <p className="text-slate-700">{matchFail?.reason || 'The bank line could not be matched.'}</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={deleteCreatedDoc} className="px-3 py-1.5 text-xs font-bold border border-rose-300 text-rose-700 hover:bg-rose-50">Delete it</button>
+              <button type="button" onClick={() => setMatchFail(null)} className="px-3 py-1.5 text-xs font-bold border border-slate-300 text-slate-700 hover:bg-slate-50">Keep, match later</button>
+              <button type="button" onClick={retryMatchFail} data-testid="match-retry" className="px-3 py-1.5 text-xs font-bold text-white bg-[#0d3b66]">✓ Try matching again</button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Match / Edit Match dialog */}
       {/* "Is the shortfall TDS?" — asked once, before a bank line is matched to an invoice / bill that it under-pays */}

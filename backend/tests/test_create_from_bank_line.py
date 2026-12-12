@@ -127,3 +127,18 @@ def test_created_invoice_larger_than_the_bank_line_stays_part_paid_and_unmatch_r
         assert s["status"] == "sent" and s["amount_due"] == 34810 and b.get("1010", 0) == 0
         assert b["1100"] == 34810                                  # the sale itself stays in the books, only the receipt is undone
     run(go())
+
+
+def test_old_bank_settled_bill_is_healed_when_the_register_loads(inv):
+    async def go():
+        await inv.db.purchase_invoices.insert_one({"id": "P1", "company_id": "C1", "supplier_name": "V", "invoice_no": "B", "grand_total": 5900,
+                                                   "status": "outstanding", "amount_paid": 0, "amount_due": 5900,
+                                                   "payment_status": "paid", "paid_amount": 5900, "paid_bank_txn_id": "T9"})
+        await inv.db.purchase_invoices.insert_one({"id": "P2", "company_id": "C1", "supplier_name": "V", "invoice_no": "C", "grand_total": 100,
+                                                   "status": "outstanding", "amount_paid": 0, "amount_due": 100})
+        assert await inv.m._heal_bank_settled_purchases({"company_id": "C1"}) == 1
+        p = await inv.db.purchase_invoices.find_one({"id": "P1"})
+        assert p["status"] == "paid" and p["amount_paid"] == 5900 and p["amount_due"] == 0
+        assert (await inv.db.purchase_invoices.find_one({"id": "P2"}))["status"] == "outstanding"      # untouched
+        assert await inv.m._heal_bank_settled_purchases({"company_id": "C1"}) == 0                     # idempotent
+    run(go())
