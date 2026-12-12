@@ -270,6 +270,8 @@ function BankAccountsInner() {
   const [matchDialog, setMatchDialog] = useState(null);
   const [linkAsk, setLinkAsk] = useState(null);        // { txn, invoiceId, label, data } — tie a bank line to a receipt entered by hand
   const [linkBusy, setLinkBusy] = useState(false);
+  const [dlgMode, setDlgMode] = useState('match');        // Edit Match pop-up: 'match' (post to the books) | 'link' (tie to receipts already recorded)
+  const [linkTicks, setLinkTicks] = useState({});         // invoice id -> { inv, receipts } for the ticked invoices
   const [tdsAsk, setTdsAsk] = useState(null);          // { txn, inv, score } waiting for the TDS question
   const [tdsChoice, setTdsChoice] = useState({ apply: false });
   const [auditDialog, setAuditDialog] = useState(null);
@@ -691,6 +693,32 @@ function BankAccountsInner() {
   };
 
   // The invoice already has a receipt entered by hand: offer to tie this bank line to it instead of posting the money twice.
+  useEffect(() => { setDlgMode('match'); setLinkTicks({}); }, [matchDialog?.txn?.id]);
+  const toggleLinkTick = async (inv) => {
+    if (linkTicks[inv.id]) { setLinkTicks(({ [inv.id]: _drop, ...rest }) => rest); return; }
+    try {
+      const { data } = await api.get(`/bank-transactions/${matchDialog.txn.id}/link-candidates`, { params: { invoice_id: inv.id } });
+      setLinkTicks((t) => ({ ...t, [inv.id]: { inv, receipts: (data.receipts || []).filter((r) => !r.linked_to_other_line) } }));
+    } catch (e) { toast.error(e.response?.data?.detail || 'Could not load the receipts of this invoice'); }
+  };
+  const linkTicked = Object.values(linkTicks);
+  const linkReceiptIds = linkTicked.flatMap((t) => t.receipts.map((r) => r.id));
+  const linkTotal = Math.round(linkTicked.reduce((a, t) => a + t.receipts.reduce((x, r) => x + Number(r.amount || 0), 0), 0) * 100) / 100;
+  const linkBank = Number(matchDialog?.txn?.credit || 0);
+  const linkLeft = Math.round((linkBank - linkTotal) * 100) / 100;
+  const linkFits = linkReceiptIds.length > 0 && Math.abs(linkLeft) <= 1;
+  const runLinkTicked = async () => {
+    if (!matchDialog?.txn || !linkFits) return;
+    setLinkBusy(true);
+    try {
+      await api.post(`/bank-transactions/${matchDialog.txn.id}/link-receipt`, { payment_ids: linkReceiptIds });
+      toast.success(`Linked to ${linkReceiptIds.length} receipt${linkReceiptIds.length > 1 ? 's' : ''} · nothing posted twice`);
+      setMatchDialog(null); setLinkTicks({});
+      await fetchTransactions(selected.id);
+    } catch (e) { toast.error(e.response?.data?.detail || 'Failed to link'); }
+    finally { setLinkBusy(false); }
+  };
+
   const offerReceiptLink = async (txn, invoiceId, label) => {
     try {
       const { data } = await api.get(`/bank-transactions/${txn.id}/link-candidates`, { params: { invoice_id: invoiceId } });
@@ -1839,7 +1867,7 @@ function BankAccountsInner() {
       </Dialog>
 
       <Dialog open={!!matchDialog} onOpenChange={(o) => { if (!o) setMatchDialog(null); }}>
-        <DialogContent className="sm:max-w-3xl">
+        <DialogContent className="sm:max-w-3xl max-h-[94dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{matchDialog?.mode === 'edit' ? 'Edit Match' : 'Match Transaction'}</DialogTitle>
           </DialogHeader>
@@ -1873,6 +1901,16 @@ function BankAccountsInner() {
                   </button>
                 </div>
               </div>
+
+              {dialogTab === 'invoice' && Number(matchDialog.txn.credit || 0) > 0 && (
+                <div className="flex items-center gap-2" data-testid="match-link-tabs">
+                  {[['match', 'Match', 'Post this deposit to the books'], ['link', 'Link', 'Tie it to receipts already recorded on the invoices']].map(([k, label, tip]) => (
+                    <button key={k} type="button" title={tip} onClick={() => setDlgMode(k)} data-testid={`mode-${k}`}
+                      className={`px-4 py-1.5 text-xs font-bold border ${dlgMode === k ? 'bg-[#0d3b66] border-[#0d3b66] text-white' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>{label}</button>
+                  ))}
+                  {dlgMode === 'link' && <span className="text-[11px] text-slate-500">Tick the invoices this deposit paid; their recorded receipts are added up.</span>}
+                </div>
+              )}
 
               <div className="relative">
                 <Search className="h-4 w-4 absolute left-3 top-3 text-slate-400" />
@@ -1976,7 +2014,7 @@ function BankAccountsInner() {
                     </>
                   )}
 
-                  <div className="max-h-[360px] overflow-y-auto divide-y border rounded-xl">
+                  <div className="max-h-[min(360px,34dvh)] overflow-y-auto divide-y border rounded-xl">
                     {invoiceLoading ? (
                       <div className="p-6 text-center"><MiniLoader height={22} /></div>
                     ) : filteredInvoices.length === 0 ? (
@@ -2003,9 +2041,14 @@ function BankAccountsInner() {
                         .map(inv => ({ inv, score: scoreInvoiceMatch(matchDialog.txn, inv) }))
                         .sort((a, b) => b.score - a.score)
                         .map(({ inv, score }) => (
-                          <button key={inv.id} onClick={() => confirmMatch(matchDialog.txn, inv, score)}
-                            className="w-full text-left p-3 hover:bg-blue-50 flex items-center justify-between gap-3 dark:hover:bg-slate-700/60">
-                            <div className="min-w-0">
+                          <button key={inv.id} onClick={() => (dlgMode === 'link' && Number(matchDialog.txn.credit || 0) > 0 ? toggleLinkTick(inv) : confirmMatch(matchDialog.txn, inv, score))}
+                            className={`w-full text-left p-3 hover:bg-blue-50 flex items-center justify-between gap-3 dark:hover:bg-slate-700/60 ${linkTicks[inv.id] ? 'bg-blue-50' : ''}`}>
+                            {dlgMode === 'link' && Number(matchDialog.txn.credit || 0) > 0 && (
+                              <span data-testid="link-tick" className={`h-4 w-4 flex-shrink-0 border-2 flex items-center justify-center ${linkTicks[inv.id] ? 'bg-[#0d3b66] border-[#0d3b66]' : 'border-slate-500'}`}>
+                                {linkTicks[inv.id] && <span className="text-white text-[11px] font-black leading-none">✓</span>}
+                              </span>
+                            )}
+                            <div className="min-w-0 flex-1">
                               <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
                                 {invNumber(inv) || '—'} · {invParty(inv) || '—'}
                               </p>
@@ -2077,11 +2120,30 @@ function BankAccountsInner() {
                 </div>
               )}
 
-              <p className="text-[11px] text-slate-400">
+              {dlgMode === 'link' && dialogTab === 'invoice' && Number(matchDialog.txn.credit || 0) > 0 && (
+                <div className="border border-slate-300" data-testid="link-footer">
+                  {linkTicked.length === 0 ? <p className="px-3 py-2 text-xs text-slate-500">No invoice ticked yet.</p> : linkTicked.map((t) => (
+                    <div key={t.inv.id} className="flex justify-between gap-3 px-3 py-1.5 text-xs border-b border-slate-200">
+                      <span className="truncate">{invNumber(t.inv)} · {t.receipts.length ? `${t.receipts.length} receipt${t.receipts.length > 1 ? 's' : ''}` : <b className="text-amber-700">no receipt recorded</b>}</span>
+                      <b>{fmtC(t.receipts.reduce((x, r) => x + Number(r.amount || 0), 0))}</b>
+                    </div>
+                  ))}
+                  <div className="flex justify-between px-3 py-1.5 text-xs"><span>Bank line</span><b>{fmtC(linkBank)}</b></div>
+                  <div className={`flex justify-between px-3 py-1.5 text-xs font-bold ${linkFits ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                    <span>{linkFits ? '✓ Fully accounted for · nothing posted twice' : linkLeft > 0 ? 'Still to account for' : 'Receipts are more than the bank line by'}</span>
+                    {!linkFits && <span>{fmtC(Math.abs(linkLeft))}</span>}
+                  </div>
+                  <button type="button" disabled={!linkFits || linkBusy} onClick={runLinkTicked} data-testid="link-ticked"
+                    className="w-full px-3 py-2.5 text-sm font-bold text-white bg-[#1769ff] hover:bg-[#0f57e0] disabled:opacity-40 disabled:cursor-not-allowed">
+                    {linkBusy ? 'Linking…' : `✓ Link ${linkReceiptIds.length || ''} receipt${linkReceiptIds.length === 1 ? '' : 's'}`}
+                  </button>
+                </div>
+              )}
+              {!(dlgMode === 'link' && dialogTab === 'invoice' && Number(matchDialog.txn.credit || 0) > 0) && <p className="text-[11px] text-slate-400">
                 {dialogTab === 'invoice'
                   ? `Confirming will ${matchDialog.mode === 'edit' ? 'reverse the previous reconciliation and create a new one' : 'create a new reconciliation'} — invoice status, ledger and dashboard update automatically.`
                   : 'Posting will create a journal entry (Dr chosen head / Cr Bank for debits, reverse for credits). Use Suspense when you\'re not sure yet — reclassify later.'}
-              </p>
+              </p>}
             </div>
           )}
         </DialogContent>

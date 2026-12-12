@@ -77,3 +77,34 @@ def test_link_from_suspense_removes_the_parking_entry(inv, monkeypatch):
         assert b["1010"] == 11800 and b.get("9998", 0) == 0               # one Bank entry, Suspense cleared
         assert round(sum(b.values()), 2) == 0
     run(go())
+
+
+def test_one_deposit_linked_to_receipts_of_two_invoices(inv, monkeypatch):
+    import backend.bank_accounts as ba
+    monkeypatch.setattr(ba, "require_finix_action", lambda *a, **k: None)
+
+    async def go():
+        await _chart(inv)
+        for i, (n, amt) in enumerate((("INV-130", 18500), ("INV-129", 11000)), 1):
+            await inv.db.invoices.insert_one({"id": f"S{i}", "company_id": "C1", "invoice_no": n, "client_name": "Esquare", "invoice_type": "tax_invoice",
+                                              "status": "sent", "invoice_date": "2026-08-27", "total_taxable": amt / 1.18, "total_gst": amt - amt / 1.18,
+                                              "grand_total": amt, "amount_paid": 0, "amount_due": amt})
+        r1 = await inv.m.record_payment(inv.m.PaymentCreate(invoice_id="S1", amount=18500, payment_date="2026-11-05", payment_mode="neft"), USER)
+        r2 = await inv.m.record_payment(inv.m.PaymentCreate(invoice_id="S2", amount=11000, payment_date="2026-11-05", payment_mode="neft"), USER)
+        await inv.db.bank_transactions.insert_one({"id": "T1", "company_id": "C1", "bank_account_id": "B1", "date": "2026-11-06",
+                                                   "description": "NEFT ESQUARE", "debit": 0.0, "credit": 29500.0})
+        before = await _balances(inv.db)
+        with pytest.raises(HTTPException) as e:                        # one receipt alone is short
+            await ba.link_bank_line_to_receipt("T1", ba.LinkReceiptInput(payment_ids=[r1["id"]]), USER)
+        assert e.value.status_code == 400
+        await ba.link_bank_line_to_receipt("T1", ba.LinkReceiptInput(payment_ids=[r1["id"], r2["id"]]), USER)
+        t = await inv.db.bank_transactions.find_one({"id": "T1"})
+        assert t["matched_type"] == "sale" and set(t["linked_payment_ids"]) == {r1["id"], r2["id"]} and "2 invoices" in t["matched_label"]
+        assert await _balances(inv.db) == before
+        assert (await inv.db.payments.find_one({"id": r2["id"]}))["bank_txn_id"] == "T1"
+        await ba.unmatch_transaction("T1", ba.UnmatchInput(), USER)
+        assert await _balances(inv.db) == before
+        for rid in (r1["id"], r2["id"]):
+            assert "bank_txn_id" not in await inv.db.payments.find_one({"id": rid})
+        assert (await inv.db.invoices.find_one({"id": "S1"}))["status"] == "paid"
+    run(go())

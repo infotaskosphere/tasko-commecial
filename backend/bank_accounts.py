@@ -1168,9 +1168,10 @@ async def _revert_match_effects(txn: dict, reverse_journal: bool = True):
     if txn.get("linked_payment_id"):
         # The line was linked to a receipt entered by hand: that receipt (and its entry) belongs to the invoice,
         # not to this bank line, so only the link is removed.
-        await db.payments.update_one({"id": txn["linked_payment_id"]}, {"$unset": {"bank_txn_id": ""}})
+        ids = list(txn.get("linked_payment_ids") or []) or [txn["linked_payment_id"]]
+        await db.payments.update_many({"id": {"$in": ids}}, {"$unset": {"bank_txn_id": ""}})
         if txn.get("id"):
-            await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {"linked_payment_id": None}})
+            await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {"linked_payment_id": None, "linked_payment_ids": []}})
         return
 
     if txn.get("journal_entry_id") and reverse_journal:
@@ -2489,7 +2490,8 @@ async def _learn_bank_signal_for_bill(txn: dict, matched_type: str, bill_id: str
 
 
 class LinkReceiptInput(BaseModel):
-    payment_id: str
+    payment_id: Optional[str] = None            # one receipt …
+    payment_ids: Optional[List[str]] = None     # … or several that together make up the deposit
 
 
 async def _link_candidates(txn: dict, invoice_id: str) -> list:
@@ -2533,37 +2535,55 @@ async def link_bank_line_to_receipt(txn_id: str, payload: LinkReceiptInput, curr
     parked = txn.get("matched_type") == "suspense"
     if txn.get("matched_type") and not parked:
         raise HTTPException(400, "This bank line is already matched. Unmatch it first.")
-    pay = await db.payments.find_one({"id": payload.payment_id}, {"_id": 0})
-    if not pay or pay.get("auto_generated") or pay.get("payment_mode") == "tds":
-        raise HTTPException(404, "That receipt was not found.")
-    inv = await db.invoices.find_one({"id": pay.get("invoice_id")}, {"_id": 0, "id": 1, "invoice_no": 1, "client_name": 1, "company_id": 1})
-    if not inv or str(inv.get("company_id") or "") != str(txn.get("company_id") or ""):
-        raise HTTPException(400, "That receipt belongs to a different company.")
-    if pay.get("bank_txn_id") and pay["bank_txn_id"] != txn_id:
-        raise HTTPException(409, "That receipt is already linked to another bank line.")
-    diff = round(float(pay.get("amount") or 0) - float(txn.get("credit") or 0), 2)
+    ids = list(dict.fromkeys([*(payload.payment_ids or []), *([payload.payment_id] if payload.payment_id else [])]))
+    if not ids:
+        raise HTTPException(400, "Choose at least one receipt to link.")
+    pays = []
+    for pid in ids:
+        pay = await db.payments.find_one({"id": pid}, {"_id": 0})
+        if not pay or pay.get("auto_generated") or pay.get("payment_mode") == "tds":
+            raise HTTPException(404, "That receipt was not found.")
+        if pay.get("bank_txn_id") and pay["bank_txn_id"] != txn_id:
+            raise HTTPException(409, "A chosen receipt is already linked to another bank line.")
+        pays.append(pay)
+    invs = {}
+    for pay in pays:
+        iv = invs.get(pay.get("invoice_id")) or await db.invoices.find_one(
+            {"id": pay.get("invoice_id")}, {"_id": 0, "id": 1, "invoice_no": 1, "client_name": 1, "company_id": 1})
+        if not iv or str(iv.get("company_id") or "") != str(txn.get("company_id") or ""):
+            raise HTTPException(400, "A chosen receipt belongs to a different company.")
+        invs[iv["id"]] = iv
+    total = round(sum(float(p.get("amount") or 0) for p in pays), 2)
+    diff = round(total - float(txn.get("credit") or 0), 2)
     if abs(diff) > 1.0:
-        raise HTTPException(400, f"The receipt (₹{float(pay.get('amount') or 0):,.2f}) and the bank line (₹{float(txn.get('credit') or 0):,.2f}) "
-                                 "are different amounts. Correct the receipt amount first, or match the bank line some other way.")
-    label = f"{inv.get('invoice_no') or ''} · {inv.get('client_name') or ''}".strip(" ·")
+        word = "receipt" if len(pays) == 1 else "receipts"
+        raise HTTPException(400, f"The {word} (₹{total:,.2f}) and the bank line (₹{float(txn.get('credit') or 0):,.2f}) are different amounts"
+                                 + (f" — ₹{abs(diff):,.2f} {'short' if diff < 0 else 'too much'}." if len(pays) > 1 else ".")
+                                 + " Correct the receipt amount first, or choose the right receipts.")
+    first = next(iter(invs.values()))
+    if len(invs) == 1:
+        label = f"{first.get('invoice_no') or ''} · {first.get('client_name') or ''}".strip(" ·")
+    else:
+        label = f"{len(invs)} invoices: " + ", ".join(str(v.get("invoice_no") or "") for v in invs.values()) + (f" · {first.get('client_name')}" if first.get("client_name") else "")
     reverted = False
     try:
         if parked:
-            await _revert_match_effects(txn)          # the Suspense entry comes out; the receipt already holds the money
+            await _revert_match_effects(txn)          # the Suspense entry comes out; the receipts already hold the money
             reverted = True
         await db.bank_transactions.update_one(
             {"id": txn_id},
-            {"$set": {"matched_type": "sale", "matched_id": inv["id"], "matched_label": label, "linked_payment_id": pay["id"],
+            {"$set": {"matched_type": "sale", "matched_id": first["id"], "matched_label": label, "linked_payment_id": pays[0]["id"],
+                      "linked_payment_ids": [p["id"] for p in pays],
                       "journal_entry_id": None, "auto_suspensed": False, "prev_match_status": None, "tds_amount": 0.0, "tds_section": ""},
              "$unset": {"suggested_match": ""}})
-        await db.payments.update_one({"id": pay["id"]}, {"$set": {"bank_txn_id": txn_id}})
+        await db.payments.update_many({"id": {"$in": [p["id"] for p in pays]}}, {"$set": {"bank_txn_id": txn_id}})
     except Exception:
         if reverted:
             await _restore_to_suspense(txn.get("company_id", ""), txn, current_user)
         raise
-    await _log_recon_audit(txn, "matched", current_user, new_match={"type": "sale", "id": inv["id"], "label": label},
-                           reason=f"Linked to the receipt of ₹{float(pay.get('amount') or 0):,.2f} dated {pay.get('payment_date')} (no new posting)")
-    return {"success": True, "linked_payment_id": pay["id"]}
+    await _log_recon_audit(txn, "matched", current_user, new_match={"type": "sale", "id": first["id"], "label": label},
+                           reason=f"Linked to {len(pays)} receipt(s) totalling ₹{total:,.2f} (no new posting)")
+    return {"success": True, "linked_payment_ids": [p["id"] for p in pays]}
 
 
 @router.post("/bank-transactions/{txn_id}/edit-match")
@@ -2662,7 +2682,7 @@ async def unmatch_transaction(txn_id: str, payload: UnmatchInput = UnmatchInput(
         {"id": txn_id},
         {"$set": {"matched_type": None, "matched_id": None, "matched_label": None, "journal_entry_id": None,
                   "prev_match_status": None, "auto_suspensed": False, "tds_amount": 0.0, "tds_section": "",
-                  "linked_payment_id": None}}
+                  "linked_payment_id": None, "linked_payment_ids": []}}
     )
     await _log_recon_audit(txn, "unmatched", current_user, previous_match=previous_match, reason=payload.reason)
     return {"success": True}
