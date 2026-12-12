@@ -2641,7 +2641,7 @@ const StatusPill = ({ inv }) => {
 // Selectable statuses exposed in the inline dropdown (overdue is computed, not stored)
 const INLINE_STATUSES = ['draft', 'sent', 'partially_paid', 'paid', 'cancelled'];
 
-const InlineStatusDropdown = ({ inv, onStatusChange, isDark, canEdit = false }) => {
+const InlineStatusDropdown = ({ inv, onStatusChange, onRecordPayment, isDark, canEdit = false }) => {
   const [open, setOpen]       = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   // Fixed-position coordinates — computed from the trigger button's screen rect
@@ -2702,8 +2702,18 @@ const InlineStatusDropdown = ({ inv, onStatusChange, isDark, canEdit = false }) 
   }, [open, recalcPos]);
 
   const handleSelect = async (newStatus) => {
-    if (newStatus === inv.status) { setOpen(false); return; }
-    
+    // Picking Partial again on a part-paid invoice records another receipt.
+    if (newStatus === inv.status && !(newStatus === 'partially_paid' && onRecordPayment && Number(inv.amount_due) > 0.009)) { setOpen(false); return; }
+
+    // Paid / Partial is a receipt: open the Record Payment pop-up (amount received, TDS, date, mode)
+    // instead of flipping the status, so the books always get a real payment entry.
+    if ((newStatus === 'paid' || newStatus === 'partially_paid') && onRecordPayment
+        && (inv.invoice_type || 'tax_invoice') === 'tax_invoice' && Number(inv.amount_due) > 0.009) {
+      setOpen(false);
+      onRecordPayment(inv);
+      return;
+    }
+
     if (newStatus === 'paid') {
       setOpen(false);
       setFetchingAccounts(true);
@@ -7102,18 +7112,18 @@ const fetchAll = useCallback(async () => {
       {/* STATS */}
       {((localStats?.total_invoices || 0) > 0 || (invoices?.length || 0) > 0) && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <StatCard label="Total Revenue" value={fmtC(localStats.total_revenue)} sub={`${localStats.total_invoices} invoices`} icon={IndianRupee} color={COLORS.mediumBlue} bg={`${COLORS.mediumBlue}12`} isDark={isDark} onClick={() => { setStatusFilter('all'); setFromDate(''); setToDate(''); setTimeout(() => invoiceListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80); }} />
-          <StatCard label="Outstanding" value={fmtC(localStats.total_outstanding)} sub={`${localStats.overdue_count} overdue`} icon={AlertCircle} color={COLORS.coral} bg={`${COLORS.coral}15`} isDark={isDark} onClick={() => { setStatusFilter('outstanding'); setFromDate(''); setToDate(''); setTimeout(() => invoiceListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80); }} />
+          <StatCard label="Total Revenue" value={fmtC(localStats.total_revenue)} sub={`${localStats.total_invoices} invoices`} icon={IndianRupee} color={COLORS.mediumBlue} bg={`${COLORS.mediumBlue}12`} isDark={isDark} onClick={() => { setStatusFilter('all'); setFromDate(''); setToDate(''); toast.success('List filtered below ↓'); }} />
+          <StatCard label="Outstanding" value={fmtC(localStats.total_outstanding)} sub={`${localStats.overdue_count} overdue`} icon={AlertCircle} color={COLORS.coral} bg={`${COLORS.coral}15`} isDark={isDark} onClick={() => { setStatusFilter('outstanding'); setFromDate(''); setToDate(''); toast.success('List filtered below ↓'); }} />
           <StatCard label="This Month" value={fmtC(localStats.month_revenue)} sub={`${localStats.month_invoices} invoices`} icon={TrendingUp} color={COLORS.emeraldGreen} bg={`${COLORS.emeraldGreen}12`} isDark={isDark}
             onClick={() => {
               const now = new Date();
               const first = format(new Date(now.getFullYear(), now.getMonth(), 1), 'yyyy-MM-dd');
               const last  = format(new Date(now.getFullYear(), now.getMonth() + 1, 0), 'yyyy-MM-dd');
               setFromDate(first); setToDate(last); setStatusFilter('all'); setYearFilter('all');
-              setTimeout(() => invoiceListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+              toast.success('List filtered below ↓');
             }} />
           <div className={gstOnlyFilter ? "ring-2 ring-amber-500 rounded-2xl shadow-md transition-all scale-[1.01]" : "transition-all"}>
-            <StatCard label="Total GST" value={fmtC(localStats.total_gst)} sub={`${localStats.paid_count} paid · ${localStats.draft_count} invoiced`} icon={Shield} color={COLORS.amber} bg={`${COLORS.amber}12`} isDark={isDark} onClick={() => { setGstOnlyFilter(prev => !prev); setTimeout(() => invoiceListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80); }} />
+            <StatCard label="Total GST" value={fmtC(localStats.total_gst)} sub={`${localStats.paid_count} paid · ${localStats.draft_count} invoiced`} icon={Shield} color={COLORS.amber} bg={`${COLORS.amber}12`} isDark={isDark} onClick={() => { setGstOnlyFilter(prev => !prev); toast.success('List filtered below ↓'); }} />
           </div>
         </div>
       )}
@@ -7418,7 +7428,7 @@ const fetchAll = useCallback(async () => {
                       ) : null}
                     </td>
                     <td className="px-4 py-3.5" onClick={e => e.stopPropagation()}>
-                      <InlineStatusDropdown inv={inv} onStatusChange={handleStatusChange} isDark={isDark} canEdit={canEditSale} />
+                      <InlineStatusDropdown inv={inv} onStatusChange={handleStatusChange} onRecordPayment={(i) => { setPayInv(i); setPayOpen(true); }} isDark={isDark} canEdit={canEditSale} />
                     </td>
                     <td className="px-4 py-3.5" onClick={e => e.stopPropagation()}>
                       <div className="flex items-center gap-1">
