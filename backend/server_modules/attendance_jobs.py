@@ -224,6 +224,10 @@ CORS_ALLOWED_ORIGINS = [
     "https://taskosphere.com",
     "https://www.taskosphere.com",
 
+    # OneNexa public domain
+    "https://onenexa.in",
+    "https://www.onenexa.in",
+
     # Vercel production frontend
     "https://tasko-commercial-frontend.vercel.app",
 
