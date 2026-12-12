@@ -1710,11 +1710,18 @@ function AccountingReportsInner() {
                                   <ul className="space-y-1">
                                     {m.culprits.map((c) =>
                                       c.entry_id ? (
-                                        <li key={c.entry_id} className="text-[11px] flex items-center justify-between gap-2">
-                                          <span className={`truncate ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
-                                            {c.date} — {c.narration} <span className="opacity-60">({c.source})</span>
-                                          </span>
-                                          <span className="font-mono text-rose-500 shrink-0">{fmtC(c.net_amount)}</span>
+                                        <li key={c.entry_id} className="text-[11px]">
+                                          <button type="button" data-testid="culprit-open" title="Open this entry in Journal Entries to edit or delete it"
+                                            onClick={() => navigate(`/journal-entries?ids=${m.culprits.filter((x) => x.entry_id).map((x) => x.entry_id).join(',')}&focus=${c.entry_id}`)}
+                                            className={`w-full flex items-center justify-between gap-2 text-left px-1.5 py-1 hover:bg-amber-100/70 ${isDark ? 'hover:bg-slate-800' : ''}`}>
+                                            <span className={`truncate ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                                              {c.date} — {c.narration} <span className="opacity-60">({c.source})</span>
+                                            </span>
+                                            <span className="flex items-center gap-2 shrink-0">
+                                              <span className="font-mono text-rose-500">{fmtC(c.net_amount)}</span>
+                                              <span className="font-bold text-blue-700">Open ›</span>
+                                            </span>
+                                          </button>
                                         </li>
                                       ) : (
                                         <li key={c.id} className="text-[11px] flex items-center justify-between gap-2">

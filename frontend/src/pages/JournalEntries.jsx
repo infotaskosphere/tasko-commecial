@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext.jsx';
 import { canPerformFinixAction } from '@/lib/commercialPermissionMatrix';
 import { format, parseISO } from 'date-fns';
@@ -32,6 +33,10 @@ function emptyLine(defaultType = 'Dr') { return { account_id: '', account_name: 
 
 function JournalEntriesInner() {
   const isDark = useDark();
+  // Opened from Accounting Integrity: ?ids=a,b,c shows exactly those entries, ?focus=a scrolls to one of them.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const idsParam = (searchParams.get('ids') || '').trim();
+  const focusId = (searchParams.get('focus') || '').trim();
   const { user, hasPermission } = useAuth();
   const canEditJournal = canPerformFinixAction(user, 'can_view_journal_entries', 'edit');
   const canDeleteJournal = canPerformFinixAction(user, 'can_view_journal_entries', 'delete');
@@ -105,12 +110,13 @@ function JournalEntriesInner() {
     const cid = opts.companyId !== undefined ? opts.companyId : companyId;
     const pg = opts.page !== undefined ? opts.page : page;
     const size = opts.pageSize !== undefined ? opts.pageSize : pageSize;
+    const idsNow = opts.ids !== undefined ? opts.ids : idsParam;
     setLoading(true);
     try {
       // Journal Entries and Chart of Accounts are separate permissions.
       // Never load Chart of Accounts just because Journal Entries is visible.
       const [entriesR] = await Promise.allSettled([
-        api.get('/journal-entries', { params: { company_id: cid, page: pg, page_size: size } }),
+        api.get('/journal-entries', { params: idsNow ? { company_id: '', ids: idsNow, page: 1, page_size: 100 } : { company_id: cid, page: pg, page_size: size } }),
       ]);
       if (entriesR.status === 'fulfilled') {
         const d = entriesR.value.data || {};
@@ -156,6 +162,17 @@ function JournalEntriesInner() {
       fetchFlagged('');
     })();
   }, [canViewChartOfAccounts]);
+
+  useEffect(() => {
+    if (!focusId || loading) return;
+    const el = document.querySelector(`[data-entry-id="${focusId}"]`);
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [focusId, loading, entries]);
+
+  const showAllEntries = () => {
+    setSearchParams({});
+    fetchAll({ ids: '', companyId: '', page: 1 });
+  };
 
   const onCompanyChange = (cid) => {
     const val = cid === '__all__' ? '' : cid;
@@ -739,6 +756,15 @@ function JournalEntriesInner() {
 
       <GuidanceNote pageKey="journal-entries" isDark={isDark} />
 
+      {idsParam && (
+        <div className="border border-amber-500 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3" data-testid="integrity-focus-banner">
+          <p className="text-xs text-amber-900">
+            <b>Opened from Accounting Integrity.</b> Showing the {entries.length} entr{entries.length === 1 ? 'y' : 'ies'} that break a check. Delete the ones that are mistakes or duplicates (auto-posted entries must be fixed at their invoice, bill or bank line).
+          </p>
+          <button type="button" onClick={showAllEntries} className="text-xs font-bold px-3 py-1.5 border border-amber-700 text-amber-900 hover:bg-amber-100">Show all entries</button>
+        </div>
+      )}
+
       <Tabs value={viewTab} onValueChange={setViewTab} className="w-full">
         <TabsList className="grid grid-cols-2 w-full max-w-md h-auto min-h-11 bg-slate-100 dark:bg-slate-800 rounded-xl p-1 gap-1 border border-slate-200/50 dark:border-slate-700/50">
           <TabsTrigger value="all" className="h-auto min-h-9 py-1.5 text-xs sm:text-sm font-semibold rounded-lg transition-all data-[state=active]:bg-white data-[state=active]:shadow-sm data-[state=active]:text-slate-900 dark:data-[state=active]:bg-slate-700 dark:data-[state=active]:text-white">
@@ -805,7 +831,8 @@ function JournalEntriesInner() {
             return (
             <div
               key={e.id}
-              className={`p-4 flex gap-3 ${selectMode && selectedIds.has(e.id) ? (isDark ? 'bg-blue-950/30' : 'bg-blue-50/60') : ''} ${flag ? (isDark ? 'bg-amber-950/20 border-l-4 border-amber-500' : 'bg-amber-50/70 border-l-4 border-amber-400') : ''}`}
+              data-entry-id={e.id}
+              className={`p-4 flex gap-3 ${e.id === focusId ? 'ring-2 ring-blue-500 ring-inset ' : ''}${selectMode && selectedIds.has(e.id) ? (isDark ? 'bg-blue-950/30' : 'bg-blue-50/60') : ''} ${flag ? (isDark ? 'bg-amber-950/20 border-l-4 border-amber-500' : 'bg-amber-50/70 border-l-4 border-amber-400') : ''}`}
             >
               {selectMode && (
                 <button onClick={() => toggleSelected(e.id)} className="mt-0.5 flex-shrink-0">

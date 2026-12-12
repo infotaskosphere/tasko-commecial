@@ -233,18 +233,41 @@ async def _bank_reality_check(company_id: str) -> Dict[str, float]:
     return {"gl_balance": _round2(gl_balance), "real_balance": _round2(real_balance)}
 
 
+async def _attributable_ar_entry_ids(company_id: str, entries: List[Dict[str, Any]]) -> set:
+    """Ids of the entries (from `entries`, each with id/source/source_id) that belong to a named customer:
+    an invoice's sale entry, a receipt entered by hand, a bank line matched to an invoice, and the reversal
+    of any of these. A bank receipt that settled an invoice is just as much "the customer's money" as a
+    receipt typed on the Sales page."""
+    base_q: dict = {"company_id": company_id} if company_id else {}
+    named = {"client_name": {"$exists": True, "$ne": ""}}
+    inv_ids = {i["id"] for i in await db.invoices.find({**base_q, **named}, {"_id": 0, "id": 1}).to_list(200000)}
+    pay_ids = {p["id"] for p in await db.payments.find({**base_q, **named}, {"_id": 0, "id": 1}).to_list(200000)}
+    bank_src = [e["source_id"] for e in entries if e.get("source") == "bank" and e.get("source_id")]
+    bank_ok: set = set()
+    if bank_src:
+        for t in await db.bank_transactions.find({"id": {"$in": bank_src}, "matched_type": "sale"}, {"_id": 0, "id": 1, "matched_id": 1}).to_list(200000):
+            if t.get("matched_id") in inv_ids:
+                bank_ok.add(t["id"])
+    ok = {e["id"] for e in entries
+          if (e.get("source") in ("sale", "payment") and e.get("source_id") in (inv_ids | pay_ids))
+          or (e.get("source") == "bank" and e.get("source_id") in bank_ok)}
+    for e in entries:                                   # a reversal follows the entry it reverses
+        if e.get("source") == "reversal" and e.get("source_id") in ok:
+            ok.add(e["id"])
+    return ok
+
+
 async def _customer_ledger_total(company_id: str) -> float:
     """Sum of the Accounts Receivable movements that resolve to a named
     customer. invoicing.py posts every sale/payment onto the single
     control account (code 1100, resolved via get_default_account_id) —
     it does not use party_ledgers.py's per-party sub-accounts — so
     'Customer Ledger Total' here means: of everything sitting on 1100,
-    how much of it is attributable to an actual invoice/payment with a
-    client_name. Any gap versus the full Accounts Receivable balance is
-    an orphaned posting that isn't showing up in any customer's
-    statement — the real-world case this check exists to catch, matching
-    the pattern already used by /control-accounts/verify in
-    party_ledgers.py for the same purpose on the party-sub-account path."""
+    how much of it is attributable to an actual invoice/payment (or a bank
+    line matched to an invoice) with a client_name. Any gap versus the full
+    Accounts Receivable balance is an orphaned posting that isn't showing
+    up in any customer's statement — the real-world case this check exists
+    to catch."""
     acct_q = {"code": "1100"}
     if company_id:
         acct_q["company_id"] = company_id
@@ -260,29 +283,19 @@ async def _customer_ledger_total(company_id: str) -> float:
 
     entry_ids = list({l["entry_id"] for l in lines})
     entries = await db.journal_entries.find(
-        {"id": {"$in": entry_ids}, "source": {"$in": ["sale", "payment"]}},
-        {"_id": 0, "id": 1, "source_id": 1},
+        {"id": {"$in": entry_ids}, "source": {"$in": ["sale", "payment", "bank", "reversal"]}},
+        {"_id": 0, "id": 1, "source": 1, "source_id": 1},
     ).to_list(200000)
-    source_id_by_entry = {e["id"]: e.get("source_id") for e in entries}
-
-    base_q: dict = {"company_id": company_id} if company_id else {}
-    inv_ids = {i["id"] for i in await db.invoices.find(
-        {**base_q, "client_name": {"$exists": True, "$ne": ""}}, {"_id": 0, "id": 1}
-    ).to_list(200000)}
-    pay_ids = {p["id"] for p in await db.payments.find(
-        {**base_q, "client_name": {"$exists": True, "$ne": ""}}, {"_id": 0, "id": 1}
-    ).to_list(200000)}
-    valid_source_ids = inv_ids | pay_ids
+    ok = await _attributable_ar_entry_ids(company_id, entries)
 
     total = 0.0
     for l in lines:
-        src = source_id_by_entry.get(l["entry_id"])
-        if src in valid_source_ids:
+        if l["entry_id"] in ok:
             total += (l.get("debit") or 0) - (l.get("credit") or 0)
     return _round2(total)
 
 
-async def _manual_entries_on_account(company_id: str, code: str, auto_sources: set, limit: int = 20) -> List[Dict[str, Any]]:
+async def _manual_entries_on_account(company_id: str, code: str, auto_sources: set, limit: int = 20, skip_attributable: bool = False) -> List[Dict[str, Any]]:
     """Find journal entries touching account `code` whose source is NOT
     one of the invoice-sync pipeline's own sources (e.g. not 'sale' /
     'payment'). Re-running the invoice→journal sync can only rebuild
@@ -312,9 +325,12 @@ async def _manual_entries_on_account(company_id: str, code: str, auto_sources: s
         {"id": {"$in": list(net_by_entry.keys())}, "source": {"$nin": list(auto_sources)}},
         {"_id": 0, "id": 1, "entry_date": 1, "narration": 1, "source": 1, "source_id": 1},
     ).to_list(200000)
+    skip = await _attributable_ar_entry_ids(company_id, entries) if skip_attributable else set()
 
     culprits = []
     for e in entries:
+        if e["id"] in skip:
+            continue
         net = _round2(net_by_entry.get(e["id"], 0.0))
         if abs(net) <= TOLERANCE:
             continue
@@ -453,7 +469,7 @@ async def run_validation_engine(company_id: str = "", auto_fix: bool = True) -> 
     # of only re-reporting the diff.
     if any(m["rule"] in ("Accounts Receivable = Outstanding", "Customer Ledger Total = Accounts Receivable")
            for m in mismatches):
-        ar_culprits = await _manual_entries_on_account(company_id, "1100", {"sale", "payment"})
+        ar_culprits = await _manual_entries_on_account(company_id, "1100", {"sale", "payment"}, skip_attributable=True)
         for m in mismatches:
             if m["rule"] in ("Accounts Receivable = Outstanding", "Customer Ledger Total = Accounts Receivable"):
                 m["culprits"] = ar_culprits

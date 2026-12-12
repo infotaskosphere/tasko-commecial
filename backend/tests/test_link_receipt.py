@@ -108,3 +108,28 @@ def test_one_deposit_linked_to_receipts_of_two_invoices(inv, monkeypatch):
             assert "bank_txn_id" not in await inv.db.payments.find_one({"id": rid})
         assert (await inv.db.invoices.find_one({"id": "S1"}))["status"] == "paid"
     run(go())
+
+
+def test_customer_ledger_counts_bank_receipts_that_settle_invoices(inv, monkeypatch):
+    """A bank line matched to an invoice credits Receivables just like a receipt typed on the Sales page; the
+    'Customer Ledger Total = Accounts Receivable' check must not call it an orphan posting."""
+    import backend.bank_accounts as ba
+    import backend.accounting_ai.reconciliation_validator as rv
+    from backend.modules.finix_ai.banking.models_banking import ManualMatchInput
+    monkeypatch.setattr(ba, "require_finix_action", lambda *a, **k: None)
+
+    async def go():
+        await _chart(inv)
+        await inv.db.invoices.insert_one({"id": "S1", "company_id": "C1", "invoice_no": "INV-1", "client_name": "Shah", "invoice_type": "tax_invoice",
+                                          "status": "sent", "invoice_date": "2026-12-01", "total_taxable": 10000, "total_gst": 1800,
+                                          "grand_total": 11800, "amount_paid": 0, "amount_due": 11800})
+        await inv.m.sync_invoice_journal_entry("S1")
+        await inv.db.bank_transactions.insert_one({"id": "T1", "company_id": "C1", "bank_account_id": "B1", "date": "2026-12-06",
+                                                   "description": "NEFT SHAH", "debit": 0.0, "credit": 11800.0})
+        await ba.manual_match_transaction("T1", ManualMatchInput(matched_type="sale", matched_id="S1", matched_label="Shah"), USER)
+        tb = await rv._trial_balance_snapshot("C1")
+        assert tb["accounts_receivable"] == 0
+        assert await rv._customer_ledger_total("C1") == tb["accounts_receivable"]
+        assert await rv._manual_entries_on_account("C1", "1100", {"sale", "payment"}, skip_attributable=True) == []
+        assert await rv._manual_entries_on_account("C1", "1100", {"sale", "payment"})          # still listed without the skip
+    run(go())
