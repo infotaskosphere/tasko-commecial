@@ -1196,10 +1196,17 @@ async def _revert_match_effects(txn: dict, reverse_journal: bool = True):
     now = datetime.now(timezone.utc).isoformat()
 
     if mtype == "purchase" and mid:
+        bill = await db.purchase_invoices.find_one({"id": mid}, {"_id": 0, "grand_total": 1, "status": 1}) or {}
+        prev_paid = round(float(txn.get("prev_amount_paid") or 0), 2)
+        bill_total = float(bill.get("grand_total") or 0)
+        reg = {}
+        if bill.get("status") != "cancelled":
+            reg = {"status": "paid" if bill_total and prev_paid >= bill_total - 1.0 else ("partially_paid" if prev_paid > 0 else "outstanding"),
+                   "amount_paid": prev_paid, "amount_due": round(max(0.0, bill_total - prev_paid), 2)}
         await db.purchase_invoices.update_one(
             {"id": mid},
             {
-                "$set": {"payment_status": prev_status, "paid_amount": round(float(txn.get("prev_amount_paid") or 0), 2),
+                "$set": {"payment_status": prev_status, "paid_amount": prev_paid, **reg,
                          "updated_at": now},
                 "$unset": {"paid_date": "", "paid_bank_txn_id": "", "journal_entry_id": ""},
             },
@@ -1358,6 +1365,8 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
                 {"id": match["id"]},
                 {"$set": {
                     "payment_status": pay_status, "paid_amount": paid_now, "paid_date": txn["date"],
+                    # the Purchase register reads these three, so it shows the bill settled too
+                    "status": pay_status, "amount_paid": paid_now, "amount_due": round(max(0.0, bill_total - paid_now), 2),
                     "paid_bank_txn_id": txn["id"], "journal_entry_id": entry["id"],
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                 }},
