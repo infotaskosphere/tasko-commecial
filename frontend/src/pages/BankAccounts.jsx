@@ -27,6 +27,7 @@ import { GuidanceNote } from '@/components/ui/GuidanceNote.jsx';
 import { useNavigate } from 'react-router-dom';
 import ExistingRecordsPanel from '@/components/ExistingRecordsPanel.jsx';
 import ClassifyByParty from '@/components/finix/ClassifyByParty.jsx';
+import CreateFromBankLine from '@/components/finix/CreateFromBankLine.jsx';
 
 const COLORS = { deepBlue: '#0D3B66', mediumBlue: '#1F6FB2', emeraldGreen: '#1FAF5A', amber: '#F59E0B', coral: '#FF6B6B' };
 // A bank line is in one of four states. "Parked" = posted to the Suspense account (9998) because nobody has said
@@ -270,6 +271,7 @@ function BankAccountsInner() {
   const [matchDialog, setMatchDialog] = useState(null);
   const [linkAsk, setLinkAsk] = useState(null);        // { txn, invoiceId, label, data } — tie a bank line to a receipt entered by hand
   const [linkBusy, setLinkBusy] = useState(false);
+  const [createFor, setCreateFor] = useState(null);       // bank line we are creating an invoice / bill for
   const [dlgMode, setDlgMode] = useState('match');        // Edit Match pop-up: 'match' (post to the books) | 'link' (tie to receipts already recorded)
   const [linkTicks, setLinkTicks] = useState({});         // invoice id -> { inv, receipts } for the ticked invoices
   const [tdsAsk, setTdsAsk] = useState(null);          // { txn, inv, score } waiting for the TDS question
@@ -1055,6 +1057,26 @@ function BankAccountsInner() {
   };
 
   // One-click: park directly to Suspense from the transaction row, no dialog.
+  // A document was just created for this bank line: match the line to it (posts the ledger once).
+  const matchToCreated = async (kind, doc) => {
+    const txn = createFor;
+    if (!txn || !doc?.id) return;
+    const label = kind === 'sale'
+      ? `${doc.invoice_no || '—'} · ${doc.client_name || '—'}`
+      : `${doc.invoice_no || '—'} · ${doc.supplier_name || '—'}`;
+    const payload = { matched_type: kind, matched_id: doc.id, matched_label: label, post_journal: true };
+    try {
+      if (txn.matched_type) await api.post(`/bank-transactions/${txn.id}/edit-match`, payload);
+      else await api.post(`/bank-transactions/${txn.id}/match`, payload);
+      toast.success('Created and matched · ledger updated');
+    } catch (err) {
+      toast.error(`${kind === 'sale' ? 'Invoice' : 'Bill'} was created, but matching failed: ${err.response?.data?.detail || 'try Match on this line'}`);
+    }
+    setMatchDialog(null);
+    setCreateFor(null);
+    if (selected?.id) await fetchTransactions(selected.id);
+  };
+
   const parkToSuspense = async (txn) => {
     if (!ledgerCache.length) await loadLedgers(true);
     const list = ledgerCache.length ? ledgerCache : [];
@@ -1716,6 +1738,7 @@ function BankAccountsInner() {
                                   {canMatch ? (
                                     <>
                                       <button onClick={() => openMatch(t, 'match')} className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-200 hover:border-emerald-400 hover:text-emerald-600 inline-flex items-center gap-1"><Search className="h-3 w-3" /> Match</button>
+                                      <button onClick={() => setCreateFor(t)} data-testid="create-doc-row" title="No invoice yet? Create it here and match this line to it" className="text-[11px] font-bold px-2.5 py-1 border border-[#0d3b66] text-[#0d3b66] hover:bg-blue-50 inline-flex items-center gap-1">+ {Number(t.credit || 0) > 0 ? 'Create invoice' : 'Create bill'}</button>
                                       <button onClick={() => parkToSuspense(t)} title="Post to Suspense — reclassify to the correct expense head later" className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-amber-200 text-amber-700 hover:border-amber-400 hover:bg-amber-50 inline-flex items-center gap-1"><BookOpen className="h-3 w-3" /> Park to Suspense</button>
                                       <button onClick={() => toggleIgnore(t)} className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-200 hover:border-slate-400 inline-flex items-center gap-1"><Ban className="h-3 w-3" /> {t.ignored ? 'Unignore' : 'Ignore'}</button>
                                     </>
@@ -1749,6 +1772,9 @@ function BankAccountsInner() {
           </div>
         </div>
       </div>
+
+      <CreateFromBankLine txn={createFor} companyId={selected?.company_id} companies={companies} isDark={isDark}
+        onClose={() => setCreateFor(null)} onCreated={matchToCreated} />
 
       {/* Match / Edit Match dialog */}
       {/* "Is the shortfall TDS?" — asked once, before a bank line is matched to an invoice / bill that it under-pays */}
@@ -1894,7 +1920,11 @@ function BankAccountsInner() {
                   className={`text-xs font-bold px-3 py-2 -mb-px border-b-2 ${dialogTab === 'expense' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>
                   Expense / Ledger Head
                 </button>
-                <div className="ml-auto">
+                <div className="ml-auto flex flex-wrap gap-2">
+                  <button type="button" data-testid="create-doc-dialog" onClick={() => setCreateFor(matchDialog.txn)}
+                    className="text-[11px] font-bold px-2.5 py-1 border border-[#0d3b66] text-[#0d3b66] hover:bg-blue-50 inline-flex items-center gap-1">
+                    + {Number(matchDialog.txn.credit || 0) > 0 ? 'Create invoice' : 'Create bill'}
+                  </button>
                   <button onClick={() => { parkToSuspense(matchDialog.txn); }}
                     className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-amber-200 text-amber-700 hover:bg-amber-50 inline-flex items-center gap-1">
                     <BookOpen className="h-3 w-3" /> Park to Suspense

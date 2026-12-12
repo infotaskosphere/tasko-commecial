@@ -4201,7 +4201,7 @@ const QuickAddClientDialog = ({ open, onClose, onCreated, isDark }) => {
   );
 };
 
-const InvoiceForm = ({ open, onClose, editingInv, companies, clients, leads, onSuccess, isDark, itemSuggestions }) => {
+export const InvoiceForm = ({ open, onClose, editingInv, companies, clients, leads, onSuccess, onSaved, prefill, isDark, itemSuggestions }) => {
   const navigate = useNavigate();
   const defaultForm = {
     invoice_type: 'tax_invoice', company_id: '', client_id: '', lead_id: '',
@@ -4289,6 +4289,15 @@ const InvoiceForm = ({ open, onClose, editingInv, companies, clients, leads, onS
           invoice_date: (editingInv.invoice_date || '').slice(0, 10) || format(new Date(), 'yyyy-MM-dd'),
           due_date: (editingInv.due_date || '').slice(0, 10) || '',
         });
+      } else if (prefill) {
+        // Opened from elsewhere (e.g. a bank line) with values already known: never mix in an old draft.
+        const f = { ...defaultForm, ...prefill };
+        setForm(f);
+        if (f.company_id && !f.invoice_no) {
+          fetchNextInvoiceNo(f.company_id, f.invoice_type || 'tax_invoice')
+            .then(no => { if (no) setField('invoice_no', no); })
+            .catch(() => {});
+        }
       } else {
         // Restore draft if available — but NEVER restore invoice_no from draft
         // (it is stale: the number was reserved for a previous session and may
@@ -4315,11 +4324,11 @@ const InvoiceForm = ({ open, onClose, editingInv, companies, clients, leads, onS
       }
       setActiveTab('details');
     }
-  }, [open, editingInv]);
+  }, [open, editingInv, prefill]);
 
   // Save draft when form changes in add mode
   useEffect(() => {
-    if (open && !editingInv) {
+    if (open && !editingInv && !prefill) {
       try { localStorage.setItem(INV_DRAFT_KEY, JSON.stringify(form)); } catch {}
     }
   }, [form, open, editingInv]);
@@ -4533,11 +4542,12 @@ const InvoiceForm = ({ open, onClose, editingInv, companies, clients, leads, onS
           }
         } catch { /* non-fatal */ }
       }
+      if (onSaved && savedInvoice?.data) { try { await onSaved(savedInvoice.data); } catch { /* caller reports its own errors */ } }
       onSuccess?.();
       onClose();
     } catch (err) { toast.error(err.response?.data?.detail || 'Failed to save invoice'); }
     finally { setLoading(false); }
-  }, [form, totals, editingInv, onSuccess, onClose]);
+  }, [form, totals, editingInv, onSuccess, onSaved, onClose]);
 
   const labelCls = "text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 block";
   const inputCls = `h-11 rounded-xl text-sm border-slate-200 dark:border-slate-600 focus:border-blue-400 ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-white'}`;
