@@ -31,6 +31,40 @@ import RequestAccessGate from '@/components/RequestAccessGate.jsx';
 import { GuidanceNote } from '@/components/ui/GuidanceNote.jsx';
 import { runVerifyAndFix, describeValidationResult } from '@/lib/verifyAndFixLedger';
 
+// What to do about each Verify & Fix warning, in plain steps. `sales` adds the Sales audit button, `bank` the Bank Accounts link.
+const FIX_GUIDE = {
+  'Sales Ledger = Invoice Revenue': { sales: true, steps: [
+    'Open the Sales audit below: it lists every leftover reversal and every invoice that is posted wrongly, with the amount each one is out by.',
+    'In the audit press "Remove leftover entries" (reversals that cancel an entry that no longer exists), then "Re-post from invoices" if invoices are listed.',
+    'Any other entry listed here is a manual or bank entry on the Sales head: open it and delete it if it is a mistake or duplicate.',
+    'Press Run Verify & Fix again. The difference should be gone.'] },
+  'Customer Ledger Total = Accounts Receivable': { steps: [
+    'Open each entry listed here. These post straight to Accounts Receivable, outside the invoice and receipt flow.',
+    'A manual write-off or opening balance you meant to post: leave it. A duplicate or a mistake: delete it.',
+    'A bank receipt that should settle an invoice: in Bank Accounts, match the bank line to that invoice (Edit Match), or Link it to the receipt already recorded.',
+    'Press Run Verify & Fix again.'] },
+  'Accounts Receivable = Outstanding': { steps: [
+    'Open each entry listed here. Together they explain the gap between the Receivables balance and what customers still owe.',
+    'Delete duplicates and mistakes. For a bank line, fix the match in Bank Accounts instead.',
+    'Press Run Verify & Fix again.'] },
+  'Bank Accounts (GL) = Real Bank Statement Balance': { bank: true, steps: [
+    'Open Bank Accounts and look at Unmatched and Suspense lines: each one is money on the statement that is not in the right place in the books.',
+    'If an invoice already has a receipt typed on the Sales page and the bank line is the same money, use Edit Match, then the Link tab, so it is not counted twice.',
+    'Press Run Verify & Fix again.'] },
+  'Revenue = Collections + Outstanding': { steps: [
+    'Open each invoice listed here in Sales. Its paid and due amounts do not add up to its total.',
+    'Open the invoice and save it again, or fix the payment recorded on it.',
+    'Press Run Verify & Fix again.'] },
+  'Trial Balance Debits = Credits': { steps: [
+    'Open the entries listed here: one of them is one-sided (debits and credits differ).',
+    'Delete it and post it again correctly, or press Re-sync on Journal Entries.',
+    'Press Run Verify & Fix again.'] },
+};
+const FIX_GUIDE_DEFAULT = { steps: [
+  'Open the entries or invoices listed here and check each one.',
+  'Delete duplicates and mistakes; correct the source invoice, bill or bank line for anything auto-posted.',
+  'Press Run Verify & Fix again.'] };
+
 const COLORS = { deepBlue: '#0D3B66', mediumBlue: '#1F6FB2', emeraldGreen: '#1FAF5A', amber: '#F59E0B', coral: '#FF6B6B' };
 const fmtC = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
@@ -1702,6 +1736,29 @@ function AccountingReportsInner() {
                               {m.note && (
                                 <p className={`text-[11px] mt-2 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{m.note}</p>
                               )}
+                              {(() => {
+                                const g = FIX_GUIDE[m.rule] || FIX_GUIDE_DEFAULT;
+                                const entryIds = (m.culprits || []).filter((x) => x.entry_id).map((x) => x.entry_id);
+                                const bookCompany = book?.company_id || companyId || companies[0]?.id;
+                                return (
+                                  <div className={`mt-2 border p-2.5 ${isDark ? 'border-slate-600 bg-slate-900/40' : 'border-blue-200 bg-white'}`} data-testid="fix-guide">
+                                    <p className="text-[10px] font-bold uppercase tracking-wide text-blue-700 mb-1">What to do</p>
+                                    <ol className={`list-decimal pl-4 space-y-0.5 text-[11.5px] ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                                      {g.steps.map((t, n) => <li key={n}>{t}</li>)}
+                                    </ol>
+                                    <div className="flex flex-wrap items-center gap-2 mt-2">
+                                      {g.sales && bookCompany && <SalesAudit variant="button" companyId={bookCompany} dateFrom={dateFrom} dateTo={dateTo} onFixed={handleVerifyAndRefresh} />}
+                                      {entryIds.length > 0 && (
+                                        <button type="button" data-testid="fix-open-all" onClick={() => navigate(`/journal-entries?ids=${entryIds.join(',')}`)}
+                                          className="px-3 py-1.5 text-xs font-bold border border-[#0d3b66] text-[#0d3b66] hover:bg-blue-50">Open all {entryIds.length} entr{entryIds.length === 1 ? 'y' : 'ies'} in Journal Entries ›</button>
+                                      )}
+                                      {g.bank && (
+                                        <button type="button" onClick={() => navigate('/bank-accounts')} className="px-3 py-1.5 text-xs font-bold border border-[#0d3b66] text-[#0d3b66] hover:bg-blue-50">Open Bank Accounts ›</button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                               {Array.isArray(m.culprits) && m.culprits.length > 0 && (
                                 <div className="mt-2 border-t pt-2" style={{ borderColor: isDark ? '#334155' : '#fde68a' }}>
                                   <p className={`text-[10px] font-bold uppercase tracking-wide mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>

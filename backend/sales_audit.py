@@ -125,6 +125,10 @@ async def build_sales_audit(company_id: str, date_from: Optional[str], date_to: 
     from backend.accounting_core import _income_split_impl
     split = await _income_split_impl(company_id, date_from, date_to, False)
 
+    # reversals that cancel an entry which no longer exists: they sit on the Sales head and pull it down
+    leftover = await dangling_reversals_on_sales(company_id, date_from, date_to)
+    leftover_total = round(sum(x["amount"] for x in leftover), 2)
+
     expected_books = round(page_total - page_gst + 0.0 - cn_taxable, 2)
     gap_total = round(sum(f["gap"] for f in findings if f["reason"] != "dated_in_another_period"), 2)
     period_shift = round(books_sales - (expected_books + gap_total), 2)
@@ -135,8 +139,9 @@ async def build_sales_audit(company_id: str, date_from: Optional[str], date_to: 
         {"key": "expected", "label": "Sales the books should show", "amount": expected_books, "subtotal": True},
         {"key": "posting", "label": "Invoices posted wrongly, twice, late or not at all", "amount": gap_total},
         {"key": "period", "label": "Other timing differences", "amount": period_shift},
-        {"key": "books_sales", "label": "Sales in Accounting Reports (from invoices)", "amount": books_sales, "subtotal": True},
-        {"key": "other_income", "label": "Other income (bank interest, reimbursements, manual journals)", "amount": split.get("surplus", 0.0)},
+        {"key": "leftover", "label": "Leftover reversals: they cancel an entry that no longer exists", "amount": leftover_total},
+        {"key": "books_sales", "label": "Sales in Accounting Reports (Sales / Fee Income line)", "amount": round(books_sales + leftover_total, 2), "subtotal": True},
+        {"key": "other_income", "label": "Other income (bank interest, reimbursements, manual journals)", "amount": round(split.get("surplus", 0.0) - leftover_total, 2)},
         {"key": "total_income", "label": "Total income in Accounting Reports", "amount": round(books_sales + split.get("surplus", 0.0), 2), "subtotal": True},
     ]
     return {
@@ -144,5 +149,40 @@ async def build_sales_audit(company_id: str, date_from: Optional[str], date_to: 
         "excluded": {"cancelled": round(cancelled_total, 2), "quotations": round(quotation_total, 2)},
         "steps": steps, "findings": findings[:300], "findings_total": len(findings),
         "other_income_heads": split.get("by_head", [])[:12],
-        "clean": not findings and abs(period_shift) <= TOLERANCE,
+        "leftover": leftover[:100], "leftover_total": leftover_total, "leftover_count": len(leftover),
+        "clean": not findings and abs(period_shift) <= TOLERANCE and not leftover,
     }
+
+
+async def dangling_reversals_on_sales(company_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None) -> list:
+    """Reversal entries on a Sales head whose original entry has been deleted. A reversal only makes sense next
+    to the entry it cancels; alone it leaves Sales (and whatever else it touched) one-sided."""
+    accts = await db.chart_of_accounts.find({"company_id": company_id, "type": "income"}, {"_id": 0, "id": 1, "code": 1, "sub_type": 1}).to_list(5000)
+    sales_ids = {a["id"] for a in accts if str(a.get("code")) == "4000" or a.get("sub_type") == "operating_income"}
+    if not sales_ids:
+        return []
+    q: dict = {"company_id": company_id, "account_id": {"$in": list(sales_ids)}}
+    lines = await db.journal_lines.find(q, {"_id": 0, "entry_id": 1, "debit": 1, "credit": 1}).to_list(None)
+    if not lines:
+        return []
+    net: dict = {}
+    for l in lines:
+        net[l["entry_id"]] = net.get(l["entry_id"], 0.0) + _f(l.get("credit")) - _f(l.get("debit"))
+    revs = await db.journal_entries.find({"id": {"$in": list(net)}, "source": "reversal"}, {"_id": 0}).to_list(None)
+    if not revs:
+        return []
+    origin_ids = [r.get("source_id") for r in revs if r.get("source_id")]
+    present = {e["id"] for e in await db.journal_entries.find({"id": {"$in": origin_ids}}, {"_id": 0, "id": 1}).to_list(None)} if origin_ids else set()
+    out = []
+    for r in revs:
+        if r.get("source_id") in present:
+            continue
+        d = str(r.get("entry_date") or "")[:10]
+        if (date_from and d < date_from) or (date_to and d > date_to):
+            continue
+        amt = round(net.get(r["id"], 0.0), 2)
+        if abs(amt) <= TOLERANCE:
+            continue
+        out.append({"entry_id": r["id"], "date": d, "narration": r.get("narration") or "", "amount": amt})
+    out.sort(key=lambda x: -abs(x["amount"]))
+    return out

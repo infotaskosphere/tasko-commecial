@@ -1404,6 +1404,34 @@ async def sales_audit(
     return await build_sales_audit(company_id, date_from, date_to)
 
 
+class RemoveLeftoverInput(BaseModel):
+    company_id: str
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+
+
+@router.post("/reports/sales-audit/remove-leftover")
+async def remove_leftover_reversals(payload: RemoveLeftoverInput, current_user: User = Depends(get_current_user)):
+    """Remove the reversal entries on Sales that cancel an entry which no longer exists. Each goes through the
+    normal guarded delete (period lock, audit trail); one that is refused is reported and the rest carry on."""
+    if not _perm_reports(current_user):
+        raise HTTPException(403, "Access denied. Request access from your admin in Permission Governance.")
+    require_finix_action(current_user, "can_view_journal_entries", "delete")
+    from backend.sales_audit import dangling_reversals_on_sales
+    from backend.accounting_lock import is_dangling_reversal
+    removed, refused = [], []
+    for item in await dangling_reversals_on_sales(payload.company_id, payload.date_from, payload.date_to):
+        entry = await db.journal_entries.find_one({"id": item["entry_id"]}, {"_id": 0})
+        if not entry or not await is_dangling_reversal(entry):
+            continue
+        try:
+            await _delete_entry_in_its_company(entry, current_user)
+            removed.append(item)
+        except HTTPException as ex:
+            refused.append({**item, "reason": str(ex.detail)})
+    return {"removed": len(removed), "removed_total": round(sum(i["amount"] for i in removed), 2), "refused": refused}
+
+
 # ── Profit & Loss ─────────────────────────────────────────────────────────
 @router.get("/reports/profit-loss")
 async def profit_and_loss(

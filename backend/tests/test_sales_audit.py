@@ -55,3 +55,35 @@ def test_waterfall_explains_the_difference(inv):
         assert abs(step["expected"] + step["posting"] + step["period"] - step["books_sales"]) < 0.01
         assert not a["clean"]
     run(go())
+
+
+def test_leftover_reversal_is_shown_and_removed(inv, monkeypatch):
+    import backend.sales_audit as sa
+    import backend.accounting_core as ac
+    monkeypatch.setattr(ac, "require_finix_action", lambda *a, **k: None)
+
+    async def go():
+        await _chart(inv)
+        await inv.db.invoices.insert_one(_invoice("I1", "INV-1", 10000, 1800))
+        await inv.m.sync_invoice_journal_entry("I1")
+        sales = await inv.db.chart_of_accounts.find_one({"company_id": "C1", "code": "4000"})
+        bank = await inv.db.chart_of_accounts.find_one({"company_id": "C1", "code": "1010"})
+        # a reversal whose original entry was deleted: Dr Sales / Cr Bank for 2,000
+        await inv.db.journal_entries.insert_one({"id": "R1", "company_id": "C1", "entry_date": "2026-12-03", "narration": "Reversal of GONE", "source": "reversal",
+                                                 "source_id": "GONE", "total_debit": 2000.0, "total_credit": 2000.0})
+        await inv.db.journal_lines.insert_many([
+            {"id": "RL1", "entry_id": "R1", "company_id": "C1", "account_id": sales["id"], "account_name": "Sales", "debit": 2000.0, "credit": 0.0, "entry_date": "2026-12-03"},
+            {"id": "RL2", "entry_id": "R1", "company_id": "C1", "account_id": bank["id"], "account_name": "Bank", "debit": 0.0, "credit": 2000.0, "entry_date": "2026-12-03"}])
+        a = await sa.build_sales_audit("C1", "2026-04-01", "2027-03-31")
+        step = {s["key"]: s["amount"] for s in a["steps"]}
+        assert a["leftover_count"] == 1 and a["leftover_total"] == -2000.0 and not a["clean"]
+        assert step["leftover"] == -2000.0 and step["books_sales"] == 8000.0         # the Sales line the P&L shows
+        assert step["total_income"] == 8000.0 and step["other_income"] == 0.0          # nothing is counted twice
+
+        res = await ac.remove_leftover_reversals(ac.RemoveLeftoverInput(company_id="C1", date_from="2026-04-01", date_to="2027-03-31"), USER)
+        assert res["removed"] == 1 and res["removed_total"] == -2000.0 and res["refused"] == []
+        assert await inv.db.journal_entries.count_documents({"id": "R1"}) == 0
+        a = await sa.build_sales_audit("C1", "2026-04-01", "2027-03-31")
+        assert a["leftover_count"] == 0 and a["clean"]
+        assert {s["key"]: s["amount"] for s in a["steps"]}["books_sales"] == 10000.0
+    run(go())
