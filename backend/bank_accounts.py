@@ -1165,6 +1165,14 @@ async def _revert_match_effects(txn: dict, reverse_journal: bool = True):
     purchase bill, receipt, GST filing, or audit history themselves; the
     record stays fully intact and simply becomes available to match again.
     Shared by Unmatch and Edit Match so both behave identically."""
+    if txn.get("linked_payment_id"):
+        # The line was linked to a receipt entered by hand: that receipt (and its entry) belongs to the invoice,
+        # not to this bank line, so only the link is removed.
+        await db.payments.update_one({"id": txn["linked_payment_id"]}, {"$unset": {"bank_txn_id": ""}})
+        if txn.get("id"):
+            await db.bank_transactions.update_one({"id": txn["id"]}, {"$set": {"linked_payment_id": None}})
+        return
+
     if txn.get("journal_entry_id") and reverse_journal:
         from backend.accounting_lock import reverse_journal_entry
         try:
@@ -1391,7 +1399,8 @@ async def _auto_post_for_match(company_id: str, txn: dict, match: dict, created_
             raise HTTPException(
                 409,
                 "This invoice already has a receipt recorded by hand, which is already in the books. "
-                "Delete or adjust that receipt first, or mark this bank line as already accounted for.",
+                "Use \"Link to receipt\" on this bank line to tie it to that receipt (nothing is posted twice), "
+                "or delete / adjust the receipt first.",
             )
         # Automatic "marked Paid" receipts were never real money: remove them
         # through the normal path so their entries go too.
@@ -2479,6 +2488,84 @@ async def _learn_bank_signal_for_bill(txn: dict, matched_type: str, bill_id: str
         pass
 
 
+class LinkReceiptInput(BaseModel):
+    payment_id: str
+
+
+async def _link_candidates(txn: dict, invoice_id: str) -> list:
+    """Receipts entered by hand for an invoice, and whether each one can be tied to this bank line."""
+    amount = round(float(txn.get("credit") or 0), 2)
+    out = []
+    for p in await db.payments.find({"invoice_id": invoice_id, "auto_generated": {"$ne": True}, "payment_mode": {"$ne": "tds"}},
+                                    {"_id": 0}).sort("payment_date", 1).to_list(100):
+        taken = p.get("bank_txn_id") and p.get("bank_txn_id") != txn.get("id")
+        diff = round(float(p.get("amount") or 0) - amount, 2)
+        out.append({"id": p["id"], "amount": p.get("amount"), "payment_date": p.get("payment_date"), "payment_mode": p.get("payment_mode"),
+                    "reference_no": p.get("reference_no") or "", "difference": diff,
+                    "linked_to_other_line": bool(taken), "fits": (not taken) and abs(diff) <= 1.0})
+    return out
+
+
+@router.get("/bank-transactions/{txn_id}/link-candidates")
+async def link_receipt_candidates(txn_id: str, invoice_id: str, current_user: User = Depends(get_current_user)):
+    require_finix_action(current_user, "can_view_bank", "view")
+    txn = await db.bank_transactions.find_one({"id": txn_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(404, "Bank transaction not found.")
+    inv = await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "invoice_no": 1, "client_name": 1, "company_id": 1})
+    if not inv or str(inv.get("company_id") or "") != str(txn.get("company_id") or ""):
+        raise HTTPException(404, "Invoice not found for this bank line.")
+    return {"invoice_no": inv.get("invoice_no"), "client_name": inv.get("client_name"), "bank_amount": txn.get("credit"),
+            "bank_date": txn.get("date"), "receipts": await _link_candidates(txn, invoice_id)}
+
+
+@router.post("/bank-transactions/{txn_id}/link-receipt")
+async def link_bank_line_to_receipt(txn_id: str, payload: LinkReceiptInput, current_user: User = Depends(get_current_user)):
+    """The money on this bank line is the receipt already recorded by hand: tie them together without posting
+    anything new (the receipt already debited Bank). A line parked in Suspense has its parking entry taken out,
+    because the receipt now carries that money."""
+    require_finix_action(current_user, "can_view_bank", "edit")
+    txn = await db.bank_transactions.find_one({"id": txn_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(404, "Bank transaction not found.")
+    if float(txn.get("credit") or 0) <= 0:
+        raise HTTPException(400, "Only a deposit can be linked to a receipt.")
+    parked = txn.get("matched_type") == "suspense"
+    if txn.get("matched_type") and not parked:
+        raise HTTPException(400, "This bank line is already matched. Unmatch it first.")
+    pay = await db.payments.find_one({"id": payload.payment_id}, {"_id": 0})
+    if not pay or pay.get("auto_generated") or pay.get("payment_mode") == "tds":
+        raise HTTPException(404, "That receipt was not found.")
+    inv = await db.invoices.find_one({"id": pay.get("invoice_id")}, {"_id": 0, "id": 1, "invoice_no": 1, "client_name": 1, "company_id": 1})
+    if not inv or str(inv.get("company_id") or "") != str(txn.get("company_id") or ""):
+        raise HTTPException(400, "That receipt belongs to a different company.")
+    if pay.get("bank_txn_id") and pay["bank_txn_id"] != txn_id:
+        raise HTTPException(409, "That receipt is already linked to another bank line.")
+    diff = round(float(pay.get("amount") or 0) - float(txn.get("credit") or 0), 2)
+    if abs(diff) > 1.0:
+        raise HTTPException(400, f"The receipt (₹{float(pay.get('amount') or 0):,.2f}) and the bank line (₹{float(txn.get('credit') or 0):,.2f}) "
+                                 "are different amounts. Correct the receipt amount first, or match the bank line some other way.")
+    label = f"{inv.get('invoice_no') or ''} · {inv.get('client_name') or ''}".strip(" ·")
+    reverted = False
+    try:
+        if parked:
+            await _revert_match_effects(txn)          # the Suspense entry comes out; the receipt already holds the money
+            reverted = True
+        await db.bank_transactions.update_one(
+            {"id": txn_id},
+            {"$set": {"matched_type": "sale", "matched_id": inv["id"], "matched_label": label, "linked_payment_id": pay["id"],
+                      "journal_entry_id": None, "auto_suspensed": False, "prev_match_status": None, "tds_amount": 0.0, "tds_section": ""},
+             "$unset": {"suggested_match": ""}})
+        await db.payments.update_one({"id": pay["id"]}, {"$set": {"bank_txn_id": txn_id}})
+    except Exception:
+        if reverted:
+            await _restore_to_suspense(txn.get("company_id", ""), txn, current_user)
+        raise
+    await _log_recon_audit(txn, "matched", current_user, new_match={"type": "sale", "id": inv["id"], "label": label},
+                           reason=f"Linked to the receipt of ₹{float(pay.get('amount') or 0):,.2f} dated {pay.get('payment_date')} (no new posting)")
+    return {"success": True, "linked_payment_id": pay["id"]}
+
+
 @router.post("/bank-transactions/{txn_id}/edit-match")
 async def edit_match_transaction(txn_id: str, payload: ManualMatchInput, current_user: User = Depends(get_current_user)):
     """Atomically replaces an existing match: reverses the previous
@@ -2574,7 +2661,8 @@ async def unmatch_transaction(txn_id: str, payload: UnmatchInput = UnmatchInput(
     await db.bank_transactions.update_one(
         {"id": txn_id},
         {"$set": {"matched_type": None, "matched_id": None, "matched_label": None, "journal_entry_id": None,
-                  "prev_match_status": None, "auto_suspensed": False, "tds_amount": 0.0, "tds_section": ""}}
+                  "prev_match_status": None, "auto_suspensed": False, "tds_amount": 0.0, "tds_section": "",
+                  "linked_payment_id": None}}
     )
     await _log_recon_audit(txn, "unmatched", current_user, previous_match=previous_match, reason=payload.reason)
     return {"success": True}

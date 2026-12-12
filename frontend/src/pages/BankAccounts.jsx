@@ -268,6 +268,8 @@ function BankAccountsInner() {
   const [filter, setFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState({});
   const [matchDialog, setMatchDialog] = useState(null);
+  const [linkAsk, setLinkAsk] = useState(null);        // { txn, invoiceId, label, data } — tie a bank line to a receipt entered by hand
+  const [linkBusy, setLinkBusy] = useState(false);
   const [tdsAsk, setTdsAsk] = useState(null);          // { txn, inv, score } waiting for the TDS question
   const [tdsChoice, setTdsChoice] = useState({ apply: false });
   const [auditDialog, setAuditDialog] = useState(null);
@@ -688,6 +690,26 @@ function BankAccountsInner() {
     } catch (err) { toast.error(err.response?.data?.detail || 'Failed to unmatch'); return false; }
   };
 
+  // The invoice already has a receipt entered by hand: offer to tie this bank line to it instead of posting the money twice.
+  const offerReceiptLink = async (txn, invoiceId, label) => {
+    try {
+      const { data } = await api.get(`/bank-transactions/${txn.id}/link-candidates`, { params: { invoice_id: invoiceId } });
+      setLinkAsk({ txn, invoiceId, label, data });
+    } catch (e) { toast.error(e.response?.data?.detail || 'Could not load the receipts of this invoice'); }
+  };
+  const isReceiptExists = (err) => err?.response?.status === 409 && String(err.response?.data?.detail || '').includes('Link to receipt');
+  const runLinkReceipt = async (paymentId) => {
+    if (!linkAsk) return;
+    setLinkBusy(true);
+    try {
+      await api.post(`/bank-transactions/${linkAsk.txn.id}/link-receipt`, { payment_id: paymentId });
+      toast.success('Linked to the receipt · nothing posted twice');
+      setLinkAsk(null); setMatchDialog(null);
+      await fetchTransactions(selected.id);
+    } catch (e) { toast.error(e.response?.data?.detail || 'Failed to link'); }
+    finally { setLinkBusy(false); }
+  };
+
   const approveSuggestedMatch = async (txn) => {
     if (!txn || !txn.suggested_match) return;
     const { matched_type, matched_id, matched_label } = txn.suggested_match;
@@ -703,6 +725,7 @@ function BankAccountsInner() {
       toast.success('Suggested match approved and posted!');
       await fetchTransactions(selected.id);
     } catch (err) {
+      if (isReceiptExists(err)) { offerReceiptLink(txn, matched_id, matched_label); return; }
       toast.error(err.response?.data?.detail || 'Failed to approve suggestion');
     }
   };
@@ -973,6 +996,7 @@ function BankAccountsInner() {
       // Trigger auto matching for similar items
       await checkAndAutoMatchSimilar(txn, inv, 'invoice');
     } catch (err) {
+      if (isReceiptExists(err)) { offerReceiptLink(txn, inv.id, `${invNumber(inv) || ''} · ${invParty(inv) || ''}`); return; }
       toast.error(err.response?.data?.detail || 'Failed to match');
     }
   };
@@ -1748,6 +1772,39 @@ function BankAccountsInner() {
                   disabled={resetBusy || !resetPlan.can_reset || resetText.trim().toUpperCase() !== 'RESET'} onClick={runReset}>
                   {resetBusy ? <MiniLoader height={18} /> : '✓ Reset statement data'}
                 </Button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!linkAsk} onOpenChange={(o) => { if (!o && !linkBusy) setLinkAsk(null); }}>
+        <DialogContent className="max-w-lg rounded-none sm:rounded-none p-0 overflow-hidden !flex flex-col max-h-[92dvh] gap-0" data-testid="link-receipt-dialog">
+          <DialogTitle className="sr-only">Link to receipt</DialogTitle>
+          <DialogDescription className="sr-only">This invoice already has a receipt entered by hand.</DialogDescription>
+          {linkAsk && (
+            <>
+              <div className="shrink-0 px-5 py-4 pr-12 text-white" style={{ background: 'linear-gradient(135deg,#0d3b66,#1769ff)' }}>
+                <p className="text-[10px] uppercase tracking-widest text-white/60">Receipt already recorded</p>
+                <h2 className="font-bold text-lg">{linkAsk.data.invoice_no} · {linkAsk.data.client_name}</h2>
+                <p className="text-xs text-white/70">Bank line {fmtDate(linkAsk.txn.date)} · {fmtC(linkAsk.txn.credit)}</p>
+              </div>
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+                <p className="text-sm text-slate-700">This money is already in the books through a receipt entered by hand. Link the bank line to that receipt: nothing new is posted, so it is not counted twice.</p>
+                {(linkAsk.data.receipts || []).length === 0 && <p className="text-sm text-slate-500">No receipt entered by hand was found on this invoice.</p>}
+                {(linkAsk.data.receipts || []).map((r) => (
+                  <div key={r.id} className={`border p-3 ${r.fits ? 'border-emerald-600 bg-emerald-50' : 'border-slate-300 bg-slate-50'}`}>
+                    <div className="flex justify-between gap-3">
+                      <div className="text-sm"><b>{fmtC(r.amount)}</b> <span className="text-slate-500">· {r.payment_date} · {String(r.payment_mode || '').toUpperCase()}{r.reference_no ? ` · ${r.reference_no}` : ''}</span></div>
+                      <button type="button" disabled={!r.fits || linkBusy} onClick={() => runLinkReceipt(r.id)} data-testid="link-receipt-pick"
+                        className="px-3 py-1.5 text-xs font-bold text-white bg-[#1769ff] hover:bg-[#0f57e0] disabled:opacity-40 disabled:cursor-not-allowed">✓ Link</button>
+                    </div>
+                    {!r.fits && <p className="mt-1 text-[11px] text-amber-700">{r.linked_to_other_line ? 'Already linked to another bank line.' : `Differs from the bank line by ${fmtC(Math.abs(r.difference))}. Correct the receipt amount first.`}</p>}
+                  </div>
+                ))}
+              </div>
+              <div className="shrink-0 border-t border-slate-200 bg-slate-50 px-5 py-3 flex justify-end">
+                <button type="button" onClick={() => setLinkAsk(null)} disabled={linkBusy} className="px-4 py-2 text-sm font-bold border border-slate-300 hover:bg-white">Cancel</button>
               </div>
             </>
           )}
