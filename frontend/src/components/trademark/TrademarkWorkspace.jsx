@@ -6,12 +6,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
-  Plus, RefreshCw, Search, ShieldAlert, Trash2, Upload, X,
+  Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
 import CalendarTab from './CalendarTab';
+import DraftingTab from './DraftingTab';
 import { PageStatCards } from '@/components/layout/PageHeader';
 import { extractApplicationNumbers, parseApplicationSheet, statusTone } from '@/lib/trademarkPortfolio';
 
@@ -25,6 +26,7 @@ export const TM_TABS = [
   { id: 'journal', label: 'Journal watch', icon: Newspaper },
   { id: 'hearings', label: 'Hearings & oppositions', icon: Gavel },
   { id: 'search', label: 'Search and reports', icon: Search },
+  { id: 'drafting', label: 'AI drafting', icon: Sparkles },
   { id: 'calendar', label: 'Renewals & calendar', icon: CalendarDays },
 ];
 
@@ -1046,6 +1048,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
           {tab === 'lookalikes' && <LookalikesTab focus={focus} onClearFocus={() => setFocus(null)} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'journal' && <JournalTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'hearings' && <HearingsTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
+          {tab === 'drafting' && <DraftingTab />}
           {tab === 'calendar' && <CalendarTab reloadKey={reloadKey} />}
           {tab === 'examination' && <ExaminationPage overview={overview} reloadKey={reloadKey} onChanged={changed} onBack={() => onTab('portfolio')} />}
         </>
