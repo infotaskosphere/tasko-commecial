@@ -556,6 +556,11 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
             summary["reminders"] = await send_deadline_reminders()
         except Exception:
             logger.exception("deadline reminders failed")
+        try:
+            from backend.tm_analytics import send_weekly_digest
+            summary["digest"] = await send_weekly_digest()
+        except Exception:
+            logger.exception("weekly digest failed")
         if not tmx.configured():
             job.update(status="error", message="TradeMarx key is not set on the server.")
             return summary

@@ -5,7 +5,7 @@
 // uploading lists and running checks needs "Trademark Sphere — Agent codes and syncs" (can_manage_tm_agents).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Briefcase, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
+  BarChart3, Briefcase, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
   Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -13,6 +13,7 @@ import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
 import CalendarTab from './CalendarTab';
 import DraftingTab from './DraftingTab';
+import AnalyticsTab from './AnalyticsTab';
 import { PageStatCards } from '@/components/layout/PageHeader';
 import { extractApplicationNumbers, parseApplicationSheet, statusTone } from '@/lib/trademarkPortfolio';
 
@@ -28,6 +29,7 @@ export const TM_TABS = [
   { id: 'search', label: 'Search and reports', icon: Search },
   { id: 'drafting', label: 'AI drafting', icon: Sparkles },
   { id: 'calendar', label: 'Renewals & calendar', icon: CalendarDays },
+  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
 const MATCH = {
@@ -1049,6 +1051,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
           {tab === 'journal' && <JournalTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'hearings' && <HearingsTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'drafting' && <DraftingTab />}
+          {tab === 'analytics' && <AnalyticsTab reloadKey={reloadKey} />}
           {tab === 'calendar' && <CalendarTab reloadKey={reloadKey} />}
           {tab === 'examination' && <ExaminationPage overview={overview} reloadKey={reloadKey} onChanged={changed} onBack={() => onTab('portfolio')} />}
         </>

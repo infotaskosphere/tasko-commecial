@@ -73,6 +73,7 @@ from backend.trademark_portals_router import router as trademark_portals_router
 from backend.trademarx_router import router as trademarx_router
 from backend.trademark_portfolio import router as trademark_portfolio_router
 from backend.tm_drafting import router as tm_drafting_router
+from backend.tm_analytics import router as tm_analytics_router
 from backend.trademark_sphere import router as trademark_sphere_router
 from backend.visits import router as visits_router
 from backend.website_tracking import router as website_tracking_router
@@ -738,6 +739,7 @@ api_router.include_router(trademark_sphere_router)
 app.include_router(trademark_portals_router)  # already has /api/... prefix
 app.include_router(trademarx_router)  # TradeMarx API — already has /api/trademark-sphere/trademarx prefix
 app.include_router(trademark_portfolio_router)  # firm TM agent portfolio, look-alikes, journal watch
+app.include_router(tm_analytics_router)  # analytics, risk scoring, reports
 app.include_router(tm_drafting_router)  # AI drafting: objection replies, oppositions, counter-statements
 app.include_router(salary_slip_router)        # already has /api/compliance/salary-slips prefix
 api_router.include_router(compliance_router)
