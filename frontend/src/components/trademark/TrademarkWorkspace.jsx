@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3, Briefcase, KanbanSquare, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
-  Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, X,
+  Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, Wrench, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
@@ -16,6 +16,7 @@ import DraftingTab from './DraftingTab';
 import AnalyticsTab from './AnalyticsTab';
 import BoardTab from './BoardTab';
 import ClientsTab from './ClientsTab';
+import ToolsTab from './ToolsTab';
 import { PageStatCards } from '@/components/layout/PageHeader';
 import { extractApplicationNumbers, parseApplicationSheet, statusTone } from '@/lib/trademarkPortfolio';
 
@@ -33,6 +34,7 @@ export const TM_TABS = [
   { id: 'calendar', label: 'Renewals & calendar', icon: CalendarDays },
   { id: 'board', label: 'Task board', icon: KanbanSquare },
   { id: 'clients', label: 'Client status', icon: Users },
+  { id: 'tools', label: 'Renewals & tools', icon: Wrench },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
@@ -1055,6 +1057,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
           {tab === 'journal' && <JournalTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'hearings' && <HearingsTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'drafting' && <DraftingTab />}
+          {tab === 'tools' && <ToolsTab />}
           {tab === 'clients' && <ClientsTab reloadKey={reloadKey} />}
           {tab === 'board' && <BoardTab />}
           {tab === 'analytics' && <AnalyticsTab reloadKey={reloadKey} />}
