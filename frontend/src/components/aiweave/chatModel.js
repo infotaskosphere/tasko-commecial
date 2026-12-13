@@ -101,6 +101,24 @@ export function describeFailure(err) {
   }
   if (status === 401) return "Your session has expired. Sign in again to continue.";
   if (status === 403) return "Your plan or role does not include AIWeave.";
-  if (status === 503) return "No AI provider could answer just now. Try again in a minute, or ask your administrator to check provider keys.";
+  if (status === 503) {
+    // The server names what went wrong per provider ("Gemini: the key was rejected; Groq: rate limited").
+    const why = String(detail).match(/^No AI provider could answer \((.+?)\)/);
+    if (why) return `No AI provider could answer. ${why[1]}. Ask your administrator to check the provider keys, or try again in a minute.`;
+    return "No AI provider could answer just now. Try again in a minute, or ask your administrator to check provider keys.";
+  }
   return String(detail || "AIWeave could not complete this request.");
+}
+
+/** Plain wording for the "switching provider" notice, from the failure kind the server reports. */
+export function describeSwitch(kind) {
+  switch (kind) {
+    case "AUTH_REQUIRED": return "A provider rejected its key. Trying another…";
+    case "QUOTA_EXHAUSTED":
+    case "TOKEN_EXHAUSTED": return "A provider has run out of quota. Trying another…";
+    case "RATE_LIMITED": return "A provider is rate limited. Trying another…";
+    case "PROVIDER_UNAVAILABLE":
+    case "RETRYABLE_ACCOUNT_FAILURE": return "A provider is not responding. Trying another…";
+    default: return "That model could not answer. Trying another…";
+  }
 }

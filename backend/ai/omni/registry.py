@@ -3,6 +3,7 @@ AIWeave Omni Capabilities & Model Registry
 Centralized catalog of model capabilities, context windows, and cost metadata.
 """
 from __future__ import annotations
+import re
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
@@ -165,3 +166,16 @@ def get_model_capability(model_id: str, provider: Optional[str] = None) -> Model
         supports_streaming=True,
         capabilities=["chat"]
     )
+
+
+# Provider catalogues also list models that cannot answer a chat message (speech, image, video, embeddings,
+# moderation, transcription). They must never be tried for chat or they only produce errors.
+_NON_CHAT = re.compile(
+    r"(^|[-_/:.])(tts|image|images|imagen|veo|embedding|embeddings|embed|whisper|transcribe|moderation|"
+    r"rerank|guard|dall-e|dalle|sora|aqa|audio|speech|realtime|live|native-audio|robotics|computer-use)([-_/:.]|$)",
+    re.IGNORECASE,
+)
+
+
+def is_chat_model(model_id: str) -> bool:
+    return bool(model_id) and not _NON_CHAT.search(model_id)

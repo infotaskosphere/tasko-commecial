@@ -8,7 +8,7 @@ import {
 } from "@/lib/aiweaveApi";
 import { pname } from "@/components/aiweave/shared";
 import {
-  SYSTEM_INSTRUCTION, buildContext, describeFailure, fromStored, normaliseTrail, titleFrom,
+  SYSTEM_INSTRUCTION, buildContext, describeFailure, describeSwitch, fromStored, normaliseTrail, titleFrom,
 } from "@/components/aiweave/chatModel";
 import MessageView from "@/components/aiweave/MessageView";
 import Composer from "@/components/aiweave/Composer";
@@ -259,9 +259,9 @@ export default function AIDocumentReader() {
               scheduleFlush();
               break;
             case "fallback":
-              acc.trail = [...acc.trail, { provider: c.metadata?.from_provider, model: c.metadata?.from_model, status: "FAILED", reason: c.metadata?.reason }];
-              patch(assistantId, (m) => ({ meta: { ...m.meta, fallbackTrail: acc.trail }, note: "That model was busy. Trying another…" }));
-              setStatus("That model was busy. Trying another…");
+              acc.trail = [...acc.trail, { provider: c.metadata?.from_provider, model: c.metadata?.from_model, status: c.metadata?.kind || "FAILED", reason: c.metadata?.reason }];
+              patch(assistantId, (m) => ({ meta: { ...m.meta, fallbackTrail: acc.trail }, note: describeSwitch(c.metadata?.kind) }));
+              setStatus(describeSwitch(c.metadata?.kind));
               break;
             case "done": {
               acc.done = true;

@@ -136,7 +136,7 @@ const SECTION_BRANDING = {
   admin: { label: 'Admin', landing: '/admin-dashboard', wordmark: true, icon: Shield },
   settings: { label: 'Setting', landing: '/settings/general', wordmark: true, icon: Settings },
   accounts: { label: 'Finix', landing: '/finix-dashboard', light: '/finix-logo.png', dark: '/finix-logo.png', icon: '/finix-icon.png', darkInvert: true, iconInvert: true, flatLight: false },
-  aiweave: { label: 'AIWeave', landing: '/aiweave', light: '/aiweave-logo-lite.png', dark: '/aiweave-logo-lite.png', icon: '/aiweave-icon.png', darkInvert: true, iconInvert: true, flatLight: true },
+  aiweave: { label: 'AIWeave', landing: '/aiweave', light: '/aiweave-logo-lite.png', dark: '/aiweave-logo-dark.png', icon: '/aiweave-icon.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: true },
   // Official EngageX artwork (transparent PNGs in frontend/public/engagex/).
   engagex: { label: 'EngageX', landing: '/engagex', light: '/engagex/engagex-logo-light.png', dark: '/engagex/engagex-logo-dark.png', icon: '/engagex/engagex-icon.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: true },
   compliance: { label: 'CompliGenie', landing: '/compliance-dashboard', light: '/compligenie-logo.png', dark: '/compligenie-logo.png', icon: '/compligenie-icon.svg', darkInvert: true, iconInvert: false, flatLight: false },

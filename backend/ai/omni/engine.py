@@ -30,6 +30,37 @@ def estimate_input_tokens(req: OmniRequest) -> int:
         parts.append(str(m.get("content", "") if isinstance(m, dict) else getattr(m, "content", "")))
     return estimate_tokens("\n".join(parts))
 
+
+# A failure of one of these kinds is a property of the whole credential (rejected key, key out of quota), not of a
+# single model. Trying the account's other models would only repeat the same failure and use up the attempt budget
+# before any other provider is reached, so the account is skipped for the rest of the request.
+ACCOUNT_WIDE_FAILURES = {"AUTH_REQUIRED", "QUOTA_EXHAUSTED", "TOKEN_EXHAUSTED", "CAPACITY_EXHAUSTED"}
+
+_KIND_HINT = {
+    "AUTH_REQUIRED": "the key was rejected",
+    "QUOTA_EXHAUSTED": "the quota is used up",
+    "TOKEN_EXHAUSTED": "the token allowance is used up",
+    "CAPACITY_EXHAUSTED": "the request was too large",
+    "RATE_LIMITED": "rate limited",
+    "PROVIDER_UNAVAILABLE": "the provider is down",
+    "RETRYABLE_ACCOUNT_FAILURE": "temporary provider error",
+}
+
+
+def summarize_trail(trail) -> str:
+    """One short, secret-free line per provider: 'Gemini: the key was rejected (10 tries); Groq: rate limited'."""
+    seen: Dict[str, Dict[str, Any]] = {}
+    for t in trail:
+        row = seen.setdefault(t.provider or "?", {"kind": t.status, "n": 0})
+        row["n"] += 1
+        row["kind"] = t.status
+    parts = []
+    for prov, row in seen.items():
+        why = _KIND_HINT.get(row["kind"], str(row["kind"]).lower().replace("_", " "))
+        parts.append(f"{prov}: {why}" + (f" ({row['n']} tries)" if row["n"] > 1 else ""))
+    return "; ".join(parts)
+
+
 class FallbackEngine:
     MAX_TOTAL_ATTEMPTS = 12
 
@@ -70,9 +101,12 @@ class FallbackEngine:
         attempts = 0
         started = time.perf_counter()
 
+        dead_accounts: set = set()
         for account, model_cap in candidates:
             if attempts >= max_attempts:
                 break
+            if account.get("id") in dead_accounts:
+                continue
             attempts += 1
             pid = account.get("provider")
             adapter = ADAPTER_REGISTRY.get_adapter(pid)
@@ -135,6 +169,8 @@ class FallbackEngine:
                 latency = int((time.perf_counter() - attempt_start) * 1000)
                 await self.touch_account_fn(account, False, pe.kind, latency=latency, error=pe.message)
                 logger.warning("AIWeave provider attempt failed: provider=%s, model=%s, kind=%s", pid, model_cap.id, pe.kind)
+                if pe.kind in ACCOUNT_WIDE_FAILURES:
+                    dead_accounts.add(account.get("id"))
                 trail.append(FallbackAttempt(
                     attempt=attempts,
                     provider=pid,
@@ -163,7 +199,7 @@ class FallbackEngine:
         summary = " -> ".join(f"{t.provider}:{t.model}:{t.status}" for t in trail)
         raise ProviderError(
             "ALL_PROVIDERS_EXHAUSTED",
-            f"All AI providers and fallback candidates failed. Trail: {summary}",
+            f"No AI provider could answer ({summarize_trail(trail)}). Trail: {summary}",
             status_code=503
         )
 
@@ -193,9 +229,12 @@ class FallbackEngine:
         attempts = 0
         trail: List[FallbackAttempt] = []
 
+        dead_accounts: set = set()
         for account, model_cap in candidates:
             if attempts >= max_attempts:
                 break
+            if account.get("id") in dead_accounts:
+                continue
             attempts += 1
             pid = account.get("provider")
             adapter = ADAPTER_REGISTRY.get_adapter(pid)
@@ -281,7 +320,9 @@ class FallbackEngine:
                 pe_kind = getattr(ex, "kind", "STREAMING_ERROR")
                 msg = getattr(ex, "message", str(ex))
                 await self.touch_account_fn(account, False, pe_kind, latency=latency, error=msg)
-                
+                if pe_kind in ACCOUNT_WIDE_FAILURES:
+                    dead_accounts.add(account.get("id"))
+
                 trail.append(FallbackAttempt(
                     attempt=attempts,
                     provider=pid,
@@ -310,6 +351,7 @@ class FallbackEngine:
                         "from_provider": pid,
                         "from_model": model_cap.id,
                         "reason": msg[:150],
+                        "kind": pe_kind,
                         "attempt": attempts
                     }
                 )
@@ -318,5 +360,5 @@ class FallbackEngine:
         yield OmniStreamChunk(
             id=f"err-{uuid.uuid4().hex[:12]}",
             event="error",
-            error={"code": "ALL_PROVIDERS_EXHAUSTED", "message": "All fallback candidates exhausted."}
+            error={"code": "ALL_PROVIDERS_EXHAUSTED", "message": f"No AI provider could answer ({summarize_trail(trail)})." if trail else "All fallback candidates exhausted."}
         )

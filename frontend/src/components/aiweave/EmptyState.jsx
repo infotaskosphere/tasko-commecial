@@ -1,11 +1,13 @@
 import React from "react";
-import { Code2, FileSearch, PenLine, Scale } from "lucide-react";
+import { Code2, FileSearch, Landmark, PenLine, Scale, ShieldCheck } from "lucide-react";
 import WeaveMark from "./WeaveMark";
 
 const STARTERS = [
   { icon: FileSearch, text: "Summarise this notice and list every deadline it mentions", hint: "Attach the PDF first", mode: "document_analysis" },
   { icon: PenLine, text: "Draft a polite reminder asking a client for pending TDS documents", hint: "Writing", mode: "chat" },
   { icon: Scale, text: "Explain the difference between Section 16 and Section 17(5) input tax credit, with examples", hint: "Tax", mode: "reasoning" },
+  { icon: Landmark, text: "List the annual ROC filings a private limited company must make after its AGM, with due dates", hint: "Company law", mode: "reasoning" },
+  { icon: ShieldCheck, text: "Draft a reply to a trade mark examination report raising a Section 9 objection", hint: "Trade marks", mode: "chat" },
   { icon: Code2, text: "Write a Python script that merges monthly ledger Excel files into one sheet", hint: "Code", mode: "coding" },
 ];
 

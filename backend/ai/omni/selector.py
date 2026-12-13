@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 from backend.ai.omni.models import OmniRequest
-from backend.ai.omni.registry import MODEL_CATALOG, ModelCapability, get_model_capability
+from backend.ai.omni.registry import MODEL_CATALOG, ModelCapability, get_model_capability, is_chat_model
 from backend.ai.omni.accounts import ACCOUNT_HEALTH_MANAGER
 
 logger = logging.getLogger("aiweave.candidate_selector")
@@ -140,6 +140,7 @@ class CandidateSelector:
                 if mid and mid not in MODEL_CATALOG:
                     provider_models.append(get_model_capability(mid, pid))
 
+            provider_models = [m for m in provider_models if is_chat_model(m.id)]
             if requested_model:
                 provider_models = [m for m in provider_models if m.id == requested_model]
 
@@ -179,6 +180,7 @@ class CandidateSelector:
                     mid = d.get("id")
                     if mid and mid not in MODEL_CATALOG:
                         provider_models.append(get_model_capability(mid, pid))
+                provider_models = [m for m in provider_models if is_chat_model(m.id)]
                 if requested_model:
                     provider_models = [m for m in provider_models if m.id == requested_model]
                 for model_cap in provider_models:
