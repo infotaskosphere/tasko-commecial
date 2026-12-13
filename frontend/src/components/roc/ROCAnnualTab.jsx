@@ -42,6 +42,12 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
       const a = document.createElement('a'); a.href = URL.createObjectURL(res.data); a.download = `${(company.company_name || 'Company').replace(/[^A-Za-z0-9 ._-]+/g, '')} AOC-4 MGT-7 data sheet.xlsx`; a.click(); URL.revokeObjectURL(a.href);
     } catch (e) { toast.error(err(e, 'Could not build the sheet.')); }
   };
+  const download = async (path, name) => {
+    try {
+      const res = await api.get(`/roc-sphere/companies/${company.id}/annual/${path}`, { responseType: 'blob' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(res.data); a.download = name; a.click(); URL.revokeObjectURL(a.href);
+    } catch (e) { toast.error(err(e, 'Could not build the file.')); }
+  };
   const Pick = ({ k, label, accept }) => (
     <label className={`block border p-3 text-[12px] ${line}`}>
       <div className={`font-semibold mb-1 ${text}`}>{label}</div>
@@ -64,6 +70,8 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
             className="inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: NAVY }}>
             {busy === 'run' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}Read and check
           </button>
+          <button type="button" onClick={() => download('board-report', 'Board Report draft.docx')} data-testid="annual-board-draft"
+            className={`inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold border ${line} ${text}`}><Download className="w-4 h-4" />Draft board report (Word)</button>
           <span className={`text-[11px] ${muted}`}>Upload any of the three. Files are read on the server and not shared.</span>
         </div>
       </div>
@@ -92,6 +100,18 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
                 <thead><tr className={isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-50 text-slate-500'}><th className="text-left px-4 py-2">Item</th><th className="text-right px-4 py-2">Current year</th><th className="text-right px-4 py-2">Previous year</th></tr></thead>
                 <tbody>{Object.entries(data.figures).map(([k, v]) => (
                   <tr key={k} className={`border-t ${line}`}><td className="px-4 py-1.5 font-semibold">{v.label}</td><td className="px-4 py-1.5 text-right font-mono">{fmt(v.current)}</td><td className="px-4 py-1.5 text-right font-mono">{fmt(v.previous)}</td></tr>))}</tbody>
+              </table>
+            </div>
+          )}
+
+          {data.ratios?.some((r) => Object.keys(r).length > 2) && (
+            <div className={`border ${card}`} data-testid="annual-ratios">
+              <div className={head}>Key ratios (Schedule III)</div>
+              <table className="w-full text-[12px]">
+                <thead><tr className={isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-50 text-slate-500'}><th className="text-left px-4 py-2">Ratio</th>{data.ratios.map((r) => <th key={r.period} className="text-right px-4 py-2">{r.period}</th>)}</tr></thead>
+                <tbody>{[['net_worth', 'Net worth'], ['debt_equity', 'Debt-equity (times)'], ['net_profit_margin_pct', 'Net profit margin %'], ['return_on_equity_pct', 'Return on equity %'], ['return_on_assets_pct', 'Return on assets %'], ['receivables_turnover', 'Receivables turnover (times)']]
+                  .filter(([k]) => data.ratios.some((r) => r[k] != null)).map(([k, l]) => (
+                    <tr key={k} className={`border-t ${line}`}><td className="px-4 py-1.5 font-semibold">{l}</td>{data.ratios.map((r) => <td key={r.period} className="px-4 py-1.5 text-right font-mono">{fmt(r[k])}</td>)}</tr>))}</tbody>
               </table>
             </div>
           )}

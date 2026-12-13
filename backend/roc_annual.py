@@ -218,7 +218,7 @@ async def analyze(company_id: str, financials: Optional[UploadFile] = File(None)
     except Exception:
         logger.warning("annual analysis read failed", exc_info=True)
         raise HTTPException(400, "One of the files could not be read. Save it again as .xlsx or .docx and retry.")
-    checks = financial_checks(figures) if fin_raw else []
+    checks = (financial_checks(figures) + schedule3_checks(figures)) if fin_raw else []
     board = checklist(board_txt, BOARD_ITEMS) if board_raw else []
     audit = checklist(aud_txt, AUDIT_ITEMS) if aud_raw else []
     for b in board:
@@ -228,7 +228,7 @@ async def analyze(company_id: str, financials: Optional[UploadFile] = File(None)
         if not a["found"]:
             checks.append({"area": "Auditor's report", "severity": "warning", "message": f"Not found in the auditor's report: {a['item']}."})
     diffs = prior_year_diffs(figures, company.get("financial_data") or {}) if figures else []
-    result = {"analyzed_at": datetime.now(timezone.utc).isoformat(), "figures": figures, "checks": checks, "board": board, "audit": audit,
+    result = {"analyzed_at": datetime.now(timezone.utc).isoformat(), "figures": figures, "ratios": ratios(figures) if figures else [], "checks": checks, "board": board, "audit": audit,
               "prior_year_diffs": diffs, "reasons": (company.get("annual_analysis") or {}).get("reasons", {}),
               "files": {"financials": financials.filename if fin_raw else None, "board_report": board_report.filename if board_raw else None,
                         "auditor_report": auditor_report.filename if aud_raw else None},
@@ -294,3 +294,100 @@ async def datasheet(company_id: str, current_user: User = Depends(VIEW)):
         raise HTTPException(400, "Run the analysis first.")
     return StreamingResponse(io.BytesIO(datasheet_xlsx(company)), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": 'attachment; filename="AOC-4-MGT-7-data-sheet.xlsx"'})
+
+
+def ratios(f: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Key ratios Schedule III asks a company to disclose, from whatever heads the workbook had. Missing inputs are skipped."""
+    def v(k, p):
+        return (f.get(k) or {}).get(p)
+    out = []
+    for period, label in (("current", "This year"), ("previous", "Last year")):
+        sc, rs = v("share_capital", period), v("reserves", period)
+        nw = sc + rs if sc is not None and rs is not None else None
+        rev, pat, ta, br = v("revenue", period), v("pat", period), v("total_assets", period), v("borrowings", period)
+        row: Dict[str, Any] = {"period": label, "net_worth": nw}
+        if nw:
+            row["debt_equity"] = round(br / nw, 2) if br is not None else None
+            row["return_on_equity_pct"] = round(pat / nw * 100, 2) if pat is not None else None
+        if rev:
+            row["net_profit_margin_pct"] = round(pat / rev * 100, 2) if pat is not None else None
+            row["receivables_turnover"] = round(rev / v("trade_receivables", period), 2) if v("trade_receivables", period) else None
+        if ta and pat is not None:
+            row["return_on_assets_pct"] = round(pat / ta * 100, 2)
+        out.append({k: x for k, x in row.items() if x is not None})
+    return out
+
+
+def schedule3_checks(f: Dict[str, Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Sense checks beyond the arithmetic. Each is a prompt to look, not a finding of error."""
+    out: List[Dict[str, str]] = []
+    r = ratios(f)
+    cur = r[0] if r else {}
+    if cur.get("net_worth") is not None and cur["net_worth"] < 0:
+        out.append({"area": "Schedule III", "severity": "warning", "message": "Net worth is negative: check going-concern disclosure and Section 174 / 3(1)(ii) implications."})
+    if cur.get("debt_equity") is not None and cur["debt_equity"] > 2:
+        out.append({"area": "Schedule III", "severity": "warning", "message": f"Debt-equity ratio is {cur['debt_equity']}: disclose the ratio and explain a change of more than 25% from last year."})
+    ra, rb = (r[0] if r else {}), (r[1] if len(r) > 1 else {})
+    for key, nice in (("debt_equity", "Debt-equity ratio"), ("net_profit_margin_pct", "Net profit margin"), ("return_on_equity_pct", "Return on equity")):
+        a, b = ra.get(key), rb.get(key)
+        if a is not None and b not in (None, 0) and abs(a - b) / abs(b) > 0.25:
+            out.append({"area": "Schedule III", "severity": "warning", "message": f"{nice} moved from {b} to {a} (over 25%): Schedule III needs the reason for a change above 25%."})
+    rev, rec = (f.get("revenue") or {}).get("current"), (f.get("trade_receivables") or {}).get("current")
+    if rev and rec and rec > rev:
+        out.append({"area": "Schedule III", "severity": "warning", "message": "Trade receivables exceed annual revenue: check ageing and provisioning."})
+    return out
+
+
+def board_report_docx(company: Dict[str, Any], a: Dict[str, Any]) -> bytes:
+    """A draft Board's Report skeleton following s.134(3). Figures come from the analysis; [bracketed] items must be completed."""
+    from docx import Document
+    fig = a.get("figures") or {}
+    d = Document()
+    d.add_heading(f"Board's Report — {company.get('company_name', '')}", 1)
+    d.add_paragraph("To the Members,")
+    d.add_paragraph(f"Your Directors present the report on the business and operations of the Company together with the audited financial statements for the year ended [31 March 20XX]. CIN: {company.get('cin') or '[CIN]'}.")
+    d.add_heading("1. Financial highlights and state of the Company's affairs", 2)
+    if fig:
+        t = d.add_table(rows=1, cols=3)
+        t.style = "Table Grid"
+        for i, h in enumerate(("Particulars", "Current year", "Previous year")):
+            t.rows[0].cells[i].text = h
+        for v in fig.values():
+            row = t.add_row().cells
+            row[0].text, row[1].text, row[2].text = v["label"], f"{v.get('current'):,.0f}" if v.get("current") is not None else "-", f"{v.get('previous'):,.0f}" if v.get("previous") is not None else "-"
+    else:
+        d.add_paragraph("[Insert financial highlights]")
+    d.add_paragraph("[Describe the operations, the state of affairs and the outlook.]")
+    sections = [
+        ("2. Amount transferred to reserves", "[Amount, if any, proposed to be carried to reserves.]"),
+        ("3. Dividend", "[Dividend recommended, or reasons for not recommending one.]"),
+        ("4. Material changes and commitments after the balance sheet date", "[None / details.]"),
+        ("5. Conservation of energy, technology absorption, foreign exchange", "[Particulars under Rule 8(3) of the Companies (Accounts) Rules, 2014.]"),
+        ("6. Directors and Key Managerial Personnel", "[Appointments, resignations, retirement by rotation.] Directors on record: " + (", ".join(x.get("name", "") for x in company.get("directors") or []) or "[names]")),
+        ("7. Number of Board meetings", "[Number and dates of Board meetings held during the year.]"),
+        ("8. Declaration by independent directors", "[Declaration of independence received under s.149(6), if applicable.]"),
+        ("9. Directors' Responsibility Statement (s.134(5))", "(a) applicable accounting standards followed; (b) accounting policies applied consistently and judgments made are reasonable; (c) proper care taken for adequate accounting records; (d) annual accounts prepared on a going concern basis; (e) internal financial controls laid down and operating (listed companies); (f) proper systems to ensure compliance with applicable laws."),
+        ("10. Auditors and auditor's report", "[Statutory auditor, tenure, and the Board's explanation of any qualification, reservation or adverse remark.]"),
+        ("11. Subsidiaries, associates and joint ventures", "[Details, or 'The Company has none'.] Attach AOC-1 if applicable."),
+        ("12. Related party transactions", "[Particulars in Form AOC-2, or 'No contract or arrangement with related parties was entered into.']"),
+        ("13. Loans, guarantees and investments (s.186)", "[Particulars.]"),
+        ("14. Deposits", "[The Company has not accepted deposits / details.]"),
+        ("15. Risk management and internal financial controls", "[Policy, and adequacy of internal financial controls.]"),
+        ("16. Corporate social responsibility", "[Applicable under s.135? If so, CSR report annexure.]"),
+        ("17. Annual return", "The annual return is available at [web-link] as required by s.92(3)."),
+    ]
+    for h, body in sections:
+        d.add_heading(h, 2)
+        d.add_paragraph(body)
+    d.add_paragraph("\nFor and on behalf of the Board of Directors\n\n[Name], Director (DIN [ ])\nPlace: [ ]   Date: [ ]")
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()
+
+
+@router.get("/companies/{company_id}/annual/board-report")
+async def board_report_draft(company_id: str, current_user: User = Depends(VIEW)):
+    company = await _company(company_id)
+    return StreamingResponse(io.BytesIO(board_report_docx(company, company.get("annual_analysis") or {})),
+                             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                             headers={"Content-Disposition": 'attachment; filename="Board-Report-draft.docx"'})

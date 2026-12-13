@@ -120,3 +120,26 @@ def test_analyze_save_reasons_and_datasheet(co):
         run(ra.analyze("c1", Up("x.pdf", b"x"), None, None, u))
     with pytest.raises(Exception):
         run(ra.analyze("c1", None, None, None, u))
+
+
+def test_ratios_and_schedule3_sense_checks():
+    f = ra.read_financials(workbook(GOOD))
+    r = ra.ratios(f)
+    assert r[0]["net_worth"] == 5000000 and r[0]["net_profit_margin_pct"] == round(375000 / 9000000 * 100, 2)
+    bad = {"share_capital": {"current": 100, "previous": 100}, "reserves": {"current": -500, "previous": 100},
+           "revenue": {"current": 1000, "previous": 1000}, "trade_receivables": {"current": 2000, "previous": 1}}
+    msgs = " | ".join(c["message"] for c in ra.schedule3_checks(bad))
+    assert "Net worth is negative" in msgs and "receivables exceed" in msgs
+    assert ra.schedule3_checks(f) == []
+
+
+def test_board_report_draft_has_figures_and_sections():
+    from docx import Document
+    f = ra.read_financials(workbook(GOOD))
+    raw = ra.board_report_docx({"company_name": "Acme", "cin": "U1", "directors": [{"name": "Asha"}]}, {"figures": f})
+    d = Document(io.BytesIO(raw))
+    txt = "\n".join(p.text for p in d.paragraphs)
+    assert "Board's Report — Acme" in d.paragraphs[0].text and "Asha" in txt and "Directors' Responsibility Statement" in txt
+    assert any("9,000,000" in c.text for t in d.tables for r_ in t.rows for c in r_.cells)
+    # the draft covers every board-report item the checker looks for
+    assert all(x["found"] for x in ra.checklist(txt, ra.BOARD_ITEMS))
