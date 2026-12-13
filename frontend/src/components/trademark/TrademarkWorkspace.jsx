@@ -536,11 +536,11 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
                       {view === 'own' && gate.enabled && (gate.links[r.id] || []).length > 0
                         ? <IconBtn title="Task created. Create another" tone="blue" onClick={() => setTaskSeed({ tm_id: r.id, kind: 'reply', date: '', word_mark: r.word_mark, application_number: r.application_number })}><CheckSquare className="w-4 h-4" /></IconBtn>
                         : view === 'own' && gate.enabled && <IconBtn title="Create task: file reply or attend hearing" tone="blue" testId="task-btn" onClick={() => setTaskSeed({ tm_id: r.id, kind: 'reply', date: '', word_mark: r.word_mark, application_number: r.application_number })}><ListChecks className="w-4 h-4" /></IconBtn>}
-                      <IconBtn title="Refresh status and look-alikes" onClick={() => refresh(r)} disabled={busy === r.id}>
+                      <IconBtn title="Refresh status and look-alikes" tone="amber" onClick={() => refresh(r)} disabled={busy === r.id}>
                         {busy === r.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
                       </IconBtn>
-                      {r.detail_url ? <IconBtn title="Open record" href={r.detail_url}><ExternalLink className="w-4 h-4" /></IconBtn> : <span className="w-7 h-7 shrink-0" aria-hidden="true" />}
-                      {overview?.can_manage && view === 'other_agent' && <IconBtn title="This one is mine: keep it" onClick={() => keep(r)}><Check className="w-4 h-4" /></IconBtn>}
+                      {r.detail_url ? <IconBtn title="Open record" tone="navy" href={r.detail_url}><ExternalLink className="w-4 h-4" /></IconBtn> : <span className="w-7 h-7 shrink-0" aria-hidden="true" />}
+                      {overview?.can_manage && view === 'other_agent' && <IconBtn title="This one is mine: keep it" tone="teal" onClick={() => keep(r)}><Check className="w-4 h-4" /></IconBtn>}
                       {overview?.can_manage && <IconBtn title="Remove" tone="red" onClick={() => remove(r)}><Trash2 className="w-4 h-4" /></IconBtn>}
                     </div>
                   </td>

@@ -14,8 +14,16 @@ const lab = 'text-[11px] font-semibold text-slate-500';
 
 /* Fixed-width square icon buttons so a row of them never overlaps and always lines up. */
 export function IconBtn({ title, onClick, href, disabled, tone = 'muted', testId, children }) {
-  const colour = { muted: 'text-slate-500 hover:text-slate-800', green: 'text-emerald-700 border-emerald-600', blue: 'text-sky-700 border-sky-600', red: 'text-slate-500 hover:text-red-600' }[tone];
-  const cls = `inline-flex items-center justify-center w-7 h-7 shrink-0 ${tone === 'green' || tone === 'blue' ? 'border' : ''} ${colour} disabled:opacity-50`;
+  const look = {
+    green: 'text-emerald-700 border-emerald-600 bg-emerald-50 hover:bg-emerald-100',
+    blue: 'text-sky-700 border-sky-600 bg-sky-50 hover:bg-sky-100',
+    amber: 'text-amber-700 border-amber-500 bg-amber-50 hover:bg-amber-100',
+    navy: 'text-[#0D3B66] border-[#0D3B66] bg-slate-50 hover:bg-slate-100',
+    teal: 'text-teal-700 border-teal-600 bg-teal-50 hover:bg-teal-100',
+    red: 'text-red-600 border-red-500 bg-red-50 hover:bg-red-100',
+    muted: 'text-slate-500 border-slate-300 hover:bg-slate-50',
+  }[tone] || '';
+  const cls = `inline-flex items-center justify-center w-7 h-7 shrink-0 border ${look} disabled:opacity-50`;
   if (href) return <a href={href} target="_blank" rel="noopener noreferrer" title={title} aria-label={title} className={cls}>{children}</a>;
   return <button type="button" title={title} aria-label={title} onClick={onClick} disabled={disabled} className={cls} data-testid={testId}>{children}</button>;
 }
