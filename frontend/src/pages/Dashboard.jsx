@@ -1914,7 +1914,7 @@ export default function Dashboard() {
                       <GreetIcon className="h-3 w-3" />
                       {format(new Date(), 'EEEE, MMMM d, yyyy')}
                     </p>
-                    <h1 className="text-xl sm:text-[22px] font-bold text-white tracking-tight leading-tight">
+                    <h1 className="text-xl sm:text-[22px] font-bold text-white tracking-tight leading-tight truncate" title={`${getGreeting()}, ${user?.full_name?.split(' ')[0] || 'User'}!`}>
                       {getGreeting()}, {user?.full_name?.split(' ')[0] || 'User'}!
                     </h1>
                     {todayIsHoliday && (
