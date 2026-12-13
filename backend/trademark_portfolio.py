@@ -552,6 +552,10 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
                 )
         except Exception:
             logger.exception("hearing check failed")
+        try:
+            summary["reminders"] = await send_deadline_reminders()
+        except Exception:
+            logger.exception("deadline reminders failed")
         if not tmx.configured():
             job.update(status="error", message="TradeMarx key is not set on the server.")
             return summary
@@ -857,6 +861,140 @@ async def set_examination(tm_id: str, body: ExamUpdate, user: User = Depends(get
     if not res.matched_count:
         raise HTTPException(404, "Application not found.")
     return {"ok": True}
+
+
+REMINDER_DAYS = (30, 15, 7, 1)
+DEADLINE_KINDS = ("opposition_window", "filing", "other")
+
+
+class DeadlineIn(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+    date: str = Field(..., max_length=10)
+    kind: str = Field("other", max_length=20)
+    tm_id: Optional[str] = Field(None, max_length=60)
+    note: Optional[str] = Field("", max_length=400)
+
+
+async def _calendar_events(today: date, start: Optional[date] = None, end: Optional[date] = None) -> List[Dict[str, Any]]:
+    """Every dated obligation in one list: renewals (valid-upto), IP India hearings, examination-report reply
+    deadlines and the firm's own deadlines (opposition windows, filings, anything else)."""
+    ev: List[Dict[str, Any]] = []
+
+    def add(kind: str, key: str, when: Optional[date], title: str, sub: str = "", **extra):
+        if not when:
+            return
+        if (start and when < start) or (end and when > end):
+            return
+        ev.append({"id": f"{kind}:{key}", "kind": kind, "date": when.isoformat(), "title": title, "sub": sub,
+                   "days_left": (when - today).days, **extra})
+
+    async for d in db.trademark_sphere.find({**OWN, "valid_upto": {"$exists": True, "$ne": ""}},
+                                            {"_id": 0, "id": 1, "word_mark": 1, "application_number": 1, "class_number": 1,
+                                             "valid_upto": 1, "valid_upto_estimated": 1, "tm_status": 1}):
+        if "regist" not in str(d.get("tm_status") or "").lower():
+            continue
+        est = " (estimated)" if d.get("valid_upto_estimated") else ""
+        add("renewal", d["id"], _iso(d.get("valid_upto")), d.get("word_mark") or d.get("application_number") or "Mark",
+            f"Renewal due · Class {d.get('class_number') or '-'}{est}", tm_id=d["id"], application_number=d.get("application_number"))
+    for r in await _exam_rows(today):
+        if r["exam_state"] == "pending" and r.get("exam_due_date"):
+            add("reply", r["id"], _iso(r["exam_due_date"]), r.get("word_mark") or r.get("application_number") or "Mark",
+                "Examination reply due", tm_id=r["id"], application_number=r.get("application_number"))
+    flt: Dict[str, Any] = {"state": {"$ne": "done"}}
+    async for h in db.tm_hearings.find(flt, {"_id": 0}).limit(1000):
+        add("hearing", h["id"], _iso(h.get("hearing_date")), h.get("word_mark") or h.get("application_number") or "Hearing",
+            "Hearing on IP India cause list", tm_id=h.get("tm_id"), application_number=h.get("application_number"))
+    async for k in db.tm_deadlines.find({"done": {"$ne": True}}, {"_id": 0}).limit(2000):
+        add(k.get("kind") if k.get("kind") in DEADLINE_KINDS else "other", k["id"], _iso(k.get("date")), k.get("title") or "Deadline",
+            k.get("note") or "", tm_id=k.get("tm_id"), custom=True)
+    ev.sort(key=lambda e: (e["date"], e["title"]))
+    return ev
+
+
+@router.get("/calendar")
+async def calendar(month: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}$"), user: User = Depends(get_current_user)):
+    _need_view(user)
+    today = datetime.now(IST).date()
+    first = date.fromisoformat(f"{month}-01") if month else today.replace(day=1)
+    last = _add_months(first, 1) - timedelta(days=1)
+    month_events = await _calendar_events(today, first, last)
+    upcoming = await _calendar_events(today, today, today + timedelta(days=30))
+    overdue = [e for e in await _calendar_events(today, today - timedelta(days=365), today - timedelta(days=1))]
+    return {"month": first.strftime("%Y-%m"), "today": today.isoformat(), "events": month_events, "upcoming": upcoming,
+            "overdue": overdue, "reminder_days": list(REMINDER_DAYS),
+            "counts": {"due_30": len(upcoming), "hearings": sum(e["kind"] == "hearing" for e in upcoming), "overdue": len(overdue)}}
+
+
+@router.post("/deadlines")
+async def add_deadline(body: DeadlineIn, user: User = Depends(get_current_user)):
+    _need_view(user)
+    if not _iso(body.date):
+        raise HTTPException(400, "Date must be YYYY-MM-DD.")
+    kind = body.kind if body.kind in DEADLINE_KINDS else "other"
+    doc = {"id": str(uuid.uuid4()), "title": body.title.strip(), "date": body.date[:10], "kind": kind, "tm_id": body.tm_id or None,
+           "note": (body.note or "").strip(), "done": False, "created_by": getattr(user, "id", None), "created_at": _now()}
+    await db.tm_deadlines.insert_one(dict(doc))
+    return doc
+
+
+@router.put("/deadlines/{deadline_id}")
+async def update_deadline(deadline_id: str, body: DeadlineIn, user: User = Depends(get_current_user)):
+    _need_view(user)
+    if not _iso(body.date):
+        raise HTTPException(400, "Date must be YYYY-MM-DD.")
+    kind = body.kind if body.kind in DEADLINE_KINDS else "other"
+    res = await db.tm_deadlines.update_one({"id": deadline_id}, {"$set": {
+        "title": body.title.strip(), "date": body.date[:10], "kind": kind, "tm_id": body.tm_id or None,
+        "note": (body.note or "").strip(), "updated_at": _now()}})
+    if not res.matched_count:
+        raise HTTPException(404, "Deadline not found.")
+    return {"ok": True}
+
+
+@router.post("/deadlines/{deadline_id}/done")
+async def finish_deadline(deadline_id: str, user: User = Depends(get_current_user)):
+    _need_view(user)
+    res = await db.tm_deadlines.update_one({"id": deadline_id}, {"$set": {"done": True, "updated_at": _now()}})
+    if not res.matched_count:
+        raise HTTPException(404, "Deadline not found.")
+    return {"ok": True}
+
+
+@router.delete("/deadlines/{deadline_id}")
+async def delete_deadline(deadline_id: str, user: User = Depends(get_current_user)):
+    _need_view(user)
+    res = await db.tm_deadlines.delete_one({"id": deadline_id})
+    if not res.deleted_count:
+        raise HTTPException(404, "Deadline not found.")
+    return {"ok": True}
+
+
+async def send_deadline_reminders(today: Optional[date] = None) -> int:
+    """In-app notification to the team at 30, 15, 7 and 1 day before each dated obligation. Each
+    (event, date, milestone) is sent once, so the daily check never repeats a reminder."""
+    today = today or datetime.now(IST).date()
+    sent = 0
+    for e in await _calendar_events(today, today, today + timedelta(days=max(REMINDER_DAYS))):
+        # the nearest milestone the event has reached: 30 days out sends the "30" reminder, and so on
+        reached = [m for m in REMINDER_DAYS if e["days_left"] <= m]
+        if not reached:
+            continue
+        milestone = min(reached)
+        key = f"{e['id']}:{e['date']}:{milestone}"
+        if await db.tm_reminders.find_one({"key": key}):
+            continue
+        await db.tm_reminders.insert_one({"key": key, "sent_at": _now()})
+        # catching up after a gap: only the nearest milestone is announced, earlier ones are marked as sent
+        for m in REMINDER_DAYS:
+            if m > milestone:
+                await db.tm_reminders.update_one({"key": f"{e['id']}:{e['date']}:{m}"}, {"$setOnInsert": {"sent_at": _now()}}, upsert=True)
+        label = {"renewal": "Renewal", "reply": "Examination reply", "hearing": "Hearing", "opposition_window": "Opposition window",
+                 "filing": "Filing deadline"}.get(e["kind"], "Deadline")
+        when = "today" if e["days_left"] == 0 else f"in {e['days_left']} day{'s' if e['days_left'] != 1 else ''}"
+        await _notify_managers(f"{label} {when}: {e['title']}",
+                               f"{label} for {e['title']} falls on {e['date']}. Open Trademark Sphere → Renewals & calendar.")
+        sent += 1
+    return sent
 
 
 @router.get("/overview")
