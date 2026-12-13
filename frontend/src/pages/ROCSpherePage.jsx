@@ -17,6 +17,7 @@ import api from '@/lib/api';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
+import ROCAnnualTab from '@/components/roc/ROCAnnualTab.jsx';
 import '@/roc-sphere-upload-tabs.css';
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
@@ -156,6 +157,7 @@ const NAV_GROUPS = [
       { key: 'upload', label: 'Upload ROC Forms', icon: Upload },
       { key: 'filing', label: 'Filing Desk', icon: FileSpreadsheet },
       { key: 'documents', label: 'Document Vault', icon: ScrollText },
+      { key: 'annual', label: 'Annual Filing Assistant', icon: ClipboardList },
       { key: 'roc-dump', label: 'ROC Forms Dump', icon: FileUp },
     ],
   },
@@ -492,6 +494,7 @@ export default function ROCSpherePage() {
                   {tab === 'applicable' && <ApplicableCompliancesTab company={company} isDark={isDark} text={text} muted={muted} />}
                   {tab === 'filing' && <FilingDeskTab company={company} prep={filingPrep} docs={generatedDocs} loading={filingLoading} isDark={isDark} text={text} muted={muted} onRefresh={() => loadFilingDesk(company.id)} />}
                   {tab === 'documents' && <FilingDeskTab company={company} prep={filingPrep} docs={generatedDocs} loading={filingLoading} isDark={isDark} text={text} muted={muted} onRefresh={() => loadFilingDesk(company.id)} />}
+                  {tab === 'annual' && <ROCAnnualTab company={company} isDark={isDark} text={text} muted={muted} />}
                   {tab === 'roc-dump' && <ROCFormsDumpTab company={company} isDark={isDark} text={text} muted={muted} />}
                   {tab === 'cspractice' && <CSPracticeAutomationTab company={company} plan={csPlan} tasks={csTasks} users={csUsers} loading={csLoading} isDark={isDark} input={input} text={text} muted={muted} onRefresh={(fy) => loadCSPractice(company.id, fy)} />}
                   {tab === 'upload' && <UploadTab company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}

@@ -56,6 +56,7 @@ from backend.recruitment import router as recruitment_router
 from backend.reminders_router import router as reminders_router
 from backend.roc_forms_dump import resume_pending_roc_dump_jobs
 from backend.roc_sphere import router as roc_sphere_router
+from backend.roc_annual import router as roc_annual_router
 from backend.roles_admin import router as roles_admin_router
 from backend.salary_slip_router import create_salary_slip_indexes
 from backend.salary_slip_router import router as salary_slip_router
@@ -749,6 +750,7 @@ app.include_router(tm_board_router)  # task boards (Kanban) with SLA tracking
 app.include_router(tm_drafting_router)  # AI drafting: objection replies, oppositions, counter-statements
 app.include_router(salary_slip_router)        # already has /api/compliance/salary-slips prefix
 api_router.include_router(compliance_router)
+api_router.include_router(roc_annual_router)  # ROC Sphere annual filing assistant
 api_router.include_router(roc_sphere_router)  # already has /roc-sphere prefix -> /api/roc-sphere
 api_router.include_router(gst_reconciliation_router)
 api_router.include_router(mis_report_router)
