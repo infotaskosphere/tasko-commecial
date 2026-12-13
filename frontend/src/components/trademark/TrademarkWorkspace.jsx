@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgeCheck, BarChart3, Briefcase, Check, KanbanSquare, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
-  Pencil, Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, Wrench, X,
+  Pencil, Plus, RefreshCw, Share2, ListChecks, CheckSquare, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, Wrench, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
@@ -17,6 +17,7 @@ import AnalyticsTab from './AnalyticsTab';
 import BoardTab from './BoardTab';
 import ClientsTab from './ClientsTab';
 import ToolsTab from './ToolsTab';
+import { IconBtn, ShareModal, TaskModal, useTaskGate } from './ShareTaskModals';
 import { PageStatCards } from '@/components/layout/PageHeader';
 import { extractApplicationNumbers, parseApplicationSheet, statusTone } from '@/lib/trademarkPortfolio';
 
@@ -406,6 +407,9 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
+  const [shareMark, setShareMark] = useState(null);
+  const [taskSeed, setTaskSeed] = useState(null);
+  const gate = useTaskGate(rows);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(50);
   const pages = Math.max(1, Math.ceil(total / size));
@@ -527,12 +531,18 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
                     ) : <span className={t.muted}>None</span>}
                   </td>
                   <td className={`${td} text-right whitespace-nowrap`}>
-                    <button type="button" title="Refresh status and look-alikes" aria-label="Refresh" className={`p-1 ${t.muted}`} onClick={() => refresh(r)} disabled={busy === r.id}>
-                      {busy === r.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                    </button>
-                    {r.detail_url && <a href={r.detail_url} target="_blank" rel="noopener noreferrer" title="Open record" aria-label="Open record" className={`inline-block p-1 ${t.muted}`}><ExternalLink className="w-4 h-4" /></a>}
-                    {overview?.can_manage && view === 'other_agent' && <button type="button" title="This one is mine: keep it" aria-label="Keep" className={`p-1 ${t.muted} hover:text-emerald-600`} onClick={() => keep(r)}><Check className="w-4 h-4" /></button>}
-                    {overview?.can_manage && <button type="button" title="Remove" aria-label="Remove" className={`p-1 ${t.muted} hover:text-red-600`} onClick={() => remove(r)}><Trash2 className="w-4 h-4" /></button>}
+                    <div className="inline-flex items-center justify-end gap-1 min-w-[196px]" data-testid="row-actions">
+                      {view === 'own' && <IconBtn title="Share status with client" tone="green" testId="share-btn" onClick={() => setShareMark(r)}><Share2 className="w-4 h-4" /></IconBtn>}
+                      {view === 'own' && gate.enabled && (gate.links[r.id] || []).length > 0
+                        ? <IconBtn title="Task created. Create another" tone="blue" onClick={() => setTaskSeed({ tm_id: r.id, kind: 'reply', date: '', word_mark: r.word_mark, application_number: r.application_number })}><CheckSquare className="w-4 h-4" /></IconBtn>
+                        : view === 'own' && gate.enabled && <IconBtn title="Create task: file reply or attend hearing" tone="blue" testId="task-btn" onClick={() => setTaskSeed({ tm_id: r.id, kind: 'reply', date: '', word_mark: r.word_mark, application_number: r.application_number })}><ListChecks className="w-4 h-4" /></IconBtn>}
+                      <IconBtn title="Refresh status and look-alikes" onClick={() => refresh(r)} disabled={busy === r.id}>
+                        {busy === r.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                      </IconBtn>
+                      {r.detail_url ? <IconBtn title="Open record" href={r.detail_url}><ExternalLink className="w-4 h-4" /></IconBtn> : <span className="w-7 h-7 shrink-0" aria-hidden="true" />}
+                      {overview?.can_manage && view === 'other_agent' && <IconBtn title="This one is mine: keep it" onClick={() => keep(r)}><Check className="w-4 h-4" /></IconBtn>}
+                      {overview?.can_manage && <IconBtn title="Remove" tone="red" onClick={() => remove(r)}><Trash2 className="w-4 h-4" /></IconBtn>}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -541,6 +551,8 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
           <Pager page={page} pages={pages} total={total} size={size} loading={loading} onPage={goPage} onSize={setSize} />
         </div>
       )}
+      {shareMark && <ShareModal mark={shareMark} onClose={() => setShareMark(null)} />}
+      {taskSeed && <TaskModal seed={taskSeed} onClose={() => setTaskSeed(null)} onCreated={gate.reload} />}
     </div>
   );
 }
@@ -733,6 +745,8 @@ function HearingsTab({ overview, reloadKey, onChanged }) {
   const manage = overview?.can_manage;
   const [scope, setScope] = useState('upcoming');
   const [data, setData] = useState({ items: [], settings: {} });
+  const [hSeed, setHSeed] = useState(null);
+  const hGate = useTaskGate((data.items || []).map((h) => ({ id: h.tm_id })));
   const [opp, setOpp] = useState({ items: [], total: 0 });
   const [matters, setMatters] = useState({ items: [], total: 0 });
   const [names, setNames] = useState('');
@@ -836,9 +850,14 @@ function HearingsTab({ overview, reloadKey, onChanged }) {
                     <td className={td}><Pill tone={k.tone} title={h.application_type}>{k.label}</Pill></td>
                     <td className={td}>{h.room || '—'}</td>
                     <td className={`${td} text-right whitespace-nowrap`}>
-                      {h.state === 'done'
-                        ? <button type="button" className={`${t.btn} h-7`} onClick={() => setState(h, 'new')}>Reopen</button>
-                        : <button type="button" className={`${t.btn} h-7`} onClick={() => setState(h, 'done')}><CheckCircle2 className="w-3.5 h-3.5" />Done</button>}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {hGate.enabled && h.tm_id && ((hGate.links[h.tm_id] || []).some((l) => l.kind === 'hearing' && l.date === h.hearing_date)
+                          ? <span className="inline-flex items-center justify-center w-7 h-7 text-sky-700" title="Task created" data-testid="task-done"><CheckSquare className="w-4 h-4" /></span>
+                          : <IconBtn title="Create task: attend hearing" tone="blue" testId="hearing-task-btn" onClick={() => setHSeed({ tm_id: h.tm_id, kind: 'hearing', date: h.hearing_date, word_mark: h.word_mark, application_number: h.application_number })}><ListChecks className="w-4 h-4" /></IconBtn>)}
+                        {h.state === 'done'
+                          ? <button type="button" className={`${t.btn} h-7`} onClick={() => setState(h, 'new')}>Reopen</button>
+                          : <button type="button" className={`${t.btn} h-7`} onClick={() => setState(h, 'done')}><CheckCircle2 className="w-3.5 h-3.5" />Done</button>}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -898,6 +917,7 @@ function HearingsTab({ overview, reloadKey, onChanged }) {
           </table>
         </div>
       )}
+      {hSeed && <TaskModal seed={hSeed} onClose={() => setHSeed(null)} onCreated={hGate.reload} />}
     </div>
   );
 }

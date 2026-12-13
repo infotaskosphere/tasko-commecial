@@ -1,10 +1,11 @@
 // Trademark Sphere — Renewals & calendar. Renewals, IP India hearings, examination-report reply dates and the
 // firm's own deadlines (opposition windows, filings, anything else) in one month view, with 30/15/7/1-day reminders.
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ListChecks, CheckSquare, Check, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
+import { IconBtn, TaskModal, useTaskGate } from './ShareTaskModals';
 
 const BASE = '/trademark-sphere/portfolio';
 const NAVY = '#0D3B66';
@@ -80,6 +81,7 @@ export default function CalendarTab({ reloadKey = 0 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState(null);       // null | {} (new) | event (edit)
+  const [taskSeed, setTaskSeed] = useState(null);
   const [picked, setPicked] = useState(null);   // a day (YYYY-MM-DD) whose events are listed below the grid
 
   const load = useCallback(async () => {
@@ -89,6 +91,7 @@ export default function CalendarTab({ reloadKey = 0 }) {
     finally { setLoading(false); }
   }, [cur]);
   useEffect(() => { load(); }, [load, reloadKey]);
+  const gate = useTaskGate((data?.events || []).map((e) => ({ id: e.tm_id })));
 
   const card = dark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200';
   const line = dark ? 'border-slate-700' : 'border-slate-200';
@@ -113,13 +116,18 @@ export default function CalendarTab({ reloadKey = 0 }) {
   const finish = async (e) => { try { await api.post(`${BASE}/deadlines/${e.id.split(':')[1]}/done`); toast.success('Marked done'); load(); } catch (x) { toast.error(err(x, 'Could not update.')); } };
   const remove = async (e) => { try { await api.delete(`${BASE}/deadlines/${e.id.split(':')[1]}`); toast.success('Deleted'); load(); } catch (x) { toast.error(err(x, 'Could not delete.')); } };
 
-  const Row = ({ e }) => (
+  const Row = ({ e }) => {
+    const done = (gate.links[e.tm_id] || []).some((l) => l.date === e.date);
+    return (
     <div className={`flex items-center gap-2 px-3 py-2 border-t first:border-t-0 ${line}`}>
       <div className="min-w-0 flex-1">
         <div className={`text-[13px] font-bold truncate ${text}`} title={e.title}>{e.title}</div>
         <div className={`text-[11px] truncate ${muted}`}>{(KINDS[e.kind] || KINDS.other).label}{e.sub ? ` · ${e.sub}` : ''} · {e.date}</div>
       </div>
       <Chip kind={e.kind}>{when(e.days_left)}</Chip>
+      {gate.enabled && e.tm_id && (done
+        ? <span className="inline-flex items-center justify-center w-7 h-7 shrink-0 text-sky-700" title="Task created" data-testid="task-done"><CheckSquare className="w-4 h-4" /></span>
+        : <IconBtn title="Create task" tone="blue" testId="cal-task-btn" onClick={() => setTaskSeed({ tm_id: e.tm_id, kind: e.kind, date: e.date, word_mark: e.title, application_number: e.application_number })}><ListChecks className="w-4 h-4" /></IconBtn>)}
       {e.custom && (
         <>
           <button type="button" title="Edit" onClick={() => setForm({ id: e.id.split(':')[1], title: e.title, date: e.date, kind: e.kind, note: e.sub })} className={muted}><Pencil className="w-3.5 h-3.5" /></button>
@@ -128,7 +136,8 @@ export default function CalendarTab({ reloadKey = 0 }) {
         </>
       )}
     </div>
-  );
+    );
+  };
 
   const todayIso = data?.today;
   const shown = picked ? (byDay[picked] || []) : [];
@@ -203,6 +212,7 @@ export default function CalendarTab({ reloadKey = 0 }) {
           </div>
         </div>
       </div>
+      {taskSeed && <TaskModal seed={taskSeed} onClose={() => setTaskSeed(null)} onCreated={gate.reload} />}
       {form && <DeadlineForm initial={form.id ? form : null} dark={dark} onSave={save} onClose={() => setForm(null)} />}
     </div>
   );

@@ -790,8 +790,7 @@ async def list_eligible_clients(current_user: User = Depends(VIEW)):
     """Clients that are registered entities (not proprietors) and don't yet
     have a ROC Sphere company master — used to populate the 'create from
     client' picker."""
-    cursor = CLIENTS.find({"client_type": {"$in": list(COMPANY_CLIENT_TYPES)}})
-    clients = [c async for c in cursor]
+    clients = await _registered_entity_clients()
     existing = {c["client_id"] async for c in COMPANIES.find({"client_id": {"$ne": None}}, {"client_id": 1}) if c.get("client_id")}
     out = []
     for c in clients:
@@ -816,6 +815,41 @@ CLIENT_CATEGORY_MAP = {
     "llp": "llp", "LLP": "llp", "limited_liability_partnership": "llp",
     "opc": "opc", "one_person_company": "opc",
 }
+
+
+_CIN_RE = re.compile(r"^[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}$")
+_LLPIN_RE = re.compile(r"^[A-Z]{3}-\d{4}$")
+_ENTITY_WORDS = (
+    ("llp", ("llp", "limited liability partnership")),
+    ("opc", ("(opc)", " opc", "one person company")),
+    ("public", ("public limited", "public ltd")),
+    ("private", ("private limited", "pvt ltd", "pvt. ltd", "pvt limited", "(p) ltd", "private ltd")),
+)
+
+
+def _client_entity_category(c: dict) -> Optional[str]:
+    """ROC category for a Client record, or None when it is not a registered entity.
+    Looks at the stored type in any spelling, then the CIN / LLPIN, then the name suffix, so clients
+    saved as 'Private Limited', 'Pvt Ltd' or with no type at all still reach ROC Sphere."""
+    raw = str(c.get("client_type") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if raw in CLIENT_CATEGORY_MAP:
+        return CLIENT_CATEGORY_MAP[raw]
+    if raw in ("pvt_ltd", "pvt", "company", "private", "private_company", "pvt_ltd_company"):
+        return "private"
+    cin = str(c.get("cin") or "").replace(" ", "").upper()
+    if _LLPIN_RE.match(str(c.get("llpin") or c.get("llpin_number") or cin).upper()):
+        return "llp"
+    name = " " + str(c.get("company_name") or c.get("name") or "").strip().lower()
+    for cat, words in _ENTITY_WORDS:
+        if any(name.rstrip(". ").endswith(w) for w in words):
+            return {"private": "private", "public": "public"}.get(cat, cat)
+    if _CIN_RE.match(cin):
+        return "public" if cin.startswith("L") or cin[6:9] == "PLC" else "private"
+    return None
+
+
+async def _registered_entity_clients() -> list:
+    return [c async for c in CLIENTS.find({}) if _client_entity_category(c)]
 
 
 def _normalize_roc_category(company: dict, client: Optional[dict] = None) -> str:
@@ -853,8 +887,7 @@ async def _sync_companies_from_clients() -> int:
     has since edited on them) are never touched -- this only fills the gap
     for clients that have no linked record at all. Returns count created.
     """
-    cursor = CLIENTS.find({"client_type": {"$in": list(COMPANY_CLIENT_TYPES)}})
-    clients = [c async for c in cursor]
+    clients = await _registered_entity_clients()
     if not clients:
         return 0
     existing_client_ids = {
@@ -869,13 +902,14 @@ async def _sync_companies_from_clients() -> int:
         if not cid or cid in existing_client_ids:
             continue
         contact_people = c.get("contact_persons") or []
-        is_llp = c.get("client_type") in ("llp", "LLP")
+        category = _client_entity_category(c) or "private"
+        is_llp = category == "llp"
         new_docs.append({
             "id": _uid(),
             "client_id": cid,
             "company_name": c.get("company_name") or "Unnamed Company",
             "cin": c.get("cin"),
-            "category": CLIENT_CATEGORY_MAP.get(c.get("client_type"), "private"),
+            "category": category,
             "is_small_company": None,
             "listed": False,
             "roc_office": None,

@@ -76,6 +76,8 @@ from backend.trademark_portfolio import router as trademark_portfolio_router
 from backend.tm_drafting import router as tm_drafting_router
 from backend.tm_board import router as tm_board_router
 from backend.tm_clients import router as tm_clients_router
+from backend.tm_share import router as tm_share_router
+from backend.tm_tasks import router as tm_tasks_router
 from backend.tm_tools import router as tm_tools_router
 from backend.tm_analytics import router as tm_analytics_router
 from backend.trademark_sphere import router as trademark_sphere_router
@@ -746,6 +748,8 @@ app.include_router(trademark_portfolio_router)  # firm TM agent portfolio, look-
 app.include_router(tm_analytics_router)  # analytics, risk scoring, reports
 app.include_router(tm_tools_router)  # bulk renewals, class finder, logo match, domain check, WhatsApp
 app.include_router(tm_clients_router)  # per-client status, PDF, email, digests
+app.include_router(tm_tasks_router)  # create Taskosphere tasks from deadlines and hearings (both modules licensed)
+app.include_router(tm_share_router)  # one mark: branded status PDF, download or WhatsApp
 app.include_router(tm_board_router)  # task boards (Kanban) with SLA tracking
 app.include_router(tm_drafting_router)  # AI drafting: objection replies, oppositions, counter-statements
 app.include_router(salary_slip_router)        # already has /api/compliance/salary-slips prefix
