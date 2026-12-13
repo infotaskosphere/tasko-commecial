@@ -827,24 +827,46 @@ _ENTITY_WORDS = (
 )
 
 
+def _client_ids(c: dict) -> tuple:
+    """(cin, llpin) from whichever field the client record keeps them in, upper-cased, spaces removed."""
+    def pick(*keys):
+        for k in keys:
+            v = c.get(k)
+            if v is None:
+                v = (c.get("master_data") or {}).get(k) if isinstance(c.get("master_data"), dict) else None
+            v = re.sub(r"[\s]", "", str(v or "")).upper()
+            if v and v not in ("NA", "N/A", "NONE", "NULL", "-"):
+                return v
+        return ""
+    return pick("cin", "company_cin", "cin_number", "corporate_identity_number"), pick("llpin", "llpin_number", "llp_identification_number")
+
+
 def _client_entity_category(c: dict) -> Optional[str]:
     """ROC category for a Client record, or None when it is not a registered entity.
-    Looks at the stored type in any spelling, then the CIN / LLPIN, then the name suffix, so clients
-    saved as 'Private Limited', 'Pvt Ltd' or with no type at all still reach ROC Sphere."""
+    A CIN or LLPIN on the client is conclusive (a CIN's own letters say listed/unlisted and private/public/section 8);
+    otherwise the stored type in any spelling, then the name ending."""
+    cin, llpin = _client_ids(c)
+    name_l = str(c.get("company_name") or c.get("name") or "").strip().lower().rstrip(". ")
+    if llpin or _LLPIN_RE.match(cin) or name_l.endswith("llp"):
+        return "llp"
+    if cin:
+        code = cin[12:15] if len(cin) >= 21 else ""
+        if code in ("NPL", "GAP"):
+            return "section_8"
+        if "(opc)" in name_l or name_l.endswith(" opc") or "one person company" in name_l:
+            return "opc"
+        if code == "PLC" or cin.startswith("L") and code != "PTC":
+            return "public"
+        return "private"
     raw = str(c.get("client_type") or "").strip().lower().replace("-", "_").replace(" ", "_")
     if raw in CLIENT_CATEGORY_MAP:
         return CLIENT_CATEGORY_MAP[raw]
-    if raw in ("pvt_ltd", "pvt", "company", "private", "private_company", "pvt_ltd_company"):
+    if raw in ("pvt", "company", "private", "private_company", "pvt_ltd_company"):
         return "private"
-    cin = str(c.get("cin") or "").replace(" ", "").upper()
-    if _LLPIN_RE.match(str(c.get("llpin") or c.get("llpin_number") or cin).upper()):
-        return "llp"
-    name = " " + str(c.get("company_name") or c.get("name") or "").strip().lower()
+    name = " " + name_l
     for cat, words in _ENTITY_WORDS:
-        if any(name.rstrip(". ").endswith(w) for w in words):
-            return {"private": "private", "public": "public"}.get(cat, cat)
-    if _CIN_RE.match(cin):
-        return "public" if cin.startswith("L") or cin[6:9] == "PLC" else "private"
+        if any(name.endswith(w) for w in words):
+            return cat
     return None
 
 
@@ -890,16 +912,25 @@ async def _sync_companies_from_clients() -> int:
     clients = await _registered_entity_clients()
     if not clients:
         return 0
-    existing_client_ids = {
-        c["client_id"]
-        async for c in COMPANIES.find({"client_id": {"$ne": None}}, {"client_id": 1})
-        if c.get("client_id")
-    }
+    existing_client_ids, known_cin, known_name = set(), set(), set()
+    async for c in COMPANIES.find({}, {"client_id": 1, "cin": 1, "llpin": 1, "company_name": 1}):
+        if c.get("client_id"):
+            existing_client_ids.add(c["client_id"])
+        for k in ("cin", "llpin"):
+            if c.get(k):
+                known_cin.add(re.sub(r"\s", "", str(c[k])).upper())
+        if c.get("company_name"):
+            known_name.add(str(c["company_name"]).strip().lower())
     now = _now()
     new_docs = []
     for c in clients:
         cid = c.get("id")
         if not cid or cid in existing_client_ids:
+            continue
+        cin_c, llpin_c = _client_ids(c)
+        if (cin_c or llpin_c) in known_cin and (cin_c or llpin_c):
+            continue                      # already added by hand under the same CIN/LLPIN
+        if not (cin_c or llpin_c) and str(c.get("company_name") or "").strip().lower() in known_name:
             continue
         contact_people = c.get("contact_persons") or []
         category = _client_entity_category(c) or "private"
@@ -908,7 +939,8 @@ async def _sync_companies_from_clients() -> int:
             "id": _uid(),
             "client_id": cid,
             "company_name": c.get("company_name") or "Unnamed Company",
-            "cin": c.get("cin"),
+            "cin": (cin_c or None) if category != "llp" else None,
+            "llpin": llpin_c or (cin_c if category == "llp" else None),
             "category": category,
             "is_small_company": None,
             "listed": False,
