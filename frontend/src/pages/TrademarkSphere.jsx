@@ -1,3 +1,4 @@
+import TradeMarxAttribution from '@/components/trademark/TradeMarxAttribution.jsx';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { useSearchParams } from 'react-router-dom';
 import TrademarkWorkspace, { TM_TABS, TM_PAGES } from '@/components/trademark/TrademarkWorkspace';
@@ -2046,7 +2047,7 @@ export default function TrademarkSphere() {
             title="Trademark Sphere"
             subtitle={tsTab === 'search'
               ? "Search trademark classes, see verdicts and build ready-to-share reports · data: quickcompany.in"
-              : "Your firm's agent portfolio, look-alike marks and journal alerts · data: TradeMarx"}
+              : <>Your firm's agent portfolio, look-alike marks and journal alerts · <TradeMarxAttribution className="text-white" /></>}
             actions={[
               <button key="refresh" type="button" onClick={() => window.location.reload()} className="inline-flex items-center gap-2">
                 <RefreshCw size={15} /> Refresh

@@ -209,6 +209,34 @@ async def _reprioritise() -> None:
 
 # ── import one application ─────────────────────────────────────────────────────
 
+
+# TradeMarx gives the core record; the older registry lookup also knows these. Used only to fill gaps.
+SCRAPE_FILL_FIELDS = ("registration_date", "valid_upto", "goods_and_services", "exam_report_date", "exam_reply_date", "ref_forms")
+
+
+async def _fill_from_scrape(num: str, base: Dict[str, Any]) -> Dict[str, Any]:
+    """Add what TradeMarx lacks from the registry lookup. TradeMarx's own values always win; a failed lookup changes nothing."""
+    try:
+        from backend.trademark_sphere import scrape_trademark
+        raw = await scrape_trademark(num, "")
+    except Exception as exc:
+        logger.info("fill-from-scrape %s failed: %s", num, exc)
+        return base
+    if not isinstance(raw, dict):
+        return base
+    merged = dict(base)
+    added = []
+    for k, v in raw.items():
+        if k in ("source", "application_number") or v in (None, "", [], {}):
+            continue
+        if not merged.get(k):
+            merged[k] = v
+            added.append(k)
+    if added:
+        merged["scrape_source"] = "trademarx+" + str(raw.get("source") or "registry")
+    return merged
+
+
 async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: bool = False,
                          scrape: bool = True) -> Dict[str, Any]:
     """Details for one application. A bulk import makes no lookups at all: the sheet's own class/date/status are
@@ -218,7 +246,10 @@ async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: b
         try:
             fields = tmx_fields(await tmx.status(num))
             if fields.get("word_mark") or fields.get("tm_status"):
-                return {**fields, "application_number": num, "scrape_source": "trademarx"}
+                out = {**fields, "application_number": num, "scrape_source": "trademarx"}
+                if scrape and any(not out.get(k) for k in SCRAPE_FILL_FIELDS):
+                    out = await _fill_from_scrape(num, out)
+                return out
         except tmx.TradeMarxError as exc:
             if exc.status not in (404, None):
                 logger.info("TradeMarx status %s: %s", num, exc)

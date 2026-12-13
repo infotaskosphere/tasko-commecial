@@ -9,6 +9,7 @@ import { getPublicWebsiteConfig } from "@/lib/websiteApi";
 import { lookupLicensedCompany, createLicensedAdmin } from "@/lib/licenseApi";
 import { Input } from "@/components/ui/input";
 import RequestDemo from "@/components/website/RequestDemo";
+import TradeMarxAttribution from "@/components/trademark/TradeMarxAttribution.jsx";
 import { toast } from "sonner";
 
 const spring = { type: "spring", stiffness: 280, damping: 26, mass: 0.9 };
@@ -254,6 +255,7 @@ export default function Login() {
                   </div>)}
                 </div>
               </section>
+              <p className="mt-4 text-[10px] font-bold uppercase tracking-[.2em] text-slate-400" data-testid="data-sources">Data sources &nbsp;·&nbsp; <TradeMarxAttribution className="normal-case tracking-normal text-[#1769ff]" /></p>
               <div className="mt-8 grid gap-6 border-b border-slate-200/80 pb-8 sm:grid-cols-3">
                 <div><p className="text-xs font-extrabold text-[#173c70]">Connected by design</p><p className="mt-1 text-[11px] leading-5 text-slate-500">Operations, customers and teams share one operating layer.</p></div>
                 <div><p className="text-xs font-extrabold text-[#173c70]">Built for control</p><p className="mt-1 text-[11px] leading-5 text-slate-500">Permissions, records and compliance stay organised.</p></div>
