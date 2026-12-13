@@ -272,7 +272,9 @@ async def _fetch_details(num: str, prefetched: Optional[dict] = None, *, bulk: b
 
 
 # Not the firm's own application: a mark another form refers to in an opposition / rectification (TM-O).
-OWN = {"relation": {"$ne": "opposition"}}
+# agent_check is "other" when the application's attorney on record is not one of the firm's agents (see verify_agents);
+# those stay in the database but are kept out of every count, list, calendar and report until the user keeps or deletes them.
+OWN = {"relation": {"$ne": "opposition"}, "agent_check": {"$ne": "other"}}
 EXAM_REPLY_MONTHS = 1  # Trade Marks Rules 2017, rule 33(4): reply within one month of receiving the examination report
 
 KEEP_FIELDS = (
@@ -413,7 +415,8 @@ async def _import_many(job: Dict[str, Any], numbers: List[str], *, agent_code: s
 async def _portfolio_marks() -> List[dict]:
     cur = db.trademark_sphere.find({}, {"_id": 0, "id": 1, "application_number": 1, "word_mark": 1, "class_number": 1,
                                         "last_fetched": 1, "lookalikes_checked_at": 1, "tm_status": 1,
-                                        "details_pending": 1, "filing_date": 1, "lookup_at": 1, "relation": 1})
+                                        "details_pending": 1, "filing_date": 1, "lookup_at": 1, "relation": 1,
+                                        "agent_check": 1})
     return [d async for d in cur]
 
 
@@ -590,7 +593,8 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
         to_refresh = sorted([m for m in marks if _due(m.get("last_fetched"), every_days)
                              and _due(m.get("lookup_at"), 1)], key=refresh_rank)  # at most one try a day each
         to_search = [m for m in oldest("lookalikes_checked_at")
-                     if (m.get("word_mark") or "").strip() and m.get("relation") != "opposition"]
+                     if (m.get("word_mark") or "").strip() and m.get("relation") != "opposition"
+                     and m.get("agent_check") != "other"]
         job["total"] = min(len(to_refresh), STATUS_PER_RUN) + len(to_search)
 
         summary["names_found"] = 0
@@ -684,6 +688,97 @@ async def scheduled_job():
     """Scheduler entry (runs once per firm every morning)."""
     if await db.trademark_sphere.count_documents({}, limit=1):
         await run_checks()
+
+
+# ── whose application is it? ───────────────────────────────────────────────────
+
+_TITLES = {"mr", "mrs", "ms", "miss", "dr", "adv", "advocate", "shri", "smt", "sri", "ca", "cs", "agent", "attorney",
+           "trade", "mark", "marks", "tm", "code", "and", "co", "the", "of", "registered"}
+
+
+def _name_tokens(text: str) -> List[str]:
+    words = re.findall(r"[a-z]+", str(text or "").lower())
+    return [w for w in words if w not in _TITLES and len(w) > 1]
+
+
+def attorney_matches(attorney: str, code: str = "", name: str = "") -> Optional[bool]:
+    """Is this agent the attorney on record? True / False, or None when it cannot be told (nothing on record, or
+    nothing to compare with). The code, when it appears in the text, settles it; otherwise names are compared
+    ignoring titles, order and punctuation."""
+    text = str(attorney or "").strip()
+    if not text:
+        return None
+    code = re.sub(r"\D", "", str(code or ""))
+    if code and re.search(rf"(?<!\d){code}(?!\d)", text):
+        return True
+    a, b = set(_name_tokens(name)), set(_name_tokens(text))
+    if a and b:
+        if len(a) >= 2 and len(b) >= 2 and (a <= b or b <= a):
+            return True
+        if a == b:
+            return True
+        from difflib import SequenceMatcher
+        if SequenceMatcher(None, " ".join(sorted(a)), " ".join(sorted(b))).ratio() >= 0.88:
+            return True
+        return False
+    # no name saved for the agent: only another agent's code on the record proves it is someone else's
+    other_code = re.search(r"(?<!\d)\d{4,6}(?!\d)", text)
+    return False if other_code and code else None
+
+
+def agent_verdict(attorney: str, agents: List[Dict[str, Any]]) -> str:
+    """"match" | "other" | "unverified" for an attorney text against the agents the application is tagged with."""
+    verdicts = [attorney_matches(attorney, a.get("agent_code", ""), a.get("name", "")) for a in agents]
+    if any(v is True for v in verdicts):
+        return "match"
+    if verdicts and all(v is False for v in verdicts):
+        return "other"
+    return "unverified"
+
+
+async def verify_agents(job: Dict[str, Any], user_id: str = "system", only_numbers: Optional[List[str]] = None) -> None:
+    """Re-read the attorney on record (TradeMarx / IP India data, then QuickCompany) for every application tagged with one
+    of the firm's agent codes and compare it with the agent's code and name. Applications the firm's own eFiling login
+    listed as its own count as a match. Anything the user marked "keep" is left alone."""
+    agents = {a["agent_code"]: a async for a in db.tm_agents.find({})}
+    flt: Dict[str, Any] = {"agent_codes": {"$exists": True, "$ne": []}, "agent_check_override": {"$ne": True}}
+    if only_numbers:
+        flt["application_number"] = {"$in": only_numbers}
+    docs = [d async for d in db.trademark_sphere.find(flt, {"id": 1, "application_number": 1, "attorney": 1, "agent_codes": 1,
+                                                            "relation": 1, "agent_check": 1})]
+    job["total"] = len(docs)
+    sem = asyncio.Semaphore(3)
+    counts = {"match": 0, "other": 0, "unverified": 0}
+
+    async def one(d: Dict[str, Any]):
+        async with sem:
+            try:
+                attorney = str(d.get("attorney") or "").strip()
+                if not attorney:
+                    await upsert_application(d["application_number"], source="verify", user_id=user_id)
+                    attorney = str((await db.trademark_sphere.find_one({"id": d["id"]}, {"attorney": 1}) or {}).get("attorney") or "").strip()
+                tagged = [agents[c] for c in d.get("agent_codes") or [] if c in agents]
+                verdict = agent_verdict(attorney, tagged)
+                if d.get("relation") == "own":
+                    verdict = "match"  # it is in the firm's own eFiling history, which outranks how a name happens to be spelt
+                await db.trademark_sphere.update_one({"id": d["id"]}, {"$set": {
+                    "agent_check": verdict, "attorney_on_record": attorney, "agent_checked_at": _now()}})
+                counts[verdict] += 1
+            except Exception:
+                logger.exception("agent check %s failed", d.get("application_number"))
+                counts["unverified"] += 1
+            job["done"] += 1
+
+    try:
+        await asyncio.gather(*(one(d) for d in docs))
+        nameless = [c for c, a in agents.items() if not str(a.get("name") or "").strip()]
+        job.update(status="done", result=counts, message=(
+            f"{counts['match']} confirmed as yours, {counts['other']} filed by other agents, {counts['unverified']} could not be confirmed"
+            + (f". Save a name for agent code {', '.join(nameless)} so the names can be tallied." if nameless and counts["unverified"] else "")))
+    except Exception as exc:
+        job["status"], job["message"] = "error", str(exc)[:300]
+    finally:
+        job["finished_at"] = _now()
 
 
 # ── routes ─────────────────────────────────────────────────────────────────────
@@ -1034,6 +1129,9 @@ async def overview(user: User = Depends(get_current_user)):
                             and r["exam_days_left"] < 0),
         "exam_replied": sum(1 for r in exam if r["exam_state"] == "replied"),
         "opposition_matters": await db.trademark_sphere.count_documents({"relation": "opposition"}),
+        "other_agent": await db.trademark_sphere.count_documents({"agent_check": "other"}),
+        "agent_unverified": await db.trademark_sphere.count_documents({"agent_codes": {"$exists": True, "$ne": []},
+                                                                       "agent_check": {"$nin": ["match", "other"]}, **OWN}),
         "lookalikes_new": await db.tm_lookalikes.count_documents({"state": "new", "priority": "high"}),
         "journal_new": await db.tm_journal_hits.count_documents({"state": "new", "priority": "high"}),
         "hearings_upcoming": await db.tm_hearings.count_documents({"hearing_date": {"$gte": today.isoformat()}}),
@@ -1061,12 +1159,13 @@ async def items(
     status: Optional[str] = Query(None, max_length=40),
     nice_class: Optional[str] = Query(None, max_length=3),
     agent: Optional[str] = Query(None, max_length=20),
-    relation: str = Query("own", pattern="^(own|opposition|all)$"),
+    relation: str = Query("own", pattern="^(own|opposition|all|other_agent)$"),
     skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
     user: User = Depends(get_current_user),
 ):
     _need_view(user)
-    flt: Dict[str, Any] = dict(OWN) if relation == "own" else ({"relation": "opposition"} if relation == "opposition" else {})
+    flt: Dict[str, Any] = (dict(OWN) if relation == "own" else {"relation": "opposition"} if relation == "opposition"
+                           else {"agent_check": "other"} if relation == "other_agent" else {})
     if search and search.strip():
         flt.update(search_filter(search, field))
     if status:
@@ -1154,6 +1253,59 @@ async def remove_agent(agent_id: str, user: User = Depends(get_current_user)):
     return {"deleted": 1}
 
 
+class AgentName(BaseModel):
+    name: str = Field("", max_length=120)
+
+
+@router.put("/agents/{agent_id}")
+async def rename_agent(agent_id: str, body: AgentName, user: User = Depends(get_current_user)):
+    _need_manage(user)
+    res = await db.tm_agents.update_one({"id": agent_id}, {"$set": {"name": body.name.strip()}})
+    if not res.matched_count:
+        raise HTTPException(404, "Agent code not found.")
+    return {"ok": True}
+
+
+@router.post("/agents/verify")
+async def verify_all_agents(user: User = Depends(get_current_user)):
+    """Check every application against the attorney on record. Runs in the background; poll /jobs/{id}."""
+    _need_manage(user)
+    if not await db.tm_agents.count_documents({}):
+        raise HTTPException(400, "Add an agent code first.")
+    job = _new_job("agent-verify")
+    asyncio.create_task(verify_agents(job, user.id))
+    return job
+
+
+@router.post("/items/{tm_id}/keep")
+async def keep_item(tm_id: str, user: User = Depends(get_current_user)):
+    """The user confirms this application is theirs although the attorney on record differs; it is not re-checked."""
+    _need_manage(user)
+    res = await db.trademark_sphere.update_one({"id": tm_id}, {"$set": {"agent_check": "match", "agent_check_override": True}})
+    if not res.matched_count:
+        raise HTTPException(404, "Application not found.")
+    return {"ok": True}
+
+
+class ConfirmBody(BaseModel):
+    confirm: bool = False
+
+
+@router.post("/other-agent/remove")
+async def remove_other_agent(body: ConfirmBody, user: User = Depends(get_current_user)):
+    """Delete every application marked as filed by another agent. Needs {"confirm": true}; cannot be undone."""
+    _need_manage(user)
+    if not body.confirm:
+        raise HTTPException(400, "Confirm the removal first.")
+    ids = [d["id"] async for d in db.trademark_sphere.find({"agent_check": "other"}, {"id": 1})]
+    if ids:
+        await db.trademark_sphere.delete_many({"id": {"$in": ids}})
+        await db.tm_lookalikes.delete_many({"tm_id": {"$in": ids}})
+        await db.tm_journal_hits.delete_many({"tm_id": {"$in": ids}})
+        await db.trademark_sphere_reminders.delete_many({"trademark_id": {"$in": ids}})
+    return {"deleted": len(ids)}
+
+
 @router.post("/agents/{agent_id}/sync")
 async def sync_agent(agent_id: str, user: User = Depends(get_current_user)):
     """Find every application under this agent code (QuickCompany attorney pages) and import/refresh each."""
@@ -1179,6 +1331,11 @@ async def sync_agent(agent_id: str, user: User = Depends(get_current_user)):
                 "to bring them in; the code stays saved to tag them."), finished_at=_now())
         else:
             await _import_many(job, numbers, agent_code=agent["agent_code"], source="agent code", user_id=user.id)
+            if job.get("status") == "done":  # the page lists links beyond the agent's own filings: confirm the attorney on each
+                try:
+                    await verify_agents({"done": 0}, user.id, only_numbers=numbers)
+                except Exception:
+                    logger.exception("post-sync agent check failed")
         await db.tm_agents.update_one({"id": agent_id}, {"$set": {"last_synced_at": _now(), "last_found": len(numbers)}})
 
     asyncio.create_task(go())

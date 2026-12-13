@@ -5,8 +5,8 @@
 // uploading lists and running checks needs "Trademark Sphere — Agent codes and syncs" (can_manage_tm_agents).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3, Briefcase, KanbanSquare, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
-  Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, Wrench, X,
+  BadgeCheck, BarChart3, Briefcase, Check, KanbanSquare, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
+  Pencil, Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, Wrench, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
@@ -323,7 +323,7 @@ function quotaText(q) {
   return bits.length ? ` · TradeMarx left today: ${bits.join(', ')}` : '';
 }
 
-function AgentBar({ overview, onAdd, onSync, onRemove, onCheck }) {
+function AgentBar({ overview, onAdd, onSync, onRemove, onCheck, onVerify, onRename }) {
   const t = useTheme();
   const agents = overview?.agents || [];
   const manage = overview?.can_manage;
@@ -336,6 +336,8 @@ function AgentBar({ overview, onAdd, onSync, onRemove, onCheck }) {
       {agents.map((a) => (
         <span key={a.id} className={`inline-flex items-center gap-1.5 border px-2 h-7 text-[12px] ${t.line} ${t.text}`} title={a.last_synced_at ? `Last synced ${fmtDate(a.last_synced_at)}` : 'Not synced yet'}>
           <b>{a.agent_code}</b>{a.name ? <span className={t.muted}>· {a.name}</span> : null}
+          {manage && <button type="button" onClick={() => onRename(a)} aria-label={`${a.name ? 'Change' : 'Add'} name for ${a.agent_code}`} data-testid={`agent-name-${a.agent_code}`}
+            className={a.name ? t.muted : 'text-amber-600 font-semibold'} title="The agent's name, used to tally against the attorney on record at the trade marks portal">{a.name ? <Pencil className="w-3.5 h-3.5" /> : 'add name'}</button>}
           {manage && <button type="button" onClick={() => onSync(a)} aria-label={`Sync ${a.agent_code}`} className={t.muted}><RefreshCw className="w-3.5 h-3.5" /></button>}
           {manage && <button type="button" onClick={() => onRemove(a)} aria-label={`Remove ${a.agent_code}`} className={t.muted}><X className="w-3.5 h-3.5" /></button>}
         </span>
@@ -343,6 +345,7 @@ function AgentBar({ overview, onAdd, onSync, onRemove, onCheck }) {
       <span className={`ml-auto text-[11px] ${t.muted}`} title="Every morning a share of marks is checked so each one is looked at once a week, within TradeMarx's free daily limits.">
         {last ? `Last check ${fmtDate(last)}` : 'Checks run every morning'}{quotaText(overview?.trademarx_quota)}
       </span>
+      {manage && agents.length > 0 && <button type="button" className={t.btn} onClick={onVerify} data-testid="verify-agents" title="Read the attorney on record for each application and tally it with your agent code and name"><BadgeCheck className="w-3.5 h-3.5" />Verify agent names</button>}
       {manage && <button type="button" className={t.btn} onClick={onCheck}><ShieldAlert className="w-3.5 h-3.5" />Run checks now</button>}
       {manage && <button type="button" className={t.primary} style={{ background: BLUE }} onClick={onAdd}><Plus className="w-3.5 h-3.5" />Add agent</button>}
     </div>
@@ -398,6 +401,7 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
   const [field, setField] = useState('all');
   const [status, setStatus] = useState(jump?.value || '');
   const [agent, setAgent] = useState('');
+  const [view, setView] = useState('own'); // 'own' | 'other_agent'
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -409,10 +413,10 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
   const load = useCallback(async (pageNo = 1) => {
     setLoading(true);
     try {
-      const { data } = await api.get(`${BASE}/items`, { params: { search: q.trim() || undefined, field, status: status || undefined, agent: agent || undefined, skip: (pageNo - 1) * size, limit: size } });
+      const { data } = await api.get(`${BASE}/items`, { params: { search: q.trim() || undefined, field, status: status || undefined, agent: agent || undefined, relation: view === 'other_agent' ? 'other_agent' : undefined, skip: (pageNo - 1) * size, limit: size } });
       setRows(data.items); setTotal(data.total); setPage(pageNo);
     } catch (e) { toast.error(err(e, "Couldn't load the portfolio.")); } finally { setLoading(false); }
-  }, [q, field, status, agent, size]);
+  }, [q, field, status, agent, view, size]);
   useEffect(() => { const id = setTimeout(() => load(1), 250); return () => clearTimeout(id); }, [load, reloadKey]);
   const goPage = (n) => { load(Math.min(Math.max(1, n), pages)); window.scrollTo?.({ top: 0, behavior: 'smooth' }); };
 
@@ -429,10 +433,44 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
     try { await api.delete(`${BASE}/items/${r.id}`); setRows((p) => p.filter((x) => x.id !== r.id)); onChanged(); } catch (e) { toast.error(err(e, 'Could not remove it.')); }
   };
 
+  const keep = async (r) => {
+    try { await api.post(`${BASE}/items/${r.id}/keep`); setRows((p) => p.filter((x) => x.id !== r.id)); onChanged(); toast.success(`${r.application_number} kept as yours`); }
+    catch (e) { toast.error(err(e, 'Could not update it.')); }
+  };
+  const removeAllOther = async () => {
+    const n = overview?.stats?.other_agent || 0;
+    if (!window.confirm(`Permanently delete the ${n} application${n === 1 ? '' : 's'} filed by other agents? This cannot be undone.`)) return;
+    try { const { data } = await api.post(`${BASE}/other-agent/remove`, { confirm: true }); toast.success(`${data.deleted} removed`); setView('own'); onChanged(); }
+    catch (e) { toast.error(err(e, 'Could not remove them.')); }
+  };
+  const otherCount = overview?.stats?.other_agent || 0;
+  const unverified = overview?.stats?.agent_unverified || 0;
+
   const th = `px-2.5 py-2 text-left text-[11px] font-semibold ${t.head}`;
   const td = `px-2.5 py-2 text-[12px] align-top ${t.text}`;
   return (
     <div className="space-y-3">
+      {(otherCount > 0 || unverified > 0 || view === 'other_agent') && (
+        <div className="border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2.5 flex flex-wrap items-center gap-2 text-[12px]" data-testid="agent-check-banner">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          {view === 'other_agent' ? (
+            <span className="font-semibold">Applications where another agent is on record. They are left out of your counts, calendar and reports. Tick the ones that are yours after all.</span>
+          ) : (
+            <span>
+              {otherCount > 0 && <b>{otherCount} application{otherCount === 1 ? ' is' : 's are'} filed by other agents and hidden. </b>}
+              {unverified > 0 && <span>{unverified} could not be tallied with your agent name yet (details or name missing).</span>}
+            </span>
+          )}
+          <span className="ml-auto flex gap-2">
+            {view === 'other_agent'
+              ? <>
+                  {overview?.can_manage && otherCount > 0 && <button type="button" className={t.btn} onClick={removeAllOther} data-testid="remove-other-agent"><Trash2 className="w-3.5 h-3.5" />Delete all {otherCount}</button>}
+                  <button type="button" className={t.btn} onClick={() => setView('own')}>Back to my portfolio</button>
+                </>
+              : otherCount > 0 && <button type="button" className={t.btn} onClick={() => setView('other_agent')} data-testid="show-other-agent">Review them</button>}
+          </span>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         <select className={t.input} value={field} onChange={(e) => setField(e.target.value)} aria-label="Search in">
           {SEARCH_FIELDS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
@@ -477,6 +515,7 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
                         : <span className={`text-[11px] ${t.muted}`} title="Filled in by the morning checks, about 40 a day">{r.details_pending ? 'Name coming' : '—'}</span>}
                     </div>
                     {(r.agent_codes || []).length > 0 && <div className={`text-[11px] ${t.muted}`}>Agent {r.agent_codes.join(', ')}</div>}
+                    {view === 'other_agent' && <div className="text-[11px] text-amber-700" data-testid="attorney-on-record">On record: {r.attorney_on_record || r.attorney || 'unknown'}</div>}
                   </td>
                   <td className={td}>{r.class_number || '—'}</td>
                   <td className={td}>{r.tm_status ? <Pill tone={statusTone(r.tm_status)}>{r.tm_status}</Pill> : <span className={t.muted}>Not fetched</span>}</td>
@@ -492,6 +531,7 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd,
                       {busy === r.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
                     </button>
                     {r.detail_url && <a href={r.detail_url} target="_blank" rel="noopener noreferrer" title="Open record" aria-label="Open record" className={`inline-block p-1 ${t.muted}`}><ExternalLink className="w-4 h-4" /></a>}
+                    {overview?.can_manage && view === 'other_agent' && <button type="button" title="This one is mine: keep it" aria-label="Keep" className={`p-1 ${t.muted} hover:text-emerald-600`} onClick={() => keep(r)}><Check className="w-4 h-4" /></button>}
                     {overview?.can_manage && <button type="button" title="Remove" aria-label="Remove" className={`p-1 ${t.muted} hover:text-red-600`} onClick={() => remove(r)}><Trash2 className="w-4 h-4" /></button>}
                   </td>
                 </tr>
@@ -1010,6 +1050,15 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
     if (!window.confirm(`Remove agent code ${a.agent_code}? Its applications stay in the portfolio.`)) return;
     try { await api.delete(`${BASE}/agents/${a.id}`); loadOverview(); } catch (e) { toast.error(err(e, 'Could not remove it.')); }
   };
+  const verifyAgents = async () => {
+    try { const { data } = await api.post(`${BASE}/agents/verify`); watch(data); } catch (e) { toast.error(err(e, 'Could not start the check.')); }
+  };
+  const renameAgent = async (a) => {
+    const name = window.prompt(`Name of the agent for code ${a.agent_code}, exactly as registered with the Trade Marks Registry:`, a.name || '');
+    if (name == null) return;
+    try { await api.put(`${BASE}/agents/${a.id}`, { name: name.trim() }); loadOverview(); toast.success('Name saved. Run "Verify agent names" to tally.'); }
+    catch (e) { toast.error(err(e, 'Could not save the name.')); }
+  };
   const checkNow = async () => {
     try { const { data } = await api.post(`${BASE}/check-now`); watch(data); } catch (e) { toast.error(err(e, 'Checks failed to start.')); }
   };
@@ -1066,7 +1115,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
           {overview && !overview.trademarx_ready && (
             <div className="border border-amber-300 bg-amber-50 text-amber-800 px-3 py-2 text-[12px]">TradeMarx isn't connected on the server, so statuses come from the older lookup and look-alike checks are paused.</div>
           )}
-          <AgentBar overview={overview} onAdd={() => setShowConnect(true)} onSync={sync} onRemove={removeAgent} onCheck={checkNow} />
+          <AgentBar overview={overview} onAdd={() => setShowConnect(true)} onSync={sync} onRemove={removeAgent} onCheck={checkNow} onVerify={verifyAgents} onRename={renameAgent} />
           <JobBar job={job} onClose={clearJob} />
           {tab === 'portfolio' && <PortfolioTab key={jump?.n || 0} jump={jump} overview={overview} reloadKey={reloadKey} onChanged={changed} onAdd={() => setShowConnect(true)}
             onShowLookalikes={(r) => { setFocus(r); onTab('lookalikes'); }} />}
