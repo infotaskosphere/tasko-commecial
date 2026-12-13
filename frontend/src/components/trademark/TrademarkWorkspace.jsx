@@ -392,11 +392,11 @@ function Pager({ page, pages, total, size, onPage, onSize, loading }) {
   );
 }
 
-function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd }) {
+function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd, jump }) {
   const t = useTheme();
   const [q, setQ] = useState('');
   const [field, setField] = useState('all');
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(jump?.value || '');
   const [agent, setAgent] = useState('');
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
@@ -444,7 +444,7 @@ function PortfolioTab({ overview, reloadKey, onShowLookalikes, onChanged, onAdd 
         </div>
         <select className={t.input} value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
           <option value="">All status</option>
-          {['Registered', 'Objected', 'Opposed', 'Advertised', 'Accepted', 'Formalities', 'Refused', 'Abandoned', 'Withdrawn'].map((s) => <option key={s}>{s}</option>)}
+          {[...new Set([...(overview?.status_counts || []).map((x) => x.label), 'Registered', 'Objected', 'Opposed', 'Advertised', 'Accepted', 'Formalities', 'Refused', 'Abandoned', 'Withdrawn'])].map((s) => <option key={s}>{s}</option>)}
         </select>
         <select className={t.input} value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent code">
           <option value="">All agent codes</option>
@@ -986,6 +986,8 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
   const [showConnect, setShowConnect] = useState(false);
   const [focus, setFocus] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [jump, setJump] = useState(null);       // {value, n}: a status card was clicked
+  const goStatus = (value) => { setJump({ value, n: Date.now() }); onTab('portfolio'); };
 
   const loadOverview = useCallback(async () => {
     try { const { data } = await api.get(`${BASE}/overview`); setOverview(data); } catch { /* the page still offers search */ }
@@ -1015,34 +1017,49 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
   const s = overview?.stats || {};
   const stats = [
     { label: 'Applications', value: s.applications ?? '—', color: BLUE, onClick: () => onTab('portfolio') },
-    { label: 'Registered', value: s.registered ?? '—', color: '#15803d' },
+    { label: 'Registered', value: s.registered ?? '—', color: '#15803d', onClick: () => goStatus('Registered') },
     { label: s.exam_overdue ? `Objected · ${s.exam_overdue} reply overdue` : 'Objected · exam reports', value: s.objected ?? '—',
       color: s.exam_overdue ? '#b91c1c' : '#b45309', onClick: () => onTab('examination') },
-    { label: 'Opposed', value: s.opposed ?? '—', color: '#b91c1c', onClick: () => onTab('hearings') },
+    { label: 'Opposed', value: s.opposed ?? '—', color: '#b91c1c', onClick: () => goStatus('Opposed') },
     { label: 'Hearings', value: s.hearings_upcoming ?? '—', color: '#0D3B66', onClick: () => onTab('hearings') },
     { label: 'Renewals in 30 days', value: s.due_30 ?? '—', color: '#7c3aed' },
     { label: 'New look-alikes', value: (s.lookalikes_new ?? 0) + (s.journal_new ?? 0), color: '#b91c1c', onClick: () => onTab('lookalikes') },
-    { label: 'Advertised · opposition window', value: s.advertised ?? '—', color: '#0e7490' },
+    { label: 'Advertised · opposition window', value: s.advertised ?? '—', color: '#0e7490', onClick: () => goStatus('Advertised') },
   ];
 
   return (
     <div className="space-y-3 mb-4">
       {overview && <PageStatCards stats={stats} />}
-
-      <div className={`grid grid-flow-col auto-cols-fr border overflow-hidden ${t.card}`} role="tablist">
-        {TM_TABS.map((x) => {
-          const on = x.id === tab;
-          const badge = x.id === 'lookalikes' ? s.lookalikes_new : x.id === 'journal' ? s.journal_new : x.id === 'hearings' ? s.hearings_new : 0;
-          return (
-            <button key={x.id} type="button" role="tab" aria-selected={on} onClick={() => onTab(x.id)}
-              className={`flex items-center justify-center gap-2 h-11 px-3 text-sm font-semibold whitespace-nowrap border-r last:border-r-0 ${t.line} ${on ? 'text-white' : t.dark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-50'}`}
-              style={on ? { background: '#0D3B66' } : undefined}>
-              <x.icon className="w-4 h-4" />{x.label}
-              {badge ? <span className="px-1.5 text-[11px] bg-red-600 text-white">{badge}</span> : null}
+      {overview?.status_counts?.length > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2" data-testid="status-cards">
+          {overview.status_counts.map((x) => (
+            <button key={x.label} type="button" onClick={() => goStatus(x.label)} title={`Show ${x.label} (${x.count})`}
+              className={`flex items-center justify-between gap-2 text-left px-3 py-2 border transition-shadow hover:shadow-md ${t.card} ${jump?.value === x.label && tab === 'portfolio' ? 'ring-2 ring-blue-400' : ''}`}>
+              <span className={`text-[12px] font-semibold leading-snug break-words min-w-0 ${t.text}`}>{x.label}</span>
+              <span className="text-lg font-bold tabular-nums shrink-0" style={{ color: BLUE }}>{x.count}</span>
             </button>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      )}
+
+      <nav className={`border overflow-hidden ${t.card}`} aria-label="Trademark Sphere sections" data-testid="tm-tabs">
+        {[TM_TABS.slice(0, Math.ceil(TM_TABS.length / 2)), TM_TABS.slice(Math.ceil(TM_TABS.length / 2))].map((row, ri) => (
+          <div key={ri} className={`flex ${ri === 0 ? `border-b ${t.line}` : ''}`}>
+            {row.map((x) => {
+              const on = x.id === tab;
+              const badge = x.id === 'lookalikes' ? s.lookalikes_new : x.id === 'journal' ? s.journal_new : x.id === 'hearings' ? s.hearings_new : 0;
+              return (
+                <button key={x.id} type="button" aria-current={on ? 'page' : undefined} onClick={() => onTab(x.id)}
+                  className={`flex-auto min-w-0 flex items-center justify-center gap-1.5 h-8 px-2 text-[13px] font-semibold whitespace-nowrap border-r last:border-r-0 ${t.line} ${on ? 'text-white' : t.dark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-50'}`}
+                  style={on ? { background: '#0D3B66' } : undefined}>
+                  <x.icon className="w-3.5 h-3.5 shrink-0" /><span className="truncate">{x.label}</span>
+                  {badge ? <span className="px-1.5 text-[11px] bg-red-600 text-white">{badge}</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
 
       {tab !== 'search' && (
         <>
@@ -1051,7 +1068,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
           )}
           <AgentBar overview={overview} onAdd={() => setShowConnect(true)} onSync={sync} onRemove={removeAgent} onCheck={checkNow} />
           <JobBar job={job} onClose={clearJob} />
-          {tab === 'portfolio' && <PortfolioTab overview={overview} reloadKey={reloadKey} onChanged={changed} onAdd={() => setShowConnect(true)}
+          {tab === 'portfolio' && <PortfolioTab key={jump?.n || 0} jump={jump} overview={overview} reloadKey={reloadKey} onChanged={changed} onAdd={() => setShowConnect(true)}
             onShowLookalikes={(r) => { setFocus(r); onTab('lookalikes'); }} />}
           {tab === 'lookalikes' && <LookalikesTab focus={focus} onClearFocus={() => setFocus(null)} reloadKey={reloadKey} onChanged={changed} />}
           {tab === 'journal' && <JournalTab overview={overview} reloadKey={reloadKey} onChanged={changed} />}

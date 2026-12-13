@@ -1039,11 +1039,16 @@ async def overview(user: User = Depends(get_current_user)):
         "hearings_upcoming": await db.tm_hearings.count_documents({"hearing_date": {"$gte": today.isoformat()}}),
         "hearings_new": await db.tm_hearings.count_documents({"state": "new"}),
     }
+    by_status: Dict[str, int] = {}
+    async for g in db.trademark_sphere.aggregate([{"$match": OWN}, {"$group": {"_id": "$tm_status", "n": {"$sum": 1}}}]):
+        label = str(g["_id"] or "").strip() or "Unknown"
+        by_status[label] = by_status.get(label, 0) + g["n"]
+    status_counts = [{"label": k, "count": v} for k, v in sorted(by_status.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
     checks = await db.tm_portfolio_settings.find_one({"type": "checks"}, {"_id": 0}) or {}
     journal = await db.tm_portfolio_settings.find_one({"type": "journal"}, {"_id": 0, "history": 0}) or {}
     running = _RUNNING.get(_tenant_key())
     return {
-        "agents": agents, "stats": stats, "can_manage": _can_manage(user),
+        "agents": agents, "stats": stats, "status_counts": status_counts, "can_manage": _can_manage(user),
         "trademarx_ready": tmx.configured(), "trademarx_quota": tmx.quota(), "last_check": checks, "journal": journal,
         "running_job": _JOBS.get(running) if running else None,
     }
