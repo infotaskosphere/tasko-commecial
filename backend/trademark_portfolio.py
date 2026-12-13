@@ -561,6 +561,11 @@ async def run_checks(job: Optional[Dict[str, Any]] = None, *, every_days: float 
             summary["digest"] = await send_weekly_digest()
         except Exception:
             logger.exception("weekly digest failed")
+        try:
+            from backend.tm_board import escalate_overdue_cards
+            summary["escalated"] = await escalate_overdue_cards()
+        except Exception:
+            logger.exception("board escalation failed")
         if not tmx.configured():
             job.update(status="error", message="TradeMarx key is not set on the server.")
             return summary
