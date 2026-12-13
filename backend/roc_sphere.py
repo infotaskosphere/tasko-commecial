@@ -1018,7 +1018,16 @@ async def sync_from_clients_endpoint(current_user: User = Depends(CREATE)):
     logic as the automatic sync on GET /companies, exposed separately so
     the UI can show how many were newly added after a bulk client import."""
     created = await _sync_companies_from_clients()
-    return {"created": created}
+    total, matched, skipped = 0, 0, {}
+    async for c in CLIENTS.find({}, {"client_type": 1, "company_name": 1, "cin": 1, "llpin": 1}):
+        total += 1
+        if _client_entity_category(c):
+            matched += 1
+        else:
+            k = str(c.get("client_type") or "(blank)")
+            skipped[k] = skipped.get(k, 0) + 1
+    return {"created": created, "clients_total": total, "clients_matched": matched, "skipped_types": skipped,
+            "companies_total": await COMPANIES.count_documents({})}
 
 
 @router.get("/companies/{company_id}")

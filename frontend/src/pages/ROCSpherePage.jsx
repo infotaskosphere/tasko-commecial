@@ -320,7 +320,10 @@ export default function ROCSpherePage() {
       const list = await loadCompanies();
       await loadEligibleClients();
       if (!selectedId && list.length) setSelectedId(list[0].id);
-      toast.success(data?.created ? `Added ${data.created} compan${data.created === 1 ? 'y' : 'ies'} from Clients` : 'Already up to date with Clients');
+      if (data?.created) toast.success(`Added ${data.created} compan${data.created === 1 ? 'y' : 'ies'} from Clients`);
+      else if (data?.clients_total === 0) toast.warning('No clients were found in this workspace. Add or import clients first.');
+      else if (data && !data.clients_matched) toast.warning(`${data.clients_total} clients found, but none has a CIN, LLPIN or a company type. Types seen: ${Object.entries(data.skipped_types || {}).map(([k, v]) => `${k} (${v})`).join(', ')}`, { duration: 12000 });
+      else toast.success(`Already up to date with Clients (${data?.clients_matched ?? 0} companies)`);
     } catch (e) {
       toast.error(await parseBlobError(e) || 'Sync failed');
     } finally {
