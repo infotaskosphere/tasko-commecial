@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.live_collection import LiveCollection
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 
@@ -23,7 +24,7 @@ logger = logging.getLogger("roc_annual")
 router = APIRouter(prefix="/roc-sphere", tags=["roc-sphere"])
 VIEW = check_module_permission("roc_sphere", "view")
 EDIT = check_module_permission("roc_sphere", "edit")
-COMPANIES = db.roc_companies
+COMPANIES = LiveCollection("roc_companies")
 MAX_FILE = 15 * 1024 * 1024
 
 # label patterns → key, first match wins (more specific first). Values are taken from the first two numeric cells of the row:

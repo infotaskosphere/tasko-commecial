@@ -32,6 +32,7 @@ from docx import Document as DocxDocument
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
+from backend.live_collection import LiveCollection
 from backend.dependencies import db, check_module_permission, get_current_user
 from backend.models import User
 
@@ -68,16 +69,13 @@ async def roc_job_access(current_user: User = Depends(get_current_user)):
         detail="Permission required: roc_sphere.view or roc_sphere.manage",
     )
 
-COMPANIES = db.roc_companies
-DUMP = db.roc_form_dump
-CHUNKS = db.roc_form_dump_chunks
-DOCS = db.roc_documents
-# Persistent, per-classification keyword-weight table. This is what lets the
+COMPANIES = LiveCollection("roc_companies")
+DUMP = LiveCollection("roc_form_dump")
+CHUNKS = LiveCollection("roc_form_dump_chunks")
+DOCS = LiveCollection("roc_documents")
 # classifier improve as reviewers verify or correct filings — a genuine
 # incremental (Naive-Bayes-style) learning loop, not a marketing label.
-LEARNING = db.roc_form_dump_learning
-
-# Files accepted directly. ZIP/RAR archives are expanded and every eligible
+LEARNING = LiveCollection("roc_form_dump_learning")
 # member inside (including nested folders and nested ZIP/RAR files) is run
 # through the same pipeline as a directly uploaded file.
 ALLOWED_EXT = (
@@ -103,8 +101,8 @@ MAX_OCR_PAGES = int(os.getenv("ROC_OCR_MAX_PAGES", "400"))
 OCR_DPI = int(os.getenv("ROC_OCR_DPI", "150"))
 OCR_PAGE_TIMEOUT = int(os.getenv("ROC_OCR_PAGE_TIMEOUT", "25"))
 
-ROC_JOBS = db.roc_form_dump_jobs
-ROC_UPLOADS = db.roc_form_dump_uploads
+ROC_JOBS = LiveCollection("roc_form_dump_jobs")
+ROC_UPLOADS = LiveCollection("roc_form_dump_uploads")
 ROC_STAGING_ROOT = Path(tempfile.gettempdir()) / "taskosphere_roc_dump_jobs"
 ROC_STAGING_ROOT.mkdir(parents=True, exist_ok=True)
 ROC_JOB_LOCK = asyncio.Lock()

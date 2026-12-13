@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from docx.shared import Inches, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
+from backend.live_collection import LiveCollection
 from backend.dependencies import db, get_current_user, check_module_permission
 from backend.models import User
 
@@ -64,10 +65,9 @@ DELETE = check_module_permission("roc_sphere", "delete")
 logger = logging.getLogger("roc_sphere")
 router = APIRouter(prefix="/roc-sphere", tags=["roc-sphere"])
 
-COMPANIES = db.roc_companies
-DOCS_LOG = db.roc_documents
-CLIENTS = db.clients
-
+COMPANIES = LiveCollection("roc_companies")
+DOCS_LOG = LiveCollection("roc_documents")
+CLIENTS = LiveCollection("clients")
 COMPANY_CLIENT_TYPES = {"pvt_ltd", "PVT_LTD", "public_ltd", "section_8", "llp", "LLP", "opc"}
 
 
