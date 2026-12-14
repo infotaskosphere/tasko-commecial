@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 import { PopupHeader } from '@/components/ui/popup-header';
 import api from '@/lib/api';
+import ROCMcaButton from '@/components/roc/ROCMcaButton';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
@@ -430,6 +431,7 @@ export default function ROCSpherePage() {
                     <p className={`text-xs ${muted} truncate`}>CIN: {company.cin || 'Not available'}</p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <ROCMcaButton company={company} onApplied={() => loadOne(company.id)} />
                     <button onClick={() => setTab('upload')} className="px-3 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5">
                       <Upload size={14} /> Upload ROC Forms
                     </button>
