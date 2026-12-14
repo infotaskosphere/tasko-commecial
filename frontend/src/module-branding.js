@@ -7,6 +7,7 @@ const MODULE_BRANDING = {
   'people-matrix': { label: 'People Matrix', landingPath: '/people-matrix' },
   aiweave: { label: 'AIWeave', landingPath: '/aiweave' },
   records: { label: 'ClientSync', landingPath: '/records-dashboard' },
+  meetrix: { label: 'Meetrix', landingPath: '/meetrix', lightLogo: '/meetrix/meetrix-logo.png', darkLogo: '/meetrix/meetrix-logo.png', collapsedLogo: '/meetrix/meetrix-icon.png' },
   engagex: { label: 'EngageX', landingPath: '/engagex', lightLogo: '/engagex/engagex-logo-light.png', darkLogo: '/engagex/engagex-logo-dark.png', collapsedLogo: '/engagex/engagex-icon.png' },
   admin: { label: 'Admin', landingPath: '/admin-dashboard', wordmark: true },
   settings: { label: 'Settings', landingPath: '/settings/general', wordmark: true },
@@ -19,6 +20,7 @@ let lastModule = '';
 const routeModule = () => {
   const p = window.location.pathname || '';
   if (p === '/engagex' || p.startsWith('/engagex/')) return 'engagex';
+  if (p === '/meetrix' || p.startsWith('/meetrix/')) return 'meetrix';
   if (/^\/(compliance-dashboard|compliance|gst-reconciliation|trademark-sphere|roc-sphere|mis-report|salary-slips)(\/|$)/.test(p)) return 'compliance';
   if (/^\/(client-proposals-dashboard|leads|quotations|client-discussion)(\/|$)/.test(p)) return 'proposals';
   if (/^\/(finix-dashboard|invoicing|purchase|bank-accounts|chart-of-accounts|journal-entries|accounting-reports|tax-rules|accounting-books|day-book|cash-bank-book|cash-flow|outstanding-report|bank-reconciliation|depreciation|tds-tcs|financial-ratios|comparative-report|yearly-report|opening-balances|accounting-audit-trail|bulk-import|due-dates|import-invoices)(\/|$)/.test(p)) return 'accounts';

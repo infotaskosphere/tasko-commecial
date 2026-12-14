@@ -23,6 +23,7 @@ export const GLOBAL_PERMS = [
   { key: 'can_view_engagex_dashboard', label: 'EngageX Dashboard', desc: 'View EngageX marketing and communication history', icon: 'Target' },
   { key: 'can_view_engagex_whatsapp', label: 'EngageX WhatsApp Hub', desc: 'Create and manage WhatsApp broadcast campaigns', icon: 'MessageCircle' },
   { key: 'can_view_engagex_mailmaster', label: 'EngageX MailMaster', desc: 'Create and manage bulk email campaigns', icon: 'Inbox' },
+  { key: 'can_view_meetrix', label: 'Meetrix', desc: 'Voice dictation, meeting minutes, tasks and leads from speech', icon: 'Mic' },
   { key: 'can_view_recruitment', label: 'Recruitment (view)', desc: 'Access the Recruitment page — candidate pipeline & interviews', icon: 'Briefcase' },
   { key: 'can_manage_recruitment', label: 'Recruitment (manage)', desc: 'Create, edit and delete candidates, and convert hires to users', icon: 'Briefcase' },
 ];
@@ -72,5 +73,5 @@ export const MODULE_PERM_KEYS = [
   'can_manage_whatsapp', 'can_create_quotations', 'can_view_mis_report', 'can_manage_mis_report',
   'can_view_salary_slips', 'can_manage_salary_slips', 'can_view_recruitment', 'can_manage_recruitment',
   'can_access_taskosphere', 'can_access_finix', 'can_access_compliance', 'can_access_records',
-  'can_access_proposals', 'can_access_people_matrix', 'can_access_aiweave', 'can_access_engagex',
+  'can_access_proposals', 'can_access_people_matrix', 'can_access_aiweave', 'can_access_engagex', 'can_access_meetrix',
 ];

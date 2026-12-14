@@ -94,6 +94,14 @@ const SecuritySessions = lazy(() => import('./pages/SecuritySessions.jsx'));
 const EngageXDashboard = lazy(() => import('./pages/EngageXDashboard.jsx'));
 const EngageXWhatsAppHub = lazy(() => import('./pages/EngageXWhatsAppHubV2.jsx'));
 const EngageXMailMaster = lazy(() => import('./pages/EngageXMailMaster.jsx'));
+const MeetrixDashboard = lazy(() => import('./pages/meetrix/MeetrixDashboard.jsx'));
+const MeetrixStudio = lazy(() => import('./pages/meetrix/MeetrixStudio.jsx'));
+const MeetrixMeetings = lazy(() => import('./pages/meetrix/MeetrixMeetings.jsx'));
+const MeetrixHistory = lazy(() => import('./pages/meetrix/MeetrixHistory.jsx'));
+const MeetrixDictation = lazy(() => import('./pages/meetrix/MeetrixDictation.jsx'));
+const MeetrixAsk = lazy(() => import('./pages/meetrix/MeetrixAsk.jsx'));
+const MeetrixLearning = lazy(() => import('./pages/meetrix/MeetrixLearning.jsx'));
+const MeetrixSettings = lazy(() => import('./pages/meetrix/MeetrixSettings.jsx'));
 
 function AuthLoading() { return <GifLoader />; }
 
@@ -249,6 +257,15 @@ function PlatformOwnerOnly({ children }) {
   return children;
 }
 
+function MeetrixGate({ children }) {
+  const { user, loading, isPlatformOwner } = useAuth();
+  const location = useLocation();
+  if (loading) return <AuthLoading />;
+  if (isPlatformOwner) return children;
+  const allowed = hasModuleAccess(user, 'meetrix') && canAccessPath(user, location.pathname);
+  return allowed ? children : <Navigate to={firstAccessiblePath(user, 'meetrix')} replace />;
+}
+
 function EngageXGate({ children }) {
   const { user, loading, isPlatformOwner } = useAuth();
   const location = useLocation();
@@ -358,6 +375,14 @@ export default function AppRoutes() {
           <Route path="/engagex" element={<EngageXGate><EngageXDashboard /></EngageXGate>} />
           <Route path="/engagex/whatsapp" element={<EngageXGate><EngageXWhatsAppHub /></EngageXGate>} />
           <Route path="/engagex/mailmaster" element={<EngageXGate><EngageXMailMaster /></EngageXGate>} />
+          <Route path="/meetrix" element={<MeetrixGate><MeetrixDashboard /></MeetrixGate>} />
+          <Route path="/meetrix/studio" element={<MeetrixGate><MeetrixStudio /></MeetrixGate>} />
+          <Route path="/meetrix/meetings" element={<MeetrixGate><MeetrixMeetings /></MeetrixGate>} />
+          <Route path="/meetrix/history" element={<MeetrixGate><MeetrixHistory /></MeetrixGate>} />
+          <Route path="/meetrix/dictation" element={<MeetrixGate><MeetrixDictation /></MeetrixGate>} />
+          <Route path="/meetrix/ask" element={<MeetrixGate><MeetrixAsk /></MeetrixGate>} />
+          <Route path="/meetrix/learning" element={<MeetrixGate><MeetrixLearning /></MeetrixGate>} />
+          <Route path="/meetrix/settings" element={<MeetrixGate><MeetrixSettings /></MeetrixGate>} />
 
           <Route path="/admin-dashboard" element={<AdminOnly><AdminDashboard /></AdminOnly>} />
           <Route path="/permission-matrix" element={<AdminOnly><PermissionMatrix /></AdminOnly>} />
