@@ -320,6 +320,8 @@ for _hr_router in ALL_HR_CORE_ROUTERS:
 # EngageX (Dashboard, WhatsApp Hub, MailMaster) + its background delivery worker.
 from backend.engagex import install as _install_engagex
 _install_engagex(app)
+from backend.meetrix import install as _install_meetrix
+_install_meetrix(app)
 
 # LeadSense discussion feed (see module docstring).
 from backend.server_modules.client_discussion_feed import register_client_discussion_feed

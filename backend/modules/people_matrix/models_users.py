@@ -153,6 +153,9 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_engagex_dashboard": True,
           "can_view_engagex_whatsapp": True,
           "can_view_engagex_mailmaster": True,
+          # Meetrix (voice, minutes, tasks/leads from speech). Capped by licence.
+          "can_access_meetrix": True,
+          "can_view_meetrix": True,
       },
       "manager": {
           # Manager: SCOPE = OWN + SAME_DEPARTMENT (Own + Team)
@@ -582,6 +585,9 @@ class UserPermissions(BaseModel):
     can_view_engagex_dashboard: bool = False
     can_view_engagex_whatsapp: bool = False
     can_view_engagex_mailmaster: bool = False
+    # Meetrix: sold as a separate licensed module (never implied by a full suite).
+    can_access_meetrix: bool = False
+    can_view_meetrix: bool = False
     # Admin is role-gated, not flag-gated (see MODULE_HIERARCHY["admin"] note
     # above) — this flag exists only for uniform module-tree rendering and is
     # never consulted by has_module_access() for real access decisions.
@@ -654,6 +660,7 @@ _ADMIN_MODULE_FLAGS = (
     "can_access_people_matrix",
     "can_access_aiweave",
     "can_access_engagex",
+    "can_access_meetrix",
 )
 _COMMERCIAL_IDENTITY_FIELDS = (
     "commercial_customer_id",

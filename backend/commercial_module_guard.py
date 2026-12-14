@@ -244,6 +244,9 @@ MODULE_PREFIXES = {
     "engagex": (
         "/engagex",
     ),
+    "meetrix": (
+        "/meetrix",
+    ),
 }
 
 
@@ -407,6 +410,9 @@ FEATURE_PREFIXES = {
         "can_view_engagex_dashboard": ("/engagex/overview", "/engagex/history", "/engagex/audience"),
         "can_view_engagex_whatsapp": ("/engagex/whatsapp",),
         "can_view_engagex_mailmaster": ("/engagex/mail",),
+    },
+    "meetrix": {
+        "can_view_meetrix": ("/meetrix",),
     },
     "people_matrix": {
         "can_view_people_matrix_dashboard": ("/people-matrix",),

@@ -50,6 +50,7 @@ LICENSE_MODULE_ALIASES = {
     "engagex": "engagex",
     "engage_x": "engagex",
     "engage-x": "engagex",
+    "meetrix": "meetrix",
 }
 
 # Licenses that carry every operational module issued before EngageX existed
@@ -188,6 +189,7 @@ def normalize_license_selected_features(
         "people_matrix": {"people_matrix", "people-matrix", "hrms", "peoplematrix"},
         "aiweave": {"aiweave", "ai-weave"},
         "engagex": {"engagex", "engage_x", "engage-x"},
+        "meetrix": {"meetrix"},
     }
 
     normalized: Dict[str, list[str]] = {}
@@ -278,6 +280,7 @@ def normalize_license_selected_features(
                     "people_matrix": {11},
                     "aiweave": {1},
                     "engagex": {3},
+                    "meetrix": {1},
                 }
                 normalized[module_id] = list(all_flags) if count in legacy_full_counts.get(module_id, set()) else []
                 continue

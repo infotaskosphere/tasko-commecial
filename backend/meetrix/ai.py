@@ -1,0 +1,139 @@
+"""Meetrix AI helpers: Gemini text + audio (fallback engine) with a rule-based minutes extractor when no key is set."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+from typing import Any, Optional
+
+from fastapi import HTTPException
+
+
+def gemini_key() -> str:
+    return (os.environ.get("MEETRIX_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
+            or os.environ.get("GOOGLE_API_KEY") or "").strip()
+
+
+def gemini_model() -> str:
+    return (os.environ.get("MEETRIX_GEMINI_MODEL") or "gemini-2.5-flash").strip()
+
+
+def gemini_configured() -> bool:
+    return bool(gemini_key())
+
+
+async def _generate(parts: list[dict], *, json_mode: bool = False, max_tokens: int = 4096) -> str:
+    import httpx
+
+    key = gemini_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="gemini_not_configured")
+    cfg: dict[str, Any] = {"temperature": 0.2, "maxOutputTokens": max_tokens}
+    if json_mode:
+        cfg["responseMimeType"] = "application/json"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model()}:generateContent"
+    async with httpx.AsyncClient(timeout=120) as client:
+        resp = await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                                 json={"contents": [{"role": "user", "parts": parts}], "generationConfig": cfg})
+    if resp.status_code == 429:
+        raise HTTPException(status_code=429, detail="Gemini quota exceeded. Please try again shortly.")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Gemini error {resp.status_code}")
+    try:
+        data = resp.json()
+        return "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+    except Exception:
+        raise HTTPException(status_code=502, detail="Gemini returned an empty response.")
+
+
+async def transcribe_audio(audio: bytes, mime: str, language_hint: str = "", vocab: Optional[list[str]] = None) -> str:
+    """Fallback engine: transcribe one spoken segment the free engine could not read."""
+    prompt = ("Transcribe this audio exactly as spoken. The speech may mix English, Hindi and Gujarati; "
+              "write each word in the script it is most naturally written in, using Roman letters for Gujarati/Hindi "
+              "unless the speaker clearly dictates native script. No commentary, only the transcript.")
+    if language_hint:
+        prompt += f" Language hint: {language_hint}."
+    if vocab:
+        prompt += " Spell these names and terms correctly when heard: " + ", ".join(vocab[:300]) + "."
+    return (await _generate([{"text": prompt}, {"inline_data": {"mime_type": mime or "audio/webm",
+                                                              "data": base64.b64encode(audio).decode()}}])).strip()
+
+
+MINUTES_PROMPT = """You are an expert company secretary preparing minutes. From the transcript return ONLY JSON:
+{"summary": str, "decisions": [str], "action_items": [{"text": str, "assignee": str, "due": str}],
+ "leads": [{"name": str, "interest": str, "phone": str, "email": str}], "next_meeting": str}
+Rules: use only facts in the transcript; "due" as written (e.g. "Friday", "18 Dec") or ""; a lead is a prospective client
+mentioned for new work. Keep names exactly as given. Known names/terms: {vocab}.
+Transcript:
+{transcript}"""
+
+_ACTION = re.compile(r"\b(will|shall|to|must|need to|needs to|should|please|kindly|has to|have to)\b", re.I)
+_DUE = re.compile(r"\b(by|before|on|till|until)\s+((?:next\s+)?(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)[a-z]*|tomorrow|today|\d{1,2}[/\-. ]\d{1,2}(?:[/\-. ]\d{2,4})?|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9})", re.I)
+_DECIDE = re.compile(r"\b(decided|resolved|approved|agreed|finali[sz]ed|confirmed)\b", re.I)
+_LEAD = re.compile(r"\b(new lead|prospect|enquiry|inquiry|wants? (?:gst|registration|audit|compliance|incorporation|itr|tax)|interested in)\b", re.I)
+_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{9}(?!\d)")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text or "") if len(s.strip()) > 8]
+
+
+def heuristic_minutes(transcript: str) -> dict:
+    """No-key fallback: transparent keyword rules. Items are suggestions the user ticks before anything is created."""
+    sents = _sentences(transcript)
+    actions, decisions, leads = [], [], []
+    for s in sents:
+        body = re.sub(r"^\s*(speaker\s*\d+|[A-Z][\w .]{0,25}):\s*", "", s, flags=re.I)
+        if _DECIDE.search(body):
+            decisions.append(body)
+        if _LEAD.search(body):
+            m = re.search(r"(?:lead|prospect|enquiry|inquiry)[,:]?\s+([A-Z][\w&.' -]{2,40}?)(?:\s+(?:wants?|needs?|is|has)|[,.]|$)", body)
+            leads.append({"name": (m.group(1).strip() if m else ""), "interest": body[:160],
+                          "phone": (_PHONE.search(body) or [None])[0] or "", "email": (_EMAIL.search(body) or [None])[0] or ""})
+        elif _ACTION.search(body) and not _DECIDE.search(body):
+            due = _DUE.search(body)
+            who = re.match(r"^([A-Z][a-z]+(?: [A-Z][a-z]+)?)\s+(?:will|shall|to|must|should)\b", body)
+            actions.append({"text": body[:240], "assignee": who.group(1) if who else "", "due": due.group(2) if due else ""})
+    summary = " ".join(sents[:3])[:500]
+    return {"summary": summary, "decisions": decisions[:15], "action_items": actions[:25], "leads": leads[:10],
+            "next_meeting": "", "source": "rules"}
+
+
+async def make_minutes(transcript: str, vocab_terms: list[str]) -> dict:
+    transcript = (transcript or "").strip()
+    if not transcript:
+        raise HTTPException(status_code=400, detail="There is no transcript to prepare minutes from.")
+    if not gemini_configured():
+        return heuristic_minutes(transcript)
+    try:
+        raw = await _generate([{"text": MINUTES_PROMPT.replace("{vocab}", ", ".join(vocab_terms[:200]) or "none")
+                                .replace("{transcript}", transcript[:60000])}], json_mode=True)
+        data = json.loads(raw)
+        out = {
+            "summary": str(data.get("summary") or "")[:2000],
+            "decisions": [str(x)[:500] for x in (data.get("decisions") or [])][:30],
+            "action_items": [{"text": str(a.get("text") or "")[:500], "assignee": str(a.get("assignee") or "")[:80],
+                              "due": str(a.get("due") or "")[:40]} for a in (data.get("action_items") or []) if isinstance(a, dict) and a.get("text")][:40],
+            "leads": [{"name": str(l.get("name") or "")[:120], "interest": str(l.get("interest") or "")[:300],
+                       "phone": str(l.get("phone") or "")[:30], "email": str(l.get("email") or "")[:120]}
+                      for l in (data.get("leads") or []) if isinstance(l, dict) and (l.get("name") or l.get("interest"))][:20],
+            "next_meeting": str(data.get("next_meeting") or "")[:200],
+            "source": "gemini",
+        }
+        return out
+    except HTTPException:
+        raise
+    except Exception:
+        return heuristic_minutes(transcript)
+
+
+async def answer_question(question: str, context: str) -> str:
+    if not gemini_configured():
+        raise HTTPException(status_code=503, detail="gemini_not_configured")
+    prompt = ("You are Meetrix, an assistant for a CA/CS practice. Answer the question using ONLY the context below. "
+              "If the context does not contain the answer, say so plainly and suggest what to check. Be concise and practical. "
+              "You are not a lawyer; for legal matters say to confirm with counsel.\n\nContext:\n"
+              f"{context[:40000]}\n\nQuestion: {question[:2000]}")
+    return (await _generate([{"text": prompt}], max_tokens=1500)).strip()

@@ -121,6 +121,14 @@ MODULE_HIERARCHY = {
             {"flag": "can_view_engagex_mailmaster", "label": "MailMaster", "actions": ["view", "create", "edit"]},
         ],
     },
+    "meetrix": {
+        "flag": "can_access_meetrix",
+        "label": "Meetrix",
+        "description": "Voice dictation, meeting minutes, tasks and leads from speech, Ask Meetrix and self-learning vocabulary.",
+        "pages": [
+            {"flag": "can_view_meetrix", "label": "Meetrix", "actions": ["view", "create", "edit", "delete"]},
+        ],
+    },
     "admin": {
         "flag": "can_access_admin",
         "label": "Admin",
