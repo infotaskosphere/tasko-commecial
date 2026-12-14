@@ -12,7 +12,7 @@ export const NAVY = '#0D3B66';
 export function MeetrixBanner({ title, subtitle, actions }) {
   return (
     <div className="flex items-center gap-4 px-6 py-4 text-white" style={{ background: NAVY }}>
-      <div className="bg-white px-2 py-1 flex-shrink-0"><img src="/meetrix/meetrix-logo.png" alt="Meetrix" className="h-10 w-auto" /></div>
+      <img src="/meetrix/meetrix-logo-light.png" alt="Meetrix" className="h-12 w-auto flex-shrink-0" />
       <div className="min-w-0 flex-1">
         <h1 className="text-xl font-bold leading-tight truncate">{title}</h1>
         {subtitle && <p className="text-xs opacity-80 truncate">{subtitle}</p>}
