@@ -6387,13 +6387,16 @@ function Invoicing() {
   const parsedSearch = useMemo(() => {
     const parts = (searchTerm || '').split('/');
     const general = (parts[0] || '').trim().toLowerCase();
-    const scoped = [];
+    const scoped = []; // [[fields...], value] ; "/ref /auditor suresh" = suresh in referrer OR auditor
+    let pending = [];
     parts.slice(1).forEach((seg) => {
       const m = seg.trim().match(/^(\S+)\s*(.*)$/);
       if (!m) return;
       const sc = SEARCH_SCOPES.find((x) => x.alias.includes(m[1].toLowerCase()));
+      if (!sc) return;
       const val = (m[2] || '').trim().toLowerCase();
-      if (sc && val) scoped.push([sc.key, val]);
+      pending.push(sc.key);
+      if (val) { scoped.push([pending, val]); pending = []; }
     });
     return { general, scoped };
   }, [searchTerm]);
@@ -6481,9 +6484,9 @@ function Invoicing() {
         const invNo = (inv.invoice_no || '').toLowerCase(), cli = (inv.client_name || '').toLowerCase(), ref = (getInvoiceReferrer(inv) || '').toLowerCase(), aud = (getInvoiceAuditor(inv) || '').toLowerCase();
         // plain words match invoice no., client, referrer or auditor; "/ref", "/client", "/auditor", "/inv" narrow to one field
         if (parsedSearch.general && !(invNo.includes(parsedSearch.general) || cli.includes(parsedSearch.general) || ref.includes(parsedSearch.general) || aud.includes(parsedSearch.general))) return false;
-        for (const [k, v] of parsedSearch.scoped) {
-          const hay = k === 'ref' ? ref : k === 'auditor' ? aud : k === 'client' ? cli : invNo;
-          if (!hay.includes(v)) return false;
+        const fieldOf = { ref, auditor: aud, client: cli, inv: invNo };
+        for (const [keys, v] of parsedSearch.scoped) {
+          if (!keys.some((k) => (fieldOf[k] || '').includes(v))) return false;
         }
       }
       if (statusFilter === 'outstanding') {
