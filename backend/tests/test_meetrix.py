@@ -113,3 +113,15 @@ def test_meetrix_end_to_end_flow_and_isolation():
         # Delete
         assert client.delete(f"/api/meetrix/sessions/{sid}", headers=admin).json()["deleted"] is True
         assert client.get(f"/api/meetrix/sessions/{sid}", headers=admin).status_code == 404
+
+
+def test_console_module_catalog_offers_meetrix_with_its_page():
+    """The Commercial Console builds its module list from this catalog; Meetrix must be sellable there."""
+    from backend.commercial_onboarding_extensions import _enriched_catalog
+
+    with swapped_database("mx_catalog") as (app, raw, dep):
+        catalog = run(_enriched_catalog())
+        row = next((m for m in catalog if m["id"] == "meetrix"), None)
+        assert row is not None and row["label"] == "Meetrix" and row["active"] is True
+        assert [f["id"] for f in row["features"]] == ["can_view_meetrix"]
+        assert "admin" not in [m["id"] for m in catalog]
