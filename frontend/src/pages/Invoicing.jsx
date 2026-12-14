@@ -6374,6 +6374,27 @@ function Invoicing() {
     return (inv.client_id && referrerById[inv.client_id]) || referrerByName[inv.client_name] || null;
   }, [referrerById, referrerByName]);
 
+  // Search syntax: "pankaj" = any of invoice no./client/referrer; "/ref shah" = referrer only;
+  // "/client pankaj", "/inv 0012"; combine: "pankaj /ref shah".
+  const SEARCH_SCOPES = [
+    { key: 'ref', alias: ['ref', 'referral', 'referrer'], label: 'Referrer', hint: '/ref name' },
+    { key: 'client', alias: ['client', 'c'], label: 'Client', hint: '/client name' },
+    { key: 'inv', alias: ['inv', 'invoice', 'no'], label: 'Invoice no.', hint: '/inv number' },
+  ];
+  const parsedSearch = useMemo(() => {
+    const parts = (searchTerm || '').split('/');
+    const general = (parts[0] || '').trim().toLowerCase();
+    const scoped = [];
+    parts.slice(1).forEach((seg) => {
+      const m = seg.trim().match(/^(\S+)\s*(.*)$/);
+      if (!m) return;
+      const sc = SEARCH_SCOPES.find((x) => x.alias.includes(m[1].toLowerCase()));
+      const val = (m[2] || '').trim().toLowerCase();
+      if (sc && val) scoped.push([sc.key, val]);
+    });
+    return { general, scoped };
+  }, [searchTerm]);
+
   const localStats = useMemo(() => {
     const now = new Date();
     const curMonth = format(now, 'yyyy-MM');
@@ -6453,7 +6474,15 @@ function Invoicing() {
     return (invoices || []).filter(inv => {
       if (!recordBelongsToCompany(inv, companyFilter, companies)) return false;
       if (fy && (inv.invoice_date < fy.from || inv.invoice_date > fy.to)) return false;
-      if (searchTerm && !inv.invoice_no?.toLowerCase().includes(searchTerm.toLowerCase()) && !inv.client_name?.toLowerCase().includes(searchTerm.toLowerCase())) return false;
+      if (parsedSearch.general || parsedSearch.scoped.length) {
+        const invNo = (inv.invoice_no || '').toLowerCase(), cli = (inv.client_name || '').toLowerCase(), ref = (getInvoiceReferrer(inv) || '').toLowerCase();
+        // plain words match invoice no., client or referrer; "/ref", "/client", "/inv" narrow to one field
+        if (parsedSearch.general && !(invNo.includes(parsedSearch.general) || cli.includes(parsedSearch.general) || ref.includes(parsedSearch.general))) return false;
+        for (const [k, v] of parsedSearch.scoped) {
+          const hay = k === 'ref' ? ref : k === 'client' ? cli : invNo;
+          if (!hay.includes(v)) return false;
+        }
+      }
       if (statusFilter === 'outstanding') {
         if (inv.status === 'paid' || inv.status === 'cancelled') return false;
         if (calcDue(inv) <= 0 && inv.status !== 'draft') return false;
@@ -6478,7 +6507,7 @@ function Invoicing() {
       if (gstOnlyFilter && !(Number(inv.total_gst || 0) > 0)) return false;
       return true;
     });
-  }, [invoices, companyFilter, yearFilter, searchTerm, statusFilter, typeFilter, referrerFilter, getInvoiceReferrer, fromDate, toDate, listViewFilter, gstOnlyFilter, companies]);
+  }, [invoices, companyFilter, yearFilter, parsedSearch, statusFilter, typeFilter, referrerFilter, getInvoiceReferrer, fromDate, toDate, listViewFilter, gstOnlyFilter, companies]);
 
   // ── F. ALL useMemo: TOTALS / AGGREGATIONS ────────────────────────────────
 
@@ -7173,8 +7202,24 @@ const fetchAll = useCallback(async () => {
         <div className={`flex items-center gap-3 px-3.5 py-3 border-b ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
           <div className="relative flex-1">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <Input ref={searchRef} placeholder="Search invoice no. or client… (Ctrl+K)" className={`pl-10 h-9 border-none focus-visible:ring-1 focus-visible:ring-blue-300 rounded-xl text-sm ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`} value={searchInput} onChange={e => setSearchInput(e.target.value)} />
+            <Input ref={searchRef} placeholder="Search invoice no., client or referrer…  type / to refine (Ctrl+K)" className={`pl-10 h-9 border-none focus-visible:ring-1 focus-visible:ring-blue-300 rounded-xl text-sm ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`} value={searchInput} onChange={e => setSearchInput(e.target.value)} />
             {searchInput && <button onClick={() => setSearchInput('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"><X className="h-3.5 w-3.5" /></button>}
+            {/\/\s*[a-z]*$/i.test(searchInput) && (() => {
+              const typed = searchInput.slice(searchInput.lastIndexOf('/') + 1).trim().toLowerCase();
+              const opts = SEARCH_SCOPES.filter((x) => !typed || x.alias.some((a) => a.startsWith(typed)));
+              if (!opts.length) return null;
+              return (
+                <div className={`absolute left-0 top-full mt-1 z-30 w-64 border shadow-lg ${isDark ? 'bg-slate-800 border-slate-600' : 'bg-white border-slate-200'}`}>
+                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">Refine search by</div>
+                  {opts.map((o) => (
+                    <button key={o.key} type="button" onMouseDown={(e) => { e.preventDefault(); setSearchInput(searchInput.slice(0, searchInput.lastIndexOf('/')) + '/' + o.key + ' '); searchRef.current?.focus(); }}
+                      className={`w-full flex items-center justify-between px-3 py-2 text-xs text-left ${isDark ? 'hover:bg-slate-700 text-slate-200' : 'hover:bg-slate-50 text-slate-700'}`}>
+                      <span className="font-semibold">{o.label}</span><span className="font-mono text-slate-400">{o.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
           <div className={`h-9 px-3 flex items-center rounded-xl text-xs font-bold border whitespace-nowrap flex-shrink-0 ${isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>{enrichedFiltered.length} <span className="ml-1 font-normal text-slate-400">invoices</span></div>
         </div>
