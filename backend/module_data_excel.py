@@ -18,14 +18,23 @@ installation (company by id / GSTIN / name or the user's choice, people by
 email). Tenant / licence / ledger / posting fields are never exported or
 accepted.
 
-This module is identical in tasko-commecial and Final-Taskosphere-3, so a file
-exported by either imports into the other.
+Coverage: the curated modules below (named pages) plus EVERY other business
+collection of the licensee through a generic descriptor (see _module). Secrets
+(passwords, tokens, API keys) are never written to a workbook. Ledger and audit
+collections (journal entries and lines, voucher / posting / lock tables, audit
+logs) are export-only: their records are written complete, but import is
+refused because loading them raw would bypass double-entry checks and period
+locks. Move those with the full .onx backup.
+
+This module is identical in tasko-commecial, Final-Taskosphere-3 and
+Onenexa_software, so a file exported by one imports into the others.
 """
 from __future__ import annotations
 
 import io
 import json
 import logging
+import re
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -89,14 +98,129 @@ MODULES: Dict[str, dict] = {
                          "first": ["employee_code", "name", "designation", "department", "date_of_joining", "pan", "uan"]},
 }
 
+# More named pages (kept apart from MODULES, which has Final-Taskosphere-3 fixture files).
+# perm=None means "administrators only".
+EXTRA_MODULES: Dict[str, dict] = {
+    "invoices": {"label": "Sales Invoices", "collection": "invoices", "perm": "invoicing", "group": "Finix",
+                 "key": ("invoice_no", "invoice_type"),
+                 "first": ["invoice_no", "invoice_type", "invoice_date", "due_date", "client_name", "status",
+                           "grand_total", "amount_paid", "amount_due"]},
+    "payments": {"label": "Payments Received", "collection": "payments", "perm": "invoicing", "group": "Finix",
+                 "key": (), "first": ["payment_date", "amount", "mode", "reference"]},
+    "purchase_payments": {"label": "Payments Made", "collection": "purchase_payments", "perm": "invoicing", "group": "Finix",
+                          "key": (), "first": ["payment_date", "amount", "mode", "reference"]},
+    "bank_accounts": {"label": "Bank Accounts", "collection": "bank_accounts", "perm": None, "group": "Finix",
+                      "key": ("account_number", "bank_name"), "first": ["bank_name", "account_name", "account_number", "ifsc"]},
+    "bank_transactions": {"label": "Bank Transactions", "collection": "bank_transactions", "perm": None, "group": "Finix",
+                          "key": (), "first": ["date", "description", "debit", "credit", "balance"]},
+    "chart_of_accounts": {"label": "Chart of Accounts", "collection": "chart_of_accounts", "perm": None, "group": "Finix",
+                          "key": ("code", "name"), "first": ["code", "name", "type", "parent_id"]},
+    "journal_entries": {"label": "Journal Entries", "collection": "journal_entries", "perm": None, "group": "Finix",
+                        "key": (), "export_only": True, "first": ["voucher_no", "date", "narration"],
+                        "related": {"lines": ("journal_lines", "journal_id")}},
+    "passwords": {"label": "Password Vault", "collection": "passwords", "perm": "password_vault", "group": "Records",
+                  "key": (), "keep_secrets": True,
+                  "first": ["client_name", "portal_name", "username", "url", "department"],
+                  "note": "Stored passwords stay encrypted; they open only in an installation that uses the same encryption key."},
+    "documents": {"label": "Document Register", "collection": "documents", "perm": "document_register", "group": "Records",
+                  "key": (), "first": ["document_name", "client_name", "category", "status"]},
+    "attendance": {"label": "Attendance", "collection": "attendance", "perm": "attendance", "group": "People Matrix",
+                   "key": (), "first": ["user_id", "date", "status", "check_in", "check_out"]},
+    "salary_slips": {"label": "Salary Slips", "collection": "salary_slips", "perm": "salary_slips", "group": "People Matrix",
+                     "key": (), "first": ["employee_name", "month", "year", "net_pay"]},
+    "roc_companies": {"label": "ROC Sphere Companies", "collection": "roc_companies", "perm": "roc_sphere", "group": "ROC Sphere",
+                      "key": ("cin",), "first": ["company_name", "cin", "category", "registered_address", "status"]},
+    "roc_documents": {"label": "ROC Documents", "collection": "roc_documents", "perm": "roc_sphere", "group": "ROC Sphere",
+                      "key": (), "first": ["company_id", "title", "doc_type", "created_at"]},
+    "trademark_sphere": {"label": "Trademarks (My Portfolio)", "collection": "trademark_sphere", "perm": None, "group": "Trademark Sphere",
+                         "key": ("application_no",), "first": ["mark_name", "application_no", "class_no", "status", "client_name"]},
+    "gst_returns": {"label": "GST Returns", "collection": "gst_returns", "perm": None, "group": "GST Sphere",
+                    "key": (), "first": ["gstin", "return_type", "period", "status"]},
+    "todos": {"label": "To-dos", "collection": "todos", "perm": "tasks", "group": "Taskosphere",
+              "key": ("title", "due_date"), "first": ["title", "status", "due_date"]},
+}
+
+# Never written to or read from a workbook: credentials, live sessions, device registrations, bulky binary data.
+NEVER_EXPORT = {
+    "users", "backup_jobs", "client_portal_reset_tokens", "copilot_sessions", "customer_usage", "identix_devices",
+    "company_drive_connections", "company_drive_oauth_states", "session_manager", "desktop_devices", "desktop_pairings",
+    "app_settings", "desktop_screenshots", "embeddings", "vector_embeddings", "dashboard_cache",
+    "aiweave_provider_accounts", "gst_gsp_sessions", "client_portal_users", "sessions", "refresh_tokens",
+}
+# Records are written complete, but cannot be loaded back from Excel (see module docstring).
+EXPORT_ONLY = {
+    "journal_entries", "journal_lines", "posting_history", "posting_audit", "voucher_history", "voucher_counters",
+    "voucher_numbers", "accounting_audit", "accounting_audit_trail", "accounting_audit_locks", "accounting_audit_sequences",
+    "accounting_locks", "accounting_sequences", "accounting_posting_failures", "audit_logs", "password_access_logs",
+    "gst_audit_logs", "workflow_audit", "fy_closings",
+}
+_GROUP_PREFIXES = (
+    ("gst_", "GST Sphere"), ("itc_", "GST Sphere"), ("tm_", "Trademark Sphere"), ("trademark_", "Trademark Sphere"),
+    ("roc_", "ROC Sphere"), ("aiweave_", "AIWeave"), ("desktop_", "Desktop Agent"), ("whatsapp_", "Messaging"),
+    ("telegram_", "Messaging"), ("salary_", "People Matrix"), ("bank_", "Finix"), ("finix_", "Finix"), ("ai_", "AI"),
+    ("compliance", "CompliGenie"), ("client_", "ClientSync"), ("leave", "People Matrix"), ("tds_", "Finix"),
+    ("stock_", "Finix"), ("fx_", "Finix"), ("journal", "Finix"), ("accounting_", "Finix"), ("voucher_", "Finix"),
+    ("posting_", "Finix"), ("gstin", "GST Sphere"), ("mis_", "MIS"), ("workflow_", "Automation"),
+    ("approval_", "Automation"), ("automation_", "Automation"), ("einvoice_", "Finix"), ("ewaybill_", "Finix"),
+)
+_GROUP_EXACT = {
+    "tasks": "Taskosphere", "todos": "Taskosphere", "reminders": "Taskosphere", "visits": "ClientSync", "clients": "ClientSync",
+    "leads": "LeadSense", "quotations": "LeadSense", "invoices": "Finix", "payments": "Finix", "purchases": "Finix",
+    "purchase_invoices": "Finix", "purchase_payments": "Finix", "purchase_returns": "Finix", "chart_of_accounts": "Finix",
+    "attendance": "People Matrix", "holidays": "People Matrix", "departments": "People Matrix", "designations": "People Matrix",
+    "identix_attendance": "People Matrix", "interview_candidates": "People Matrix", "staff_activity": "People Matrix",
+    "performance_reviews": "People Matrix", "due_dates": "CompliGenie", "dsc_register": "Records", "passwords": "Records",
+    "documents": "Records", "knowledge_base": "Records",
+}
+_SECRET_KEY_RE = re.compile(r"(password|passwd|secret|token|api_?key|private_?key|otp|credential|authorization|bearer)", re.I)
+
+
+def _group_of(name: str) -> str:
+    if name in _GROUP_EXACT:
+        return _GROUP_EXACT[name]
+    for prefix, group in _GROUP_PREFIXES:
+        if name.startswith(prefix):
+            return group
+    return "Other"
+
+
+def _generic_module(key: str) -> Optional[dict]:
+    """Any other business collection of the licensee: every field exported, administrators only."""
+    from backend import tenant_runtime
+
+    if key in NEVER_EXPORT or key not in tenant_runtime.TENANT_COLLECTIONS or not re.fullmatch(r"[a-z0-9_]{2,64}", key):
+        return None
+    return {"label": _humanize(key), "collection": key, "perm": None, "key": (), "first": [], "group": _group_of(key),
+            "generic": True}
+
+
+def _is_export_only(key: str, module: dict) -> bool:
+    return bool(module.get("export_only") or module.get("collection") in EXPORT_ONLY or key in EXPORT_ONLY)
+
+
+def _drop_secrets(doc: Any) -> Any:
+    if isinstance(doc, dict):
+        return {k: _drop_secrets(v) for k, v in doc.items() if not _SECRET_KEY_RE.search(str(k))}
+    if isinstance(doc, list):
+        return [_drop_secrets(v) for v in doc]
+    return doc
+
+
 _PROTECTED_KEYS = {"_id", "tenant_id", "tenant_database_name", "license_id", "licence_id",
                    "commercial_customer_id", "journal_entry_id", "journal_id", "posting_id"}
 _SYSTEM_KEY_PARTS = ("tenant", "license", "licence", "commercial_customer", "journal", "posting",
                      "ledger_", "accounting_", "voucher_id", "_hash", "sync_")
 
 
-def _is_system_key(key: str) -> bool:
+_TENANT_ONLY_PARTS = ("tenant", "license", "licence", "commercial_customer")
+
+
+def _is_system_key(key: str, tenant_only: bool = False) -> bool:
+    """tenant_only: export-only ledger data keeps its journal / posting links, only tenant identity goes."""
     k = str(key or "")
+    if tenant_only:
+        return k in {"_id", "tenant_id", "tenant_database_name", "license_id", "licence_id", "commercial_customer_id"} \
+            or any(part in k for part in _TENANT_ONLY_PARTS)
     if k in _PROTECTED_KEYS:
         return True
     if k.endswith("_company_id") or k.endswith("_customer_id"):
@@ -104,12 +228,12 @@ def _is_system_key(key: str) -> bool:
     return any(part in k for part in _SYSTEM_KEY_PARTS)
 
 
-def _clean(doc: Any) -> Any:
+def _clean(doc: Any, tenant_only: bool = False) -> Any:
     """Drop system / tenant keys at every level (company_id itself is handled separately)."""
     if isinstance(doc, dict):
-        return {k: _clean(v) for k, v in doc.items() if not _is_system_key(k)}
+        return {k: _clean(v, tenant_only) for k, v in doc.items() if not _is_system_key(k, tenant_only)}
     if isinstance(doc, list):
-        return [_clean(v) for v in doc]
+        return [_clean(v, tenant_only) for v in doc]
     return doc
 
 
@@ -256,7 +380,7 @@ def _require(user: User, module: dict, action: str) -> None:
 
 
 def _module(key: str) -> dict:
-    module = MODULES.get(key)
+    module = MODULES.get(key) or EXTRA_MODULES.get(key) or _generic_module(str(key or ""))
     if not module:
         raise HTTPException(status_code=404, detail=f"Unknown module '{key}'.")
     return module
@@ -301,7 +425,10 @@ def _collect_user_refs(value: Any, user_ids: set, found: set):
 def build_workbook(module_key: str, docs: List[dict], companies: List[dict], users: List[dict],
                    source: str = "") -> bytes:
     module = _module(module_key)
-    docs = [_clean({k: v for k, v in d.items() if k != "_id"}) for d in docs]
+    tenant_only = _is_export_only(module_key, module)
+    docs = [_clean({k: v for k, v in d.items() if k != "_id"}, tenant_only) for d in docs]
+    if not module.get("keep_secrets"):
+        docs = [_drop_secrets(d) for d in docs]
     comp_by_id = {c.get("id"): c for c in companies if c.get("id")}
     user_by_id = {u.get("id"): u for u in users if u.get("id")}
 
@@ -317,7 +444,7 @@ def build_workbook(module_key: str, docs: List[dict], companies: List[dict], use
                     cols = child_fields.setdefault(k, [])
                     for item in v:
                         for ck in item:
-                            if ck not in cols and not _is_system_key(ck):
+                            if ck not in cols and not _is_system_key(ck, tenant_only):
                                 cols.append(ck)
                 continue
             if k not in seen_main:
@@ -366,6 +493,8 @@ def build_workbook(module_key: str, docs: List[dict], companies: List[dict], use
         ["Exported At", datetime.now(timezone.utc).isoformat()],
         ["Child Sheets", json.dumps(child_titles)],
         ["Note", "Edit cells freely. Untouched cells re-import exactly; rows you delete are not imported."],
+        ["Import", "Export only: this data cannot be loaded back from Excel; use the full backup (.onx)." if tenant_only else "Can be imported"],
+        ["Page Note", module.get("note") or ""],
     ])
 
     rec = wb.create_sheet(RECORDS_SHEET)
@@ -382,9 +511,50 @@ def build_workbook(module_key: str, docs: List[dict], companies: List[dict], use
     return out.getvalue()
 
 
+def _is_admin_user(user: User) -> bool:
+    role = getattr(user, "role", "")
+    return str(getattr(role, "value", role)).lower() == "admin"
+
+
+def _can(user: User, module: dict, action: str) -> bool:
+    try:
+        _require(user, module, action)
+        return True
+    except HTTPException:
+        return False
+
+
 @router.get("/data-export/modules")
 async def list_modules(current_user: User = Depends(get_current_user)):
+    """Curated pages everyone with access may use (kept for older clients)."""
     return [{"key": k, "label": m["label"]} for k, m in MODULES.items()]
+
+
+@router.get("/data-export/overview")
+async def modules_overview(current_user: User = Depends(get_current_user)):
+    """Every module this user may export, grouped, with how many records each holds."""
+    from backend import tenant_runtime
+
+    named = list(MODULES) + list(EXTRA_MODULES)
+    keys = named + sorted(k for k in tenant_runtime.TENANT_COLLECTIONS if k not in named)
+    flt = dict(await _company_filter(current_user) or {})
+    out = []
+    for key in keys:
+        try:
+            module = _module(key)
+        except HTTPException:
+            continue
+        if not _can(current_user, module, "view"):
+            continue
+        try:
+            count = await db[module["collection"]].count_documents(flt)
+        except Exception:
+            count = 0
+        out.append({"key": key, "label": module["label"], "group": module.get("group") or _group_of(key),
+                    "records": count, "can_import": (not _is_export_only(key, module)) and _can(current_user, module, "create"),
+                    "export_only": _is_export_only(key, module), "note": module.get("note") or ""})
+    out.sort(key=lambda m: (m["group"], m["label"]))
+    return out
 
 
 @router.post("/data-export/{module_key}/export")
@@ -563,7 +733,7 @@ def _dup_key(module: dict, doc: dict) -> Optional[tuple]:
 
 
 async def _plan(parsed: dict, user: User, company_map: Dict[str, str], override: str) -> dict:
-    module = MODULES[parsed["module"]]
+    module = _module(parsed["module"])
     companies = await _companies()
     by_id = {c["id"]: c for c in companies if c.get("id")}
     by_gstin = {str(c.get("gstin") or "").strip().upper(): c for c in companies if c.get("gstin")}
@@ -648,10 +818,17 @@ async def _insert_related(module: dict, doc: dict, related: dict, now: str, user
     return count
 
 
+def _refuse_export_only(key: str, module: dict) -> None:
+    if _is_export_only(key, module):
+        raise HTTPException(status_code=400, detail=f"{module['label']} is export-only: ledger and audit data cannot be loaded from Excel. "
+                                                    "Use the full backup (.onx) to move it.")
+
+
 @router.post("/data-export/import/preview")
 async def preview_import(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
     parsed = parse_workbook(await file.read())
-    module = MODULES[parsed["module"]]
+    module = _module(parsed["module"])
+    _refuse_export_only(parsed["module"], module)
     _require(current_user, module, "create")
     result = await _plan(parsed, current_user, {}, "")
     child_counts: Dict[str, int] = {}
@@ -681,7 +858,8 @@ async def import_module(
     current_user: User = Depends(get_current_user),
 ):
     parsed = parse_workbook(await file.read())
-    module = MODULES[parsed["module"]]
+    module = _module(parsed["module"])
+    _refuse_export_only(parsed["module"], module)
     _require(current_user, module, "create")
     try:
         cmap = {str(k): str(v) for k, v in (json.loads(company_map or "{}") or {}).items() if v}

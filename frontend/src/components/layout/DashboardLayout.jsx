@@ -18,7 +18,7 @@ import {
   Wallet, CalendarOff, UserPlus, Cake,
   Database, FolderOpen, MessagesSquare, FileBarChart2, Phone,
   Crown, Globe, Megaphone, Send, MailPlus, HardDrive,
-  Layers, Award,
+  Layers, Award, FileSpreadsheet,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import NotificationBell from './NotificationBell';
@@ -77,7 +77,7 @@ const NAV_GROUPS = [
     { path: '/admin-dashboard', icon: LayoutDashboard, label: 'Admin Dashboard', adminOnly: true }, { path: '/admin/backup-restore', icon: Database, label: 'Backup & Restore', adminOnly: true }, { path: '/permission-matrix', icon: ShieldCheck, label: 'Permission Matrix', adminOnly: true }, { path: '/task-audit', icon: Activity, label: 'Audit Logs', adminOnly: true, relatedModule: 'taskosphere' }, { path: '/master-data', icon: Database, label: 'Master Data', adminOnly: true }, { path: '/roles', icon: Fingerprint, label: 'Roles', adminOnly: true }, { path: '/admin/users', icon: Users, label: 'Users', adminOnly: true }, { path: '/departments', icon: Layers, label: 'Departments', adminOnly: true }, { path: '/contact-details', icon: Phone, label: 'Contact Details', adminOnly: true }, { path: '/whatsapp-hub', icon: MessageCircle, label: 'Unified Inbox', adminOnly: true, relatedModule: 'records' }, { path: '/automation/approvals', icon: Cake, label: 'Automation Approvals', adminOnly: true, relatedModule: 'records' },
   ]},
   { id: 'settings', dividerLabel: 'Settings', items: [
-    { path: '/settings/email', icon: Mail, label: 'Email Accounts' }, { path: '/settings/google-drive', icon: HardDrive, label: 'Google Drive' }, { path: '/settings/general', icon: Settings, label: 'General Settings' }, { path: '/settings/desktop-agent', icon: Monitor, label: 'Desktop Agent' }, { path: '/settings/whatsapp', icon: MessageCircle, label: 'Message Automation' },
+    { path: '/settings/email', icon: Mail, label: 'Email Accounts' }, { path: '/settings/google-drive', icon: HardDrive, label: 'Google Drive' }, { path: '/settings/general', icon: Settings, label: 'General Settings' }, { path: '/settings/desktop-agent', icon: Monitor, label: 'Desktop Agent' }, { path: '/settings/data-transfer', icon: FileSpreadsheet, label: 'Data Export & Import' }, { path: '/settings/whatsapp', icon: MessageCircle, label: 'Message Automation' },
   ]},
 ];
 // Backup & Restore belongs exclusively to Admin, never to Settings.

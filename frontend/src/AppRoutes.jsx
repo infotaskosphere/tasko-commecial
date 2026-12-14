@@ -81,6 +81,7 @@ const ContactDetails = lazy(() => import('./pages/ContactDetails.jsx'));
 const Departments = lazy(() => import('./pages/governed/Departments.jsx'));
 const GeneralSettings = lazy(() => import('./pages/GeneralSettings.jsx'));
 const DesktopAgentSettings = lazy(() => import('./pages/DesktopAgentSettings.jsx'));
+const DataTransferPage = lazy(() => import('./pages/DataTransferPage.jsx'));
 const OrganisationDriveSettings = lazy(() => import('./pages/OrganisationDriveSettings.jsx'));
 const AgentPair = lazy(() => import('./pages/AgentPair.jsx'));
 const BackupRestore = lazy(() => import('./pages/BackupRestore.jsx'));
@@ -373,6 +374,7 @@ export default function AppRoutes() {
           <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
           <Route path="/settings/general" element={<GeneralSettings />} />
           <Route path="/settings/desktop-agent" element={<DesktopAgentSettings />} />
+          <Route path="/settings/data-transfer" element={<DataTransferPage />} />
           <Route path="/settings/google-drive" element={<OrganisationDriveSettings />} />
           <Route path="/settings/organisation-email" element={<OrganisationEmailRedirect />} />
           <Route path="/admin/backup-restore" element={<AdminOnly><BackupPermission><BackupRestore /></BackupPermission></AdminOnly>} />
