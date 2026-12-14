@@ -417,11 +417,11 @@ export default function WhatsAppSendDialog({
   useEffect(() => {
     if (!open) return;
     setPhone(initialPhone || '');
-    setEditingPhone(!initialPhone);
+    setEditingPhone(true);          // receiver number is an editable field straight away
     setSent(false);
     setSending(false);
     setEditedMsg(message);
-    setShowMsgEdit(false);
+    setShowMsgEdit(true);           // message opens as an editable box
     setStep('compose');
     setSelectedSession(null);
     setActiveTab('send');
@@ -731,12 +731,12 @@ export default function WhatsAppSendDialog({
                           onBlur={e => e.target.style.borderColor = border}
                         />
                       </div>
-                      {editingPhone && initialPhone && (
-                        <button onClick={() => { setPhone(initialPhone); setEditingPhone(false); }} style={{
+                      {initialPhone && phone !== initialPhone && (
+                        <button onClick={() => { setPhone(initialPhone); }} style={{
                           background: card, border: `1px solid ${border}`,
                           borderRadius: 10, padding: '0 12px', cursor: 'pointer',
                           color: muted, fontSize: 12, fontWeight: 600,
-                        }}>Cancel</button>
+                        }}>Reset</button>
                       )}
                     </div>
                   </div>
@@ -759,7 +759,7 @@ export default function WhatsAppSendDialog({
                       fontSize: 11, color: muted, background: 'none', border: 'none',
                       cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 3, fontWeight: 600,
                     }}>
-                      <Edit2 size={10}/> {showMsgEdit ? 'Done' : 'Edit'}
+                      <Edit2 size={10}/> {showMsgEdit ? 'Preview' : 'Edit'}
                     </button>
                   </div>
                 </div>
@@ -793,28 +793,51 @@ export default function WhatsAppSendDialog({
                 </div>
               )}
 
-              {/* Account selector (single session) */}
-              {sessions.length === 1 && (
-                <div style={{
-                  display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14,
-                  background: isDark ? 'rgba(37,211,102,0.06)' : `${WA_GREEN}08`,
-                  border: `1px solid ${WA_GREEN}25`, borderRadius: 10, padding: '8px 12px',
-                }}>
-                  <Smartphone size={13} color={WA_GREEN}/>
-                  <div style={{ flex: 1 }}>
-                    <span style={{ fontSize: 12, color: isDark ? '#a0aec0' : '#4a5568' }}>
-                      Sending from:{' '}
-                    </span>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: text }}>
-                      {sessions[0].displayName || `+${sessions[0].phoneNumber}`}
-                    </span>
+              {/* Sender: pick which connected WhatsApp number sends this message */}
+              <div style={{ marginBottom: 14 }}>
+                <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: label,
+                  textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 6 }}>Send From</label>
+                {sessions.length > 0 ? (
+                  <div style={{
+                    display: 'flex', alignItems: 'center', gap: 8,
+                    background: isDark ? 'rgba(37,211,102,0.06)' : `${WA_GREEN}08`,
+                    border: `1px solid ${WA_GREEN}35`, borderRadius: 10, padding: '4px 10px',
+                  }}>
+                    <Smartphone size={13} color={WA_GREEN}/>
+                    <select
+                      value={selectedSession || ''}
+                      onChange={e => setSelectedSession(e.target.value || null)}
+                      style={{
+                        flex: 1, height: 34, border: 'none', outline: 'none', background: 'transparent',
+                        color: text, fontSize: 13, fontWeight: 700, cursor: 'pointer',
+                      }}>
+                      {sessions.length > 1 && <option value="">Choose a connected number…</option>}
+                      {sessions.map(x => (
+                        <option key={x.sessionId} value={x.sessionId}>
+                          {(x.label || x.displayName || 'WhatsApp')}{x.phoneNumber ? ` · +${x.phoneNumber}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <span style={{
+                      fontSize: 10, fontWeight: 700, color: WA_GREEN,
+                      background: `${WA_GREEN}15`, padding: '2px 7px', borderRadius: 20,
+                    }}>Connected</span>
                   </div>
-                  <span style={{
-                    fontSize: 10, fontWeight: 700, color: WA_GREEN,
-                    background: `${WA_GREEN}15`, padding: '2px 7px', borderRadius: 20,
-                  }}>Connected</span>
-                </div>
-              )}
+                ) : (
+                  <div style={{
+                    background: isDark ? 'rgba(245,158,11,0.08)' : '#fffbeb',
+                    border: `1px solid ${isDark ? 'rgba(245,158,11,0.25)' : '#fde68a'}`,
+                    borderRadius: 10, padding: '8px 12px', fontSize: 12,
+                    color: isDark ? '#fcd34d' : '#92400e',
+                  }}>
+                    {sessionsLoading ? 'Checking connected WhatsApp numbers…' : (
+                      <>No WhatsApp number is connected, so this opens WhatsApp Web instead. Connect one in{' '}
+                        <a href={settingsPath} style={{ color: WA_GREEN, fontWeight: 700, textDecoration: 'none' }}
+                          onClick={e => { e.preventDefault(); window.location.href = settingsPath; }}>WhatsApp Settings</a>.</>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {/* Settings link */}
               <div style={{ marginBottom: 16, fontSize: 11, color: muted,
