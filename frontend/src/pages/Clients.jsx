@@ -5249,7 +5249,7 @@ export default function Clients() {
   }, [savedAuditors]);
 
   // ── Filter & sort ────────────────────────────────────────────────────────
-  const filteredClients = useMemo(() => clients.filter(c => {
+  const baseFilteredClients = useMemo(() => clients.filter(c => {
     // ITR tab: show only ITR clients
     if (itrTabActive && !c?.is_itr_client) return false;
 
@@ -5271,7 +5271,6 @@ export default function Clients() {
       if (!nameMatch && !emailMatch && !phoneMatch && !linkedMatch) return false;
     }
     if (serviceFilter !== 'all' && !(c?.services ?? []).some(s => (s || '').toLowerCase().includes(serviceFilter.toLowerCase()))) return false;
-    if (statusFilter !== 'all' && (c?.status || 'active') !== statusFilter) return false;
     if (!itrTabActive && clientTypeFilter !== 'all' && normalizeClientType(c?.client_type) !== normalizeClientType(clientTypeFilter)) return false;
     if (referredByFilter !== 'all' && (c?.referred_by || '') !== referredByFilter) return false;
     if (auditorFilter !== 'all' && (c?.auditor || '') !== auditorFilter) return false;
@@ -5282,7 +5281,16 @@ export default function Clients() {
       if (!matched) return false;
     }
     return true;
-  }), [clients, searchTerm, serviceFilter, statusFilter, assignedToFilter, clientTypeFilter, referredByFilter, auditorFilter, itrTabActive, activeGroupId, clientGroupsData]);
+  }), [clients, searchTerm, serviceFilter, assignedToFilter, clientTypeFilter, referredByFilter, auditorFilter, itrTabActive, activeGroupId, clientGroupsData]);
+
+  // Status is applied last so the Total / Active / Archived cards keep their counts while one is selected.
+  const filteredClients = useMemo(() => {
+    if (statusFilter === 'all') return baseFilteredClients;
+    return baseFilteredClients.filter(c => {
+      const isActive = (c?.status || 'active') === 'active';
+      return statusFilter === 'active' ? isActive : !isActive;
+    });
+  }, [baseFilteredClients, statusFilter]);
 
   const sortedClients = useMemo(() => {
     const arr = [...filteredClients];
@@ -5299,8 +5307,8 @@ export default function Clients() {
 
   // ── Stats ────────────────────────────────────────────────────────────────
   const stats = useMemo(() => {
-    const totalClients  = filteredClients.length;
-    const activeClients = filteredClients.filter(c => (c?.status || 'active') === 'active').length;
+    const totalClients  = baseFilteredClients.length;
+    const activeClients = baseFilteredClients.filter(c => (c?.status || 'active') === 'active').length;
     const serviceCounts = {};
     const typeCounts = {};
     filteredClients.forEach(c => {
@@ -5312,7 +5320,16 @@ export default function Clients() {
       });
     });
     return { totalClients, activeClients, serviceCounts, typeCounts };
-  }, [filteredClients]);
+  }, [filteredClients, baseFilteredClients]);
+
+  // While a service is selected the card keeps showing that service, so it can be clicked again to clear it.
+  const topServiceRef = useRef('');
+  const topService = useMemo(() => {
+    if (serviceFilter !== 'all' && topServiceRef.current) return topServiceRef.current;
+    const top = Object.entries(stats.serviceCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    topServiceRef.current = top;
+    return top;
+  }, [stats.serviceCounts, serviceFilter]);
 
   // ── DSC alert — clients with DSC expiring within 30 days ─────────────────
   const dscAlerts = useMemo(() => {
@@ -7389,12 +7406,14 @@ export default function Clients() {
       {/* STATS */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: 'Total Clients',  value: stats.totalClients,  icon: <Users className="h-5 w-5" />, grad: 'linear-gradient(135deg, #0D3B66, #1F6FB2)', light: '#eff6ff', iconC: '#1d4ed8' },
-          { label: 'Active',         value: stats.activeClients, icon: <Briefcase className="h-5 w-5" />, grad: 'linear-gradient(135deg, #059669, #10b981)', light: '#f0fdf4', iconC: '#059669' },
-          { label: 'Archived',       value: stats.totalClients - stats.activeClients, icon: <Archive className="h-5 w-5" />, grad: 'linear-gradient(135deg, #d97706, #f59e0b)', light: '#fffbeb', iconC: '#d97706' },
-          { label: 'Top Service',    value: Object.entries(stats.serviceCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'N/A', icon: <BarChart3 className="h-5 w-5" />, grad: 'linear-gradient(135deg, #7c3aed, #a855f7)', light: '#fdf4ff', iconC: '#7c3aed', isText: true },
+          { label: 'Total Clients',  isOn: statusFilter === 'all' && serviceFilter === 'all', onPick: () => { setStatusFilter('all'); setServiceFilter('all'); }, value: stats.totalClients,  icon: <Users className="h-5 w-5" />, grad: 'linear-gradient(135deg, #0D3B66, #1F6FB2)', light: '#eff6ff', iconC: '#1d4ed8' },
+          { label: 'Active',         isOn: statusFilter === 'active', onPick: () => setStatusFilter(statusFilter === 'active' ? 'all' : 'active'), value: stats.activeClients, icon: <Briefcase className="h-5 w-5" />, grad: 'linear-gradient(135deg, #059669, #10b981)', light: '#f0fdf4', iconC: '#059669' },
+          { label: 'Archived',       isOn: statusFilter === 'inactive', onPick: () => setStatusFilter(statusFilter === 'inactive' ? 'all' : 'inactive'), value: stats.totalClients - stats.activeClients, icon: <Archive className="h-5 w-5" />, grad: 'linear-gradient(135deg, #d97706, #f59e0b)', light: '#fffbeb', iconC: '#d97706' },
+          { label: 'Top Service',    isOn: serviceFilter !== 'all' && serviceFilter === topService, onPick: () => { if (topService) setServiceFilter(serviceFilter === topService ? 'all' : topService); }, value: topService || 'N/A', icon: <BarChart3 className="h-5 w-5" />, grad: 'linear-gradient(135deg, #7c3aed, #a855f7)', light: '#fdf4ff', iconC: '#7c3aed', isText: true },
         ].map((s, i) => (
-          <div key={i} className={`rounded-2xl border overflow-hidden transition-all hover:shadow-lg hover:-translate-y-0.5 ${isDark ? 'bg-slate-800 border-slate-700/60' : 'bg-white border-slate-100'}`}>
+          <div key={i} role="button" tabIndex={0} aria-pressed={!!s.isOn} title={s.isOn ? `Showing ${s.label.toLowerCase()} - click to show all` : `Show ${s.label.toLowerCase()} in the list`}
+            onClick={s.onPick} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); s.onPick(); } }}
+            className={`rounded-2xl border overflow-hidden transition-all cursor-pointer hover:shadow-lg hover:-translate-y-0.5 ${s.isOn ? 'ring-2 ring-[#0D3B66] border-[#0D3B66]' : (isDark ? 'bg-slate-800 border-slate-700/60' : 'bg-white border-slate-100')} ${isDark ? 'bg-slate-800' : 'bg-white'}`}>
             <div className="h-1 w-full" style={{ background: s.grad }} />
             <div className="p-5">
               <div className="flex items-center justify-between mb-3">
@@ -7552,7 +7571,7 @@ export default function Clients() {
             <Select value={clientTypeFilter} onValueChange={setClientTypeFilter}>
               <SelectTrigger className={`h-9 w-[110px] border-none rounded-xl text-xs flex-shrink-0 ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`}><SelectValue placeholder="All Types" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Types ({stats.totalClients})</SelectItem>
+                <SelectItem value="all">All Types ({filteredClients.length})</SelectItem>
                 {CLIENT_TYPES.map(t => (
                   <SelectItem key={t.value} value={t.value}>
                     {t.label} ({stats.typeCounts[t.value] || 0})
@@ -7589,7 +7608,7 @@ export default function Clients() {
           <button
             onClick={() => setClientTypeFilter('all')}
             className={`px-2.5 py-1 rounded-full text-[10px] font-semibold whitespace-nowrap transition ${clientTypeFilter === 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : (isDark ? 'bg-slate-700 text-slate-300' : 'bg-slate-100 text-slate-600')}`}>
-            All {stats.totalClients}
+            All {filteredClients.length}
           </button>
           {CLIENT_TYPES.filter(t => (stats.typeCounts[t.value] || 0) > 0).map(t => (
             <button key={t.value} onClick={() => setClientTypeFilter(t.value)}
