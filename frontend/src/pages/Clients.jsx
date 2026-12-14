@@ -5430,6 +5430,7 @@ export default function Clients() {
 
   // ── Export filtered list ──────────────────────────────────────────────────
   const handleExportList = useCallback(async () => {
+    if (!allClientsFetched) { toast.info('Still loading all clients - try again in a moment so none are left out'); return; }
     if (sortedClients.length === 0) { toast.error('No clients to export'); return; }
     const rows = [
       ['#', 'Company', 'Type', 'Email', 'Phone', 'City', 'State', 'Services', 'Status', 'Referred By', 'Added'],
@@ -5447,8 +5448,9 @@ export default function Clients() {
     XLSX.utils.book_append_sheet(wb, ws, 'Clients');
     XLSX.writeFile(wb, `clients_export_${format(new Date(), 'dd-MMM-yyyy')}.xlsx`);
     toast.success(`Exported ${sortedClients.length} clients to Excel`);
-  }, [sortedClients]);
+  }, [sortedClients, allClientsFetched]);
   const handleExportCSV = useCallback(() => {
+    if (!allClientsFetched) { toast.info('Still loading all clients - try again in a moment so none are left out'); return; }
     if (sortedClients.length === 0) { toast.error('No clients to export'); return; }
     const headers = ['#', 'Company', 'Type', 'Email', 'Phone', 'City', 'State', 'Services', 'Status', 'Referred By', 'Added'];
     const rows = sortedClients.map((c, i) => [
@@ -5468,7 +5470,7 @@ export default function Clients() {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     toast.success(`Exported ${sortedClients.length} clients to CSV`);
-  }, [sortedClients]);
+  }, [sortedClients, allClientsFetched]);
 
   // ── Delete with undo ────────────────────────────────────────────────────
   const handleDelete = useCallback((client) => {
@@ -7435,7 +7437,7 @@ export default function Clients() {
             className={`h-9 px-3 flex items-center justify-center gap-1.5 rounded-xl border transition-colors flex-shrink-0 ${isDark ? 'bg-slate-700 border-slate-600 text-slate-300 hover:text-white hover:bg-slate-600' : 'bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}>
             <FileText className="h-4 w-4" /><span className="hidden xl:inline text-[11px] font-semibold">CSV</span>
           </button>
-          <ModuleDataTransfer module="clients" label="Clients" compact ids={sortedClients.map(c => c.id)} onImported={() => fetchClients()} />
+          <ModuleDataTransfer module="clients" label="Clients" compact ids={sortedClients.map(c => c.id)} exportDisabled={!allClientsFetched} exportDisabledHint="Still loading all clients - the export is available in a moment so no client is left out" onImported={() => fetchClients()} />
           <div className={`flex items-center border rounded-xl p-0.5 gap-0.5 flex-shrink-0 ${isDark ? 'bg-slate-700 border-slate-600' : 'bg-slate-50 border-slate-200'}`}>
             <button onClick={() => setViewMode('board')} className={`w-8 h-8 flex items-center justify-center rounded-lg transition-all ${viewMode === 'board' ? (isDark ? 'bg-slate-500 shadow-sm text-white' : 'bg-white shadow-sm text-slate-700') : 'text-slate-400 hover:text-slate-600'}`} title="Board view"><LayoutGrid className="h-4 w-4" /></button>
             <button onClick={() => setViewMode('list')}  className={`w-8 h-8 flex items-center justify-center rounded-lg transition-all ${viewMode === 'list'  ? (isDark ? 'bg-slate-500 shadow-sm text-white' : 'bg-white shadow-sm text-slate-700') : 'text-slate-400 hover:text-slate-600'}`} title="List view"><List className="h-4 w-4" /></button>

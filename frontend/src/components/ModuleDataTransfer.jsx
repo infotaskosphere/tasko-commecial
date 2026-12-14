@@ -38,7 +38,7 @@ export async function exportModuleData(module, label, ids) {
   }
 }
 
-export default function ModuleDataTransfer({ module, label, onImported, ids, compact = false, showExport = true }) {
+export default function ModuleDataTransfer({ module, label, onImported, ids, compact = false, showExport = true, exportDisabled = false, exportDisabledHint = '' }) {
   const inputRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState(null);
@@ -96,7 +96,8 @@ export default function ModuleDataTransfer({ module, label, onImported, ids, com
     <>
       {showExport && (
         <Button type="button" variant="outline" size="sm" className={btn} onClick={() => exportModuleData(module, label, ids)}
-          title={`Export every field of ${label.toLowerCase()} to Excel (re-importable)`}>
+          disabled={exportDisabled}
+          title={exportDisabled && exportDisabledHint ? exportDisabledHint : `Export every field of ${label.toLowerCase()} to Excel (re-importable)`}>
           <Download className="h-3.5 w-3.5" /> Export File
         </Button>
       )}
