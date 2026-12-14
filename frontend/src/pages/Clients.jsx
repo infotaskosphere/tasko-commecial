@@ -4920,6 +4920,7 @@ export default function Clients() {
   const [previewOpen, setPreviewOpen]     = useState(false);
   const [waClient, setWaClient]           = useState(null);
   const [waDialogOpen, setWaDialogOpen]   = useState(false);
+  const [bdayWish, setBdayWish]           = useState(null);   // { name, company, phone, clientId, message }
 
   // ── Persisted preferences (inlined localStorage — avoids custom hook bundler issues) ──
   const [viewMode, setViewModeRaw] = useState(() => {
@@ -5354,6 +5355,19 @@ export default function Clients() {
       return bday.getMonth() === today.getMonth() && bday.getDate() === today.getDate();
     }) ?? false);
   }, [clients]);
+
+  // Birthday chip -> WhatsApp wish dialog, message from Settings -> WhatsApp -> birthday template
+  const openBirthdayWish = useCallback(async (client, person) => {
+    let template = '';
+    try { template = (await api.get('/whatsapp/auto-settings')).data?.birthday_template || ''; } catch { /* default below */ }
+    template = template || '🎂 Happy Birthday, {name}!';
+    const name = person?.name || client?.company_name || 'Friend';
+    setBdayWish({
+      name, company: client?.company_name || '', clientId: client?.id,
+      phone: person?.phone || client?.phone || '',
+      message: template.split('{name}').join(name),
+    });
+  }, []);
 
   // ── Helpers ─────────────────────────────────────────────────────────────
   const getClientNumber = useCallback((index) => String(index + 1).padStart(3, '0'), []);
@@ -7385,7 +7399,7 @@ export default function Clients() {
 
       {/* BIRTHDAY REMINDERS — shown for all roles; only clients visible to the user appear */}
       {todayReminders.length > 0 && (
-        <div className="flex items-center gap-5 border border-pink-200 rounded-2xl p-5 shadow-sm" style={{ background: 'linear-gradient(135deg, #fff0f6, #fff5f0)' }}>
+        <div className="flex items-center gap-5 border border-pink-200 rounded-2xl p-5 shadow-sm" style={{ background: 'linear-gradient(135deg, #fff0f6, #fff5f0)', marginBottom: 28 }}>
           <div className={`w-11 h-11 rounded-xl shadow-sm text-pink-500 flex items-center justify-center flex-shrink-0 ${isDark ? 'bg-slate-700' : 'bg-white'}`}><Cake className="h-5 w-5" /></div>
           <div className="flex-1">
             <p className="text-sm font-semibold text-pink-900 mb-1">🎂 Birthday Reminders Today</p>
@@ -7393,9 +7407,10 @@ export default function Clients() {
               {todayReminders.map(c => {
                 const contacts = c.contact_persons?.filter(cp => { if (!cp?.birthday) return false; const b = new Date(cp.birthday); const t = new Date(); return b.getMonth() === t.getMonth() && b.getDate() === t.getDate(); }) || [];
                 return contacts.map((cp, i) => (
-                  <span key={`${c.id}-${i}`} className={`text-xs font-medium px-3 py-1 border border-pink-200 rounded-full shadow-sm ${isDark ? 'bg-slate-700 text-pink-400' : 'bg-white text-pink-700'}`}>
+                  <button type="button" key={`${c.id}-${i}`} onClick={() => openBirthdayWish(c, cp)} title="Send a birthday wish on WhatsApp"
+                    className={`text-xs font-medium px-3 py-1 border border-pink-200 rounded-full shadow-sm cursor-pointer transition-colors hover:border-pink-400 hover:shadow ${isDark ? 'bg-slate-700 text-pink-400' : 'bg-white text-pink-700'}`}>
                     {cp.name} <span className="text-pink-400 font-normal">· {c.company_name}</span>
-                  </span>
+                  </button>
                 ));
               })}
             </div>
@@ -8074,6 +8089,24 @@ export default function Clients() {
           message={buildClientMessage(waClient, 'We would like to connect with you regarding your compliance requirements.', getWASettings())}
           title="Send WhatsApp to Client"
           subtitle={waClient.company_name}
+          isDark={isDark}
+          canSendScreenshot={false}
+        />
+      )}
+
+      {/* BIRTHDAY WISH VIA WHATSAPP */}
+      {bdayWish && (
+        <WhatsAppSendDialog
+          key={`${bdayWish.clientId}-${bdayWish.name}`}
+          open
+          onClose={() => setBdayWish(null)}
+          phone={bdayWish.phone}
+          entityName={bdayWish.name}
+          message={bdayWish.message}
+          title="Send Birthday Wish"
+          subtitle={`${bdayWish.name}${bdayWish.company ? ' · ' + bdayWish.company : ''}`}
+          messageType="birthday"
+          contextId={bdayWish.clientId}
           isDark={isDark}
           canSendScreenshot={false}
         />

@@ -44,7 +44,7 @@ async function fetchConnectedSessions() {
 }
 
 /* ── Send directly via WA Bridge API ─────────────────────────────────────────── */
-async function sendViaApi(phone, message, sessionId) {
+async function sendViaApi(phone, message, sessionId, messageType = 'general', contextId = null) {
   const to = formatPhoneE164(phone);
   if (!to) return { success: false, error: 'Invalid phone' };
   try {
@@ -52,7 +52,8 @@ async function sendViaApi(phone, message, sessionId) {
       to,
       message,
       session_id: sessionId || null,
-      message_type: 'general',
+      message_type: messageType,
+      context_id: contextId || undefined,
     });
     return { success: true, method: 'api', ...data };
   } catch (err) {
@@ -388,6 +389,8 @@ export default function WhatsAppSendDialog({
   onPhoneSaved,
   canSendScreenshot = false,
   settingsPath = '/settings/whatsapp',
+  messageType = 'general',
+  contextId = null,
 }) {
   const [phone, setPhone]             = useState('');
   const [editingPhone, setEditingPhone] = useState(false);
@@ -443,7 +446,7 @@ export default function WhatsAppSendDialog({
     setSending(true);
     try {
       if (sessions.length > 0) {
-        const result = await sendViaApi(phone, finalMsg, selectedSession);
+        const result = await sendViaApi(phone, finalMsg, selectedSession, messageType, contextId);
         if (result.success) {
           setSent(true);
           toast.success('Message sent via WhatsApp ✓');
