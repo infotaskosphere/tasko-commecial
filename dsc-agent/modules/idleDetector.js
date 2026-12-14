@@ -3,13 +3,14 @@
 /**
  * idleDetector.js
  * ─────────────────────────────────────────────────────────────────────────────
- * Detects user idle time on Windows using GetLastInputInfo Win32 API.
+ * Detects user idle time (Windows GetLastInputInfo, macOS HIDIdleTime, Linux xprintidle / GNOME).
  *
  * Idle = no keyboard or mouse input for a configurable threshold (default: 60s).
  * Used by the productivity engine to separate active vs idle time.
  */
 
-const { execSync } = require('child_process');
+const platform = require('./platform');
+const policy   = require('./policy');
 
 let idleThreshold  = 60;  // seconds
 let lastActiveTime = Date.now();
@@ -19,43 +20,10 @@ let lastTickTime       = Date.now();
 let isRunning          = false;
 let tickTimer          = null;
 
-// ── Get idle time in seconds via PowerShell ──────────────────────────────────
+// ── Idle seconds (Windows, macOS, Linux: see platform.js) ───────────────────
 
 function getIdleSeconds() {
-  if (process.platform !== 'win32') return 0;
-
-  try {
-    const ps = String.raw`
-Add-Type -TypeDefinition '
-using System;
-using System.Runtime.InteropServices;
-public class IdleTime {
-    [DllImport("user32.dll")]
-    public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
-    [StructLayout(LayoutKind.Sequential)]
-    public struct LASTINPUTINFO {
-        public uint cbSize;
-        public uint dwTime;
-    }
-    public static uint GetIdle() {
-        LASTINPUTINFO lii = new LASTINPUTINFO();
-        lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
-        GetLastInputInfo(ref lii);
-        return (uint)Environment.TickCount - lii.dwTime;
-    }
-}';
-Write-Output ([IdleTime]::GetIdle() / 1000)
-`;
-
-    const out = execSync(
-      `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"').replace(/\n/g, '; ')}"`,
-      { timeout: 2000, windowsHide: true }
-    ).toString().trim();
-
-    return parseFloat(out) || 0;
-  } catch {
-    return 0;
-  }
+  return platform.getIdleSeconds();
 }
 
 // ── Tick ─────────────────────────────────────────────────────────────────────
@@ -65,9 +33,10 @@ function tick() {
   const elapsed = (now - lastTickTime) / 1000;
   lastTickTime  = now;
 
+  if (!policy.allows('activity')) return; // outside the firm's work hours / tracking switched off
   const idleSec = getIdleSeconds();
 
-  if (idleSec >= idleThreshold) {
+  if (idleSec >= threshold()) {
     totalIdleSeconds += elapsed;
   } else {
     totalActiveSeconds += elapsed;
@@ -91,14 +60,19 @@ function stop() {
   isRunning = false;
 }
 
+/** The firm's idle limit for this employee (falls back to the start() value). */
+function threshold() {
+  return policy.get().idle_threshold_sec || idleThreshold;
+}
+
 function getMetrics() {
   const idleSec = getIdleSeconds();
   return {
     idleSeconds:       Math.round(totalIdleSeconds),
     activeSeconds:     Math.round(totalActiveSeconds),
     currentIdleSec:    Math.round(idleSec),
-    isIdle:            idleSec >= idleThreshold,
-    idleThreshold,
+    isIdle:            idleSec >= threshold(),
+    idleThreshold:     threshold(),
     lastActiveTime:    new Date(lastActiveTime).toISOString(),
   };
 }

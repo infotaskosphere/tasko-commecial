@@ -13,6 +13,7 @@
 const fs   = require('fs');
 const os   = require('os');
 const path = require('path');
+const secureStore = require('./secureStore');
 
 function dataDir() {
   const dir = process.env.TASKOSPHERE_AGENT_DATA_DIR || (process.platform === 'win32'
@@ -25,14 +26,11 @@ function dataDir() {
 function filePath(name) { return path.join(dataDir(), name); }
 
 function readJson(name) {
-  try { return JSON.parse(fs.readFileSync(filePath(name), 'utf8')); } catch { return null; }
+  return secureStore.readJson(filePath(name), null);
 }
 
 function writeJson(name, value) {
-  const target = filePath(name);
-  const tmp = target + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, target);
+  secureStore.writeJson(filePath(name), value);
 }
 
 /** The saved device credential, or null. */

@@ -17,7 +17,9 @@
  * Falls back to parsing browser history SQLite files for domains.
  */
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const platform     = require('./platform');
+const policy       = require('./policy');
 const fs           = require('fs');
 const path         = require('path');
 const os           = require('os');
@@ -54,91 +56,52 @@ function extractDomainFromTitle(title) {
   return null;
 }
 
-/**
- * Detect if the active window is a known browser process.
- * Returns { browser: 'chrome'|'edge'|'firefox'|null, title: string }
- */
-function getActiveBrowserInfo() {
-  if (process.platform !== 'win32') return { browser: null, title: '' };
+const BROWSERS = [
+  ['google-chrome', 'chrome'], ['google chrome', 'chrome'], ['chromium', 'chrome'], ['chrome', 'chrome'],
+  ['msedge', 'edge'], ['microsoftedge', 'edge'], ['microsoft edge', 'edge'],
+  ['firefox', 'firefox'], ['brave', 'brave'], ['opera', 'opera'], ['vivaldi', 'vivaldi'], ['safari', 'safari'], ['arc', 'arc'],
+];
 
-  try {
-    const ps = [
-      'Add-Type -TypeDefinition \'',
-      'using System; using System.Runtime.InteropServices;',
-      'public class BW32 {',
-      '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
-      '  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder sb, int n);',
-      '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);',
-      '}\';',
-      '$h = [BW32]::GetForegroundWindow();',
-      '$sb = New-Object System.Text.StringBuilder(512);',
-      '[BW32]::GetWindowText($h, $sb, 512) | Out-Null;',
-      '$pid2 = [uint32]0;',
-      '[BW32]::GetWindowThreadProcessId($h, [ref]$pid2) | Out-Null;',
-      '$p = Get-Process -Id $pid2 -ErrorAction SilentlyContinue;',
-      'Write-Output "$($p.Name)|$($p.MainWindowTitle)"',
-    ].join(' ');
-
-    const out = execSync(`powershell -NoProfile -NonInteractive -Command "${ps}"`, {
-      timeout: 3000,
-      windowsHide: true,
-    }).toString().trim();
-
-    const sep = out.indexOf('|');
-    if (sep === -1) return { browser: null, title: '' };
-    const procName = out.slice(0, sep).toLowerCase();
-    const title    = out.slice(sep + 1).trim();
-
-    const BROWSERS = {
-      'chrome':       'chrome',
-      'google chrome':'chrome',
-      'msedge':       'edge',
-      'microsoftedge':'edge',
-      'firefox':      'firefox',
-      'firefox.exe':  'firefox',
-    };
-
-    const browser = BROWSERS[procName] || null;
-    return { browser, title };
-  } catch {
-    return { browser: null, title: '' };
-  }
+/** Which browser (if any) the active application is, from its process / app name. */
+function browserOf(appName) {
+  const n = String(appName || '').toLowerCase().replace(/\.exe$/, '');
+  if (n === 'arc') return 'arc';
+  const hit = BROWSERS.find(([key]) => key !== 'arc' && n.includes(key));
+  return hit ? hit[1] : null;
 }
 
 /**
- * Try to get the actual active URL from browser via PowerShell.
- * Uses UI Automation to read the address bar (URL omnibox).
- * Only works when the browser is in focus and address bar is accessible.
- * Fallback to title parsing.
+ * Detect if the active window is a known browser (Windows, macOS, Linux).
+ * Returns { browser: 'chrome'|'edge'|...|null, title: string, app: string }
  */
-function getActiveUrl(browser) {
-  if (!browser || process.platform !== 'win32') return null;
+function getActiveBrowserInfo() {
+  const { app, title } = platform.getActiveWindow();
+  return { browser: browserOf(app), title: String(title || '').trim(), app };
+}
+
+/**
+ * The page address. Windows: UI Automation on the focused control (works when
+ * the address bar is focused). macOS: asked from the browser itself. Elsewhere
+ * the domain is read from the window title.
+ */
+function getActiveUrl(browser, app) {
+  if (!browser) return null;
+  if (process.platform === 'darwin') return platform.getBrowserUrl(app || browser);
+  if (process.platform !== 'win32') return null;
 
   try {
-    // Use PowerShell to get URL from address bar via UI Automation
-    // This is more reliable than title parsing
     const ps = String.raw`
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-
-$root = [System.Windows.Automation.AutomationElement]::RootElement
 $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
 if ($focused -ne $null) {
     $name = $focused.Current.Name
-    if ($name -match '^https?://') {
-        Write-Output $name
-    } else {
-        Write-Output ""
-    }
-} else {
-    Write-Output ""
-}
+    if ($name -match '^https?://') { Write-Output $name } else { Write-Output "" }
+} else { Write-Output "" }
 `;
-    const out = execSync(
-      `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"').replace(/\n/g, '; ')}"`,
-      { timeout: 2000, windowsHide: true }
-    ).toString().trim();
-
+    const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { timeout: 2500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
     if (out && out.match(/^https?:\/\//)) return out;
   } catch {}
 
@@ -162,14 +125,15 @@ function collectTick() {
   const elapsed = (now - lastTickTime) / 1000;
   lastTickTime  = now;
 
-  const { browser, title } = getActiveBrowserInfo();
+  if (!policy.allows('browser')) { lastDomain = null; return; }
+  const { browser, title, app } = getActiveBrowserInfo();
   if (!browser) {
     lastDomain = null;
     return;
   }
 
   // Try to get actual URL
-  const url    = getActiveUrl(browser);
+  const url    = getActiveUrl(browser, app);
   const domain = url ? extractDomain(url) : extractDomainFromTitle(title);
 
   if (!domain) {
@@ -232,4 +196,4 @@ function stop() {
   console.log('[browser] Tracker stopped');
 }
 
-module.exports = { start, stop, getReport, resetReport };
+module.exports = { start, stop, getReport, resetReport, browserOf, extractDomainFromTitle };

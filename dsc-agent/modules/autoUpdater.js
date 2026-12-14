@@ -392,4 +392,5 @@ function setCallbacks(callbacks) {
 module.exports = {
   start, stop, getVersion, setAuth, setCallbacks,
   checkForUpdate, performUpdate, rollback,
+  verifySignature, verifyEd25519,
 };

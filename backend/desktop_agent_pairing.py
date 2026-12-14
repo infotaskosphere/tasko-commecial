@@ -271,7 +271,7 @@ def _public_device(doc: dict) -> dict:
     def _iso(v):
         v = _aware(v)
         return v.isoformat() if isinstance(v, datetime) else v
-    return {"id": doc.get("id"), "machine_name": doc.get("machine_name"), "os_user": doc.get("os_user"),
+    return {"id": doc.get("id"), "agent_id": doc.get("agent_id"), "machine_name": doc.get("machine_name"), "os_user": doc.get("os_user"),
             "user_id": doc.get("user_id"), "user_name": doc.get("user_name"),
             "created_at": _iso(doc.get("created_at")), "last_seen_at": _iso(doc.get("last_seen_at"))}
 

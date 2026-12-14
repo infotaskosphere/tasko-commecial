@@ -11,6 +11,7 @@ const path   = require('path');
 const { spawn } = require('child_process');
 
 const AGENT = path.join(__dirname, '..', 'agent.js');
+const secureStore = require('../modules/secureStore');
 
 function mockBackend() {
   const calls = [];
@@ -76,7 +77,10 @@ test('pairs once, keeps working after a restart, and asks again when disconnecte
   let agent = startAgent(env);
   try {
     await waitFor(() => fs.existsSync(credFile));
-    const saved = JSON.parse(fs.readFileSync(credFile, 'utf8'));
+    const onDisk = fs.readFileSync(credFile, 'utf8');
+    assert.ok(onDisk.startsWith('TSAENC1:') && !onDisk.includes('tsa_device-token'), 'credential is stored encrypted');
+    process.env.TASKOSPHERE_AGENT_DATA_DIR = dataDir; secureStore._resetForTests();
+    const saved = secureStore.readJson(credFile);
     assert.equal(saved.token, 'tsa_device-token');
     assert.equal(saved.user_id, 'u1');
     assert.match(agent.output(), /Would open: https:\/\/app\.test\/agent\/pair\?code=ABCD2345/);

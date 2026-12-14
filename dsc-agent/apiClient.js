@@ -8,9 +8,12 @@ const config = require('./config');
 let onUnauthorized = null;
 function setOnUnauthorized(fn) { onUnauthorized = fn; }
 
-function post(path, body, token) {
+function post(path, body, token) { return request('POST', path, body, token); }
+function get(path, token) { return request('GET', path, undefined, token); }
+
+function request(method, path, body, token) {
   return new Promise((resolve, reject) => {
-    const data = JSON.stringify(body);
+    const data = body === undefined ? '' : JSON.stringify(body);
     let baseUrl = config.BACKEND_URL;
     if (!baseUrl.startsWith('http')) baseUrl = 'https://' + baseUrl;
     const url = new URL(path, baseUrl);
@@ -20,10 +23,9 @@ function post(path, body, token) {
       hostname: url.hostname,
       port: url.port || (isHttps ? 443 : 80),
       path: url.pathname + (url.search || ''),
-      method: 'POST',
+      method,
       headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
     };
@@ -41,9 +43,9 @@ function post(path, body, token) {
 
     req.on('error', reject);
     req.setTimeout(10000, () => { req.destroy(new Error('Request timeout')); });
-    req.write(data);
+    if (body !== undefined) req.write(data);
     req.end();
   });
 }
 
-module.exports = { post, setOnUnauthorized };
+module.exports = { post, get, request, setOnUnauthorized };

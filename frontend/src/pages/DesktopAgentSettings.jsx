@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Download, KeyRound, Laptop, Loader2, Monitor, RefreshCw, ShieldAlert, Unplug, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import AgentAdminPanel from '@/components/desktop/AgentAdminPanel';
 import { GuidanceNote, PageBanner } from '@/components/ui/PageKit';
 import { useAuth } from '@/contexts/AuthContext';
 import api, { getErrorMessage } from '@/lib/api';
@@ -148,7 +149,7 @@ export default function DesktopAgentSettings() {
         icon={Monitor}
         eyebrow="Settings"
         title="Desktop Agent"
-        subtitle="A small Windows program that reads your DSC token for auto-fill and DSC expiry tracking, and reports desktop activity to Taskosphere."
+        subtitle="A small program (Windows, macOS and Linux) that reads your DSC token for auto-fill and DSC expiry tracking, and reports desktop activity to Taskosphere."
       />
 
       <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${toneClass}`}>
@@ -234,6 +235,8 @@ export default function DesktopAgentSettings() {
           </ul>
         )}
       </div>
+
+      {devices.isAdmin ? <AgentAdminPanel devices={devices.items} /> : null}
 
       <GuidanceNote icon={Monitor}>
         While connected, the agent sends Taskosphere your DSC token details, the applications and websites in use, idle time and USB device events from this computer. Disconnect here, or uninstall it from Windows Settings → Apps, to stop.

@@ -5,11 +5,12 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * SQLite-based offline queue for the Taskosphere Agent.
  *
- * When the backend is unreachable, data is stored in an encrypted SQLite DB.
- * When connectivity returns, pending items are automatically synced.
+ * When the backend is unreachable, data is stored in an encrypted file
+ * (AES-256-GCM, see secureStore.js). Files from older versions are read and
+ * re-saved encrypted. When connectivity returns, pending items are synced.
  *
  * Features:
- *   - Encrypted SQLite (using SQLCipher if available, else plain SQLite)
+ *   - AES-256-GCM encrypted queue, settings and logs
  *   - Queue with priority
  *   - Duplicate prevention (dedup key based on payload hash)
  *   - Automatic retry with exponential backoff
@@ -21,12 +22,12 @@ const fs     = require('fs');
 const path   = require('path');
 const os     = require('os');
 const crypto = require('crypto');
+const secureStore = require('./secureStore');
 
-// ── SQLite setup ─────────────────────────────────────────────────────────────
-// We use a simple JSON-file based queue as a fallback (no native deps needed).
-// For production with SQLCipher, replace with better-sqlite3 + sqlcipher.
+// ── Storage ──────────────────────────────────────────────────────────────────
+// A JSON file, encrypted by secureStore (no native dependencies needed).
 
-const DATA_DIR  = path.join(os.homedir(), '.taskosphere-agent');
+const DATA_DIR  = process.env.TASKOSPHERE_AGENT_DATA_DIR || path.join(os.homedir(), '.taskosphere-agent');
 const QUEUE_FILE = path.join(DATA_DIR, 'offline_queue.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'cached_settings.json');
 const LOCAL_LOG_FILE = path.join(DATA_DIR, 'local_logs.json');
@@ -41,23 +42,13 @@ if (!fs.existsSync(DATA_DIR)) {
 let queue = [];
 
 function loadQueue() {
-  try {
-    if (fs.existsSync(QUEUE_FILE)) {
-      const raw = fs.readFileSync(QUEUE_FILE, 'utf8');
-      queue = JSON.parse(raw);
-    }
-  } catch (e) {
-    console.error('[offline] Failed to load queue:', e.message);
-    queue = [];
-  }
+  const data = secureStore.readJson(QUEUE_FILE, []);
+  queue = Array.isArray(data) ? data : [];
 }
 
 function saveQueue() {
   try {
-    // Simple encryption: base64 + XOR with key (for demo)
-    // In production, use SQLCipher or better-sqlite3 with encryption
-    const data = JSON.stringify(queue, null, 2);
-    fs.writeFileSync(QUEUE_FILE, data, 'utf8');
+    secureStore.writeJson(QUEUE_FILE, queue);
   } catch (e) {
     console.error('[offline] Failed to save queue:', e.message);
   }
@@ -152,29 +143,18 @@ function getQueueLength() {
 // ── Cached Settings ──────────────────────────────────────────────────────────
 
 function saveCachedSettings(settings) {
-  try {
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), 'utf8');
-  } catch {}
+  try { secureStore.writeJson(SETTINGS_FILE, settings); } catch {}
 }
 
 function loadCachedSettings() {
-  try {
-    if (fs.existsSync(SETTINGS_FILE)) {
-      return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-    }
-  } catch {}
-  return null;
+  return secureStore.readJson(SETTINGS_FILE, null);
 }
 
 // ── Local Logs ───────────────────────────────────────────────────────────────
 
 function addLocalLog(level, message, meta = {}) {
-  let logs = [];
-  try {
-    if (fs.existsSync(LOCAL_LOG_FILE)) {
-      logs = JSON.parse(fs.readFileSync(LOCAL_LOG_FILE, 'utf8'));
-    }
-  } catch { logs = []; }
+  let logs = secureStore.readJson(LOCAL_LOG_FILE, []);
+  if (!Array.isArray(logs)) logs = [];
 
   logs.push({
     level,
@@ -186,13 +166,14 @@ function addLocalLog(level, message, meta = {}) {
   // Keep last 1000 logs
   if (logs.length > 1000) logs = logs.slice(-1000);
 
-  try { fs.writeFileSync(LOCAL_LOG_FILE, JSON.stringify(logs, null, 2), 'utf8'); } catch {}
+  try { secureStore.writeJson(LOCAL_LOG_FILE, logs); } catch {}
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
 function init() {
   loadQueue();
+  saveQueue(); // migrates a plain file from an older version to the encrypted format
   pruneExpired();
   console.log(`[offline] Queue initialized (${queue.length} pending items)`);
 }

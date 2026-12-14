@@ -3,7 +3,7 @@
 /**
  * activityTracker.js
  * ─────────────────────────────────────────────────────────────────────────────
- * Tracks active window / application usage on Windows using PowerShell.
+ * Tracks active window / application usage (Windows, macOS, Linux/X11).
  * Accumulates per-app time and pushes a report to the Taskosphere backend
  * at a configurable interval.
  *
@@ -12,7 +12,8 @@
  */
 
 const os           = require('os');
-const { execSync } = require('child_process');
+const platform     = require('./modules/platform');
+const policy       = require('./modules/policy');
 const config       = require('./config');
 const apiClient    = require('./apiClient');
 
@@ -32,40 +33,9 @@ function formatSeconds(s) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-// ── Windows: get foreground process name + window title via PowerShell ────────
+// ── Foreground app + title (Windows, macOS, Linux/X11: see modules/platform.js) ─
 function getActiveWindowInfo() {
-  if (process.platform !== 'win32') {
-    return { app: 'Taskosphere Agent', title: 'Background' };
-  }
-  try {
-    const ps = [
-      'Add-Type -TypeDefinition \'',
-      'using System; using System.Runtime.InteropServices;',
-      'public class Win32 {',
-      '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
-      '  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder sb, int n);',
-      '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);',
-      '}\';',
-      '$h = [Win32]::GetForegroundWindow();',
-      '$sb = New-Object System.Text.StringBuilder(256);',
-      '[Win32]::GetWindowText($h, $sb, 256) | Out-Null;',
-      '$pid2 = [uint32]0;',
-      '[Win32]::GetWindowThreadProcessId($h, [ref]$pid2) | Out-Null;',
-      '$p = Get-Process -Id $pid2 -ErrorAction SilentlyContinue;',
-      'Write-Output "$($p.Name)|$($sb.ToString())"',
-    ].join(' ');
-
-    const out = execSync(`powershell -NoProfile -NonInteractive -Command "${ps}"`, {
-      timeout: 2000,
-      windowsHide: true,
-    }).toString().trim();
-
-    const sep = out.indexOf('|');
-    if (sep === -1) return { app: out || 'Unknown', title: '' };
-    return { app: out.slice(0, sep) || 'Unknown', title: out.slice(sep + 1) };
-  } catch {
-    return { app: 'Unknown', title: '' };
-  }
+  return platform.getActiveWindow();
 }
 
 // ── Collect one tick ──────────────────────────────────────────────────────────
@@ -73,6 +43,7 @@ function collectTick() {
   const now     = Date.now();
   const elapsed = (now - lastTick) / 1000;
   lastTick      = now;
+  if (!policy.allows('activity')) return; // firm's rule for this employee: not tracked now
 
   const { app, title } = getActiveWindowInfo();
   const key = app.toLowerCase();
@@ -92,6 +63,7 @@ function getReport() {
     .sort((a, b) => b.seconds - a.seconds)
     .map(a => ({
       name:    a.name,
+      category: policy.classifyApp(a.name),
       seconds: Math.round(a.seconds),
       human:   formatSeconds(a.seconds),
     }));

@@ -249,6 +249,10 @@ async def create_desktop_indexes():
     except Exception as e:
         logger.error(f"[DesktopAgent] Index creation failed: {e}")
     await _desktop_agent_pairing.create_pairing_indexes()
+    try:
+        await _desktop_agent_control.create_control_indexes(db)
+    except Exception as e:  # never block startup on an index
+        logger.warning(f"[DesktopAgent] control indexes skipped: {e}")
 
 
 # ── DB reference (injected by dependency) ─────────────────────────────────────
@@ -1055,12 +1059,13 @@ async def export_reports(
     report_type: str,
     date_from: Optional[str] = Query(default=None, alias="from"),
     date_to: Optional[str] = Query(default=None, alias="to"),
+    fmt: str = Query(default="json", alias="format"),
     current_user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
     """
-    Export reports as JSON.
-    Supported: activity, browser, productivity, dsc, usb
+    Export reports as JSON, Excel (format=xlsx) or CSV (format=csv).
+    Supported: activity, browser, productivity, dsc, usb, agents, commands, consents
     Admin only.
     """
     if not _is_admin(current_user):
@@ -1072,6 +1077,9 @@ async def export_reports(
         "productivity": "desktop_productivity",
         "dsc": "desktop_dsc",
         "usb": "desktop_usb",
+        "agents": "desktop_agents",
+        "commands": "desktop_commands",
+        "consents": "desktop_consents",
     }
 
     if report_type not in collection_map:
@@ -1091,17 +1099,20 @@ async def export_reports(
             date_query["$lte"] = date_to
         if report_type in ("activity", "browser", "productivity"):
             query["date"] = date_query
+        elif report_type in ("agents", "commands", "consents"):
+            query["created_at" if report_type != "consents" else "accepted_at"] = date_query
         else:
             query["timestamp"] = date_query
 
-    docs = (
-        await db[collection_name]
-        .find(query)
-        .sort("date" if "date" in query else "timestamp", -1)
-        .to_list(length=10000)
+    sort_key = {"agents": "last_heartbeat", "commands": "created_at", "consents": "accepted_at"}.get(
+        report_type, "date" if report_type in ("activity", "browser", "productivity") else "timestamp"
     )
+    docs = await db[collection_name].find(query).sort(sort_key, -1).to_list(length=10000)
     for doc in docs:
         doc.pop("_id", None)
+
+    if fmt in ("xlsx", "csv"):
+        return _report_file(report_type, docs, fmt)
 
     return {
         "success": True,
@@ -1111,5 +1122,69 @@ async def export_reports(
     }
 
 
+def _flat(value):
+    import json as _json
+
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return _json.dumps(value, default=str, ensure_ascii=False)
+    if isinstance(value, (bytes, bytearray)):
+        return "(binary)"
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
+def _report_file(report_type: str, docs: list, fmt: str):
+    """Every field of every row, so the file matches what the agent sent."""
+    import csv
+    import io
+    from fastapi.responses import Response
+
+    columns: list = []
+    for doc in docs:
+        for key in doc:
+            if key not in columns:
+                columns.append(key)
+    stamp = datetime.now(india_tz).strftime("%Y%m%d")
+    name = f"agent-{report_type}-{stamp}"
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(columns)
+        for doc in docs:
+            writer.writerow([_flat(doc.get(c)) for c in columns])
+        return Response(
+            content=("\ufeff" + buf.getvalue()).encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{name}.csv"'},
+        )
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = report_type[:31]
+    ws.append(columns or ["No data"])
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0D3B66")
+    for doc in docs:
+        ws.append([_flat(doc.get(c)) for c in columns])
+    ws.freeze_panes = "A2"
+    for idx, col in enumerate(columns, start=1):
+        ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = min(48, max(12, len(str(col)) + 4))
+    out = io.BytesIO()
+    wb.save(out)
+    return Response(
+        content=out.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'},
+    )
+
+
 # Pairing (no-login agent connection) registers its routes on this router.
 from backend import desktop_agent_pairing as _desktop_agent_pairing  # noqa: E402,F401
+# Admin control: rules, consent, screenshots, remote commands.
+from backend import desktop_agent_control as _desktop_agent_control  # noqa: E402,F401

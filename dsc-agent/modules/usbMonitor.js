@@ -23,7 +23,8 @@
  * Uses PowerShell WMI event polling (no native modules required).
  */
 
-const { execSync, spawn } = require('child_process');
+const platform = require('./platform');
+const policy   = require('./policy');
 
 // ── State ────────────────────────────────────────────────────────────────────
 const knownDevices = new Map();  // deviceId → { type, name, vid, pid, connectedAt }
@@ -51,67 +52,15 @@ function classifyDevice(name) {
   return 'usb_device';
 }
 
-// ── PowerShell: enumerate connected USB devices ─────────────────────────────
+// ── Enumerate connected USB devices (Windows, macOS, Linux: platform.js) ────
 function enumerateUsbDevices() {
-  const ps = String.raw`
-$devices = @()
-# Win32_USBHub - USB controllers and hubs
-Get-CimInstance Win32_USBHub -ErrorAction SilentlyContinue | ForEach-Object {
-    $devices += [PSCustomObject]@{
-        DeviceId   = $_.DeviceId
-        Name       = $_.Name
-        Status     = $_.Status
-        VendorId   = if ($_.DeviceId -match 'VID_([0-9A-F]{4})') { $Matches[1] } else { $null }
-        ProductId  = if ($_.DeviceId -match 'PID_([0-9A-F]{4})') { $Matches[1] } else { $null }
-        Serial     = if ($_.DeviceId -match '(\w{8,})$') { $Matches[1] } else { $null }
-        Class      = 'USB'
-    }
-}
-# Win32_DiskDrive - External/USB disk drives
-Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object {
-    $devices += [PSCustomObject]@{
-        DeviceId   = $_.DeviceId
-        Name       = $_.Model
-        Status     = $_.Status
-        VendorId   = $null
-        ProductId  = $null
-        Serial     = $_.SerialNumber
-        Class      = 'DiskDrive'
-    }
-}
-# Win32_PnPEntity - Smart card readers
-Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match 'Smart Card|PCSC|CCID|eToken|ePass|DSC' } | ForEach-Object {
-    $devices += [PSCustomObject]@{
-        DeviceId   = $_.DeviceId
-        Name       = $_.Name
-        Status     = if ($_.Status -eq 0) { 'OK' } else { $_.Status }
-        VendorId   = if ($_.DeviceId -match 'VID_([0-9A-F]{4})') { $Matches[1] } else { $null }
-        ProductId  = if ($_.DeviceId -match 'PID_([0-9A-F]{4})') { $Matches[1] } else { $null }
-        Serial     = $null
-        Class      = 'SmartCard'
-    }
-}
-if ($devices.Count -gt 0) { $devices | ConvertTo-Json -Compress -Depth 3 }
-else { Write-Output "[]" }
-`;
-
-  try {
-    const out = execSync(
-      `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"').replace(/\n/g, ' ').replace(/\r/g, '')}"`,
-      { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024 * 4 }
-    ).toString().trim();
-
-    if (!out || out === '[]') return [];
-    const parsed = JSON.parse(out);
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch {
-    return [];
-  }
+  return platform.listUsbDevices();
 }
 
 // ── Poll and detect changes ──────────────────────────────────────────────────
 
 function pollDevices() {
+  if (!policy.get().track_usb) return; // firm's rule for this employee
   const currentDevices = enumerateUsbDevices();
   const currentIds     = new Set(currentDevices.map(d => d.DeviceId));
   const now            = new Date().toISOString();

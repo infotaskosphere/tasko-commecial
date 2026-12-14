@@ -73,6 +73,10 @@ const systemInfo           = require('./modules/systemInfo');
 const tray                 = require('./modules/tray');
 const credentials          = require('./modules/credentials');
 const pairing              = require('./modules/pairing');
+const platform             = require('./modules/platform');
+const policy               = require('./modules/policy');
+const controlModule        = require('./modules/control');
+const consentPage          = require('./modules/consentPage');
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const PORT         = config.AGENT_PORT;
@@ -104,7 +108,21 @@ let pairingRun = 0;         // increases to cancel an older pairing poll
 
 function notify(title, text) {
   connection.notice = { id: String(Date.now()), title, text };
+  // Windows shows it as a tray balloon; macOS and Linux have no tray icon, so use the system notification.
+  if (process.platform !== 'win32') platform.notifyDesktop(title, text);
 }
+
+// Admin rules, consent, screenshots and remote commands (lock / sync now).
+const control = controlModule.create({
+  apiClient,
+  getToken: () => authToken,
+  getUserId: () => authUserId,
+  agentId: AGENT_ID,
+  notify: (t, x) => notify(t, x),
+  syncNow: () => syncAll(),
+  openUrl: (u) => pairing.openUrl(u),
+  consentUrl: `http://127.0.0.1:${PORT}/consent`,
+});
 
 /** Give every module the credential and start the ones that need it. */
 function applyAuth(token, userId, source) {
@@ -115,6 +133,7 @@ function applyAuth(token, userId, source) {
   activityTracker.setAuth(token, userId);
   notificationReceiver.setAuth(token, userId);
   autoUpdater.setAuth(token);
+  try { control.start(); } catch (e) { console.warn('[agent] Control channel could not start:', e.message); }
 
   if (!monitoringStarted) {
     monitoringStarted = true;
@@ -143,6 +162,7 @@ function applyAuth(token, userId, source) {
 }
 
 function clearAuth() {
+  try { control.stop(); } catch {}
   authToken = null;
   authUserId = null;
   authSource = null;
@@ -397,6 +417,8 @@ app.use(cors({
   credentials: false,
 }));
 
+consentPage.mount(app, { port: PORT, control, getUserName: () => connection.userName, machineName: os.hostname() });
+
 // ── Existing endpoints (preserved) ───────────────────────────────────────────
 
 app.get('/health', (req, res) => {
@@ -410,7 +432,10 @@ app.get('/health', (req, res) => {
       'activity-tracking', 'browser-tracking', 'usb-monitor',
       'idle-detection', 'productivity', 'notifications',
       'offline-queue', 'auto-update', 'system-tray',
+      'cross-platform', 'encrypted-storage', 'admin-rules', 'consent', 'screenshots', 'remote-commands',
     ],
+    platform: process.platform,
+    consent: { ...policy.getConsent(), text: undefined },
     health: healthMonitor.getStatus(),
   });
 });
@@ -558,6 +583,7 @@ app.get('/update/check', async (req, res) => {
 // ── Startup ──────────────────────────────────────────────────────────────────
 
 function startAllModules() {
+  policy.loadCached();
   // 1. Offline queue
   offlineQueue.init();
 

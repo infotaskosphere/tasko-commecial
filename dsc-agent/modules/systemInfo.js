@@ -16,7 +16,7 @@
  */
 
 const os   = require('os');
-const { execSync } = require('child_process');
+const platform = require('./platform');
 
 function getSystemInfo(agentVersion = '1.0.0') {
   const info = {
@@ -38,33 +38,17 @@ function getSystemInfo(agentVersion = '1.0.0') {
     uptime_seconds: Math.round(os.uptime()),
   };
 
-  // Disk info (Windows only)
+  // Disk info
   try {
-    if (process.platform === 'win32') {
-      const out = execSync(
-        'powershell -NoProfile -Command "Get-PSDrive C | Select-Object Used, Free | ConvertTo-Json -Compress"',
-        { timeout: 5000, windowsHide: true }
-      ).toString().trim();
-      const d = JSON.parse(out);
-      info.disk_total_gb = +((d.Used + d.Free) / 1073741824).toFixed(1);
-      info.disk_free_gb  = +(d.Free / 1073741824).toFixed(1);
-    }
+    const d = platform.getDiskInfo();
+    if (d) { info.disk_total_gb = d.totalGb; info.disk_free_gb = d.freeGb; }
   } catch {}
 
   return info;
 }
 
 function getOsVersion() {
-  try {
-    if (process.platform === 'win32') {
-      const out = execSync(
-        'powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption + \' \' + (Get-CimInstance Win32_OperatingSystem).Version"',
-        { timeout: 5000, windowsHide: true }
-      ).toString().trim();
-      return out;
-    }
-  } catch {}
-  return `${os.type()} ${os.release()}`;
+  return platform.getOsVersion();
 }
 
 function getIpAddress() {

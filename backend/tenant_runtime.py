@@ -33,7 +33,7 @@ TENANT_COLLECTIONS = {
     "computer_activity", "copilot_actions", "copilot_sessions", "customer_usage",
     "dashboard_cache", "desktop_activity", "desktop_agents", "desktop_browser",
     "desktop_dsc", "desktop_health", "desktop_logs", "desktop_productivity",
-    "desktop_updates", "desktop_usb", "embeddings", "gst_audit_logs", "journals",
+    "desktop_updates", "desktop_usb", "desktop_policies", "desktop_commands", "desktop_consents", "desktop_screenshots", "embeddings", "gst_audit_logs", "journals",
     "performance_metrics", "plugin_events", "portal_folder_template", "portal_messages",
     "portal_settings", "products", "rule_improvements", "telegram_conversations",
     "unprepared_incomes", "vector_embeddings", "vendor_intelligence", "website_configs",
