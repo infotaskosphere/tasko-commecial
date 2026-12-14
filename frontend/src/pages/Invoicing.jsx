@@ -6360,15 +6360,17 @@ function Invoicing() {
   // Maps each invoice to the referrer recorded on its client (the person/
   // company via whom that client was received) so invoices can be filtered
   // and grouped by referrer without an extra field on the invoice itself.
-  const { referrerById, referrerByName } = useMemo(() => {
-    const byId = {}; const byName = {};
+  const { referrerById, referrerByName, auditorById, auditorByName } = useMemo(() => {
+    const byId = {}; const byName = {}; const aId = {}; const aName = {};
     (clients || []).forEach(c => {
-      if (!c.referred_by) return;
-      if (c.id) byId[c.id] = c.referred_by;
-      if (c.company_name) byName[c.company_name] = c.referred_by;
+      if (c.referred_by) { if (c.id) byId[c.id] = c.referred_by; if (c.company_name) byName[c.company_name] = c.referred_by; }
+      if (c.auditor) { if (c.id) aId[c.id] = c.auditor; if (c.company_name) aName[c.company_name] = c.auditor; }
     });
-    return { referrerById: byId, referrerByName: byName };
+    return { referrerById: byId, referrerByName: byName, auditorById: aId, auditorByName: aName };
   }, [clients]);
+  const getInvoiceAuditor = useCallback((inv) => {
+    return (inv.client_id && auditorById[inv.client_id]) || auditorByName[inv.client_name] || null;
+  }, [auditorById, auditorByName]);
 
   const getInvoiceReferrer = useCallback((inv) => {
     return (inv.client_id && referrerById[inv.client_id]) || referrerByName[inv.client_name] || null;
@@ -6378,7 +6380,8 @@ function Invoicing() {
   // "/client pankaj", "/inv 0012"; combine: "pankaj /ref shah".
   const SEARCH_SCOPES = [
     { key: 'ref', alias: ['ref', 'referral', 'referrer'], label: 'Referrer', hint: '/ref name' },
-    { key: 'client', alias: ['client', 'c'], label: 'Client', hint: '/client name' },
+    { key: 'client', alias: ['client', 'name', 'c'], label: 'Client name', hint: '/client name' },
+    { key: 'auditor', alias: ['auditor', 'aud'], label: 'Auditor', hint: '/auditor name' },
     { key: 'inv', alias: ['inv', 'invoice', 'no'], label: 'Invoice no.', hint: '/inv number' },
   ];
   const parsedSearch = useMemo(() => {
@@ -6475,11 +6478,11 @@ function Invoicing() {
       if (!recordBelongsToCompany(inv, companyFilter, companies)) return false;
       if (fy && (inv.invoice_date < fy.from || inv.invoice_date > fy.to)) return false;
       if (parsedSearch.general || parsedSearch.scoped.length) {
-        const invNo = (inv.invoice_no || '').toLowerCase(), cli = (inv.client_name || '').toLowerCase(), ref = (getInvoiceReferrer(inv) || '').toLowerCase();
-        // plain words match invoice no., client or referrer; "/ref", "/client", "/inv" narrow to one field
-        if (parsedSearch.general && !(invNo.includes(parsedSearch.general) || cli.includes(parsedSearch.general) || ref.includes(parsedSearch.general))) return false;
+        const invNo = (inv.invoice_no || '').toLowerCase(), cli = (inv.client_name || '').toLowerCase(), ref = (getInvoiceReferrer(inv) || '').toLowerCase(), aud = (getInvoiceAuditor(inv) || '').toLowerCase();
+        // plain words match invoice no., client, referrer or auditor; "/ref", "/client", "/auditor", "/inv" narrow to one field
+        if (parsedSearch.general && !(invNo.includes(parsedSearch.general) || cli.includes(parsedSearch.general) || ref.includes(parsedSearch.general) || aud.includes(parsedSearch.general))) return false;
         for (const [k, v] of parsedSearch.scoped) {
-          const hay = k === 'ref' ? ref : k === 'client' ? cli : invNo;
+          const hay = k === 'ref' ? ref : k === 'auditor' ? aud : k === 'client' ? cli : invNo;
           if (!hay.includes(v)) return false;
         }
       }
@@ -6507,7 +6510,7 @@ function Invoicing() {
       if (gstOnlyFilter && !(Number(inv.total_gst || 0) > 0)) return false;
       return true;
     });
-  }, [invoices, companyFilter, yearFilter, parsedSearch, statusFilter, typeFilter, referrerFilter, getInvoiceReferrer, fromDate, toDate, listViewFilter, gstOnlyFilter, companies]);
+  }, [invoices, companyFilter, yearFilter, parsedSearch, statusFilter, typeFilter, referrerFilter, getInvoiceReferrer, getInvoiceAuditor, fromDate, toDate, listViewFilter, gstOnlyFilter, companies]);
 
   // ── F. ALL useMemo: TOTALS / AGGREGATIONS ────────────────────────────────
 
@@ -7202,7 +7205,7 @@ const fetchAll = useCallback(async () => {
         <div className={`flex items-center gap-3 px-3.5 py-3 border-b ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
           <div className="relative flex-1">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <Input ref={searchRef} placeholder="Search invoice no., client or referrer…  type / to refine (Ctrl+K)" className={`pl-10 h-9 border-none focus-visible:ring-1 focus-visible:ring-blue-300 rounded-xl text-sm ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`} value={searchInput} onChange={e => setSearchInput(e.target.value)} />
+            <Input ref={searchRef} placeholder="Search client, invoice no., referrer or auditor…  type / to refine (Ctrl+K)" className={`pl-10 h-9 border-none focus-visible:ring-1 focus-visible:ring-blue-300 rounded-xl text-sm ${isDark ? 'bg-slate-700 text-slate-100' : 'bg-slate-50'}`} value={searchInput} onChange={e => setSearchInput(e.target.value)} />
             {searchInput && <button onClick={() => setSearchInput('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"><X className="h-3.5 w-3.5" /></button>}
             {/\/\s*[a-z]*$/i.test(searchInput) && (() => {
               const typed = searchInput.slice(searchInput.lastIndexOf('/') + 1).trim().toLowerCase();
