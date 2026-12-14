@@ -1,10 +1,11 @@
-"""Per-user UI preferences (currently: the order and visibility of the module tabs in the
-top bar). Stored on the user record so the layout follows the user across devices."""
+"""Per-user UI preferences: the order and visibility of the module tabs in the top bar, and the
+order of the left-menu items inside each module. Stored on the user record so the layout
+follows the user across devices."""
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -13,6 +14,7 @@ from backend.dependencies import db, get_current_user
 from backend.models import User
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_PATH = re.compile(r"^/[A-Za-z0-9/_:.-]{0,119}$")
 
 
 def _clean_ids(values: Optional[List[str]]) -> Optional[List[str]]:
@@ -26,15 +28,42 @@ def _clean_ids(values: Optional[List[str]]) -> Optional[List[str]]:
     return out
 
 
+def _clean_sidebar_order(value) -> Optional[Dict[str, List[str]]]:
+    """{module id: [menu paths in the user's order]}; anything malformed is dropped."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return {}
+    out: Dict[str, List[str]] = {}
+    for key, paths in list(value.items())[:40]:
+        k = str(key or "").strip().lower()
+        if not _ID.match(k) or not isinstance(paths, list):
+            continue
+        clean: List[str] = []
+        for p in paths[:80]:
+            sp = str(p or "").strip()
+            if _PATH.match(sp) and sp not in clean:
+                clean.append(sp)
+        if clean:
+            out[k] = clean
+    return out
+
+
 class UiPreferencesIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
     module_tab_order: Optional[List[str]] = Field(None, max_length=40)
     module_tab_hidden: Optional[List[str]] = Field(None, max_length=40)
+    sidebar_order: Optional[Dict[str, List[str]]] = None
 
     @field_validator("module_tab_order", "module_tab_hidden")
     @classmethod
     def _ids(cls, v):
         return _clean_ids(v)
+
+    @field_validator("sidebar_order")
+    @classmethod
+    def _sidebar(cls, v):
+        return _clean_sidebar_order(v)
 
 
 router = APIRouter(prefix="/api/ui-preferences", tags=["UI preferences"])
@@ -46,6 +75,7 @@ async def _read(user: User) -> dict:
     return {
         "module_tab_order": _clean_ids(prefs.get("module_tab_order")) or [],
         "module_tab_hidden": _clean_ids(prefs.get("module_tab_hidden")) or [],
+        "sidebar_order": _clean_sidebar_order(prefs.get("sidebar_order")) or {},
     }
 
 
