@@ -1,0 +1,17 @@
+/* Page motion: quick start, gentle stop (about 0.2s), opacity and position only. */
+.ts-page-enter { width: 100%; min-height: 100%; animation: ts-page-in 210ms cubic-bezier(.22, .8, .24, 1) backwards; }
+@keyframes ts-page-in { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
+.ts-skeleton { width: 100%; display: flex; flex-direction: column; gap: 16px; }
+.ts-skeleton__banner { height: 101px; }
+.ts-skeleton__row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ts-skeleton__row > div { height: 84px; }
+.ts-skeleton__panel { height: 320px; }
+@media (max-width: 640px) { .ts-skeleton__row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Same banner height on every page that uses the shared page header */
+.app-page-header { min-height: 101px; }
+/* Press feedback on tap */
+#root a[href]:active, #root [id^="nav-tab-"]:active { opacity: .82; transition: opacity 60ms linear; }
+.ts-nav-bar { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 10000; pointer-events: none; overflow: hidden; }
+.ts-nav-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: -35%; width: 35%; background: linear-gradient(90deg, #1FAF5A, #1F6FB2); animation: ts-nav-bar 1s ease-in-out infinite; }
+@keyframes ts-nav-bar { 0% { left: -35%; } 100% { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .ts-page-enter, .ts-nav-bar::after { animation: none !important; } }

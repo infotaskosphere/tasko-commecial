@@ -1,5 +1,21 @@
 import { lazy } from "react";
 
+// How many page files are being downloaded right now. The top progress bar listens to this so a tap always shows
+// feedback, even when the page file is slow to arrive.
+let pending = 0;
+const listeners = new Set();
+const notify = () => listeners.forEach((l) => l());
+export const lazyPending = {
+  subscribe(l) { listeners.add(l); return () => listeners.delete(l); },
+  get: () => pending,
+};
+function track(promise) {
+  pending += 1; notify();
+  const done = () => { pending = Math.max(0, pending - 1); notify(); };
+  promise.then(done, done);
+  return promise;
+}
+
 /**
  * Drop-in replacement for React.lazy() that recovers automatically when a
  * chunk fails to load because the deployed build has changed since the page
@@ -21,7 +37,7 @@ export function lazyWithRetry(componentImport, chunkName) {
     const storageKey = `chunk-retry:${name}`;
 
     try {
-      const module = await componentImport();
+      const module = await track(Promise.resolve(componentImport()));
       // Successful load — clear any retry flag for this chunk.
       window.sessionStorage.removeItem(storageKey);
       return module;

@@ -1,4 +1,5 @@
-import React, { Suspense, memo, useEffect } from "react";
+import React, { Suspense, memo, useEffect, useState, useSyncExternalStore } from "react";
+import { lazyPending } from "@/lib/lazyWithRetry.js";
 import { BrowserRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider } from "@/contexts/AuthContext";
@@ -76,7 +77,52 @@ function prefetchRoute(path) {
   }
 }
 
+/** Thin bar at the top while a page file is downloading, shown only if it takes longer than a blink. */
+function NavProgressBar() {
+  const n = useSyncExternalStore(lazyPending.subscribe, lazyPending.get, () => 0);
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    if (!n) { setShow(false); return undefined; }
+    const t = setTimeout(() => setShow(true), 120);
+    return () => clearTimeout(t);
+  }, [n]);
+  return show ? <div className="ts-nav-bar" role="progressbar" aria-label="Loading page" /> : null;
+}
+
+// Modules, so the pages you are most likely to open next are downloaded first.
+const WARM_GROUPS = [
+  ["/dashboard", "/tasks", "/todos", "/attendance", "/reminders", "/action-center"],
+  ["/compliance-dashboard", "/compliance", "/gst-reconciliation", "/trademark-sphere", "/roc-sphere"],
+  ["/records-dashboard", "/clients"],
+  ["/client-proposals-dashboard", "/leads", "/quotations"],
+  ["/finix-dashboard", "/invoicing", "/bank-accounts", "/accounting-reports"],
+  ["/people-matrix", "/reports", "/activity-tracker", "/users"],
+];
+
+/** After the app has settled, quietly download the other pages while the device is idle, current module first, so a
+ *  later tap does not wait for the network. Skipped on data-saver and very slow connections. */
+function useIdleWarmup() {
+  const location = useLocation();
+  useEffect(() => {
+    const c = navigator.connection;
+    if (c && (c.saveData || /(^|-)2g$/.test(c.effectiveType || ""))) return undefined;
+    const here = location.pathname;
+    const mine = WARM_GROUPS.find((g) => g.some((p) => here === p || here.startsWith(p + "/"))) || [];
+    const queue = [...mine, ...WARM_GROUPS.flat().filter((p) => !mine.includes(p))];
+    let stopped = false; let timer;
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(() => fn({ timeRemaining: () => 10 }), 200));
+    const step = () => {
+      if (stopped || !queue.length) return;
+      prefetchRoute(queue.shift());
+      timer = idle(() => { timer = setTimeout(step, 400); }, { timeout: 3000 });
+    };
+    const start = setTimeout(() => { timer = idle(step, { timeout: 4000 }); }, 2500);
+    return () => { stopped = true; clearTimeout(start); clearTimeout(timer); };
+  }, [location.pathname]);
+}
+
 function RoutePrefetcher() {
+  useIdleWarmup();
   useEffect(() => {
     const warm = (event) => {
       const target = event.target?.closest?.("a[href]");
@@ -86,9 +132,11 @@ function RoutePrefetcher() {
       prefetchRoute(href.split("?")[0].split("#")[0]);
     };
     document.addEventListener("pointerdown", warm, { passive: true });
+    document.addEventListener("pointerover", warm, { passive: true });
     document.addEventListener("focusin", warm);
     return () => {
       document.removeEventListener("pointerdown", warm);
+      document.removeEventListener("pointerover", warm);
       document.removeEventListener("focusin", warm);
     };
   }, []);
@@ -138,5 +186,5 @@ function WebsiteSurfaceScope() {
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5 * 60 * 1000, gcTime: 10 * 60 * 1000, retry: 1, refetchOnWindowFocus: false, refetchOnReconnect: false } } });
 
 export default function App() {
-  return <QueryClientProvider client={queryClient}><AuthProvider><BrowserRouter><BackupProvider><WebsiteSurfaceScope /><BusinessPageDesignScope /><MinimizedFormsProvider><ROCDumpUploadProvider><DocumentUploadProvider><BottomLoadingBar /><RoutePrefetcher /><ReminderPopupManager /><MinimizedFormsDock /><ROCDumpUploadDock /><Suspense fallback={<GifLoader />}><AppRoutes /></Suspense><Toaster position="top-center" closeButton offset="calc(50vh - 40px)" gap={10} duration={3000} toastOptions={{ className: 'ts-pill-toast' }} /></DocumentUploadProvider></ROCDumpUploadProvider></MinimizedFormsProvider></BackupProvider></BrowserRouter></AuthProvider></QueryClientProvider>;
+  return <QueryClientProvider client={queryClient}><AuthProvider><BrowserRouter><BackupProvider><WebsiteSurfaceScope /><BusinessPageDesignScope /><MinimizedFormsProvider><ROCDumpUploadProvider><DocumentUploadProvider><BottomLoadingBar /><NavProgressBar /><RoutePrefetcher /><ReminderPopupManager /><MinimizedFormsDock /><ROCDumpUploadDock /><Suspense fallback={<GifLoader />}><AppRoutes /></Suspense><Toaster position="top-center" closeButton offset="calc(50vh - 40px)" gap={10} duration={3000} toastOptions={{ className: 'ts-pill-toast' }} /></DocumentUploadProvider></ROCDumpUploadProvider></MinimizedFormsProvider></BackupProvider></BrowserRouter></AuthProvider></QueryClientProvider>;
 }
