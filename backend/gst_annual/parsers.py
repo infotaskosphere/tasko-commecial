@@ -646,7 +646,25 @@ def parse_register(rows: List[List[Any]], hi: int, cols: Dict[str, int], kind: s
     return out
 
 
-def parse_trial_balance(rows: List[List[Any]], hi: int) -> List[dict]:
+def sheet_unit(rows: List[List[Any]], hi: int) -> Optional[float]:
+    """The unit a sheet declares above or in its header ("In ₹ Hundreds", "(Rs. in lakhs)", "Amount in thousands"), else None.
+    Trial balances and registers printed from audit packs are often in hundreds / thousands / lakhs."""
+    top = max(hi, 0) + 1
+    for r in rows[:min(top, 15)]:
+        for cell in r or []:
+            if isinstance(cell, str) and cell.strip():
+                unit = _unit_on_line(cell)
+                if unit and unit != 1.0:
+                    return unit
+                if unit == 1.0:
+                    return 1.0
+    return None
+
+
+_UNIT_NAMES = {1e2: "hundreds", 1e3: "thousands", 1e5: "lakhs", 1e6: "millions", 1e7: "crores"}
+
+
+def parse_trial_balance(rows: List[List[Any]], hi: int, unit: float = 1.0) -> List[dict]:
     hs = [_norm_h(h) for h in rows[hi]] if hi >= 0 else []
     find = lambda *keys: next((i for i, h in enumerate(hs) if any(k in h for k in keys)), None)  # noqa: E731
     ci_led = find("ledger", "particular", "account", "name")
@@ -669,12 +687,13 @@ def parse_trial_balance(rows: List[List[Any]], hi: int) -> List[dict]:
                 cr = abs(val)
             else:
                 dr = val
+        dr, cr = dr * unit, cr * unit
         out.append({"ledger": name, "group": str(r[ci_grp]).strip() if ci_grp is not None and ci_grp < len(r) and r[ci_grp] else "",
                     "debit": r2(dr), "credit": r2(cr), "net": r2(dr - cr)})
     return out
 
 
-def parse_fixed_assets(rows: List[List[Any]], hi: int) -> List[dict]:
+def parse_fixed_assets(rows: List[List[Any]], hi: int, unit: float = 1.0) -> List[dict]:
     hs = [_norm_h(h) for h in rows[hi]] if hi >= 0 else []
     find = lambda *keys: next((i for i, h in enumerate(hs) if any(k in h for k in keys)), None)  # noqa: E731
     ci = {"name": find("asset", "description", "particular"), "inv": find("invoice", "bill"), "date": find("date"),
@@ -685,7 +704,7 @@ def parse_fixed_assets(rows: List[List[Any]], hi: int) -> List[dict]:
         if not r or not g("name"):
             continue
         out.append({"asset": str(g("name")).strip(), "inv_no": str(g("inv") or "").strip(),
-                    "inv_key": norm_invoice(g("inv"))[0], "date": parse_date(g("date")), "cost": r2(num(g("cost"))),
+                    "inv_key": norm_invoice(g("inv"))[0], "date": parse_date(g("date")), "cost": r2(num(g("cost")) * unit),
                     "supplier": str(g("supplier") or "").strip()})
     return out
 
@@ -1018,10 +1037,20 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth
                         doc["meta"].setdefault("columns", {}).update({f: str(rows[hi][i]) for f, i in cols.items()})
                     elif kind == "TRIAL_BALANCE":
                         doc["doc_type"] = kind
-                        doc["meta"]["ledgers"] = parse_trial_balance(rows, hi)
+                        unit = sheet_unit(rows, hi)
+                        doc["meta"]["ledgers"] = parse_trial_balance(rows, hi, unit or 1.0)
+                        if unit and unit != 1.0:
+                            doc["meta"]["unit"] = unit
+                            doc["warnings"].append(f"Amounts in this trial balance are in {_UNIT_NAMES.get(unit, unit)}: every figure was "
+                                                   f"multiplied by {int(unit):,} to give rupees.")
                     elif kind == "FIXED_ASSET_REGISTER":
                         doc["doc_type"] = kind
-                        doc["meta"]["assets"] = parse_fixed_assets(rows, hi)
+                        unit = sheet_unit(rows, hi)
+                        doc["meta"]["assets"] = parse_fixed_assets(rows, hi, unit or 1.0)
+                        if unit and unit != 1.0:
+                            doc["meta"]["unit"] = unit
+                            doc["warnings"].append(f"Costs in this fixed asset register are in {_UNIT_NAMES.get(unit, unit)}: every figure was "
+                                                   f"multiplied by {int(unit):,} to give rupees.")
                 if doc["doc_type"] == "UNKNOWN":
                     doc["warnings"].append("Could not recognise the columns. Choose the document type and upload again.")
     except Exception as exc:  # a bad file never stops the others

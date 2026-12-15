@@ -173,6 +173,30 @@ def source_warnings(ds: dict, hsn: Dict[str, list], g9: Form) -> List[dict]:
     if g9.f("5M", "txval") < 0:
         out.append({"where": "GSTR-9 5M", "msg": "Credit notes on nil-rated / exempt / non-GST supplies exceed those supplies for the year "
                                                  f"({g9.f('5M', 'txval'):,.2f}). Check GSTR-1 Table 8 — the portal may not accept a negative 5M."})
+    out.extend(unit_mismatch_warnings(ds, g9))
+    return out
+
+
+def unit_mismatch_warnings(ds: dict, g9: Form) -> List[dict]:
+    """Ask for confirmation when the books' turnover is almost exactly 100 / 1,000 / 1 lakh / 1 crore times smaller (or larger)
+    than the turnover on the returns, which is what unscaled "in hundreds / thousands / lakhs" statements look like."""
+    from .tables import fs_revenue
+    out: List[dict] = []
+    try:
+        books, filed = fs_revenue(ds), g9.f("5N", "txval")
+    except Exception:
+        return out
+    if not books or not filed or books <= 0 or filed <= 0:
+        return out
+    ratio = filed / books
+    for factor, name in ((1e2, "hundreds"), (1e3, "thousands"), (1e5, "lakhs"), (1e7, "crores")):
+        for r, direction in ((ratio, "smaller"), (1 / ratio, "larger")):
+            if abs(r - factor) / factor <= 0.35:
+                out.append({"where": "Books vs returns",
+                            "msg": f"Turnover in the books ({books:,.2f}) is about {int(factor):,} times {direction} than the turnover in the returns "
+                                   f"({filed:,.2f}). The statements may be printed in {name}. Please confirm the unit — check the heading "
+                                   f"on the audit report ('In ₹ {name.capitalize()}') and upload the file again so it is read in rupees."})
+                return out
     return out
 
 
