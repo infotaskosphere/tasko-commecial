@@ -125,3 +125,17 @@ def test_console_module_catalog_offers_meetrix_with_its_page():
         assert row is not None and row["label"] == "Meetrix" and row["active"] is True
         assert [f["id"] for f in row["features"]] == ["can_view_meetrix"]
         assert "admin" not in [m["id"] for m in catalog]
+
+
+def test_unticked_engagex_is_not_re_added_to_a_full_suite_licence():
+    from backend.commercial_licensee_admin import implied_license_modules, resolve_license_modules
+
+    full = ["taskosphere", "finix", "aiweave", "compliance", "records", "proposals", "people_matrix"]
+    # Old licence never reviewed after EngageX launched: compatibility grant stays (nobody is downgraded).
+    assert implied_license_modules({"modules": full}) == {"engagex"}
+    # Saved/issued by the platform owner with EngageX unticked: it must stay off.
+    saved = {"modules": full, "implied_modules_resolved": True}
+    assert implied_license_modules(saved) == set()
+    assert "engagex" not in resolve_license_modules(saved)
+    # Ticked explicitly: granted.
+    assert "engagex" in resolve_license_modules({"modules": full + ["engagex"], "implied_modules_resolved": True})

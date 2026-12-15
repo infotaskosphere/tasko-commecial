@@ -486,6 +486,7 @@ async def generate_custom_license(payload: Dict[str, Any], current_user: User = 
         # aliases are applied only to older records so current page toggles
         # (dashboard vs. page) remain fully independent.
         "page_catalog_version": 2,
+        "implied_modules_resolved": True,
         "package_id": "custom-modules",
         "package_code": "TSO-CUSTOM",
         "package_name": "Custom Module License",
@@ -503,7 +504,7 @@ async def generate_custom_license(payload: Dict[str, Any], current_user: User = 
     })
     await db.commercial_licenses.update_one(
         {"id": license_doc["id"]},
-        {"$set": {k: license_doc[k] for k in ("page_catalog_version", "package_id", "package_code", "package_name", "modules", "selected_features", "feature_prices", "module_prices", "monthly_module_price", "calculated_amount", "validity_months", "amount_charged", "expires_at", "sales_currency", "notes")}},
+        {"$set": {k: license_doc[k] for k in ("page_catalog_version", "implied_modules_resolved", "package_id", "package_code", "package_name", "modules", "selected_features", "feature_prices", "module_prices", "monthly_module_price", "calculated_amount", "validity_months", "amount_charged", "expires_at", "sales_currency", "notes")}},
     )
 
     customer = await db.commercial_license_customers.find_one({"id": license_doc["customer_id"]}, {"_id": 0})

@@ -77,6 +77,11 @@ def implied_license_modules(license_doc: Optional[Dict[str, Any]]) -> set[str]:
     """Modules granted by compatibility rather than listed on the license."""
     if not isinstance(license_doc, dict):
         return set()
+    # Once the platform owner has saved or issued a licence with the current module list,
+    # that list is final: an unticked module (e.g. EngageX) stays off instead of being
+    # re-added by the old full-suite compatibility rule.
+    if license_doc.get("implied_modules_resolved"):
+        return set()
     explicit = _explicit_license_modules(license_doc)
     if not FULL_SUITE_MODULES.issubset(explicit):
         return set()

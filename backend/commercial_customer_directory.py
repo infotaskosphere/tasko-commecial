@@ -55,7 +55,7 @@ async def update_commercial_license(license_id: str, payload: Dict[str, Any], cu
         if not selected: raise HTTPException(status_code=400, detail=f"Select at least one feature in {module_id}.")
         selected_features[module_id] = selected
     selected_features = normalize_dashboard_feature_selection(selected_features)
-    stamp = datetime.now(timezone.utc).isoformat(); updates = {"modules": modules, "selected_features": selected_features, "licensed_modules": modules, "customer_name": str(customer.get("admin_name") or customer.get("company_name") or license_doc.get("customer_name") or ""), "admin_name": str(customer.get("admin_name") or ""), "last_event_at": stamp}
+    stamp = datetime.now(timezone.utc).isoformat(); updates = {"modules": modules, "selected_features": selected_features, "licensed_modules": modules, "implied_modules_resolved": True, "customer_name": str(customer.get("admin_name") or customer.get("company_name") or license_doc.get("customer_name") or ""), "admin_name": str(customer.get("admin_name") or ""), "last_event_at": stamp}
     if "max_users" in payload: updates["max_users"] = max(1, int(payload.get("max_users") or 1))
     if "max_installations" in payload: updates["max_installations"] = max(1, int(payload.get("max_installations") or 1))
     await db.commercial_licenses.update_one({"id": str(license_id)}, {"$set": updates})
