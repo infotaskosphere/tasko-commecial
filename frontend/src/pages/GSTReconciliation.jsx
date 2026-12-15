@@ -7183,6 +7183,7 @@ export default function GSTReconciliation() {
 
   const handleReconcile = async () => {
     if (!portalFile || !booksFile) { toast.error('Please upload both files.'); return; }
+    if (prevMissing) { toast.error("Add last month's reconciliation first — it is required because this client has earlier reconciliations."); return; }
     setLoading(true); setResults(null);
     try {
       const [portalData, booksWB] = await Promise.all([readPortalFile(portalFile), readWorkbook(booksFile)]);
@@ -7276,6 +7277,18 @@ export default function GSTReconciliation() {
     else if (prevReport) toast.info(`Nothing from ${prevReport.label} matched this month's pending invoices.`);
     return cf.res;
   };
+
+  // Previous month's report is compulsory, except for a client whose reconciliation is being done for the first time
+  useEffect(() => { loadPrevSessions(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const _cg = (company?.gstin || '').trim().toUpperCase();
+  const _cn = (company?.name || selectedClient?.company_name || '').trim().toLowerCase();
+  const clientSessions = (prevSessions || []).filter(x =>
+    !x.is_baseline_snapshot && (
+      (_cg && (x.client_gstin || '').toUpperCase() === _cg) ||
+      (selectedClient?.id && x.client_id === selectedClient.id) ||
+      (_cn && (x.client_name || '').trim().toLowerCase() === _cn)));
+  const prevRequired = clientSessions.length > 0;
+  const prevMissing = prevRequired && !prevReport;
 
   const handleReset = () => { setPortalFile(null); setBooksFile(null); setResults(null); setPeriod(''); setLoadedSessionId(null); setBaselineSnapshot(null); setSnapshotSaved(false); setSnapshotPrompt(null); setLastParsedData(null); setPrevReport(null); };
 
@@ -7869,7 +7882,7 @@ export default function GSTReconciliation() {
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-3 flex items-center gap-1.5">
               <Upload className="h-3.5 w-3.5"/> Upload Files
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 mb-5">
               <div className="flex flex-col gap-1.5">
                 <DropZone label="GSTR-2B (GST Portal)" icon={Globe} accept=".xlsx,.xls,.json" hint="GSTR-2B Excel or JSON from the GST portal" file={portalFile} onFile={handlePortalFile} onClear={()=>{ setPortalFile(null); }} colors={{ done:'bg-blue-50 dark:bg-blue-900/20 border-blue-400', drag:'bg-blue-50 dark:bg-blue-900/10 border-blue-400', iconBg:'bg-blue-100 dark:bg-blue-900/40', iconColor:'text-blue-600 dark:text-blue-300', btn:'bg-blue-600 hover:bg-blue-700 text-white' }}/>
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -7903,34 +7916,41 @@ export default function GSTReconciliation() {
                   <Download className="h-3.5 w-3.5"/> Download Books Template (Tally-compatible .xlsx)
                 </button>
               </div>
-            </div>
-            <div className="border border-slate-300 dark:border-slate-600 mb-5">
-              <div className="bg-[#0D3B66] text-white px-3 py-2 text-xs font-semibold flex items-center gap-2">
-                Previous month's reconciliation <span className="font-normal opacity-80">optional</span>
-              </div>
-              <div className="p-3 flex flex-col md:flex-row md:items-center gap-3 text-xs">
-                <p className="flex-1 text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Invoices that were <strong>In Books Only</strong> last month and are <strong>In Portal Only</strong> this month (and the other way round) are matched automatically
-                  and marked <strong className="text-indigo-600 dark:text-indigo-400">Carried forward</strong>.
-                </p>
-                <div className="flex flex-col gap-2 md:min-w-[360px]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer">
-                      Browse report (.xlsx)
-                      <input type="file" accept=".xlsx,.xls" className="hidden" onChange={e => { handlePrevFile(e.target.files?.[0]); e.target.value = ''; }}/>
-                    </label>
-                    <select onFocus={loadPrevSessions} onMouseDown={loadPrevSessions} onChange={e => handlePrevSession(e.target.value)} value=""
-                      className="text-xs px-2 py-1.5 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 max-w-[230px]" title="Pick a saved reconciliation from History">
-                      <option value="">Or pick from history…</option>
-                      {(prevSessions || []).map(x => <option key={x.id} value={x.id}>{`${x.client_name || 'Reconciliation'} · ${x.period || ''}`}</option>)}
-                    </select>
-                    {prevBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400"/>}
-                  </div>
-                  {prevReport && (
-                    <div className="flex items-center gap-2 border border-emerald-200 bg-emerald-50 dark:bg-emerald-900/20 dark:border-emerald-800 px-2.5 py-1.5 text-[11px]">
-                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">✔ {prevReport.label}</span>
-                      <span className="text-slate-500">· {prevReport.booksOnly.length} books-only · {prevReport.portalOnly.length} portal-only read</span>
-                      <button type="button" onClick={() => setPrevReport(null)} className="ml-auto text-slate-400 hover:text-rose-500" title="Remove">✕</button>
+              <div className="flex flex-col gap-1.5">
+                <div className={`flex-1 border-2 border-dashed p-4 text-center flex flex-col items-center gap-1.5 ${prevReport ? 'bg-indigo-50 dark:bg-indigo-900/20 border-indigo-400' : 'border-slate-300 dark:border-slate-600'}`}>
+                  <div className="h-10 w-10 flex items-center justify-center bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-300"><History className="h-5 w-5"/></div>
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Previous Month Reco Report
+                    {prevRequired
+                      ? <span className="ml-1.5 text-[10px] font-semibold text-rose-500">required</span>
+                      : <span className="ml-1.5 text-[10px] font-medium text-slate-400">not needed — first reconciliation</span>}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    Last month's <strong>In Books Only</strong> that is <strong>In Portal Only</strong> now (and the reverse) is matched and tagged <strong className="text-indigo-600 dark:text-indigo-400">Carried forward</strong>.
+                  </p>
+                  {!prevReport ? (
+                    <div className="flex flex-col items-center gap-1.5 mt-1 w-full">
+                      <label className="px-3 py-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer">
+                        Browse Report (.xlsx)
+                        <input type="file" accept=".xlsx,.xls" className="hidden" onChange={e => { handlePrevFile(e.target.files?.[0]); e.target.value = ''; }}/>
+                      </label>
+                      <select onFocus={loadPrevSessions} onChange={e => handlePrevSession(e.target.value)} value=""
+                        className="text-xs px-2 py-1.5 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 w-full max-w-[260px]" title="Pick a saved reconciliation from History">
+                        <option value="">{clientSessions.length ? `Or pick this client's saved reco (${clientSessions.length})…` : 'Or pick from history…'}</option>
+                        {(clientSessions.length ? clientSessions : (prevSessions || [])).map(x => <option key={x.id} value={x.id}>{`${x.client_name || 'Reconciliation'} · ${x.period || ''}`}</option>)}
+                      </select>
+                      {clientSessions[0] && (
+                        <button type="button" onClick={() => handlePrevSession(clientSessions[0].id)} className="text-[11px] text-indigo-600 dark:text-indigo-400 underline">
+                          Use latest: {clientSessions[0].period || clientSessions[0].client_name}
+                        </button>
+                      )}
+                      {prevBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400"/>}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center gap-1 mt-1">
+                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">✔ {prevReport.label}</span>
+                      <span className="text-[11px] text-slate-500">{prevReport.booksOnly.length} books-only · {prevReport.portalOnly.length} portal-only read</span>
+                      <button type="button" onClick={() => setPrevReport(null)} className="text-[11px] text-slate-400 hover:text-rose-500 underline">Remove</button>
                     </div>
                   )}
                 </div>
@@ -7953,10 +7973,11 @@ export default function GSTReconciliation() {
               </span>
             </div>
 
-            <button onClick={handleReconcile} disabled={!portalFile||!booksFile||loading}
+            <button onClick={handleReconcile} disabled={!portalFile||!booksFile||loading||prevMissing}
               className="flex items-center gap-2 px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:cursor-not-allowed text-white disabled:text-slate-400 text-sm font-semibold rounded-xl shadow-sm transition-all">
               {loading ? <><div className="h-4 w-4 border-2 border-white/40 border-t-white rounded-full animate-spin"/>Processing…</> : <><ArrowLeftRight className="h-4 w-4"/>Reconcile Now</>}
             </button>
+            {prevMissing && <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">Add last month's reconciliation to continue — required because this client has earlier reconciliations.</p>}
           </motion.div>
         )}
 
