@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Check, Mic, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,6 +10,7 @@ import { meetrixApi, meetrixError } from '@/lib/meetrixApi';
 
 export default function MeetrixStudio() {
   const { prefs } = useMeetrixPrefs();
+  const location = useLocation(); const navigate = useNavigate(); const autoStarted = useRef(false);
   const [title, setTitle] = useState('');
   const [informed, setInformed] = useState(false);
   const [language, setLanguage] = useState('auto');
@@ -20,6 +22,14 @@ export default function MeetrixStudio() {
   const [finished, setFinished] = useState(null);
   const eng = useRef(null); const sid = useRef(null); const saveTimer = useRef(null); const tick = useRef(null);
   useEffect(() => { if (prefs?.language) setLanguage(prefs.language); }, [prefs?.language]);
+  useEffect(() => {
+    if (!location.state?.autostart || autoStarted.current || !prefs) return;
+    autoStarted.current = true;
+    navigate(location.pathname, { replace: true, state: null });
+    setInformed(!!prefs.informed_participants);
+    start(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs]);
   useEffect(() => () => { clearInterval(saveTimer.current); clearInterval(tick.current); eng.current?.stop?.(); }, []);
 
   const autosave = useCallback(async () => {
@@ -27,9 +37,12 @@ export default function MeetrixStudio() {
     try { await meetrixApi.saveSession(sid.current, { segments: eng.current.segments, duration_sec: Math.round((Date.now() - eng.current.startedAt) / 1000) }); } catch { /* retried next tick */ }
   }, []);
 
-  const start = async () => {
+  const start = async (direct = false) => {
     if (!prefs?.accepted || !prefs.mic) { toast.error('Allow the microphone in the Meetrix permissions first (Meetrix Settings).'); return; }
-    if (!informed) { toast.error('Tick "Participants informed" before recording a meeting.'); return; }
+    // The Record button on the dashboard starts straight away when the user has already confirmed,
+    // in Meetrix permissions, that participants are told about recordings.
+    const isInformed = informed || (direct === true && !!prefs.informed_participants);
+    if (!isInformed) { toast.error('Tick "Participants informed" before recording a meeting.'); return; }
     try {
       const s = await meetrixApi.createSession({ type: 'meeting', title: title.trim(), language, participants_informed: true });
       sid.current = s.id; setSegments([]); setFinished(null);
@@ -56,7 +69,7 @@ export default function MeetrixStudio() {
       <Box>
         <div className="flex flex-wrap items-center gap-3">
           {!recording
-            ? <Button onClick={start} className="rounded-none text-white" style={{ background: NAVY }}><Check className="h-4 w-4 mr-1.5" />Start Recording</Button>
+            ? <Button onClick={() => start()} className="rounded-none text-white" style={{ background: NAVY }}><Check className="h-4 w-4 mr-1.5" />Start Recording</Button>
             : <Button onClick={stop} className="rounded-none text-white bg-red-600 hover:bg-red-700"><Square className="h-4 w-4 mr-1.5" />Stop &amp; Save</Button>}
           <input value={title} onChange={(e) => setTitle(e.target.value)} disabled={recording} placeholder="Meeting title" className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-3 py-2 text-sm rounded-none flex-1 min-w-[220px]" />
           <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={recording} className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-2 py-2 text-sm rounded-none">

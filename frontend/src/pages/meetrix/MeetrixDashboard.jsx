@@ -16,7 +16,7 @@ export default function MeetrixDashboard() {
   return (
     <div className="w-full min-w-0 space-y-4">
       <MeetrixBanner subtitle="Your meetings, tasks and leads at a glance" actions={
-        <button type="button" onClick={() => nav('/meetrix/studio')} className="inline-flex items-center gap-2 bg-white px-4 py-2 text-sm font-bold" style={{ color: NAVY }} data-testid="meetrix-record"><Mic className="h-4 w-4" style={{ color: '#dc2626' }} /> Record</button>
+        <button type="button" onClick={() => nav('/meetrix/studio', { state: { autostart: true } })} className="inline-flex items-center gap-2 bg-white px-4 py-2 text-sm font-bold" style={{ color: NAVY }} data-testid="meetrix-record"><Mic className="h-4 w-4" style={{ color: '#dc2626' }} /> Record</button>
       } />
       {err && <p className="text-sm text-red-600">{err}</p>}
       {!d && !err && <div className="flex justify-center p-10"><Loader2 className="h-6 w-6 animate-spin" style={{ color: NAVY }} /></div>}
