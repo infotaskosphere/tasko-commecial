@@ -2519,7 +2519,7 @@ async def _link_candidates(txn: dict, invoice_id: str) -> list:
 
 @router.get("/bank-transactions/{txn_id}/link-candidates")
 async def link_receipt_candidates(txn_id: str, invoice_id: str, current_user: User = Depends(get_current_user)):
-    require_finix_action(current_user, "can_view_bank", "view")
+    require_finix_action(current_user, "can_view_bank", "edit")
     txn = await db.bank_transactions.find_one({"id": txn_id}, {"_id": 0})
     if not txn:
         raise HTTPException(404, "Bank transaction not found.")

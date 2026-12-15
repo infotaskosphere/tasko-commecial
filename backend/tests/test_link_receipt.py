@@ -133,3 +133,18 @@ def test_customer_ledger_counts_bank_receipts_that_settle_invoices(inv, monkeypa
         assert await rv._manual_entries_on_account("C1", "1100", {"sale", "payment"}, skip_attributable=True) == []
         assert await rv._manual_entries_on_account("C1", "1100", {"sale", "payment"})          # still listed without the skip
     run(go())
+
+
+def test_link_candidates_asks_for_a_permission_the_checker_understands(inv, monkeypatch):
+    """The permission checker only knows edit/delete; asking it for anything else (it was "view") refused every user, admins included."""
+    import backend.bank_accounts as ba
+    from backend.finix_action_permissions import FINIX_MUTATING_ACTIONS
+    asked = []
+    monkeypatch.setattr(ba, "require_finix_action", lambda user, page, action: asked.append(action))
+
+    async def go():
+        await inv.db.bank_transactions.insert_one({"id": "TX", "company_id": "C1", "credit": 100.0, "date": "2026-12-06"})
+        await inv.db.invoices.insert_one({"id": "SX", "company_id": "C1", "invoice_no": "I-X", "client_name": "A"})
+        await ba.link_receipt_candidates("TX", "SX", USER)
+    run(go())
+    assert asked and set(asked) <= FINIX_MUTATING_ACTIONS
