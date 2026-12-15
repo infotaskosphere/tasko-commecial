@@ -132,8 +132,10 @@ export class SpeechSession {
     } catch (e) {
       seg.needs_review = true;                              // keep the free text, mark it for review
       this.keepStatus = true;
-      this.onStatus(e?.response?.data?.detail === 'gemini_not_configured'
-        ? 'Some parts need review: Gemini is not set up yet.' : 'Some parts need review: Gemini could not be reached.');
+      const why = e?.response?.data?.detail;
+      this.onStatus(why === 'gemini_not_configured'
+        ? 'Some parts need review: Gemini is not set up yet.'
+        : `Some parts need review: ${typeof why === 'string' && why ? why : 'Gemini could not be reached.'}`);
     } finally {
       this.pending -= 1; this.onSegments([...this.segments]); if (!this.pending && !this.keepStatus) this.onStatus('');
     }

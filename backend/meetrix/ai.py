@@ -1,6 +1,7 @@
 """Meetrix AI helpers: Gemini text + audio (fallback engine) with a rule-based minutes extractor when no key is set."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -21,6 +22,7 @@ def gemini_key() -> str:
 # configured model first and then current aliases, remembering the first one that works.
 _FALLBACK_MODELS = ("gemini-flash-latest", "gemini-3.8-flash", "gemini-flash-lite-latest", "gemini-2.5-flash")
 _working_model: Optional[str] = None
+_GEMINI_SLOTS = asyncio.Semaphore(3)   # at most 3 Gemini calls at once, so live recording cannot trip the rate limit
 
 
 def gemini_model() -> str:
@@ -51,17 +53,35 @@ async def _generate(parts: list[dict], *, json_mode: bool = False, max_tokens: i
         cfg["responseMimeType"] = "application/json"
     global _working_model
     resp = None
-    async with httpx.AsyncClient(timeout=120) as client:
-        for model in _model_candidates():
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            resp = await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                                     json={"contents": [{"role": "user", "parts": parts}], "generationConfig": cfg})
-            if resp.status_code != 404:       # 404 = this model name is not available to the key: try the next
+    # 404 = model name not available to this key; 429/500/503/504 = that model is overloaded or rate-limited right now.
+    # Both mean "try the next model", and a busy spell is retried once after a short pause.
+    retry_codes = (404, 429, 500, 502, 503, 504)
+    async with _GEMINI_SLOTS, httpx.AsyncClient(timeout=120) as client:
+        for attempt in range(2):
+            for model in _model_candidates():
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                try:
+                    resp = await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                                             json={"contents": [{"role": "user", "parts": parts}], "generationConfig": cfg})
+                except httpx.HTTPError:
+                    resp = None
+                    continue
                 if resp.status_code == 200:
                     _working_model = model
+                    break
+                if resp.status_code not in retry_codes:
+                    break
+            if resp is not None and (resp.status_code == 200 or resp.status_code not in (429, 500, 502, 503, 504)):
                 break
+            await asyncio.sleep(1.5)
+    if resp is None:
+        raise HTTPException(status_code=502, detail="Could not reach Gemini. Check the server's internet access and try again.")
     if resp.status_code == 429:
         raise HTTPException(status_code=429, detail="Gemini quota exceeded. Please try again shortly.")
+    if resp.status_code in (500, 502, 503, 504):
+        raise HTTPException(status_code=503, detail="Gemini is busy right now. Please try again in a minute.")
+    if resp.status_code in (400, 401, 403):
+        raise HTTPException(status_code=502, detail=f"Gemini refused the request ({resp.status_code}). Check the Gemini API key in Railway Variables.")
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=f"Gemini error {resp.status_code}")
     try:
