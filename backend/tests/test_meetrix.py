@@ -317,3 +317,24 @@ def test_meeting_about_a_company_outside_clientsync_gets_its_own_folder(monkeypa
         assert [c["client_name"] for c in tree["companies"]] == ["Zenith Traders"] and tree["companies"][0]["count"] == 2   # one folder, not two
         assert tree["unfiled"] == 1
         assert client.get(f"/api/meetrix/sessions/{ids[0]}", headers=h).json()["title"] == "Client Meeting of Zenith Traders"
+
+
+def test_lexicon_spelling_hints_and_meeting_words():
+    from backend.meetrix import lexicon
+    # nasal spelled the long way is put into the dictionary spelling; meaning-changing differences are left alone
+    assert lexicon.fix_spelling("अन्त") == "अंत"
+    assert lexicon.fix_spelling("सजा सज़ा हंस हँस") == "सजा सज़ा हंस हँस"
+    assert lexicon.fix_spelling("board meeting हुई") == "board meeting हुई"          # never touches English
+    assert lexicon.fix_spelling("ज़्ज़्ज़") == "ज़्ज़्ज़"                                     # unknown words are left as spoken
+    # garbled OCR words never enter the dictionary
+    assert lexicon.valid_devanagari("कार्यसूची") and not lexicon.valid_devanagari("ाकार") and not lexicon.valid_devanagari("क्ा")
+    # hints: core terms first, in the language asked for; aviation words from the official glossary are left out
+    hi = lexicon.hint_terms("hi")
+    gu = lexicon.hint_terms("gu")
+    assert "Board meeting" in hi and "बोर्ड बैठक" in hi and "બોર્ડ મીટિંગ" not in hi
+    assert "બોર્ડ મીટિંગ" in gu and "बोर्ड बैठक" not in gu
+    assert not any("aircraft" in t.lower() or "runway" in t.lower() for t in hi + gu)
+    # Hindi / Gujarati phrases tell the meeting type
+    assert lexicon.meeting_type_from_words("आज बोर्ड बैठक हुई") == "Board Meeting"
+    assert lexicon.meeting_type_from_words("ઓડિટ સમિતિની બેઠક") == "Audit Committee"
+    assert lexicon.meeting_type_from_words("hello") is None

@@ -9,6 +9,8 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from . import lexicon
+
 
 def gemini_key() -> str:
     return (os.environ.get("MEETRIX_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
@@ -80,8 +82,12 @@ async def transcribe_audio(audio: bytes, mime: str, language_hint: str = "", voc
         prompt += " The speaker mixes Hindi and English (Hinglish) throughout; keep both languages as spoken."
     elif language_hint:
         prompt += f" Language hint: {language_hint}."
-    if vocab:
-        prompt += " Spell these names and terms correctly when heard: " + ", ".join(vocab[:300]) + "."
+    # the person's own names first, then the built-in company-law / tax / accounts words in the spoken language(s)
+    terms = list(vocab or [])
+    seen = {t.lower() for t in terms}
+    terms += [t for t in lexicon.hint_terms(language_hint, 260) if t.lower() not in seen]
+    if terms:
+        prompt += " Spell these names and terms correctly when heard: " + ", ".join(terms[:420]) + "."
     return (await _generate([{"text": prompt}, {"inline_data": {"mime_type": mime or "audio/webm",
                                                               "data": base64.b64encode(audio).decode()}}])).strip()
 
@@ -134,7 +140,7 @@ async def make_minutes(transcript: str, vocab_terms: list[str]) -> dict:
     if not gemini_configured():
         return heuristic_minutes(transcript)
     try:
-        raw = await _generate([{"text": MINUTES_PROMPT.replace("{vocab}", ", ".join(vocab_terms[:200]) or "none")
+        raw = await _generate([{"text": MINUTES_PROMPT.replace("{vocab}", ", ".join((list(vocab_terms) + lexicon.hint_terms("mixed", 120))[:260]) or "none")
                                 .replace("{transcript}", transcript[:60000])}], json_mode=True)
         data = json.loads(raw)
         out = {
@@ -185,6 +191,9 @@ def _core(name: str) -> list[str]:
 
 
 def heuristic_meeting_type(transcript: str) -> str:
+    spoken = lexicon.meeting_type_from_words(transcript)
+    if spoken:
+        return spoken
     for label, rx in _TYPE_RULES:
         if rx.search(transcript or ""):
             return label

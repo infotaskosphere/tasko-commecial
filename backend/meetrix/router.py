@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from backend.dependencies import get_current_user
 from backend.models import User
 
-from . import ai
+from . import ai, lexicon
 from .common import (PREFS, SESSIONS, VOCAB, apply_vocab, clean, company_id_of, is_admin, iso, new_id, raw_db,
                      require_access, scoped, tenant_db, utcnow)
 
@@ -366,7 +366,7 @@ async def generate_minutes(sid: str, user: User = Depends(get_current_user)):
     cid, uid = _ctx(user)
     doc = await _own(cid, uid, user, sid)
     v = await _vocab(cid, uid)
-    transcript = apply_vocab(doc.get("transcript") or "", v["replacements"])
+    transcript = lexicon.fix_spelling(apply_vocab(doc.get("transcript") or "", v["replacements"]))
     minutes = await ai.make_minutes(transcript, v["terms"])
     minutes["generated_at"] = iso()
     await raw_db()[SESSIONS].update_one(scoped(cid, {"id": sid}), {"$set": {"minutes": minutes, "updated_at": iso(),
@@ -403,7 +403,7 @@ async def transcribe(audio: UploadFile = File(...), language: str = Form(""), us
         raise HTTPException(status_code=400, detail="Empty audio.")
     v = await _vocab(cid, uid)
     text = await ai.transcribe_audio(data, audio.content_type or "audio/webm", language[:10], v["terms"])
-    text = apply_vocab(text, v["replacements"])
+    text = lexicon.fix_spelling(apply_vocab(text, v["replacements"]))
     month = utcnow().strftime("%Y-%m")
     await raw_db()[USAGE].update_one(scoped(cid, {"month": month}), {"$inc": {"gemini_segments": 1, "gemini_bytes": len(data)}},
                                      upsert=True)
