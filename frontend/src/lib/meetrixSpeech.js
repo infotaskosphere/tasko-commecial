@@ -24,7 +24,8 @@ export function windowFailed({ spoke, text, confidence, errored, threshold }) {
 }
 
 export class SpeechSession {
-  constructor({ mode = 'free_first', language = 'auto', threshold = 0.8, onInterim, onSegments, onStatus, onError }) {
+  constructor({ mode = 'free_first', language = 'auto', threshold = 0.8, windowMs = WINDOW_MS, onLevel, onInterim, onSegments, onStatus, onError }) {
+    this.windowMs = windowMs; this.onLevel = onLevel || (() => {}); this.freeDead = false;
     this.mode = mode; this.language = language; this.threshold = threshold;
     this.onInterim = onInterim || (() => {}); this.onSegments = onSegments || (() => {});
     this.onStatus = onStatus || (() => {}); this.onError = onError || (() => {});
@@ -47,14 +48,16 @@ export class SpeechSession {
     if (this.mode !== 'gemini_only') this.startRecognition();
     this.openWindow();
     this.levelTimer = setInterval(() => this.sampleLevel(), 150);
-    this.windowTimer = setInterval(() => this.closeWindow(false), WINDOW_MS);
+    this.windowTimer = setInterval(() => this.closeWindow(false), this.windowMs);
   }
 
   sampleLevel() {
     if (!this.analyser || !this.win) return;
     this.analyser.getFloatTimeDomainData(this.buf);
     let sum = 0; for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
-    if (Math.sqrt(sum / this.buf.length) > SPEECH_RMS) this.win.spoke = true;
+    const rms = Math.sqrt(sum / this.buf.length);
+    this.onLevel(rms);
+    if (rms > SPEECH_RMS) this.win.spoke = true;
   }
 
   lang() { return this.language === 'auto' ? 'en-IN' : this.language; }
@@ -76,9 +79,17 @@ export class SpeechSession {
     rec.onerror = (ev) => {
       if (ev.error === 'no-speech' || ev.error === 'aborted') return;
       if (this.win) this.win.errored = true;
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') this.onError('Microphone permission was denied.');
+      if (ev.error === 'not-allowed') { this.freeDead = true; this.onError('Microphone permission was denied.'); return; }
+      // The browser's free engine cannot work in this browser or network (it needs Google's speech service).
+      // Stop retrying and let the microphone audio go to Gemini instead, and say so instead of staying silent.
+      if (ev.error === 'network' || ev.error === 'service-not-allowed' || ev.error === 'audio-capture' || ev.error === 'language-not-supported') {
+        this.freeDead = true;
+        this.onStatus(this.mode === 'free_only'
+          ? `The free speech engine is not available here (${ev.error}). Change the engine in Meetrix Settings.`
+          : `The free speech engine is not available here (${ev.error}), so Gemini reads your voice every few seconds.`);
+      }
     };
-    rec.onend = () => { if (this.running) { try { rec.start(); } catch { /* already restarting */ } } };
+    rec.onend = () => { if (this.running && !this.freeDead) { try { rec.start(); } catch { /* already restarting */ } } };
     try { rec.start(); } catch { /* ignore */ }
     this.rec = rec;
   }
@@ -101,7 +112,7 @@ export class SpeechSession {
   async finishWindow(win) {
     const text = win.texts.join(' ').trim();
     const confidence = win.confs.length ? win.confs.reduce((a, b) => a + b, 0) / win.confs.length : null;
-    const failed = this.mode === 'gemini_only' ? win.spoke : windowFailed({ spoke: win.spoke, text, confidence, errored: win.errored, threshold: this.threshold });
+    const failed = (this.mode === 'gemini_only' || (this.freeDead && !text)) ? win.spoke : windowFailed({ spoke: win.spoke, text, confidence, errored: win.errored, threshold: this.threshold });
     const seg = { text, engine: 'browser', confidence, needs_review: false };
     if (!win.spoke && !text) return;                       // silence
     const idx = this.segments.push(seg) - 1;
@@ -114,14 +125,15 @@ export class SpeechSession {
     this.pending += 1; this.onStatus('Checking a hard-to-read part with Gemini…');
     try {
       const out = await meetrixApi.transcribe(blob, this.language === 'auto' ? '' : this.language);
-      if (out?.text) this.segments[idx] = { text: out.text, engine: 'gemini', confidence: null, needs_review: false };
+      if (out?.text) { this.segments[idx] = { text: out.text, engine: 'gemini', confidence: null, needs_review: false }; this.keepStatus = false; }
       else seg.needs_review = true;
     } catch (e) {
       seg.needs_review = true;                              // keep the free text, mark it for review
+      this.keepStatus = true;
       this.onStatus(e?.response?.data?.detail === 'gemini_not_configured'
         ? 'Some parts need review: Gemini is not set up yet.' : 'Some parts need review: Gemini could not be reached.');
     } finally {
-      this.pending -= 1; this.onSegments([...this.segments]); if (!this.pending) this.onStatus('');
+      this.pending -= 1; this.onSegments([...this.segments]); if (!this.pending && !this.keepStatus) this.onStatus('');
     }
   }
 

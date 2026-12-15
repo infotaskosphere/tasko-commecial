@@ -27,7 +27,8 @@ export const meetrixApi = {
     const f = new FormData();
     f.append('audio', blob, 'segment.webm');
     f.append('language', language || '');
-    return d(api.post(`${B}/transcribe`, f, { timeout: 120000 }));
+    // The shared api client defaults to JSON; audio must go as multipart or the server answers 422.
+    return d(api.post(`${B}/transcribe`, f, { timeout: 120000, headers: { 'Content-Type': 'multipart/form-data' } }));
   },
   vocab: () => d(api.get(`${B}/vocab`, T)),
   addVocab: (term, heard_as = '') => d(api.post(`${B}/vocab`, { term, heard_as }, T)),
