@@ -50,6 +50,12 @@ body:not(.website-surface) #root #top-module-switcher-bar[data-active-module="ad
 body:not(.website-surface) #root #top-module-switcher-bar[data-active-module="settings"] {
   border-top: 2.5px solid #64748b !important;
 }
+body:not(.website-surface) #root #top-module-switcher-bar[data-active-module="engagex"] {
+  border-top: 2.5px solid #0e9f8a !important;
+}
+body:not(.website-surface) #root #top-module-switcher-bar[data-active-module="meetrix"] {
+  border-top: 2.5px solid #db2777 !important;
+}
 
 /* Base tab styles */
 body:not(.website-surface) #root #top-module-switcher-bar button[id^="nav-tab-"] {
@@ -343,6 +349,12 @@ html.dark body:not(.website-surface) #root #top-module-switcher-bar[data-active-
 }
 html.dark body:not(.website-surface) #root #top-module-switcher-bar[data-active-module="settings"] {
   border-top: 2.5px solid #94a3b8 !important;
+}
+html.dark body:not(.website-surface) #root #top-module-switcher-bar[data-active-module="engagex"] {
+  border-top: 2.5px solid #2dd4bf !important;
+}
+html.dark body:not(.website-surface) #root #top-module-switcher-bar[data-active-module="meetrix"] {
+  border-top: 2.5px solid #f472b6 !important;
 }
 html.dark body:not(.website-surface) #root #top-module-switcher-bar button[id^="nav-tab-"] {
   color: #94a3b8 !important;
