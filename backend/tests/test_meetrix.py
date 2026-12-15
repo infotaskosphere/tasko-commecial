@@ -139,3 +139,34 @@ def test_unticked_engagex_is_not_re_added_to_a_full_suite_licence():
     assert "engagex" not in resolve_license_modules(saved)
     # Ticked explicitly: granted.
     assert "engagex" in resolve_license_modules({"modules": full + ["engagex"], "implied_modules_resolved": True})
+
+
+def test_gemini_client_moves_to_the_next_model_when_a_name_is_404(monkeypatch):
+    """gemini-2.5-flash answers 404 on newer keys; the client must find a model that works and remember it."""
+    import asyncio
+    import httpx
+    from backend.meetrix import ai
+
+    monkeypatch.setenv("MEETRIX_GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("MEETRIX_GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setattr(ai, "_working_model", None)
+    tried = []
+
+    class Resp:
+        def __init__(self, code): self.status_code = code
+        def json(self): return {"candidates": [{"content": {"parts": [{"text": "namaste team"}]}}]}
+
+    class Client:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, **k):
+            model = url.split("/models/")[1].split(":")[0]
+            tried.append(model)
+            return Resp(404 if model in ("gemini-2.5-flash", "gemini-flash-latest") else 200)
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    text = asyncio.get_event_loop().run_until_complete(ai.transcribe_audio(b"abc", "audio/webm", "mixed"))
+    assert text == "namaste team"
+    assert tried == ["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.8-flash"]
+    assert ai._working_model == "gemini-3.8-flash"

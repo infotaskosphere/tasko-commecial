@@ -27,6 +27,8 @@ export class SpeechSession {
   constructor({ mode = 'free_first', language = 'auto', threshold = 0.8, windowMs = WINDOW_MS, onLevel, onInterim, onSegments, onStatus, onError }) {
     this.windowMs = windowMs; this.onLevel = onLevel || (() => {}); this.freeDead = false;
     this.mode = mode; this.language = language; this.threshold = threshold;
+    // Mixed Hindi + English cannot be read by the browser's one-language free engine: Gemini reads every window.
+    if (language === 'mixed' && mode === 'free_first') this.mode = 'gemini_only';
     this.onInterim = onInterim || (() => {}); this.onSegments = onSegments || (() => {});
     this.onStatus = onStatus || (() => {}); this.onError = onError || (() => {});
     this.segments = []; this.running = false; this.win = null; this.pending = 0;
@@ -60,7 +62,7 @@ export class SpeechSession {
     if (rms > SPEECH_RMS) this.win.spoke = true;
   }
 
-  lang() { return this.language === 'auto' ? 'en-IN' : this.language; }
+  lang() { return this.language === 'auto' ? 'en-IN' : this.language === 'mixed' ? 'hi-IN' : this.language; }
 
   startRecognition() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;

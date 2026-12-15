@@ -30,7 +30,7 @@ export default function MeetrixSettings() {
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <select className={sel} value={p.engine_mode} onChange={(e) => set('engine_mode')(e.target.value)}>
             <option value="free_first">Free browser engine first, Gemini for hard parts (recommended)</option><option value="gemini_only">Gemini only (confidential meetings)</option><option value="free_only">Free browser engine only</option></select>
-          <select className={sel} value={p.language} onChange={(e) => set('language')(e.target.value)}><option value="auto">English (auto)</option><option value="hi-IN">Hindi</option><option value="gu-IN">Gujarati</option></select>
+          <select className={sel} value={p.language} onChange={(e) => set('language')(e.target.value)}><option value="auto">English (auto)</option><option value="hi-IN">Hindi</option><option value="mixed">Hindi + English (mixed)</option><option value="gu-IN">Gujarati</option></select>
         </div>
         <label className="block text-sm mt-4">Send a part to Gemini when free-engine confidence is below <b>{Math.round(p.confidence_threshold * 100)}%</b>
           <input type="range" min="0.4" max="0.95" step="0.05" value={p.confidence_threshold} onChange={(e) => set('confidence_threshold')(e.target.value)} className="block w-64 mt-1" /></label>

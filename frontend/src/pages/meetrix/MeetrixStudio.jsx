@@ -46,7 +46,7 @@ export default function MeetrixStudio() {
     try {
       const s = await meetrixApi.createSession({ type: 'meeting', title: title.trim(), language, participants_informed: true });
       sid.current = s.id; setSegments([]); setFinished(null);
-      eng.current = new SpeechSession({ mode: prefs.engine_mode, language, threshold: prefs.confidence_threshold, onInterim: setInterim, onSegments: setSegments, onStatus: setStatus, onError: (m) => toast.error(m) });
+      eng.current = new SpeechSession({ mode: prefs.engine_mode, language, threshold: prefs.confidence_threshold, windowMs: language === 'mixed' ? 6000 : 10000, onInterim: setInterim, onSegments: setSegments, onStatus: setStatus, onError: (m) => toast.error(m) });
       await eng.current.start();
       setRecording(true); setElapsed(0);
       tick.current = setInterval(() => setElapsed((e) => e + 1), 1000);
@@ -73,7 +73,7 @@ export default function MeetrixStudio() {
             : <Button onClick={stop} className="rounded-none text-white bg-red-600 hover:bg-red-700"><Square className="h-4 w-4 mr-1.5" />Stop &amp; Save</Button>}
           <input value={title} onChange={(e) => setTitle(e.target.value)} disabled={recording} placeholder="Meeting title" className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-3 py-2 text-sm rounded-none flex-1 min-w-[220px]" />
           <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={recording} className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-2 py-2 text-sm rounded-none">
-            <option value="auto">English (auto)</option><option value="hi-IN">Hindi</option><option value="gu-IN">Gujarati</option>
+            <option value="auto">English (auto)</option><option value="hi-IN">Hindi</option><option value="mixed">Hindi + English (mixed)</option><option value="gu-IN">Gujarati</option>
           </select>
           {recording && <span className="text-xs font-semibold text-red-600 flex items-center gap-1"><Mic className="h-3.5 w-3.5 animate-pulse" />REC {fmtDur(elapsed)}</span>}
         </div>

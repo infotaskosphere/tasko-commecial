@@ -15,8 +15,23 @@ def gemini_key() -> str:
             or os.environ.get("GOOGLE_API_KEY") or "").strip()
 
 
+# Google retires and renames Gemini models (gemini-2.5-flash answers 404 on newer keys), so try the
+# configured model first and then current aliases, remembering the first one that works.
+_FALLBACK_MODELS = ("gemini-flash-latest", "gemini-3.8-flash", "gemini-flash-lite-latest", "gemini-2.5-flash")
+_working_model: Optional[str] = None
+
+
 def gemini_model() -> str:
-    return (os.environ.get("MEETRIX_GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    return (os.environ.get("MEETRIX_GEMINI_MODEL") or _FALLBACK_MODELS[0]).strip()
+
+
+def _model_candidates() -> list[str]:
+    ordered = [m for m in ([_working_model, os.environ.get("MEETRIX_GEMINI_MODEL", "").strip()] + list(_FALLBACK_MODELS)) if m]
+    seen: list[str] = []
+    for m in ordered:
+        if m not in seen:
+            seen.append(m)
+    return seen
 
 
 def gemini_configured() -> bool:
@@ -32,10 +47,17 @@ async def _generate(parts: list[dict], *, json_mode: bool = False, max_tokens: i
     cfg: dict[str, Any] = {"temperature": 0.2, "maxOutputTokens": max_tokens}
     if json_mode:
         cfg["responseMimeType"] = "application/json"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model()}:generateContent"
+    global _working_model
+    resp = None
     async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                                 json={"contents": [{"role": "user", "parts": parts}], "generationConfig": cfg})
+        for model in _model_candidates():
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            resp = await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                                     json={"contents": [{"role": "user", "parts": parts}], "generationConfig": cfg})
+            if resp.status_code != 404:       # 404 = this model name is not available to the key: try the next
+                if resp.status_code == 200:
+                    _working_model = model
+                break
     if resp.status_code == 429:
         raise HTTPException(status_code=429, detail="Gemini quota exceeded. Please try again shortly.")
     if resp.status_code != 200:
@@ -49,10 +71,14 @@ async def _generate(parts: list[dict], *, json_mode: bool = False, max_tokens: i
 
 async def transcribe_audio(audio: bytes, mime: str, language_hint: str = "", vocab: Optional[list[str]] = None) -> str:
     """Fallback engine: transcribe one spoken segment the free engine could not read."""
-    prompt = ("Transcribe this audio exactly as spoken. The speech may mix English, Hindi and Gujarati; "
-              "write each word in the script it is most naturally written in, using Roman letters for Gujarati/Hindi "
-              "unless the speaker clearly dictates native script. No commentary, only the transcript.")
-    if language_hint:
+    prompt = ("Transcribe this audio exactly as spoken, word for word, without translating or summarising. "
+              "The speech may mix English, Hindi and Gujarati within the same sentence. Write Hindi words in Devanagari, "
+              "Gujarati words in Gujarati script and English words in English letters, exactly as the speaker said them. "
+              "Keep names, numbers, company names and technical terms as spoken. If there is no speech, return nothing. "
+              "No commentary, only the transcript.")
+    if language_hint == "mixed":
+        prompt += " The speaker mixes Hindi and English (Hinglish) throughout; keep both languages as spoken."
+    elif language_hint:
         prompt += f" Language hint: {language_hint}."
     if vocab:
         prompt += " Spell these names and terms correctly when heard: " + ", ".join(vocab[:300]) + "."
