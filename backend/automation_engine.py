@@ -535,8 +535,10 @@ async def run_follow_up_reminders():
         if last_dt and last_dt.tzinfo is None:
             last_dt = last_dt.replace(tzinfo=timezone.utc)
 
-        if last_dt is None or last_dt < cutoff:
-            days_since = (datetime.now(timezone.utc) - last_dt).days if last_dt else None
+        # A client with no contact logged at all (imported records, newly added) is not "gone quiet": nothing was
+        # ever recorded to be overdue against, so it is left alone instead of flooding the assignee's bell.
+        if last_dt is not None and last_dt < cutoff:
+            days_since = (datetime.now(timezone.utc) - last_dt).days
             already_notified_today = await db.notifications.find_one({
                 "user_id": assigned_to, "type": "follow_up_reminder",
                 "message": {"$regex": client["id"]},
@@ -544,7 +546,7 @@ async def run_follow_up_reminders():
             })
             if already_notified_today:
                 continue
-            desc = f"no activity logged yet" if days_since is None else f"no contact in {days_since}d"
+            desc = f"no contact in {days_since}d"
             await create_notification(
                 user_id=assigned_to,
                 title="Follow-up due",
