@@ -96,6 +96,9 @@ class SessionIn(BaseModel):
     title: str = Field(default="", max_length=200)
     language: str = Field(default="auto", max_length=10)
     participants_informed: bool = False
+    client_id: str = Field(default="", max_length=64)       # ClientSync company this meeting belongs to
+    client_name: str = Field(default="", max_length=200)
+    meeting_type: str = Field(default="", max_length=60)    # Board Meeting, AGM, Other, ...
 
 
 class SessionPatch(BaseModel):
@@ -104,6 +107,17 @@ class SessionPatch(BaseModel):
     duration_sec: Optional[int] = Field(default=None, ge=0, le=60 * 60 * 24)
     status: Optional[Literal["recording", "done"]] = None
     minutes: Optional[dict] = None
+    client_id: Optional[str] = Field(default=None, max_length=64)
+    client_name: Optional[str] = Field(default=None, max_length=200)
+    meeting_type: Optional[str] = Field(default=None, max_length=60)
+
+
+class FileIn(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=200)
+    client_id: str = Field(default="", max_length=64)
+    client_name: str = Field(default="", max_length=200)
+    meeting_type: str = Field(default="", max_length=60)
+    retitle: bool = True
 
 
 def _transcript(segments: list[dict]) -> str:
@@ -117,6 +131,8 @@ async def create_session(body: SessionIn, user: User = Depends(get_current_user)
         raise HTTPException(status_code=400, detail="Confirm that participants have been informed before recording a meeting.")
     doc = {"id": new_id("mx"), "company_id": cid, "owner_id": uid, "owner_name": str(getattr(user, "full_name", "") or ""),
            "type": body.type, "title": clean(body.title, 200) or ("Dictation" if body.type == "dictation" else "Untitled meeting"),
+           "client_id": clean(body.client_id, 64), "client_name": clean(body.client_name, 200),
+           "meeting_type": clean(body.meeting_type, 60),
            "language": body.language, "participants_informed": body.participants_informed, "status": "recording",
            "segments": [], "transcript": "", "duration_sec": 0, "minutes": None,
            "applied": {"tasks": [], "leads": [], "dismissed": []}, "created_at": iso(), "updated_at": iso()}
@@ -136,6 +152,7 @@ async def _own(cid: str, uid: str, user: User, sid: str) -> dict:
 
 @router.get("/sessions")
 async def list_sessions(q: str = "", type: str = "", date_from: str = "", date_to: str = "", all: bool = False,
+                        client_name: str = "", meeting_type: str = "", unfiled: bool = False, empty: bool = False, hide_empty: bool = False,
                         limit: int = Query(50, ge=1, le=200), skip: int = Query(0, ge=0),
                         user: User = Depends(get_current_user)):
     cid, uid = _ctx(user)
@@ -144,6 +161,17 @@ async def list_sessions(q: str = "", type: str = "", date_from: str = "", date_t
         query["owner_id"] = uid
     if type in ("meeting", "dictation", "ask"):
         query["type"] = type
+    if client_name:
+        query["client_name"] = clean(client_name, 200)
+    if meeting_type:
+        query["meeting_type"] = clean(meeting_type, 60)
+    if unfiled:
+        query["$and"] = [{"$or": [{"client_name": {"$exists": False}}, {"client_name": ""}]}] + query.get("$and", [])
+    if empty:
+        query["duration_sec"] = {"$lte": 0}
+        query["transcript"] = ""
+    elif hide_empty:
+        query["$nor"] = [{"duration_sec": {"$lte": 0}, "transcript": ""}]
     if date_from or date_to:
         query["created_at"] = {**({"$gte": date_from} if date_from else {}), **({"$lte": date_to + "T23:59:59" if len(date_to) == 10 else date_to} if date_to else {})}
     if q.strip():
@@ -154,6 +182,71 @@ async def list_sessions(q: str = "", type: str = "", date_from: str = "", date_t
     items = [_strip(d) async for d in cursor]
     total = await raw_db()[SESSIONS].count_documents(query)
     return {"items": items, "total": total}
+
+
+def _is_empty(d: dict) -> bool:
+    return not d.get("transcript") and not d.get("duration_sec")
+
+
+@router.get("/folders")
+async def folders(all: bool = False, user: User = Depends(get_current_user)):
+    """Company folders (from ClientSync) with meeting-type sub-folders, plus meetings not yet filed and empty recordings."""
+    cid, uid = _ctx(user)
+    query = scoped(cid, {"type": "meeting"})
+    if not (all and is_admin(user)):
+        query["owner_id"] = uid
+    tree: dict[str, dict] = {}
+    unfiled = empty = total = 0
+    cursor = raw_db()[SESSIONS].find(query, {"client_id": 1, "client_name": 1, "meeting_type": 1, "created_at": 1,
+                                             "duration_sec": 1, "transcript": 1})
+    async for d in cursor:
+        if _is_empty(d):
+            empty += 1
+            continue
+        total += 1
+        name = (d.get("client_name") or "").strip()
+        if not name:
+            unfiled += 1
+            continue
+        node = tree.setdefault(name, {"client_id": d.get("client_id") or "", "client_name": name, "count": 0, "latest": "", "types": {}})
+        node["count"] += 1
+        node["latest"] = max(node["latest"], str(d.get("created_at") or ""))
+        t = (d.get("meeting_type") or "Other").strip() or "Other"
+        node["types"][t] = node["types"].get(t, 0) + 1
+    out = sorted(tree.values(), key=lambda n: n["client_name"].lower())
+    for n in out:
+        n["types"] = [{"type": k, "count": v} for k, v in sorted(n["types"].items(), key=lambda kv: (-kv[1], kv[0]))]
+    return {"companies": out, "unfiled": unfiled, "empty": empty, "total": total}
+
+
+@router.post("/sessions/file")
+async def file_sessions(body: FileIn, user: User = Depends(get_current_user)):
+    """File one or more meetings under a company and meeting type (and give them the title "<Type> of <Company>")."""
+    cid, uid = _ctx(user)
+    client_name = clean(body.client_name, 200)
+    mtype = clean(body.meeting_type, 60)
+    q = scoped(cid, {"id": {"$in": body.ids}, "type": "meeting"})
+    if not is_admin(user):
+        q["owner_id"] = uid
+    docs = [d async for d in raw_db()[SESSIONS].find(q, {"id": 1})]
+    for d in docs:
+        sets: dict[str, Any] = {"client_id": clean(body.client_id, 64), "client_name": client_name, "meeting_type": mtype,
+                                "updated_at": iso()}
+        if body.retitle and client_name:
+            sets["title"] = clean(f"{mtype or 'Meeting'} of {client_name}", 200)
+        await raw_db()[SESSIONS].update_one(scoped(cid, {"id": d["id"]}), {"$set": sets})
+    return {"updated": len(docs)}
+
+
+@router.post("/sessions/purge-empty")
+async def purge_empty(all: bool = False, user: User = Depends(get_current_user)):
+    """Delete meetings that recorded nothing (0 seconds and no text)."""
+    cid, uid = _ctx(user)
+    q = scoped(cid, {"type": "meeting", "duration_sec": {"$lte": 0}, "transcript": ""})
+    if not (all and is_admin(user)):
+        q["owner_id"] = uid
+    res = await raw_db()[SESSIONS].delete_many(q)
+    return {"deleted": res.deleted_count}
 
 
 @router.get("/sessions/{sid}")
@@ -169,6 +262,9 @@ async def update_session(sid: str, body: SessionPatch, user: User = Depends(get_
     sets: dict[str, Any] = {"updated_at": iso()}
     if body.title is not None:
         sets["title"] = clean(body.title, 200)
+    for field, limit in (("client_id", 64), ("client_name", 200), ("meeting_type", 60)):
+        if getattr(body, field) is not None:
+            sets[field] = clean(getattr(body, field), limit)
     if body.segments is not None:
         segs = [s.model_dump() for s in body.segments][:2000]
         sets["segments"], sets["transcript"] = segs, _transcript(segs)

@@ -22,6 +22,60 @@ export function MeetrixBanner({ title, subtitle, actions }) {
   );
 }
 
+// ── Companies (ClientSync) and meeting types, used to file every meeting in a folder ─────────────────
+export const MEETING_TYPES = ['Board Meeting', 'AGM', 'Audit Committee', 'Client Meeting', 'Other'];
+export const meetingTitle = (type, company) => (company ? `${type || 'Meeting'} of ${company}` : '');
+
+let clientCache = null;
+export function useClients() {
+  const [clients, setClients] = useState(clientCache || []);
+  useEffect(() => {
+    if (clientCache) return undefined;
+    let live = true;
+    (async () => {
+      const all = [];
+      try {
+        for (let page = 1; page <= 50; page += 1) {
+          const r = await api.get('/clients', { params: { page, page_size: 200 } });
+          const d = r.data; const batch = Array.isArray(d) ? d : (d?.clients || d?.data || []);
+          all.push(...batch.map((c) => ({ id: String(c.id || c._id || ''), name: String(c.company_name || c.name || '').trim() })).filter((c) => c.name));
+          if (batch.length < 200) break;
+        }
+      } catch { /* the picker still accepts a typed name */ }
+      clientCache = all.sort((a, b) => a.name.localeCompare(b.name));
+      if (live) setClients(clientCache);
+    })();
+    return () => { live = false; };
+  }, []);
+  return clients;
+}
+
+/** Square searchable company box: pick from ClientSync, or type a name that is not there yet. */
+export function CompanyPicker({ value, onChange, disabled, placeholder = 'Company (from ClientSync)', className = '' }) {
+  const clients = useClients();
+  const [text, setText] = useState(value?.name || '');
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setText(value?.name || ''); }, [value?.name]);
+  const q = text.trim().toLowerCase();
+  const hits = useMemo(() => (q ? clients.filter((c) => c.name.toLowerCase().includes(q)) : clients).slice(0, 8), [clients, q]);
+  return (
+    <div className={`relative ${className}`}>
+      <input value={text} disabled={disabled} placeholder={placeholder} data-testid="company-picker"
+        onChange={(e) => { setText(e.target.value); setOpen(true); onChange({ id: '', name: e.target.value.trim() }); }}
+        onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)}
+        className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-3 py-2 text-sm rounded-none" />
+      {open && hits.length > 0 && !disabled && (
+        <div className="absolute z-30 left-0 right-0 mt-0.5 max-h-56 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg">
+          {hits.map((c) => (
+            <button type="button" key={c.id || c.name} onMouseDown={(e) => e.preventDefault()} onClick={() => { setText(c.name); onChange({ id: c.id, name: c.name }); setOpen(false); }}
+              className="block w-full text-left px-3 py-1.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-800">{c.name}</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const Box = ({ title, children, right, className = '' }) => (
   <div className={`bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 ${className}`}>
     {(title || right) && (

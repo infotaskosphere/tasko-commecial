@@ -170,3 +170,69 @@ def test_gemini_client_moves_to_the_next_model_when_a_name_is_404(monkeypatch):
     assert text == "namaste team"
     assert tried == ["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.8-flash"]
     assert ai._working_model == "gemini-3.8-flash"
+
+
+def test_meetrix_company_folders_file_and_purge():
+    with swapped_database("mx_folders") as (app, raw, dep):
+        seed_company(raw, "co-f", "Folder Co"); _buy_meetrix(raw, "co-f")
+        client = TestClient(app)
+        h = headers(dep, "co-f-admin")
+        client.put("/api/meetrix/prefs", headers=h, json={"accepted": True, "mic": True, "informed_participants": True})
+
+        def make(title="", **extra):
+            r = client.post("/api/meetrix/sessions", headers=h, json={"type": "meeting", "title": title, "participants_informed": True, **extra})
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        def fill(sid, text="We approved the accounts.", dur=60):
+            r = client.put(f"/api/meetrix/sessions/{sid}", headers=h, json={"segments": [{"text": text, "engine": "browser"}], "duration_sec": dur, "status": "done"})
+            assert r.status_code == 200, r.text
+
+        a = make("Board Meeting of Adajan Health Care Ltd", client_id="c1", client_name="Adajan Health Care Ltd", meeting_type="Board Meeting")
+        b = make("AGM", client_id="c1", client_name="Adajan Health Care Ltd", meeting_type="AGM")
+        c = make()                       # unfiled, has speech
+        d = make()                       # unfiled, empty recording
+        for s in (a, b, c):
+            fill(s["id"])
+        assert a["client_name"] == "Adajan Health Care Ltd" and a["meeting_type"] == "Board Meeting"
+
+        tree = client.get("/api/meetrix/folders", headers=h).json()
+        assert tree["total"] == 3 and tree["unfiled"] == 1 and tree["empty"] == 1
+        co = tree["companies"][0]
+        assert co["client_name"] == "Adajan Health Care Ltd" and co["count"] == 2
+        assert {t["type"]: t["count"] for t in co["types"]} == {"Board Meeting": 1, "AGM": 1}
+
+        # list filters
+        by_co = client.get("/api/meetrix/sessions", headers=h, params={"client_name": "Adajan Health Care Ltd", "meeting_type": "AGM"}).json()
+        assert [x["id"] for x in by_co["items"]] == [b["id"]]
+        assert [x["id"] for x in client.get("/api/meetrix/sessions", headers=h, params={"unfiled": True, "empty": False}).json()["items"]].count(c["id"]) == 1
+        assert [x["id"] for x in client.get("/api/meetrix/sessions", headers=h, params={"empty": True}).json()["items"]] == [d["id"]]
+
+        # file the unfiled one and retitle
+        r = client.post("/api/meetrix/sessions/file", headers=h, json={"ids": [c["id"]], "client_id": "c2", "client_name": "Mehta Diagnostics Pvt Ltd", "meeting_type": "Board Meeting"})
+        assert r.json() == {"updated": 1}
+        got = client.get(f"/api/meetrix/sessions/{c['id']}", headers=h).json()
+        assert got["title"] == "Board Meeting of Mehta Diagnostics Pvt Ltd" and got["client_name"] == "Mehta Diagnostics Pvt Ltd"
+        assert client.get("/api/meetrix/folders", headers=h).json()["unfiled"] == 0
+
+        # change company on one meeting
+        client.put(f"/api/meetrix/sessions/{b['id']}", headers=h, json={"client_name": "Eritara", "client_id": "c3"})
+        names = [x["client_name"] for x in client.get("/api/meetrix/folders", headers=h).json()["companies"]]
+        assert names == ["Adajan Health Care Ltd", "Eritara", "Mehta Diagnostics Pvt Ltd"]
+
+        # purge empty recordings only
+        assert client.post("/api/meetrix/sessions/purge-empty", headers=h).json() == {"deleted": 1}
+        assert client.get("/api/meetrix/folders", headers=h).json()["empty"] == 0
+        assert client.get(f"/api/meetrix/sessions/{a['id']}", headers=h).status_code == 200
+
+
+def test_hide_empty_keeps_empty_recordings_out_of_folder_lists():
+    with swapped_database("mx_hide") as (app, raw, dep):
+        seed_company(raw, "co-h", "Hide Co"); _buy_meetrix(raw, "co-h")
+        client = TestClient(app); h = headers(dep, "co-h-admin")
+        client.put("/api/meetrix/prefs", headers=h, json={"accepted": True, "mic": True, "informed_participants": True})
+        keep = client.post("/api/meetrix/sessions", headers=h, json={"type": "meeting", "participants_informed": True}).json()
+        client.post("/api/meetrix/sessions", headers=h, json={"type": "meeting", "participants_informed": True})
+        client.put(f"/api/meetrix/sessions/{keep['id']}", headers=h, json={"segments": [{"text": "hello", "engine": "browser"}], "duration_sec": 5, "status": "done"})
+        items = client.get("/api/meetrix/sessions", headers=h, params={"type": "meeting", "hide_empty": True, "unfiled": True}).json()["items"]
+        assert [i["id"] for i in items] == [keep["id"]]
