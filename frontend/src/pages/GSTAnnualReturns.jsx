@@ -720,7 +720,7 @@ function ReturnHistory({ focus, onOpen, onNew }) {
     <div className={`${card} overflow-hidden`}>
       <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-700 flex flex-wrap items-center gap-3">
         <div>
-          <h3 className="text-[15px] font-semibold text-slate-900 dark:text-white">Saved annual returns</h3>
+          <h3 className="text-[15px] font-semibold text-slate-900 dark:text-white">History — GSTR-9 &amp; GSTR-9C</h3>
           <p className="text-xs text-slate-500">GSTR-9 and GSTR-9C share one workspace per GSTIN and financial year.</p>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">

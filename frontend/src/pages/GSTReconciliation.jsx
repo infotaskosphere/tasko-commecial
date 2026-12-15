@@ -45,6 +45,7 @@ const EINV_VIEWS = [
   { id: 'create',   label: 'Create',            icon: Plus },
   { id: 'parties',  label: 'Party Master',      icon: Users },
   { id: 'results',  label: 'Import Results',    icon: Upload },
+  { id: 'history',  label: 'History',           icon: History },
   { id: 'tracker',  label: '30-Day Tracker',    icon: CalendarClock },
   { id: 'gstr1',    label: 'GSTR-1 Check',      icon: ArrowLeftRight },
   { id: 'verify',   label: 'Verify Supplier QR', icon: QrCode },
@@ -6468,7 +6469,7 @@ export default function GSTReconciliation() {
   });
   const [einvView,        setEinvView]        = useState(() => {   // E-Invoice module sub-page (kept in the URL so a refresh stays put)
     const v = new URLSearchParams(window.location.search).get('einv');
-    return ['invoices', 'create', 'results', 'tracker', 'gstr1', 'verify', 'parties', 'guide', 'monitor'].includes(v) ? v : 'invoices';
+    return ['invoices', 'create', 'results', 'tracker', 'history', 'gstr1', 'verify', 'parties', 'guide', 'monitor'].includes(v) ? v : 'invoices';
   });
   const [annualView,      setAnnualView]      = useState(() => {
     const q = new URLSearchParams(window.location.search);
@@ -7622,7 +7623,7 @@ export default function GSTReconciliation() {
                   ]
                 : [
                     { id: 'new',     label: sphereModule === 'gstr9c' ? 'New GSTR-9C' : 'New GSTR-9', icon: Plus },
-                    { id: 'history', label: 'Saved Returns', icon: History },
+                    { id: 'history', label: 'History', icon: History },
                     { id: 'bulk',    label: 'Bulk (CA firm)', icon: Layers },
                   ]
               ).map(v => {

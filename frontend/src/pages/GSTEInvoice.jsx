@@ -597,6 +597,7 @@ export default function GSTEInvoice({ view = 'invoices', onViewChange }) {
       {view === 'create' && <CreateView {...props} />}
       {view === 'results' && <ResultsView {...props} />}
       {view === 'tracker' && <TrackerView {...props} />}
+      {view === 'history' && <HistoryView {...props} />}
       {view === 'gstr1' && <Gstr1View {...props} />}
       {view === 'verify' && <VerifyView />}
       {view === 'parties' && <PartiesView {...props} />}
@@ -1201,6 +1202,73 @@ function ResultsView({ sellers, seller, setSeller, go }) {
 }
 
 /* ── 30-day tracker ─────────────────────────────────────────── */
+const fmtDT = (v) => { if (!v) return '—'; const d = new Date(v); return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+
+function HistoryView({ sellers, seller, setSeller }) {
+  const [data, setData] = useState(null);
+  const [q, setQ] = useState('');
+  const { gstin } = sellerParts(seller);
+  const load = useCallback(async () => {
+    try { setData((await api.get(`${API}/history`, { params: { seller_gstin: gstin } })).data); } catch (e) { setData({ batches: [], events: [] }); toast.error(errText(e, 'Could not load history')); }
+  }, [gstin]);
+  useEffect(() => { load(); }, [load]);
+  const ql = q.trim().toLowerCase();
+  const batches = (data?.batches || []).filter((b) => !ql || `${b.file_name} ${b.seller_gstin} ${b.created_by}`.toLowerCase().includes(ql));
+  const events = (data?.events || []).filter((e) => !ql || `${e.doc_no} ${e.buyer} ${e.irn} ${e.seller_gstin}`.toLowerCase().includes(ql));
+  const th = 'px-3 py-2.5 text-left';
+  return (
+    <>
+      <Card>
+        <div className="flex flex-wrap items-center gap-2">
+          <SellerSelect sellers={sellers} value={seller} onChange={setSeller} allowAll />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search file, invoice no, buyer, IRN…" className="h-9 w-72 px-3 text-sm border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500" style={{ borderRadius: 0 }} />
+          <Button variant="outline" className="h-9 gap-1.5" onClick={load}><RefreshCw className="h-4 w-4" />Refresh</Button>
+        </div>
+      </Card>
+      <Card title="Bulk files downloaded" icon={FileUp}>
+        {!data ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : !batches.length ? <p className="text-sm text-slate-500 py-6 text-center">No bulk JSON has been downloaded yet.</p> : (
+          <div className="overflow-x-auto -mx-4"><table className="w-full text-sm" style={{ minWidth: 820 }}>
+            <thead><tr className="text-[10px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-700/40">
+              {['Downloaded', 'File', 'Supplier', 'Invoices', 'IRN generated', 'Failed', 'Waiting for result', 'By'].map((h) => <th key={h} className={th}>{h}</th>)}
+            </tr></thead>
+            <tbody>{batches.map((b) => (
+              <tr key={b.id} className="border-t border-slate-100 dark:border-slate-700">
+                <td className="px-3 py-2 whitespace-nowrap">{fmtDT(b.created_at)}</td>
+                <td className="px-3 py-2 font-mono text-xs">{b.file_name}</td>
+                <td className="px-3 py-2 font-mono text-xs">{b.seller_gstin}</td>
+                <td className="px-3 py-2 font-semibold">{b.count}</td>
+                <td className="px-3 py-2 text-emerald-600 font-semibold">{b.registered}{b.cancelled ? <span className="text-slate-400 font-normal"> (+{b.cancelled} cancelled)</span> : null}</td>
+                <td className={`px-3 py-2 ${b.failed ? 'text-red-600 font-semibold' : 'text-slate-400'}`}>{b.failed}</td>
+                <td className={`px-3 py-2 ${b.waiting ? 'text-amber-600 font-semibold' : 'text-slate-400'}`}>{b.waiting}</td>
+                <td className="px-3 py-2 text-slate-500">{b.created_by || '—'}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </Card>
+      <Card title="IRN activity" icon={Clock}>
+        {!data ? <Loader2 className="h-5 w-5 animate-spin text-blue-500" /> : !events.length ? <p className="text-sm text-slate-500 py-6 text-center">No IRN has been generated or cancelled yet.</p> : (
+          <div className="overflow-x-auto -mx-4"><table className="w-full text-sm" style={{ minWidth: 820 }}>
+            <thead><tr className="text-[10px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-700/40">
+              {['When', 'Event', 'Document', 'Buyer', 'IRN', 'Supplier'].map((h) => <th key={h} className={th}>{h}</th>)}
+            </tr></thead>
+            <tbody>{events.map((e, i) => (
+              <tr key={i} className="border-t border-slate-100 dark:border-slate-700">
+                <td className="px-3 py-2 whitespace-nowrap">{fmtDT(e.at)}</td>
+                <td className={`px-3 py-2 font-semibold ${e.event === 'IRN cancelled' ? 'text-red-600' : 'text-emerald-600'}`}>{e.event}{e.note ? <div className="text-[11px] font-normal text-slate-400">{e.note}{e.by ? ` · ${e.by}` : ''}</div> : null}</td>
+                <td className="px-3 py-2 font-semibold">{e.doc_no}<div className="text-[11px] font-normal text-slate-400">{e.doc_type}</div></td>
+                <td className="px-3 py-2">{e.buyer || '—'}</td>
+                <td className="px-3 py-2 font-mono text-[11px] break-all max-w-[260px]">{e.irn || '—'}</td>
+                <td className="px-3 py-2 font-mono text-xs">{e.seller_gstin}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </Card>
+    </>
+  );
+}
+
 function TrackerView({ sellers, seller, setSeller }) {
   const [data, setData] = useState(null);
   const { gstin } = sellerParts(seller);

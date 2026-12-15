@@ -1144,6 +1144,43 @@ async def mark_cancelled(did: str, body: dict = Body(default={}), current_user: 
 # ── 30-day tracker ───────────────────────────────────────────────────────────
 
 
+@router.get("/history")
+async def history(seller_gstin: str = "", current_user: User = Depends(get_current_user)):
+    """Download log (one row per bulk JSON) with how each batch turned out, plus a timeline of IRN registrations and cancellations."""
+    g = P.clean_gstin(seller_gstin) if seller_gstin else ""
+    bflt: Dict[str, Any] = {"seller_gstin": g} if g else {}
+    batches = await db.gst_einvoice_batches.find(bflt, {"_id": 0}).sort("created_at", -1).to_list(500)
+    ids = [b["id"] for b in batches]
+    by_batch: Dict[str, Dict[str, int]] = {}
+    if ids:
+        async for r in db.gst_einvoice_docs.aggregate([{"$match": {"batch_ids": {"$in": ids}}}, {"$unwind": "$batch_ids"},
+                                                       {"$match": {"batch_ids": {"$in": ids}}},
+                                                       {"$group": {"_id": {"b": "$batch_ids", "s": "$status"}, "n": {"$sum": 1}}}]):
+            by_batch.setdefault(r["_id"]["b"], {})[r["_id"]["s"] or ""] = r["n"]
+    out = []
+    for b in batches:
+        c = by_batch.get(b["id"], {})
+        out.append({**{k: b.get(k) for k in ("id", "file_name", "seller_gstin", "count", "created_at", "created_by")},
+                    "registered": c.get("registered", 0), "cancelled": c.get("cancelled", 0), "failed": c.get("failed", 0),
+                    "waiting": c.get("exported", 0)})
+    dflt: Dict[str, Any] = {"seller.gstin": g} if g else {}
+    events: List[Dict[str, Any]] = []
+    proj = {"_id": 0, "doc_no": 1, "doc_type": 1, "irn": 1, "buyer.lgl_nm": 1, "seller.gstin": 1, "registered_at": 1,
+            "cancelled_at": 1, "cancelled_by": 1, "cancel_reason": 1}
+    async for d in db.gst_einvoice_docs.find({**dflt, "$or": [{"registered_at": {"$exists": True, "$ne": ""}},
+                                                                {"cancelled_at": {"$exists": True, "$ne": ""}}]}, proj) \
+            .sort("registered_at", -1).limit(400):
+        base = {"doc_no": d.get("doc_no"), "doc_type": d.get("doc_type"), "irn": d.get("irn", ""),
+                "buyer": (d.get("buyer") or {}).get("lgl_nm", ""), "seller_gstin": (d.get("seller") or {}).get("gstin", "")}
+        if d.get("registered_at"):
+            events.append({**base, "at": d["registered_at"], "event": "IRN generated"})
+        if d.get("cancelled_at"):
+            events.append({**base, "at": d["cancelled_at"], "event": "IRN cancelled", "by": d.get("cancelled_by", ""),
+                           "note": d.get("cancel_reason", "")})
+    events.sort(key=lambda e: e["at"], reverse=True)
+    return {"batches": out, "events": events[:300]}
+
+
 @router.get("/tracker")
 async def tracker(seller_gstin: str = "", current_user: User = Depends(get_current_user)):
     today = date.today()
