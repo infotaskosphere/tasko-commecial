@@ -163,3 +163,90 @@ async def answer_question(question: str, context: str) -> str:
               "You are not a lawyer; for legal matters say to confirm with counsel.\n\nContext:\n"
               f"{context[:40000]}\n\nQuestion: {question[:2000]}")
     return (await _generate([{"text": prompt}], max_tokens=1500)).strip()
+
+
+# ── Which company and what kind of meeting was this? Read from the conversation itself ──────────────
+MEETING_TYPES = ("Board Meeting", "AGM", "Audit Committee", "Client Meeting", "Other")
+_STOP = {"pvt", "private", "ltd", "limited", "llp", "inc", "co", "company", "corp", "the", "and", "of", "m", "s", "m/s"}
+_TYPE_RULES = (
+    ("AGM", re.compile(r"\b(agm|annual general (?:meeting|body))\b", re.I)),
+    ("Audit Committee", re.compile(r"\baudit committee\b", re.I)),
+    ("Board Meeting", re.compile(r"\b(board meeting|board of directors|directors'? meeting|meeting of the board|chairman|quorum)\b", re.I)),
+    ("Client Meeting", re.compile(r"\b(client meeting|call with|catch[- ]?up with|meeting with the client)\b", re.I)),
+)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def _core(name: str) -> list[str]:
+    return [w for w in _words(name) if w not in _STOP]
+
+
+def heuristic_meeting_type(transcript: str) -> str:
+    for label, rx in _TYPE_RULES:
+        if rx.search(transcript or ""):
+            return label
+    return "Other"
+
+
+def heuristic_company(transcript: str, candidates: list[dict]) -> dict:
+    """Find the ClientSync company whose name is spoken most in the transcript (whole-name match)."""
+    text = " " + " ".join(_words(transcript)) + " "
+    best: Optional[dict] = None
+    for c in candidates:
+        core = _core(c.get("name", ""))
+        if not core or (len(core) == 1 and len(core[0]) < 4):
+            continue
+        phrase = " " + " ".join(core) + " "
+        hits = text.count(phrase)
+        if not hits:
+            continue
+        score = (hits, len(core))
+        if best is None or score > best["score"]:
+            best = {"id": c.get("id", ""), "name": c.get("name", ""), "score": score}
+    if not best:
+        return {}
+    return {"id": best["id"], "name": best["name"], "confidence": min(0.95, 0.6 + 0.1 * best["score"][0])}
+
+
+CLASSIFY_PROMPT = """You file company-secretarial and accounting meetings. Read the transcript (it may mix English, Hindi
+and Gujarati; names may be spelled by sound) and return ONLY JSON:
+{"company_index": <number from the list below, or -1 if the meeting is not clearly about one of them>,
+ "heard_company": "<the company name as spoken, or empty>",
+ "meeting_type": "<one of: Board Meeting, AGM, Audit Committee, Client Meeting, Other>",
+ "confidence": <0 to 1>}
+Choose a company_index only when the transcript clearly refers to that company. Companies:
+{companies}
+Transcript:
+{transcript}"""
+
+
+async def classify_meeting(transcript: str, candidates: list[dict], allow_cloud: bool = True) -> dict:
+    """Return {id, name, heard_company, meeting_type, confidence, source}. Never raises: falls back to plain rules."""
+    transcript = (transcript or "").strip()
+    out = {"id": "", "name": "", "heard_company": "", "meeting_type": heuristic_meeting_type(transcript), "confidence": 0.0, "source": "rules"}
+    if not transcript:
+        return out
+    rules = heuristic_company(transcript, candidates)
+    if allow_cloud and gemini_configured():
+        try:
+            listing = "\n".join(f"{i}: {c['name']}" for i, c in enumerate(candidates[:400]))
+            body = transcript[:12000] + ("\n…\n" + transcript[-3000:] if len(transcript) > 15000 else "")
+            raw = await _generate([{"text": CLASSIFY_PROMPT.replace("{companies}", listing or "(none)").replace("{transcript}", body)}], json_mode=True, max_tokens=300)
+            data = json.loads(raw)
+            idx = data.get("company_index")
+            mtype = str(data.get("meeting_type") or "")
+            out.update(meeting_type=mtype if mtype in MEETING_TYPES else out["meeting_type"], source="gemini",
+                       heard_company=str(data.get("heard_company") or "")[:120], confidence=float(data.get("confidence") or 0))
+            if isinstance(idx, int) and 0 <= idx < len(candidates[:400]):
+                out.update(id=candidates[idx].get("id", ""), name=candidates[idx]["name"])
+            elif rules:
+                out.update(id=rules["id"], name=rules["name"], confidence=max(out["confidence"], rules["confidence"]))
+            return out
+        except Exception:
+            pass   # Gemini unavailable: use the plain rules below
+    if rules:
+        out.update(id=rules["id"], name=rules["name"], confidence=rules["confidence"])
+    return out

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { Check, Mic, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { CompanyPicker, MEETING_TYPES, meetingTitle, Box, MeetrixBanner, NAVY, SessionPanel, fmtDur, useMeetrixPrefs } from '@/components/meetrix/MeetrixCommon';
+import { Box, MeetrixBanner, NAVY, SessionPanel, fmtDur, useMeetrixPrefs } from '@/components/meetrix/MeetrixCommon';
 import { SpeechSession } from '@/lib/meetrixSpeech';
 import { meetrixApi, meetrixError } from '@/lib/meetrixApi';
 
@@ -12,11 +12,6 @@ export default function MeetrixStudio() {
   const { prefs } = useMeetrixPrefs();
   const location = useLocation(); const navigate = useNavigate(); const autoStarted = useRef(false);
   const [title, setTitle] = useState('');
-  const readLast = () => { try { return JSON.parse(localStorage.getItem('meetrix_last_filing') || '{}'); } catch { return {}; } };
-  const [company, setCompany] = useState(() => ({ id: readLast().id || '', name: readLast().name || '' }));
-  const [mtype, setMtype] = useState(() => readLast().type || 'Board Meeting');
-  const titleTouched = useRef(false);
-  useEffect(() => { if (!titleTouched.current) setTitle(meetingTitle(mtype, company.name)); }, [company.name, mtype]);
   const [informed, setInformed] = useState(false);
   const [language, setLanguage] = useState('auto');
   const [recording, setRecording] = useState(false);
@@ -49,8 +44,7 @@ export default function MeetrixStudio() {
     const isInformed = informed || (direct === true && !!prefs.informed_participants);
     if (!isInformed) { toast.error('Tick "Participants informed" before recording a meeting.'); return; }
     try {
-      const s = await meetrixApi.createSession({ type: 'meeting', title: title.trim(), language, participants_informed: true, client_id: company.id, client_name: company.name, meeting_type: company.name ? mtype : '' });
-      try { localStorage.setItem('meetrix_last_filing', JSON.stringify({ id: company.id, name: company.name, type: mtype })); } catch { /* optional convenience */ }
+      const s = await meetrixApi.createSession({ type: 'meeting', title: title.trim(), language, participants_informed: true, });
       sid.current = s.id; setSegments([]); setFinished(null);
       eng.current = new SpeechSession({ mode: prefs.engine_mode, language, threshold: prefs.confidence_threshold, windowMs: language === 'mixed' ? 6000 : 10000, onInterim: setInterim, onSegments: setSegments, onStatus: setStatus, onError: (m) => toast.error(m) });
       await eng.current.start();
@@ -65,6 +59,13 @@ export default function MeetrixStudio() {
       const out = await eng.current.stop(); setSegments(out.segments);
       const saved = await meetrixApi.saveSession(sid.current, { segments: out.segments, duration_sec: out.durationSec, status: 'done' });
       setFinished(saved); toast.success('Meeting saved');
+      // Meetrix reads the conversation and files it under the right ClientSync company by itself.
+      try {
+        const c = await meetrixApi.classify([sid.current]); const r = c.results?.[0];
+        if (r?.filed) { toast.success(`Filed under ${r.client_name} as ${r.meeting_type}`); setFinished(await meetrixApi.session(sid.current)); }
+        else if (r?.reason === 'no_transcript') { /* nothing was said */ }
+        else toast.message('Saved. Meetrix could not match a ClientSync company yet; you can file it from Meetings & Minutes.');
+      } catch { /* filing is retried from Meetings & Minutes */ }
     } catch (e) { toast.error(meetrixError(e)); }
     eng.current = null;
   };
@@ -73,19 +74,11 @@ export default function MeetrixStudio() {
     <div className="w-full min-w-0 space-y-4">
       <MeetrixBanner title="Live Studio" subtitle="Speak, and Meetrix writes minutes, tasks and leads for you" />
       <Box>
-        <div className="flex flex-wrap items-center gap-3 mb-3">
-          <span className="text-xs font-bold tracking-wide" style={{ color: NAVY }}>FILE UNDER</span>
-          <CompanyPicker value={company} onChange={setCompany} disabled={recording} className="w-[300px] max-w-full" />
-          <select value={mtype} onChange={(e) => setMtype(e.target.value)} disabled={recording} data-testid="meeting-type" className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-2 py-2 text-sm rounded-none">
-            {MEETING_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-          {!company.name && <span className="text-[11px] text-slate-500">Optional. Meetings with no company go to "No company chosen".</span>}
-        </div>
         <div className="flex flex-wrap items-center gap-3">
           {!recording
             ? <Button onClick={() => start()} className="rounded-none text-white" style={{ background: NAVY }}><Check className="h-4 w-4 mr-1.5" />Start Recording</Button>
             : <Button onClick={stop} className="rounded-none text-white bg-red-600 hover:bg-red-700"><Square className="h-4 w-4 mr-1.5" />Stop &amp; Save</Button>}
-          <input value={title} onChange={(e) => { titleTouched.current = !!e.target.value; setTitle(e.target.value); }} disabled={recording} placeholder="Meeting title" className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-3 py-2 text-sm rounded-none flex-1 min-w-[220px]" />
+          <input value={title} onChange={(e) => setTitle(e.target.value)} disabled={recording} placeholder="Meeting title" className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-3 py-2 text-sm rounded-none flex-1 min-w-[220px]" />
           <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={recording} className="border border-slate-300 dark:border-slate-600 dark:bg-slate-900 px-2 py-2 text-sm rounded-none">
             <option value="auto">English (auto)</option><option value="hi-IN">Hindi</option><option value="mixed">Hindi + English (mixed)</option><option value="gu-IN">Gujarati</option>
           </select>

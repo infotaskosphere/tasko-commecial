@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Check, Folder, FolderOpen, Loader2, Search, Trash2 } from 'lucide-react';
+import { Check, Folder, FolderOpen, Loader2, Search, Sparkles, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Box, CompanyPicker, MEETING_TYPES, MeetrixBanner, NAVY, SessionPanel, fmtDur, fmtWhen } from '@/components/meetrix/MeetrixCommon';
 import { meetrixApi, meetrixError } from '@/lib/meetrixApi';
@@ -64,6 +64,15 @@ export default function MeetrixMeetings() {
   const companies = useMemo(() => tree.companies.filter((c) => c.client_name.toLowerCase().includes(cq.trim().toLowerCase())), [tree.companies, cq]);
   const grouped = useMemo(() => { const g = []; rows.forEach((r) => { const m = monthOf(r.created_at); if (!g.length || g[g.length - 1].m !== m) g.push({ m, items: [] }); g[g.length - 1].items.push(r); }); return g; }, [rows]);
   const heading = sel.kind === 'company' ? `${sel.company}${sel.type ? ` › ${sel.type}` : ''}` : sel.kind === 'unfiled' ? 'No company chosen' : sel.kind === 'empty' ? 'Empty recordings' : 'All meetings';
+  const [reading, setReading] = useState(false);
+  const readAndFile = async (ids, force = false) => {
+    setReading(true);
+    try {
+      const r = await meetrixApi.classify(ids, force);
+      toast[r.filed ? 'success' : 'message'](r.filed ? `${r.filed} of ${ids.length} meetings filed by reading the conversation` : 'Meetrix could not match these meetings to a ClientSync company. You can choose one below.');
+      refresh();
+    } catch (e) { toast.error(meetrixError(e)); } finally { setReading(false); }
+  };
   const purge = async () => { try { const r = await meetrixApi.purgeEmpty(); toast.success(`${r.deleted} empty recording${r.deleted === 1 ? '' : 's'} deleted`); setSel(SEL_ALL); refresh(); } catch (e) { toast.error(meetrixError(e)); } };
 
   return (
@@ -97,8 +106,12 @@ export default function MeetrixMeetings() {
           </div>
           {sel.kind === 'unfiled' && rows.length > 0 && (
             <div className="mt-3 border border-dashed border-amber-500 bg-amber-50 dark:bg-amber-950/30 p-2.5 text-xs text-amber-900 dark:text-amber-200">
-              <p className="font-bold mb-1">File these {rows.length} meetings</p>
-              <p className="mb-2">Pick a company and meeting type. Each meeting is named "Type of Company".</p>
+              <p className="font-bold mb-1">{rows.length} {rows.length === 1 ? 'meeting is' : 'meetings are'} not filed</p>
+              <p className="mb-2">Meetrix reads each conversation, finds the company in ClientSync and files it as "Type of Company".</p>
+              <Button onClick={() => readAndFile(rows.map((r) => r.id))} disabled={reading} className="rounded-none text-white mb-3" style={{ background: NAVY }} data-testid="read-and-file">
+                {reading ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1.5" />}Read and file all {rows.length}
+              </Button>
+              <p className="mb-1.5 text-[11px]">Or choose one yourself for all of them:</p>
               <FileEditor ids={rows.map((r) => r.id)} label={`Apply to all ${rows.length}`} onDone={refresh} />
             </div>
           )}
@@ -123,6 +136,7 @@ export default function MeetrixMeetings() {
                       <div className="flex flex-wrap gap-1.5 mt-1.5">
                         <span className={`text-[10.5px] px-1.5 border ${r.minutes ? 'text-green-700 border-green-300 bg-green-50' : 'text-amber-700 border-amber-300 bg-amber-50'}`}>{r.minutes ? 'Minutes ✓' : 'No minutes'}</span>
                         {(r.applied?.tasks?.length || 0) > 0 && <span className="text-[10.5px] px-1.5 border border-slate-300 text-slate-600">{r.applied.tasks.length} task{r.applied.tasks.length === 1 ? '' : 's'}</span>}
+                        {!r.client_name && r.suggested_client_name && <span className="text-[10.5px] px-1.5 border border-amber-300 text-amber-800 bg-amber-50" title="Heard in the conversation, but not in ClientSync">Heard: {r.suggested_client_name}</span>}
                         {(r.applied?.leads?.length || 0) > 0 && <span className="text-[10.5px] px-1.5 border border-slate-300 text-slate-600">{r.applied.leads.length} lead{r.applied.leads.length === 1 ? '' : 's'}</span>}
                       </div>
                     </button>
@@ -142,7 +156,12 @@ export default function MeetrixMeetings() {
                   <span className="text-xs font-bold tracking-wide" style={{ color: NAVY }}>FILED UNDER</span>
                   {!editing ? (<>
                     <span className="font-semibold">{open.client_name || 'No company chosen'}</span>{open.meeting_type && <span className="text-slate-500">· {open.meeting_type}</span>}
-                    <Button variant="outline" onClick={() => setEditing(true)} className="rounded-none h-8 ml-auto" data-testid="change-company">{open.client_name ? 'Change company' : 'Choose company'}</Button>
+                    {open.filed_by === 'auto' && <span className="text-[11px] px-1.5 border border-green-300 text-green-700 bg-green-50" data-testid="auto-filed">Filed automatically from the conversation</span>}
+                    {!open.client_name && open.suggested_client_name && <span className="text-[11px] text-amber-800">Heard "{open.suggested_client_name}", which is not in ClientSync</span>}
+                    <span className="ml-auto flex gap-2">
+                      <Button variant="outline" onClick={() => readAndFile([open.id], open.filed_by === 'auto')} disabled={reading} className="rounded-none h-8" data-testid="read-again">{reading ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}{open.client_name ? 'Read again' : 'Read and file'}</Button>
+                      <Button variant="outline" onClick={() => setEditing(true)} className="rounded-none h-8" data-testid="change-company">{open.client_name ? 'Change company' : 'Choose company'}</Button>
+                    </span>
                   </>) : <FileEditor key={open.id} initial={open} ids={[open.id]} label="Apply" onDone={refresh} onCancel={() => setEditing(false)} />}
                 </div>
               </Box>

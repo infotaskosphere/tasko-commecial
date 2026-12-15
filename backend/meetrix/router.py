@@ -13,7 +13,7 @@ from backend.models import User
 
 from . import ai
 from .common import (PREFS, SESSIONS, VOCAB, apply_vocab, clean, company_id_of, is_admin, iso, new_id, raw_db,
-                     require_access, scoped, utcnow)
+                     require_access, scoped, tenant_db, utcnow)
 
 router = APIRouter(prefix="/meetrix", tags=["meetrix"])
 USAGE = "meetrix_usage"
@@ -59,7 +59,7 @@ class PrefsIn(BaseModel):
     informed_participants: Optional[bool] = None
     engine_mode: Optional[Literal["free_first", "gemini_only", "free_only"]] = None
     confidence_threshold: Optional[float] = Field(default=None, ge=0.3, le=0.99)
-    language: Optional[Literal["auto", "en-IN", "hi-IN", "gu-IN"]] = None
+    language: Optional[Literal["auto", "en-IN", "hi-IN", "gu-IN", "mixed"]] = None
 
 
 @router.get("/prefs")
@@ -231,7 +231,7 @@ async def file_sessions(body: FileIn, user: User = Depends(get_current_user)):
     docs = [d async for d in raw_db()[SESSIONS].find(q, {"id": 1})]
     for d in docs:
         sets: dict[str, Any] = {"client_id": clean(body.client_id, 64), "client_name": client_name, "meeting_type": mtype,
-                                "updated_at": iso()}
+                                "filed_by": "manual", "updated_at": iso()}
         if body.retitle and client_name:
             sets["title"] = clean(f"{mtype or 'Meeting'} of {client_name}", 200)
         await raw_db()[SESSIONS].update_one(scoped(cid, {"id": d["id"]}), {"$set": sets})
@@ -247,6 +247,67 @@ async def purge_empty(all: bool = False, user: User = Depends(get_current_user))
         q["owner_id"] = uid
     res = await raw_db()[SESSIONS].delete_many(q)
     return {"deleted": res.deleted_count}
+
+
+class ClassifyIn(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=100)
+    force: bool = False
+
+
+AUTO_CONFIDENCE = 0.6
+_DEFAULT_TITLES = {"", "untitled meeting"}
+
+
+async def _client_candidates() -> list[dict]:
+    rows = await tenant_db().clients.find({}, {"_id": 0, "id": 1, "company_name": 1}).limit(5000).to_list(5000)
+    return [{"id": str(r.get("id") or ""), "name": str(r.get("company_name") or "").strip()} for r in rows if r.get("company_name")]
+
+
+async def _classify_doc(doc: dict, candidates: list[dict], allow_cloud: bool, force: bool) -> dict:
+    """Read the transcript, find the company and meeting type, and file the meeting when it is clear."""
+    sid = doc["id"]
+    manual = bool(doc.get("client_name")) and doc.get("filed_by") != "auto"
+    if manual and not force:
+        return {"id": sid, "filed": False, "reason": "already_filed", "client_name": doc.get("client_name", "")}
+    if not (doc.get("transcript") or "").strip():
+        return {"id": sid, "filed": False, "reason": "no_transcript"}
+    res = await ai.classify_meeting(doc["transcript"], candidates, allow_cloud)
+    sets: dict[str, Any] = {"updated_at": iso()}
+    filed = bool(res["name"]) and res["confidence"] >= AUTO_CONFIDENCE
+    if filed:
+        mtype = res["meeting_type"] or "Other"
+        sets.update(client_id=res["id"], client_name=res["name"], meeting_type=mtype, filed_by="auto",
+                    auto_confidence=round(res["confidence"], 2), suggested_client_name="", suggested_meeting_type="")
+        old_title = (doc.get("title") or "").strip()
+        prev = doc.get("client_name") or ""
+        if old_title.lower() in _DEFAULT_TITLES or (prev and old_title.endswith(f" of {prev}")):
+            sets["title"] = clean(f"{mtype} of {res['name']}", 200)
+    else:
+        # Not one of the ClientSync companies (or not sure): keep it unfiled and remember what was heard.
+        sets.update(suggested_client_name=clean(res.get("heard_company", ""), 200), suggested_meeting_type=res["meeting_type"])
+    await raw_db()[SESSIONS].update_one(scoped(company_id_of_doc(doc), {"id": sid}), {"$set": sets})
+    return {"id": sid, "filed": filed, "client_name": res["name"] if filed else "", "meeting_type": res["meeting_type"],
+            "confidence": round(res["confidence"], 2), "heard_company": res.get("heard_company", ""), "source": res["source"],
+            "title": sets.get("title", doc.get("title", ""))}
+
+
+def company_id_of_doc(doc: dict) -> str:
+    return str(doc.get("company_id") or "")
+
+
+@router.post("/sessions/classify")
+async def classify_sessions(body: ClassifyIn, user: User = Depends(get_current_user)):
+    """Meetrix reads the conversation and files each meeting under the matching ClientSync company."""
+    cid, uid = _ctx(user)
+    prefs = await get_prefs(user)
+    allow_cloud = prefs.get("engine_mode") != "free_only"
+    q = scoped(cid, {"id": {"$in": body.ids}, "type": "meeting"})
+    if not is_admin(user):
+        q["owner_id"] = uid
+    docs = [d async for d in raw_db()[SESSIONS].find(q)]
+    candidates = await _client_candidates()
+    results = [await _classify_doc(d, candidates, allow_cloud, body.force) for d in docs]
+    return {"results": results, "filed": sum(1 for r in results if r.get("filed"))}
 
 
 @router.get("/sessions/{sid}")
@@ -265,6 +326,7 @@ async def update_session(sid: str, body: SessionPatch, user: User = Depends(get_
     for field, limit in (("client_id", 64), ("client_name", 200), ("meeting_type", 60)):
         if getattr(body, field) is not None:
             sets[field] = clean(getattr(body, field), limit)
+            sets["filed_by"] = "manual"      # a person's choice is never overwritten by the reader
     if body.segments is not None:
         segs = [s.model_dump() for s in body.segments][:2000]
         sets["segments"], sets["transcript"] = segs, _transcript(segs)

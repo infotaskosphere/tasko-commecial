@@ -19,6 +19,11 @@ MODULE_FLAG = "can_access_meetrix"
 PAGE_FLAG = "can_view_meetrix"
 
 
+def tenant_db():
+    """Request/tenant-routed database (ClientSync clients and other tenant collections)."""
+    return _dependencies.db
+
+
 def raw_db():
     database = getattr(_dependencies, "_raw_db", None)
     return database if database is not None else _dependencies.db

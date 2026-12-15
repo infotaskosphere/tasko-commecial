@@ -20,6 +20,7 @@ export const meetrixApi = {
   session: (id) => d(api.get(`${B}/sessions/${id}`, T)),
   folders: () => d(api.get(`${B}/folders`, T)),
   fileSessions: (body) => d(api.post(`${B}/sessions/file`, body, T)),
+  classify: (ids, force = false) => d(api.post(`${B}/sessions/classify`, { ids, force }, { timeout: 120000 })),
   purgeEmpty: () => d(api.post(`${B}/sessions/purge-empty`, {}, T)),
   createSession: (body) => d(api.post(`${B}/sessions`, body, T)),
   saveSession: (id, body) => d(api.put(`${B}/sessions/${id}`, body, T)),

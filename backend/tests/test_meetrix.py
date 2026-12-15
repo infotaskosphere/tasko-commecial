@@ -236,3 +236,53 @@ def test_hide_empty_keeps_empty_recordings_out_of_folder_lists():
         client.put(f"/api/meetrix/sessions/{keep['id']}", headers=h, json={"segments": [{"text": "hello", "engine": "browser"}], "duration_sec": 5, "status": "done"})
         items = client.get("/api/meetrix/sessions", headers=h, params={"type": "meeting", "hide_empty": True, "unfiled": True}).json()["items"]
         assert [i["id"] for i in items] == [keep["id"]]
+
+
+def test_company_and_meeting_type_are_read_from_the_conversation():
+    from backend.meetrix import ai
+
+    clients = [{"id": "c1", "name": "Adajan Health Care Ltd"}, {"id": "c2", "name": "Mehta Diagnostics Pvt Ltd"}, {"id": "c3", "name": "Eritara"}]
+    text = "Welcome everyone to the board meeting of Adajan Health Care Limited. Quorum is present. Adajan Health Care will file the returns."
+    got = ai.heuristic_company(text, clients)
+    assert got["id"] == "c1" and got["confidence"] >= 0.7
+    assert ai.heuristic_meeting_type(text) == "Board Meeting"
+    assert ai.heuristic_meeting_type("This is the annual general meeting of members") == "AGM"
+    assert ai.heuristic_company("we talked about lunch", clients) == {}
+    assert ai.heuristic_company("Eritara sales report", clients)["id"] == "c3"
+    assert ai.heuristic_company("the Co and Ltd words only", clients) == {}
+
+
+def test_meetings_file_themselves_from_what_was_said():
+    with swapped_database("mx_auto") as (app, raw, dep):
+        seed_company(raw, "co-a", "Auto Co"); _buy_meetrix(raw, "co-a")
+        run(raw["clients"].insert_many([{"id": "c1", "company_id": "co-a", "company_name": "Adajan Health Care Ltd"},
+                                        {"id": "c2", "company_id": "co-a", "company_name": "Mehta Diagnostics Pvt Ltd"},
+                                        {"id": "x9", "company_id": "other-co", "company_name": "Secret Other Tenant Ltd"}]))
+        client = TestClient(app); h = headers(dep, "co-a-admin")
+        client.put("/api/meetrix/prefs", headers=h, json={"accepted": True, "mic": True, "informed_participants": True})
+
+        def meeting(text, title=""):
+            s = client.post("/api/meetrix/sessions", headers=h, json={"type": "meeting", "title": title, "participants_informed": True}).json()
+            client.put(f"/api/meetrix/sessions/{s['id']}", headers=h, json={"segments": [{"text": text, "engine": "browser"}], "duration_sec": 90, "status": "done"})
+            return s["id"]
+
+        a = meeting("Board meeting of Adajan Health Care Limited, quorum is present, Adajan Health Care approved the accounts")
+        b = meeting("Call with Mehta Diagnostics about GST registration, Mehta Diagnostics wants an audit")
+        c = meeting("Meeting with Secret Other Tenant Ltd about their audit", title="Custom title")
+        d = meeting("We talked about lunch and the weather today")
+        r = client.post("/api/meetrix/sessions/classify", headers=h, json={"ids": [a, b, c, d]}).json()
+        by = {x["id"]: x for x in r["results"]}
+        assert r["filed"] == 2
+        assert by[a]["filed"] and by[a]["client_name"] == "Adajan Health Care Ltd" and by[a]["meeting_type"] == "Board Meeting"
+        assert by[b]["filed"] and by[b]["client_name"] == "Mehta Diagnostics Pvt Ltd" and by[b]["meeting_type"] == "Client Meeting"
+        assert not by[c]["filed"] and not by[d]["filed"]          # another tenant's client is never used
+        ga = client.get(f"/api/meetrix/sessions/{a}", headers=h).json()
+        assert ga["title"] == "Board Meeting of Adajan Health Care Ltd" and ga["filed_by"] == "auto"
+        assert client.get(f"/api/meetrix/sessions/{c}", headers=h).json()["title"] == "Custom title"
+        tree = client.get("/api/meetrix/folders", headers=h).json()
+        assert [x["client_name"] for x in tree["companies"]] == ["Adajan Health Care Ltd", "Mehta Diagnostics Pvt Ltd"] and tree["unfiled"] == 2
+
+        # a person's own filing is never overwritten by the reader
+        client.put(f"/api/meetrix/sessions/{b}", headers=h, json={"client_name": "Eritara", "client_id": "c3", "meeting_type": "AGM"})
+        again = client.post("/api/meetrix/sessions/classify", headers=h, json={"ids": [b]}).json()["results"][0]
+        assert again["filed"] is False and again["reason"] == "already_filed"
