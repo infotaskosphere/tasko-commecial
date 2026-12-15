@@ -180,8 +180,27 @@ def source_warnings(ds: dict, hsn: Dict[str, list], g9: Form) -> List[dict]:
 def unit_mismatch_warnings(ds: dict, g9: Form) -> List[dict]:
     """Ask for confirmation when the books' turnover is almost exactly 100 / 1,000 / 1 lakh / 1 crore times smaller (or larger)
     than the turnover on the returns, which is what unscaled "in hundreds / thousands / lakhs" statements look like."""
+    from .parsers import tb_sales
     from .tables import fs_revenue
     out: List[dict] = []
+    # the trial balance and the audited statements describe the same books: they must agree
+    try:
+        fs_rev, tb_rev = float(ds["fs"].get("revenue_from_operations") or 0), tb_sales(ds.get("tb") or [])
+    except Exception:
+        fs_rev, tb_rev = 0.0, None
+    if fs_rev > 0 and tb_rev and tb_rev > 0 and abs(fs_rev - tb_rev) > max(1000.0, fs_rev * 0.005):
+        ratio = tb_rev / fs_rev
+        factor = next(((f, n) for f, n in ((1e2, "hundreds"), (1e3, "thousands"), (1e5, "lakhs"), (1e7, "crores"))
+                       for r in (ratio, 1 / ratio) if abs(r - f) / f <= 0.02), None)
+        if factor:
+            out.append({"where": "Trial balance vs audited statements",
+                        "msg": f"Sales in the trial balance (₹{tb_rev:,.2f}) and revenue in the audited statements (₹{fs_rev:,.2f}) differ by "
+                               f"exactly {int(factor[0]):,} times. One of the two files is probably in {factor[1]}. Choose the unit "
+                               f"printed on that file (\"Amounts are in\") and upload it again."})
+        else:
+            out.append({"where": "Trial balance vs audited statements",
+                        "msg": f"Sales in the trial balance (₹{tb_rev:,.2f}) and revenue in the audited statements (₹{fs_rev:,.2f}) do not agree "
+                               f"(difference ₹{abs(tb_rev - fs_rev):,.2f}). Check that both files are for the same company and year."})
     try:
         books, filed = fs_revenue(ds), g9.f("5N", "txval")
     except Exception:

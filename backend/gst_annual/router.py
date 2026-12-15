@@ -178,7 +178,7 @@ async def _store_doc(rid: str, parsed: dict, user: User, source: str = "upload")
         await db.gst_annual_records.insert_one({"id": f"{did}:{i // CHUNK}", "return_id": rid, "doc_id": did, "seq": i // CHUNK,
                                                 "records": records[i:i + CHUNK]})
     doc.pop("_id", None)
-    doc["meta"] = {k: v for k, v in (doc.get("meta") or {}).items() if k in ("periods", "figures", "multiplier", "columns", "nil", "sources", "previous_year", "units")}
+    doc["meta"] = {k: v for k, v in (doc.get("meta") or {}).items() if k in ("periods", "figures", "multiplier", "columns", "nil", "sources", "previous_year", "units", "unit", "unit_source", "sales", "totals")}
     return doc
 
 
@@ -190,26 +190,39 @@ _PARSE_LOCK = asyncio.Lock()
 _HEAVY_EXT = (".pdf", ".zip", ".rar", ".7z", ".tar", ".tgz", ".gz")
 
 
-def _parse_and_release(filename: str, content: bytes, hint: Optional[str]) -> List[dict]:
+def _parse_and_release(filename: str, content: bytes, hint: Optional[str], unit: Optional[float] = None) -> List[dict]:
     from . import portal_files as PF
     heavy = (filename or "").lower().endswith(_HEAVY_EXT) or content[:5] == b"%PDF-" or content[:2] == b"PK" \
         or content[:4] == b"Rar!" or len(content) > 2_000_000
     try:
-        return list(P.parse_file(filename, content, hint))
+        return list(P.parse_file(filename, content, hint, unit=unit))
     finally:
         if heavy:  # only PDFs / archives / big files leave a large freed heap behind
             PF.release_memory()
 
 
-async def _parse_off_loop(filename: str, content: bytes, hint: Optional[str]) -> List[dict]:
+async def _parse_off_loop(filename: str, content: bytes, hint: Optional[str], unit: Optional[float] = None) -> List[dict]:
     """Parse in a worker thread so a long PDF/ZIP upload never freezes the server for everyone else
     (logins and other pages keep answering while a GSTR file is being read)."""
     async with _PARSE_LOCK:
-        return await asyncio.to_thread(_parse_and_release, filename, content, hint)
+        return await asyncio.to_thread(_parse_and_release, filename, content, hint, unit)
+
+
+_UNIT_CHOICES = {"rupees": 1.0, "hundreds": 1e2, "thousands": 1e3, "lakhs": 1e5, "millions": 1e6, "crores": 1e7}
+
+
+def unit_from_choice(value: Optional[str]) -> Optional[float]:
+    """The unit picked on the upload screen ("rupees", "hundreds", …) as a multiplier; empty / "auto" = read it from the file."""
+    v = (value or "").strip().lower()
+    if v in ("", "auto", "detect"):
+        return None
+    if v in _UNIT_CHOICES:
+        return _UNIT_CHOICES[v]
+    raise HTTPException(400, "Unit must be one of: auto, rupees, hundreds, thousands, lakhs, millions, crores.")
 
 
 async def ingest(rid: str, items: List[tuple], user: Any, hint: Optional[str] = None, source: str = "upload",
-                 reject_other_gstin: bool = False) -> List[dict]:
+                 reject_other_gstin: bool = False, unit: Optional[float] = None) -> List[dict]:
     """Parse and store files for one return. *items* are (filename, bytes). Used by uploads, the browser
     connector, the GSP fetch and bulk ZIP routing, so every route behaves the same (dedup by checksum,
     GSTIN check, audit trail)."""
@@ -221,7 +234,7 @@ async def ingest(rid: str, items: List[tuple], user: Any, hint: Optional[str] = 
         if len(content) > MAX_UPLOAD:
             out.append({"filename": filename, "doc_type": "UNKNOWN", "warnings": ["File is larger than 80 MB."]})
             continue
-        for parsed in await _parse_off_loop(filename or "file", content, hint):
+        for parsed in await _parse_off_loop(filename or "file", content, hint, unit):
             if parsed["checksum"] in existing:
                 out.append({"filename": parsed["filename"], "doc_type": parsed["doc_type"], "label": parsed.get("label"),
                             "duplicate": True, "warnings": ["Already uploaded (same file)."]})
@@ -242,10 +255,11 @@ async def ingest(rid: str, items: List[tuple], user: Any, hint: Optional[str] = 
 
 
 @router.post("/returns/{rid}/upload")
-async def upload(rid: str, files: List[UploadFile] = File(...), doc_type: str = Form(""),
+async def upload(rid: str, files: List[UploadFile] = File(...), doc_type: str = Form(""), unit: str = Form(""),
                  current_user: User = Depends(get_current_user)):
+    chosen = unit_from_choice(unit)
     items = [(f.filename or "file", await f.read()) for f in files]
-    return {"documents": await ingest(rid, items, current_user, doc_type)}
+    return {"documents": await ingest(rid, items, current_user, doc_type, unit=chosen)}
 
 
 def _gstin_warning(parsed: dict, gstin: str) -> Optional[str]:

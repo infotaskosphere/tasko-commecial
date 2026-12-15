@@ -239,11 +239,11 @@ const UPLOAD_GROUPS = [
   },
   {
     id: 'fin', title: 'Financials (for GSTR-9C)', tone: 'emerald', icon: FileText,
-    sub: 'Needed for the turnover and ITC reconciliation in GSTR-9C.',
+    sub: 'Trial balance and audited statements are required — GSTR-9C turnover (Table 5A) is read from them.',
     items: [
-      { key: 'tb', type: 'TRIAL_BALANCE', label: 'Trial balance', hint: 'Year-end, with advances and unbilled revenue ledgers', accept: '.xlsx,.xls,.xlsm,.csv', expect: ['TRIAL_BALANCE'] },
-      { key: 'far', type: 'FIXED_ASSET_REGISTER', label: 'Fixed asset register', hint: 'Identifies capital-goods ITC (Table 6B)', accept: '.xlsx,.xls,.xlsm,.csv', expect: ['FIXED_ASSET_REGISTER'] },
-      { key: 'fs', type: 'AUDITED_FINANCIALS_PDF', label: 'Audited financial statements', hint: 'PDF — figures in ₹, lakhs or crores are read correctly', accept: '.pdf', expect: ['AUDITED_FINANCIALS_PDF'] },
+      { key: 'tb', type: 'TRIAL_BALANCE', label: 'Trial balance', hint: 'Year-end closing trial balance — Excel, CSV or PDF from Tally, Busy, Marg', accept: '.xlsx,.xls,.xlsm,.csv,.pdf', expect: ['TRIAL_BALANCE'], required: true, unit: true },
+      { key: 'far', type: 'FIXED_ASSET_REGISTER', label: 'Fixed asset register', hint: 'Identifies capital-goods ITC (Table 6B)', accept: '.xlsx,.xls,.xlsm,.csv', expect: ['FIXED_ASSET_REGISTER'], unit: true },
+      { key: 'fs', type: 'AUDITED_FINANCIALS_PDF', label: 'Audited financial statements', hint: 'PDF — figures in ₹, hundreds, thousands, lakhs or crores are read correctly', accept: '.pdf', expect: ['AUDITED_FINANCIALS_PDF'], required: true, unit: true },
     ],
   },
 ];
@@ -253,6 +253,7 @@ const ZONE_TONE = {
   emerald: { ring: 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-500/10', icon: 'text-emerald-600 bg-emerald-100 dark:bg-emerald-500/20 dark:text-emerald-300', chip: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200', bar: 'bg-emerald-500' },
   slate: { ring: 'border-indigo-400 bg-indigo-50/60 dark:bg-indigo-500/10', icon: 'text-indigo-600 bg-indigo-100 dark:bg-indigo-500/20 dark:text-indigo-300', chip: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200', bar: 'bg-indigo-500' },
 };
+const UNIT_OPTIONS = [['', 'Detect from file'], ['rupees', 'Rupees'], ['hundreds', 'Hundreds'], ['thousands', 'Thousands'], ['lakhs', 'Lakhs'], ['crores', 'Crores']];
 const DEFAULT_SETTINGS = { tolerance: 1, fuzzy: true, auto_ai: true, auto_reasons: true };
 
 export default function GSTAnnualReturns({ focus = 'gstr9', view = 'new', onViewChange, clients = [], ClientSelector, lookupGstin, onOpenConnect }) {
@@ -311,7 +312,7 @@ function Toggle({ checked, onChange, label, sub }) {
   );
 }
 
-function MultiDropZone({ item, tone, files, onAdd, onRemove }) {
+function MultiDropZone({ item, tone, files, onAdd, onRemove, unit, onUnit }) {
   const ref = useRef(null);
   const [drag, setDrag] = useState(false);
   const t = ZONE_TONE[tone];
@@ -348,6 +349,15 @@ function MultiDropZone({ item, tone, files, onAdd, onRemove }) {
           {files.length > 8 && <span className="text-[10px] text-slate-400 self-center">+{files.length - 8} more</span>}
         </div>
       )}
+      {item.unit && onUnit && (
+        <div className="mt-3 flex items-center gap-2 text-[11px] text-slate-500" onClick={(e) => e.stopPropagation()}>
+          <span>Amounts are in</span>
+          <select value={unit || ''} onChange={(e) => onUnit(e.target.value)}
+            className="text-[11px] px-2 py-1 rounded-md border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200">
+            {UNIT_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </div>
+      )}
     </div>
   );
 }
@@ -358,6 +368,7 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
   const [co, setCo] = useState({ legal_name: '', gstin: '', pan: '', address: '', phone: '', email: '', fy: fys[0], aggregate_turnover: '', registration_type: 'Regular' });
   const [files, setFiles] = useState({});
   const [bulk, setBulk] = useState([]);
+  const [units, setUnits] = useState({});
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [showSettings, setShowSettings] = useState(false);
   const [lookup, setLookup] = useState('');
@@ -416,6 +427,8 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
 
   const totalFiles = Object.values(files).reduce((s, l) => s + l.length, 0) + bulk.length;
   const hasCore = (files.g1?.length && files.g3b?.length) || bulk.length > 0;
+  // the trial balance and the audited statements are compulsory (a ZIP / mixed upload may carry them)
+  const missingFin = bulk.length === 0 ? [!files.tb?.length && 'Trial balance', !files.fs?.length && 'Audited financial statements'].filter(Boolean) : [];
   const steps = [
     { label: 'Taxpayer', done: gstinOk && !!co.fy },
     { label: 'Documents', done: totalFiles > 0 },
@@ -451,11 +464,12 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
         await api.patch(`/gst-annual/returns/${rid}`, rest);
         upd('ws', { state: 'ok', detail: 'A workspace for this GSTIN and year already existed — new files are added to it' });
       }
-      const send = async (id, list, hint, expect) => {
+      const send = async (id, list, hint, expect, unit) => {
         upd(id, { state: 'run' });
         const fd = new FormData();
         list.forEach((f) => fd.append('files', f));
         fd.append('doc_type', hint || '');
+        if (unit) fd.append('unit', unit);
         const { data } = await api.post(`/gst-annual/returns/${rid}/upload`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000 });
         const docs = data.documents || [];
         const unknown = docs.filter((d) => d.doc_type === 'UNKNOWN').length;
@@ -465,9 +479,21 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
         if (dup) bits.push(`${dup} already uploaded`);
         if (other.length) bits.push(`${other.length} looked like ${[...new Set(other.map((d) => d.label || d.doc_type))].join(', ')} and were filed as that`);
         if (unknown) bits.push(`${unknown} not recognised`);
-        upd(id, { state: unknown ? 'warn' : 'ok', detail: bits.join(' · ') });
+        // read-back: the unit used and the headline figure, so a wrong unit is seen at once
+        const inr = (v) => `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+        docs.forEach((d) => {
+          const m = d.meta || {};
+          if (d.doc_type === 'TRIAL_BALANCE') bits.push(`unit: ${m.unit_source || 'rupees'}${m.sales != null ? ` · sales read ${inr(m.sales)}` : ''}`);
+          if (d.doc_type === 'AUDITED_FINANCIALS_PDF') {
+            const rev = m.figures?.revenue_from_operations;
+            bits.push(`unit: ${m.multiplier && m.multiplier !== 1 ? `×${m.multiplier} applied` : 'rupees'}${rev != null ? ` · revenue read ${inr(rev)}` : ''}`);
+          }
+        });
+        const warn = docs.flatMap((d) => d.warnings || []).filter((w) => !/already uploaded/i.test(w));
+        if (warn.length) bits.push(warn[0]);
+        upd(id, { state: unknown || warn.length ? 'warn' : 'ok', detail: bits.join(' · ') });
       };
-      for (const s of plan.filter((p) => p.item)) await send(s.id, files[s.item.key], s.item.type, s.item.expect);
+      for (const s of plan.filter((p) => p.item)) await send(s.id, files[s.item.key], s.item.type, s.item.expect, units[s.item.key]);
       if (bulk.length) await send('bulk', bulk, '', null);
       upd('recon', { state: 'run' });
       let data = (await api.get(`/gst-annual/returns/${rid}/compute`)).data;
@@ -583,7 +609,8 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
                 </div>
                 <div className={`grid grid-cols-1 tablet:grid-cols-2 ${g.items.length === 3 ? 'lg:grid-cols-3' : ''} gap-3`}>
                   {g.items.map((it) => (
-                    <MultiDropZone key={it.key} item={it} tone={g.tone} files={files[it.key] || []} onAdd={(l) => addFiles(it.key, l)} onRemove={(i) => removeFile(it.key, i)} />
+                    <MultiDropZone key={it.key} item={it} tone={g.tone} files={files[it.key] || []} onAdd={(l) => addFiles(it.key, l)} onRemove={(i) => removeFile(it.key, i)}
+                      unit={units[it.key]} onUnit={(v) => setUnits((u) => ({ ...u, [it.key]: v }))} />
                   ))}
                 </div>
               </div>
@@ -626,13 +653,13 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
         </Section>
 
         <div className="pt-6 flex flex-col tablet:flex-row tablet:items-center gap-3">
-          <button onClick={generate} disabled={!gstinOk || !co.fy || !totalFiles || !!run}
+          <button onClick={generate} disabled={!gstinOk || !co.fy || !totalFiles || missingFin.length > 0 || !!run}
             className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:from-slate-200 disabled:to-slate-200 dark:disabled:from-slate-700 dark:disabled:to-slate-700 disabled:text-slate-400 text-white text-sm font-semibold shadow-lg shadow-indigo-500/20 disabled:shadow-none transition-all">
             {run ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
             Generate GSTR-9 &amp; GSTR-9C
           </button>
           <p className="text-xs text-slate-500">
-            {!gstinOk ? 'Enter a valid GSTIN to continue.' : !totalFiles ? 'Add at least the GSTR-1 and GSTR-3B files.' : !hasCore ? 'GSTR-1 and GSTR-3B are needed for most tables — the rest will be left for manual entry.' : 'Saved to history automatically. Nothing is filed on the portal.'}
+            {!gstinOk ? 'Enter a valid GSTIN to continue.' : !totalFiles ? 'Add at least the GSTR-1 and GSTR-3B files.' : missingFin.length ? `Required before you can generate: ${missingFin.join(' and ')}.` : !hasCore ? 'GSTR-1 and GSTR-3B are needed for most tables — the rest will be left for manual entry.' : 'Saved to history automatically. Nothing is filed on the portal.'}
           </p>
         </div>
       </motion.div>
@@ -1169,6 +1196,7 @@ function Coverage({ label, have, months }) {
 function UploadStep({ ret, rid, onChanged, onNext, onOpenConnect }) {
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('');
+  const [unit, setUnit] = useState('');
   const [drag, setDrag] = useState(false);
   const [results, setResults] = useState([]);
   const [sessionsOpen, setSessionsOpen] = useState(false);
@@ -1187,6 +1215,7 @@ function UploadStep({ ret, rid, onChanged, onNext, onOpenConnect }) {
     const fd = new FormData();
     [...files].forEach((f) => fd.append('files', f));
     fd.append('doc_type', hint);
+    if (unit) fd.append('unit', unit);
     try {
       const { data } = await api.post(`/gst-annual/returns/${rid}/upload`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000 });
       setResults(data.documents || []);
@@ -1236,6 +1265,10 @@ function UploadStep({ ret, rid, onChanged, onNext, onOpenConnect }) {
             <select className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 dark:text-slate-200" value={hint} onChange={(e) => setHint(e.target.value)}>
               {DOC_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
+            <span className="text-[11px] text-slate-500 ml-2" title="For trial balance, fixed asset register and audited statements">Amounts are in</span>
+            <select className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 dark:text-slate-200" value={unit} onChange={(e) => setUnit(e.target.value)}>
+              {UNIT_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
             <button className={`${btnGhost} ml-auto`} onClick={() => setSessionsOpen(true)}><Link2 className="h-3.5 w-3.5" />Use a saved GST Sphere 2B reconciliation</button>
           </div>
           {results.length > 0 && (
@@ -1245,6 +1278,7 @@ function UploadStep({ ret, rid, onChanged, onNext, onOpenConnect }) {
                   {r.duplicate ? <RotateCcw className="h-3.5 w-3.5 text-slate-400" /> : r.doc_type === 'UNKNOWN' ? <AlertTriangle className="h-3.5 w-3.5 text-amber-500" /> : <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
                   <span className="font-medium">{r.filename}</span><span className="text-slate-400">→ {r.label || r.doc_type}</span>
                   {r.record_count != null && <span className="text-slate-400">· {r.record_count} records</span>}
+                  {r.doc_type === 'TRIAL_BALANCE' && r.meta?.unit_source && <span className="text-slate-500">· unit: {r.meta.unit_source}{r.meta.sales != null ? ` · sales read ₹${Number(r.meta.sales).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : ''}</span>}
                   {(r.warnings || []).map((w, j) => <span key={j} className="text-amber-600">· {w}</span>)}
                 </div>
               ))}

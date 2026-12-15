@@ -709,6 +709,156 @@ def parse_fixed_assets(rows: List[List[Any]], hi: int, unit: float = 1.0) -> Lis
     return out
 
 
+# ── Trial balance printed as a PDF (Tally / Busy / Marg "Trial Balance") ──────────
+
+_TB_AMOUNT = re.compile(r"^\(?-?\d[\d,]*(?:\.\d+)?\)?$")
+_TB_SKIP = ("trialbalance", "carriedover", "broughtforward", "continued", "page", "particulars", "closingbalance", "openingbalance")
+
+
+def _tb_lines(page) -> List[List[dict]]:
+    """The words of a page grouped into lines (top to bottom), each line left to right."""
+    words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
+    words.sort(key=lambda w: (round(w["top"]), w["x0"]))
+    lines: List[List[dict]] = []
+    for w in words:
+        if lines and abs(lines[-1][0]["top"] - w["top"]) <= 3:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    return [sorted(ln, key=lambda w: w["x0"]) for ln in lines]
+
+
+def tb_sales(ledgers: List[dict]) -> Optional[float]:
+    """Turnover shown by the sales ledgers of a trial balance (credit less debit), or None when there are none."""
+    rev, hit = 0.0, False
+    for row in ledgers:
+        name = f"{row.get('ledger', '')} {row.get('group', '')}".lower()
+        if any(w in name for w in ("sales", "revenue from operations", "income from services", "service income",
+                                   "professional fees received", "fees received", "turnover")) \
+                and "purchase" not in name and "return" not in name:
+            rev += float(row.get("credit") or 0) - float(row.get("debit") or 0)
+            hit = True
+    return r2(rev) if hit else None
+
+
+def parse_trial_balance_pdf(content: bytes, unit: Optional[float] = None) -> Dict[str, Any]:
+    """A trial balance printed to PDF: groups at the left margin, their ledgers indented under them, a Debit and a
+    Credit column. Only the lowest lines (the ledgers) are kept, each tagged with the group it sits under, so a group
+    total and the ledgers under it are never counted twice. The unit comes from the heading ("In ₹ Hundreds"), else
+    from *unit* (the one the user chose), else the figures are taken as rupees and the result says so."""
+    import pdfplumber
+
+    entries: List[dict] = []
+    printed: Optional[Dict[str, float]] = None
+    declared: Optional[float] = None
+    heading_seen = False
+    dr_x = cr_x = dr_x0 = None
+    warnings: List[str] = []
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        pages = pdf.pages[:80]
+        for page in pages:
+            page_rows: List[dict] = []
+            for line in _tb_lines(page):
+                text = " ".join(w["text"] for w in line)
+                low = text.lower()
+                squeezed = re.sub(r"\s+", "", low)
+                # the column headings (the right-most Debit / Credit pair is the closing balance)
+                heads = [w for w in line if w["text"].lower() in ("debit", "credit")]
+                if heads and len(heads) == len(line.copy()) - sum(1 for w in line if w["text"].lower() in ("closing", "balance", "opening", "transactions")):
+                    drs = [w for w in heads if w["text"].lower() == "debit"]
+                    crs = [w for w in heads if w["text"].lower() == "credit"]
+                    if drs and crs:
+                        dr_x, cr_x, dr_x0 = drs[-1]["x1"], crs[-1]["x1"], drs[-1]["x0"]
+                    continue
+                if not heading_seen or not page_rows:
+                    u = _unit_on_line(text)
+                    if u is not None and declared is None:
+                        declared = u
+                # trailing amounts (right of the name area), with an optional Dr / Cr marker after each
+                toks: List[tuple] = []
+                i = len(line) - 1
+                limit = (dr_x0 - 80) if dr_x0 is not None else 0
+                while i >= 0:
+                    w = line[i]
+                    side = None
+                    if w["text"].lower().rstrip(".") in ("dr", "cr") and i > 0:
+                        side = w["text"].lower().rstrip(".")
+                        i -= 1
+                        w = line[i]
+                    if _TB_AMOUNT.match(w["text"]) and w["x0"] >= limit and (re.search(r"[.,]", w["text"]) or side):
+                        toks.insert(0, (w, side))
+                        i -= 1
+                        continue
+                    break
+                name_words = line[: i + 1] if toks else line
+                name = " ".join(w["text"] for w in name_words).strip()
+                sq = re.sub(r"\s+", "", name.lower())
+                if not toks or not name:
+                    continue
+                vals = []
+                for w, side in toks:
+                    v = abs(num(w["text"]))
+                    if side:
+                        col = "cr" if side == "cr" else "dr"
+                    elif dr_x is not None and cr_x is not None:
+                        col = "dr" if abs(w["x1"] - dr_x) <= abs(w["x1"] - cr_x) else "cr"
+                    else:
+                        col = "dr"
+                    vals.append((col, v))
+                # keep only the closing pair when several columns print (opening / transactions / closing)
+                dr = sum(v for c, v in vals[-2:] if c == "dr")
+                cr = sum(v for c, v in vals[-2:] if c == "cr")
+                if sq.startswith("grandtotal") or (sq.startswith("total") and len(sq) <= 6):
+                    printed = {"debit": dr, "credit": cr}
+                    continue
+                if any(sq.startswith(k) for k in _TB_SKIP):
+                    continue
+                page_rows.append({"name": name, "x0": name_words[0]["x0"], "dr": dr, "cr": cr})
+            # indentation → level, per page (a group sits at the left margin, its ledgers further right)
+            xs = sorted({round(r["x0"], 1) for r in page_rows})
+            levels: List[float] = []
+            for x in xs:
+                if not levels or x - levels[-1] > 3:
+                    levels.append(x)
+            for r in page_rows:
+                r["level"] = max(i for i, lx in enumerate(levels) if r["x0"] - lx > -3)
+            entries.extend(page_rows)
+            heading_seen = True
+
+    if not entries:
+        return {"ledgers": [], "unit": 1.0, "unit_source": "", "warnings": [
+            "No trial balance lines could be read from this PDF. If it is a scan, upload the Excel or text PDF instead."]}
+
+    factor = unit if unit else (declared if declared else 1.0)
+    source = "chosen by you" if unit else (f"declared in the heading ({_UNIT_NAMES.get(declared, 'rupees')})" if declared else "no unit line found, taken as rupees")
+    ledgers: List[dict] = []
+    stack: List[dict] = []
+    for idx, e in enumerate(entries):
+        while stack and stack[-1]["level"] >= e["level"]:
+            stack.pop()
+        nxt = entries[idx + 1] if idx + 1 < len(entries) else None
+        is_leaf = not (nxt and nxt["level"] > e["level"])
+        if is_leaf:
+            dr, cr = e["dr"] * factor, e["cr"] * factor
+            ledgers.append({"ledger": e["name"], "group": stack[-1]["name"] if stack else e["name"],
+                            "head": stack[0]["name"] if stack else e["name"],
+                            "debit": r2(dr), "credit": r2(cr), "net": r2(dr - cr)})
+        stack.append(e)
+
+    tot_dr, tot_cr = r2(sum(r["debit"] for r in ledgers)), r2(sum(r["credit"] for r in ledgers))
+    if printed:
+        pd_, pc_ = r2(printed["debit"] * factor), r2(printed["credit"] * factor)
+        if abs(pd_ - tot_dr) > 1 or abs(pc_ - tot_cr) > 1:
+            warnings.append(f"The ledgers read add up to Dr {tot_dr:,.2f} / Cr {tot_cr:,.2f} but the printed Grand Total is "
+                            f"Dr {pd_:,.2f} / Cr {pc_:,.2f}. Some lines may have been missed — check this trial balance.")
+    else:
+        warnings.append("No Grand Total line was found to check the ledgers against.")
+    if abs(tot_dr - tot_cr) > 1:
+        warnings.append(f"Debits ({tot_dr:,.2f}) and credits ({tot_cr:,.2f}) do not match — a trial balance must tally.")
+    return {"ledgers": ledgers, "unit": factor, "unit_source": source, "warnings": warnings,
+            "totals": {"debit": tot_dr, "credit": tot_cr}, "sales": tb_sales(ledgers)}
+
+
 # ── PDFs ─────────────────────────────────────────────────────────────────────
 
 # Captions read from the statement of profit and loss / balance sheet (matched at the start of a line).
@@ -787,11 +937,11 @@ def _amount(tok: str) -> Optional[float]:
     return v
 
 
-def _statement_lines(pages: List[str]) -> Tuple[List[dict], List[str]]:
+def _statement_lines(pages: List[str], force_unit: Optional[float] = None) -> Tuple[List[dict], List[str]]:
     """Every line that carries amounts, with its page, section, unit and the amounts converted to rupees."""
     out: List[dict] = []
     units_seen: List[str] = []
-    unit = 1.0
+    unit = force_unit or 1.0
     section = "other"
     for pno, text in enumerate(pages, 1):
         new_section = _section_of(text, section)
@@ -799,13 +949,15 @@ def _statement_lines(pages: List[str]) -> Tuple[List[dict], List[str]]:
             section = new_section
             if section == "tax":
                 unit = 1.0  # income-tax computations are always in rupees
+            elif force_unit and unit == 1.0:
+                unit = force_unit
         for raw in (text or "").splitlines():
             line = raw.strip()
             if not line:
                 continue
             declared = _unit_on_line(line)
             if declared is not None and section != "tax":
-                unit = declared
+                unit = force_unit or declared
                 units_seen.append(f"p{pno}: {line[:60]} → ×{int(declared) if declared >= 1 else declared}")
                 continue
             m = _LINE_RE.match(line)
@@ -847,7 +999,7 @@ def _pick_line(lines: List[dict], pattern: str, sections: Tuple[str, ...]) -> Op
     return None
 
 
-def parse_financials_pdf(content: bytes) -> Dict[str, Any]:
+def parse_financials_pdf(content: bytes, unit: Optional[float] = None) -> Dict[str, Any]:
     """Audited financial statements: every page and every amount line, read with the unit that applies where it
     stands ("In ` Hundreds", "₹ in lakhs", … or rupees), then the headline figures GSTR-9C needs, cross-checked."""
     import pdfplumber
@@ -862,7 +1014,7 @@ def parse_financials_pdf(content: bytes) -> Dict[str, Any]:
                 "warnings": ["This PDF has no readable text (a scan). Upload the text PDF of the audited statements, "
                              "or enter turnover in GSTR-9C Table 5A by hand."]}
 
-    lines, units_seen = _statement_lines(pages)
+    lines, units_seen = _statement_lines(pages, unit)
     found: Dict[str, float] = {}
     previous: Dict[str, float] = {}
     sources: Dict[str, str] = {}
@@ -933,6 +1085,8 @@ def detect_pdf(content: bytes) -> str:
         return "UNKNOWN"
     if "gstr-9" in head and ("system computed" in head or "annual return" in head) and "balance sheet" not in head:
         return "SYS_GSTR9_PDF"
+    if "trial balance" in head and "debit" in head and "credit" in head and "balance sheet" not in head:
+        return "TRIAL_BALANCE"
     if any(w in head for w in ("balance sheet", "profit and loss", "statement of profit", "auditor", "financial statements")):
         return "AUDITED_FINANCIALS_PDF"
     return "UNKNOWN"
@@ -971,10 +1125,11 @@ def _pick(hint: Optional[str], detected: str) -> str:
     return detected
 
 
-def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth: int = 0) -> List[Dict[str, Any]]:
+def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth: int = 0, unit: Optional[float] = None) -> List[Dict[str, Any]]:
     """One or more parsed documents (an archive yields one per file inside it)."""
     from . import portal_files as PF
 
+    unit_choice = unit  # the unit the person chose for this upload (None = read it from the file)
     name = (filename or "file").strip()
     low = name.lower()
     base = {"filename": name, "checksum": checksum(content), "size": len(content), "doc_type": "UNKNOWN",
@@ -986,7 +1141,7 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth
     if members is not None:
         out: List[Dict[str, Any]] = []
         for path, data in members:
-            out.extend(parse_file(path.rsplit("/", 1)[-1], data, None, _depth + 1))
+            out.extend(parse_file(path.rsplit("/", 1)[-1], data, None, _depth + 1, unit))
         if not out:
             return [{**base, "warnings": ["The archive has no files in it."], "label": DOC_LABELS["UNKNOWN"]}]
         return out
@@ -1010,7 +1165,7 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth
             if own and kind != "UNKNOWN":
                 doc["meta"]["gstin"] = own
         elif low.endswith(".pdf") or content[:5] == b"%PDF-":
-            _parse_pdf(doc, content, hint, PF)
+            _parse_pdf(doc, content, hint, PF, unit)
         else:
             sheets = _sheets(content, name)
             if PF.is_portal_2b_workbook(sheets):
@@ -1037,15 +1192,18 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth
                         doc["meta"].setdefault("columns", {}).update({f: str(rows[hi][i]) for f, i in cols.items()})
                     elif kind == "TRIAL_BALANCE":
                         doc["doc_type"] = kind
-                        unit = sheet_unit(rows, hi)
+                        unit = unit_choice or sheet_unit(rows, hi)
                         doc["meta"]["ledgers"] = parse_trial_balance(rows, hi, unit or 1.0)
+                        doc["meta"]["unit_source"] = ("chosen by you" if unit_choice else "declared in the sheet heading" if unit
+                                                      else "no unit line found, taken as rupees")
+                        doc["meta"]["sales"] = tb_sales(doc["meta"]["ledgers"])
                         if unit and unit != 1.0:
                             doc["meta"]["unit"] = unit
                             doc["warnings"].append(f"Amounts in this trial balance are in {_UNIT_NAMES.get(unit, unit)}: every figure was "
                                                    f"multiplied by {int(unit):,} to give rupees.")
                     elif kind == "FIXED_ASSET_REGISTER":
                         doc["doc_type"] = kind
-                        unit = sheet_unit(rows, hi)
+                        unit = unit_choice or sheet_unit(rows, hi)
                         doc["meta"]["assets"] = parse_fixed_assets(rows, hi, unit or 1.0)
                         if unit and unit != 1.0:
                             doc["meta"]["unit"] = unit
@@ -1059,7 +1217,7 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth
     return [doc]
 
 
-def _parse_pdf(doc: Dict[str, Any], content: bytes, hint: Optional[str], PF: Any) -> None:
+def _parse_pdf(doc: Dict[str, Any], content: bytes, hint: Optional[str], PF: Any, unit: Optional[float] = None) -> None:
     kind, pt = PF.detect_portal_pdf(content)
     if pt is not None and pt.error and not pt.text.strip():
         doc["warnings"].append(pt.error)
@@ -1084,9 +1242,17 @@ def _parse_pdf(doc: Dict[str, Any], content: bytes, hint: Optional[str], PF: Any
         doc["warnings"].append("GSTR-9 / 9C PDFs are kept for reference; upload the GSTR-9 JSON from the portal for figures.")
     else:
         detected = detect_pdf(content)
-        if detected == "AUDITED_FINANCIALS_PDF" or hint == "AUDITED_FINANCIALS_PDF":
+        if hint == "TRIAL_BALANCE" or (detected == "TRIAL_BALANCE" and hint != "AUDITED_FINANCIALS_PDF"):
+            doc["doc_type"] = "TRIAL_BALANCE"
+            tb = parse_trial_balance_pdf(content, unit)
+            doc["meta"] = {"ledgers": tb["ledgers"], "unit": tb.get("unit", 1.0), "unit_source": tb.get("unit_source", ""),
+                           "totals": tb.get("totals"), "sales": tb.get("sales")}
+            doc["warnings"].extend(tb.get("warnings", []))
+            if not tb["ledgers"]:
+                doc["doc_type"] = "UNKNOWN"
+        elif detected == "AUDITED_FINANCIALS_PDF" or hint == "AUDITED_FINANCIALS_PDF":
             doc["doc_type"] = "AUDITED_FINANCIALS_PDF"
-            doc["meta"] = parse_financials_pdf(content)
+            doc["meta"] = parse_financials_pdf(content, unit)
             doc["warnings"].extend(doc["meta"].pop("warnings", []) or [])
         else:
             doc["warnings"].append("This PDF is not a GSTR-1, GSTR-3B or GSTR-2B from the GST portal, or audited financial "
