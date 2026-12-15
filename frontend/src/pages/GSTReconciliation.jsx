@@ -1434,6 +1434,62 @@ function countMismatchFields(p, b) {
   return { count: fields.length, fields, rcMismatch };
 }
 
+/* ── Carry-forward from the previous month's reconciliation ─────────────────
+   Last month's "In Books Only" invoices that the vendor has filed since (now "In Portal Only"),
+   and last month's "In Portal Only" invoices that are booked now (now "In Books Only"), are matched. */
+function _cfNum(v) { const n = parseFloat(String(v ?? '').replace(/[₹,\s]/g, '')); return isNaN(n) ? 0 : n; }
+function parsePrevReportSheets(XLSXlib, wb) {
+  const out = { portalOnly: [], booksOnly: [] };
+  (wb.SheetNames || []).forEach(name => {
+    const low = name.toLowerCase();
+    const bucket = low.includes('portal only') ? 'portalOnly' : low.includes('books only') ? 'booksOnly' : null;
+    if (!bucket) return;
+    const rows = XLSXlib.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: '' });
+    const hi = rows.findIndex(r => r.some(c => String(c).trim().toLowerCase() === 'gstin') && r.some(c => /invoice no/i.test(String(c))));
+    if (hi < 0) return;
+    const h = rows[hi].map(c => String(c).trim().toLowerCase());
+    const col = (re) => h.findIndex(c => re.test(c));
+    const ci = { g: col(/^gstin$/), n: col(/party/), no: col(/invoice no/), d: col(/invoice date/), v: col(/invoice value/), t: col(/taxable/), i: col(/^igst/), c: col(/^cgst/), s: col(/^sgst/) };
+    rows.slice(hi + 1).forEach(r => {
+      const gstin = String(r[ci.g] ?? '').trim().toUpperCase();
+      const raw = String(r[ci.no] ?? '').trim();
+      if (!gstin || !raw || /^total$/i.test(String(r[0]).trim())) return;
+      out[bucket].push({ gstin, invoiceNoRaw: raw, invoiceNo: normaliseInvoice(raw), invoiceDate: String(r[ci.d] ?? '').trim(),
+        invoiceValue: _cfNum(r[ci.v]), taxableValue: _cfNum(r[ci.t]), igst: _cfNum(r[ci.i]), cgst: _cfNum(r[ci.c]), sgst: _cfNum(r[ci.s]),
+        tradeOrLegalName: ci.n >= 0 ? String(r[ci.n] ?? '').trim() : '' });
+    });
+  });
+  return out;
+}
+function applyCarryForward(res, prev, label) {
+  if (!prev || !res) return { res, count: 0 };
+  // same GSTIN + same invoice number (as normalised, or the last number in it: T3641 = 3641 = B/3641) + value within Rs 1
+  const lastNum = (i) => ((String(i?.invoiceNoRaw || i?.invoiceNo || '').match(/(\d+)\D*$/) || [])[1] || '').replace(/^0+/, '');
+  const normOf = (i) => i?.invoiceNo || normaliseInvoice(i?.invoiceNoRaw);
+  const index = (list) => { const m = new Map(); (list || []).forEach(i => { const k = String(i?.gstin || '').toUpperCase(); if (!m.has(k)) m.set(k, []); m.get(k).push(i); }); return m; };
+  const take = (m, inv) => {
+    const arr = m.get(String(inv?.gstin || '').toUpperCase()); if (!arr) return null;
+    const same = (c) => Math.abs((c.invoiceValue || 0) - (inv.invoiceValue || 0)) <= 1
+      && (normOf(c) === normOf(inv) || (lastNum(c) && lastNum(c) === lastNum(inv)));
+    const at = arr.findIndex(same);
+    return at < 0 ? null : arr.splice(at, 1)[0];
+  };
+  const prevBooks = index(prev.booksOnly), prevPortal = index(prev.portalOnly);
+  const matched = [...(res.matched || [])];
+  let count = 0;
+  const portalOnly = (res.portalOnly || []).filter(r => {
+    const b = take(prevBooks, r.portal); if (!b) return true;
+    matched.push({ key: r.key, portal: r.portal, books: b, carryForward: true, carryFrom: label, carryNote: 'Booked last month, on the portal now' });
+    count++; return false;
+  });
+  const booksOnly = (res.booksOnly || []).filter(r => {
+    const p = take(prevPortal, r.books); if (!p) return true;
+    matched.push({ key: r.key, portal: p, books: r.books, carryForward: true, carryFrom: label, carryNote: 'On the portal last month, booked now' });
+    count++; return false;
+  });
+  return { res: { ...res, matched, portalOnly, booksOnly }, count };
+}
+
 function reconcile(portalData, booksData) {
   // Reset & record raw date formats encountered (powers Date Format Log panel)
   clearDateFormatLog();
@@ -3803,6 +3859,9 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, onBulkMatch, man
                         )}
                         {r.manualMatch && (
                           <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">✓ Manual</span>
+                        )}
+                        {r.carryForward && (
+                          <span title={`${r.carryNote || ''}${r.carryFrom ? ' — ' + r.carryFrom : ''}`} className="px-1 py-0.5 text-[9px] font-bold bg-indigo-600 text-white cursor-help whitespace-nowrap">↪ Carried forward</span>
                         )}
                       </span>
                     )}
@@ -6405,6 +6464,9 @@ export default function GSTReconciliation() {
   const [portalFile,      setPortalFile]       = useState(null);
   const [booksFile,       setBooksFile]        = useState(null);
   const [lastParsedData,  setLastParsedData]   = useState(null); // cached portal+books arrays for Reco Again
+  const [prevReport,   setPrevReport]   = useState(null);   // { label, portalOnly[], booksOnly[] } — previous month's reco
+  const [prevSessions, setPrevSessions] = useState(null);   // saved reconciliations to pick from
+  const [prevBusy,     setPrevBusy]     = useState(false);
   const [period,          setPeriod]           = useState('');
   const [company,         setCompany]          = useState(EMPTY_COMPANY);
   const [loading,         setLoading]          = useState(false);
@@ -7127,7 +7189,7 @@ export default function GSTReconciliation() {
       const booksData  = parseBooksFile(booksWB, booksFile?.name || '');
       setLastParsedData({ portalData, booksData }); // cache for Reco Again
       if (!portalData.length && !booksData.length) { toast.error('Could not parse data from the files. Please check the file formats.'); return; }
-      const res = reconcile(portalData, booksData);
+      const res = withCarryForward(reconcile(portalData, booksData));
       setResults(res);
       setDateLog(getDateFormatLog());
       // Default to first actionable category with records, else matched
@@ -7176,7 +7238,46 @@ export default function GSTReconciliation() {
     } finally { setLoading(false); }
   };
 
-  const handleReset = () => { setPortalFile(null); setBooksFile(null); setResults(null); setPeriod(''); setLoadedSessionId(null); setBaselineSnapshot(null); setSnapshotSaved(false); setSnapshotPrompt(null); setLastParsedData(null); };
+  const loadPrevSessions = async () => {
+    if (prevSessions) return;
+    try { const r = await api.get('/gst-reconciliation/history?limit=100'); setPrevSessions(r.data?.sessions || []); }
+    catch { setPrevSessions([]); toast.error('Could not load saved reconciliations.'); }
+  };
+  const handlePrevFile = async (file) => {
+    if (!file) return;
+    setPrevBusy(true);
+    try {
+      const lib = await getXLSX();
+      const wb = await readWorkbook(file);
+      const parsed = parsePrevReportSheets(lib, wb);
+      if (!parsed.portalOnly.length && !parsed.booksOnly.length) {
+        toast.error('No "In Portal Only" or "In Books Only" sheet found. Upload the Excel report downloaded from the previous month\'s reconciliation.');
+        return;
+      }
+      setPrevReport({ label: file.name.replace(/\.[^.]+$/, ''), source: 'file', ...parsed });
+    } catch (e) { toast.error(`Could not read the previous report: ${e.message}`); }
+    finally { setPrevBusy(false); }
+  };
+  const handlePrevSession = async (id) => {
+    if (!id) { setPrevReport(null); return; }
+    setPrevBusy(true);
+    try {
+      const r = await api.get(`/gst-reconciliation/history/${id}`);
+      const sess = r.data || {}; const full = sess.full_result || sess.fullResult;
+      if (!full) { toast.error('That session was saved without full data.'); return; }
+      setPrevReport({ label: `${sess.client_name || 'Saved'} ${sess.period || ''}`.trim(), source: 'history',
+        portalOnly: (full.portalOnly || []).map(x => x.portal).filter(Boolean), booksOnly: (full.booksOnly || []).map(x => x.books).filter(Boolean) });
+    } catch { toast.error('Could not open that saved reconciliation.'); }
+    finally { setPrevBusy(false); }
+  };
+  const withCarryForward = (res) => {
+    const cf = applyCarryForward(res, prevReport, prevReport?.label);
+    if (cf.count) toast.success(`${cf.count} invoice${cf.count > 1 ? 's' : ''} carried forward from ${prevReport.label} and matched.`);
+    else if (prevReport) toast.info(`Nothing from ${prevReport.label} matched this month's pending invoices.`);
+    return cf.res;
+  };
+
+  const handleReset = () => { setPortalFile(null); setBooksFile(null); setResults(null); setPeriod(''); setLoadedSessionId(null); setBaselineSnapshot(null); setSnapshotSaved(false); setSnapshotPrompt(null); setLastParsedData(null); setPrevReport(null); };
 
   // Re-run reconciliation on the last parsed data (or re-parse files if still available)
   const handleReReconcile = async () => {
@@ -7198,7 +7299,7 @@ export default function GSTReconciliation() {
         setLastParsedData({ portalData, booksData });
       }
       if (!portalData.length && !booksData.length) { toast.error('No data found.'); return; }
-      const res = reconcile(portalData, booksData);
+      const res = withCarryForward(reconcile(portalData, booksData));
       setResults(res);
       setDateLog(getDateFormatLog());
       const defaultTab = res.mismatch?.length ? 'mismatch' : res.portalOnly?.length ? 'portalOnly' : res.booksOnly?.length ? 'booksOnly' : 'matched';
@@ -7801,6 +7902,38 @@ export default function GSTReconciliation() {
                 >
                   <Download className="h-3.5 w-3.5"/> Download Books Template (Tally-compatible .xlsx)
                 </button>
+              </div>
+            </div>
+            <div className="border border-slate-300 dark:border-slate-600 mb-5">
+              <div className="bg-[#0D3B66] text-white px-3 py-2 text-xs font-semibold flex items-center gap-2">
+                Previous month's reconciliation <span className="font-normal opacity-80">optional</span>
+              </div>
+              <div className="p-3 flex flex-col md:flex-row md:items-center gap-3 text-xs">
+                <p className="flex-1 text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Invoices that were <strong>In Books Only</strong> last month and are <strong>In Portal Only</strong> this month (and the other way round) are matched automatically
+                  and marked <strong className="text-indigo-600 dark:text-indigo-400">Carried forward</strong>.
+                </p>
+                <div className="flex flex-col gap-2 md:min-w-[360px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer">
+                      Browse report (.xlsx)
+                      <input type="file" accept=".xlsx,.xls" className="hidden" onChange={e => { handlePrevFile(e.target.files?.[0]); e.target.value = ''; }}/>
+                    </label>
+                    <select onFocus={loadPrevSessions} onMouseDown={loadPrevSessions} onChange={e => handlePrevSession(e.target.value)} value=""
+                      className="text-xs px-2 py-1.5 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 max-w-[230px]" title="Pick a saved reconciliation from History">
+                      <option value="">Or pick from history…</option>
+                      {(prevSessions || []).map(x => <option key={x.id} value={x.id}>{`${x.client_name || 'Reconciliation'} · ${x.period || ''}`}</option>)}
+                    </select>
+                    {prevBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400"/>}
+                  </div>
+                  {prevReport && (
+                    <div className="flex items-center gap-2 border border-emerald-200 bg-emerald-50 dark:bg-emerald-900/20 dark:border-emerald-800 px-2.5 py-1.5 text-[11px]">
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">✔ {prevReport.label}</span>
+                      <span className="text-slate-500">· {prevReport.booksOnly.length} books-only · {prevReport.portalOnly.length} portal-only read</span>
+                      <button type="button" onClick={() => setPrevReport(null)} className="ml-auto text-slate-400 hover:text-rose-500" title="Remove">✕</button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-3">
