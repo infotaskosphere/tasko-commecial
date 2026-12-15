@@ -215,6 +215,7 @@ export default function Login() {
     { name: "CompliGenie", category: "Compliance", logo: "/compligenie-logo.png" },
     { name: "LeadSense", category: "Growth & leads", logo: "/leadsense-logo.png" },
     { name: "AIWeave", category: "AI document intelligence", logo: "/aiweave-logo-lite.png" },
+    { name: "Meetrix", category: "Meetings & voice", logo: "/meetrix/meetrix-logo.png" },
   ];
 
   return (

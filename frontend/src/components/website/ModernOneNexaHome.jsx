@@ -9,6 +9,7 @@ const MODULES = [
   { name: "LeadSense", logo: "/leadsense-logo.png", description: "Manage leads and convert opportunities.", route: "/client-proposals-dashboard", tone: "purple" },
   { name: "People Matrix", logo: "/people-matrix-logo.png", description: "HRMS, attendance, payroll and people.", route: "/people-matrix", tone: "pink" },
   { name: "AIWeave", logo: "/aiweave-logo-lite.png", description: "AI document intelligence for your records.", route: "/aiweave", tone: "violet" },
+  { name: "Meetrix", logo: "/meetrix/meetrix-logo.png", description: "Voice notes, meeting minutes, tasks and leads.", route: "/meetrix", tone: "blue" },
 ];
 
 const BENEFITS = [

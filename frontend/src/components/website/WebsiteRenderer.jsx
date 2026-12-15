@@ -382,6 +382,8 @@ export const HERO_MODULES = [
     description: "Your team, organised: attendance, leave, payroll, recruitment and performance." },
   { key: "aiweave", name: "AIWeave", logo: "/aiweave-logo-lite.png", route: "/aiweave",
     description: "AI that reads your documents and does the busywork: extraction, drafting and smart assistance." },
+  { key: "meetrix", name: "Meetrix", logo: "/meetrix/meetrix-logo.png", route: "/meetrix",
+    description: "Speak and it is done: live transcription, meeting minutes, tasks and leads, with a voice that learns your terms." },
 ];
 
 export const SHOW_SLIDE_EVENT = "website:show-slide";
@@ -598,6 +600,7 @@ export const DEFAULT_ECOSYSTEM = [
   { name: "People Matrix", logo: "/people-matrix-logo.png", description: "People & HRMS" },
   { name: "CompliGenie", logo: "/compligenie-logo.png", description: "Compliance & GST" },
   { name: "LeadSense", logo: "/leadsense-logo.png", description: "Leads & growth" },
+  { name: "Meetrix", logo: "/meetrix/meetrix-logo.png", description: "Meetings & voice" },
   { name: "ONENEXA", logo: "/onenexa-logo.png", description: "Connected business platform" },
 ];
 
