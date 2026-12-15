@@ -3526,23 +3526,95 @@ const CommentCell = React.memo(({ rowKey, comments, onSave }) => {
 
 const GSTIN_CELL_CLASS = 'max-w-[120px] whitespace-nowrap overflow-hidden text-ellipsis font-mono text-[10px]';
 
-const ResultTable = ({ tabId, records, onDelete, onMarkMatched, manualTradeNames, onSaveTradeName, comments, onSaveComment, onRowClick }) => {
+// ── Selection + one-click matching (used by every action list) ──────────────
+const _flDate = (v) => {
+  if (!v) return null;
+  const m = String(v).trim().match(/^(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{1,4})/);
+  if (!m) { const d = new Date(v); return isNaN(d) ? null : d; }
+  const [a, b, c] = [+m[1], +m[2], +m[3]];
+  return a > 31 ? new Date(a, b - 1, c) : new Date(c, b - 1, a);
+};
+const SelBox = ({ state, onClick, title }) => (
+  <button type="button" onClick={onClick} title={title} aria-label={title}
+    style={{ width: 16, height: 16, minWidth: 16, minHeight: 16, padding: 0, borderRadius: 0, boxSizing: 'border-box' }}
+    className={`inline-flex items-center justify-center border text-[11px] leading-none font-bold flex-shrink-0 ${state ? 'bg-[#0D3B66] border-[#0D3B66] text-white' : 'bg-white dark:bg-slate-800 border-slate-400'}`}>
+    {state === 'all' ? '✓' : state === 'some' ? '–' : ''}
+  </button>
+);
+const BulkBar = ({ count, shown, onSelectAll, onClear, onMatch, noun = 'invoices' }) => {
+  const [ask, setAsk] = useState(false);
+  if (!count) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-3 bg-[#0D3B66] text-white px-3 py-2 mb-3 text-xs">
+      <b>{count} selected</b>
+      <span className="opacity-80">of {shown} shown</span>
+      {count < shown && <button type="button" onClick={onSelectAll} className="underline">Select all {shown}</button>}
+      <button type="button" onClick={() => { setAsk(false); onClear(); }} className="underline">Clear</button>
+      <span className="ml-auto flex items-center gap-2">
+        {!ask
+          ? <button type="button" onClick={() => setAsk(true)} className="bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 font-bold">✓ Match selected ({count})</button>
+          : <>
+              <span>Match {count} {noun} as manually confirmed?</span>
+              <button type="button" onClick={() => { onMatch(); setAsk(false); }} className="bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 font-bold">Yes, match</button>
+              <button type="button" onClick={() => setAsk(false)} className="border border-white/60 px-3 py-1.5">Cancel</button>
+            </>}
+      </span>
+    </div>
+  );
+};
+const FLT_INPUT = 'text-xs px-2 py-1.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500';
+const FLT_EMPTY = { party: '', itc: '', from: '', to: '', min: '', max: '', diff: '' };
+
+const ResultTable = ({ tabId, records, onDelete, onMarkMatched, onBulkMatch, manualTradeNames, onSaveTradeName, comments, onSaveComment, onRowClick }) => {
   const [search, setSearch] = useState('');
   const [page, setPage]     = useState(1);
+  const [flt, setFlt]       = useState(FLT_EMPTY);
+  const [sel, setSel]       = useState(() => new Set());
+  const invOf  = (r) => (tabId === 'booksOnly' ? r.books : r.portal);
+  const rowId  = (r) => r.key || `${invOf(r)?.gstin}__${invOf(r)?.invoiceNoRaw || invOf(r)?.invoiceNo}`;
+  const setF   = (k, v) => { setFlt(f => ({ ...f, [k]: v })); setPage(1); };
+  const filtersOn = Object.values(flt).some(Boolean);
+  const partyOptions = [...new Map(records.map(r => { const i = invOf(r); return [i?.gstin || '', `${i?.tradeOrLegalName || manualTradeNames?.[i?.gstin] || ''} ${i?.gstin || ''}`.trim()]; })).entries()]
+    .filter(([g]) => g).sort((a, b) => a[1].localeCompare(b[1]));
   const filtered = records.filter(r => {
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    const inv = tabId === 'booksOnly' ? r.books : r.portal;
-    const manualName = (manualTradeNames?.[inv?.gstin] || '').toLowerCase();
-    return (inv?.gstin||'').toLowerCase().includes(q)
-      || (inv?.invoiceNoRaw||'').toLowerCase().includes(q)
-      || (inv?.tradeOrLegalName||'').toLowerCase().includes(q)
-      || manualName.includes(q);
+    const inv = invOf(r);
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      const manualName = (manualTradeNames?.[inv?.gstin] || '').toLowerCase();
+      const hit = (inv?.gstin||'').toLowerCase().includes(q)
+        || (inv?.invoiceNoRaw||'').toLowerCase().includes(q)
+        || (inv?.tradeOrLegalName||'').toLowerCase().includes(q)
+        || manualName.includes(q);
+      if (!hit) return false;
+    }
+    if (flt.party && (inv?.gstin || '') !== flt.party) return false;
+    if (flt.itc && tabId === 'portalOnly' && String(inv?.itcAvailability || '').toLowerCase() !== flt.itc) return false;
+    if (flt.from || flt.to) {
+      const d = _flDate(inv?.invoiceDate);
+      if (!d) return false;
+      if (flt.from && d < new Date(flt.from)) return false;
+      if (flt.to && d > new Date(flt.to)) return false;
+    }
+    const val = Math.abs(Number(inv?.invoiceValue) || 0);
+    if (flt.min !== '' && val < Number(flt.min)) return false;
+    if (flt.max !== '' && val > Number(flt.max)) return false;
+    if (flt.diff !== '' && tabId === 'mismatch' && Math.max(Math.abs(r.valueDiff || 0), Math.abs(r.taxDiff || 0)) > Number(flt.diff)) return false;
+    return true;
+  });
+  const canSelect = !!onBulkMatch && ['mismatch', 'portalOnly', 'booksOnly'].includes(tabId);
+  const selectedRows = canSelect ? records.filter(r => sel.has(rowId(r))) : [];
+  const selInFiltered = filtered.filter(r => sel.has(rowId(r))).length;
+  const headState = !filtered.length || !selInFiltered ? '' : selInFiltered === filtered.length ? 'all' : 'some';
+  const toggleOne = (r) => setSel(prev => { const n = new Set(prev); const k = rowId(r); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const toggleAll = () => setSel(prev => {
+    const n = new Set(prev);
+    if (headState === 'all') filtered.forEach(r => n.delete(rowId(r))); else filtered.forEach(r => n.add(rowId(r)));
+    return n;
   });
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
   const paged = filtered.slice((page-1)*PAGE_SIZE, page*PAGE_SIZE);
-  const totalValue = records.reduce((s,r)=>s+(tabId==='booksOnly'?r.books:r.portal)?.invoiceValue||0, 0);
-  const totalTax   = records.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.igst||0)+(inv?.cgst||0)+(inv?.sgst||0);}, 0);
+  const totalValue = filtered.reduce((s,r)=>s+(tabId==='booksOnly'?r.books:r.portal)?.invoiceValue||0, 0);
+  const totalTax   = filtered.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.igst||0)+(inv?.cgst||0)+(inv?.sgst||0);}, 0);
 
   if (records.length === 0) return (
     <div className="flex flex-col items-center py-16 text-slate-400">
@@ -3554,7 +3626,7 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, manualTradeNames
   return (
     <div>
       <div className="flex flex-wrap gap-x-4 gap-y-2 mb-3 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-200 dark:border-slate-700 text-sm">
-        <span className="text-slate-500 whitespace-nowrap">Records: <strong className="text-slate-700 dark:text-slate-200">{records.length}</strong></span>
+        <span className="text-slate-500 whitespace-nowrap">Records: <strong className="text-slate-700 dark:text-slate-200">{filtered.length}</strong>{filtersOn || search.trim() ? <span className="text-slate-400"> of {records.length}</span> : null}</span>
         <span className="text-slate-500 whitespace-nowrap">Total Value: <strong className="text-slate-700 dark:text-slate-200">₹{fmt(totalValue)}</strong></span>
         <span className="text-slate-500 whitespace-nowrap">Total Tax: <strong className="text-slate-700 dark:text-slate-200">₹{fmt(totalTax)}</strong></span>
         {tabId === 'matched' && (
@@ -3586,10 +3658,46 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, manualTradeNames
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"/>
         <input value={search} onChange={e=>{setSearch(e.target.value);setPage(1);}} placeholder="Search GSTIN, Invoice No, Party Name…" className="w-full pl-9 pr-4 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"/>
       </div>
+      {canSelect && (
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <select value={flt.party} onChange={e=>setF('party', e.target.value)} className={`${FLT_INPUT} max-w-[240px]`} title="Filter by party">
+            <option value="">Party: All</option>
+            {partyOptions.map(([g, label]) => <option key={g} value={g}>{label}</option>)}
+          </select>
+          {tabId === 'portalOnly' && (
+            <select value={flt.itc} onChange={e=>setF('itc', e.target.value)} className={FLT_INPUT} title="Filter by ITC availability">
+              <option value="">ITC: All</option><option value="yes">ITC: Yes</option><option value="no">ITC: No</option>
+            </select>
+          )}
+          <label className="flex items-center gap-1 text-[11px] text-slate-500">Date
+            <input type="date" value={flt.from} onChange={e=>setF('from', e.target.value)} className={FLT_INPUT}/>
+            <span>–</span>
+            <input type="date" value={flt.to} onChange={e=>setF('to', e.target.value)} className={FLT_INPUT}/>
+          </label>
+          <label className="flex items-center gap-1 text-[11px] text-slate-500">Value ₹
+            <input inputMode="decimal" placeholder="min" value={flt.min} onChange={e=>setF('min', e.target.value)} className={`${FLT_INPUT} w-20`}/>
+            <span>–</span>
+            <input inputMode="decimal" placeholder="max" value={flt.max} onChange={e=>setF('max', e.target.value)} className={`${FLT_INPUT} w-20`}/>
+          </label>
+          {tabId === 'mismatch' && (
+            <label className="flex items-center gap-1 text-[11px] text-slate-500" title="Keep rows whose value and tax difference are both within this amount (rounding differences)">Difference up to ₹
+              <input inputMode="decimal" placeholder="e.g. 1" value={flt.diff} onChange={e=>setF('diff', e.target.value)} className={`${FLT_INPUT} w-16`}/>
+            </label>
+          )}
+          {filtersOn && <button type="button" onClick={() => { setFlt(FLT_EMPTY); setPage(1); }} className="text-[11px] text-blue-600 underline">Clear filters</button>}
+        </div>
+      )}
+      {canSelect && (
+        <BulkBar count={selectedRows.length} shown={filtered.length}
+          onSelectAll={() => setSel(prev => { const n = new Set(prev); filtered.forEach(r => n.add(rowId(r))); return n; })}
+          onClear={() => setSel(new Set())}
+          onMatch={() => { onBulkMatch(selectedRows); setSel(new Set()); }} />
+      )}
       <div className={`rounded-xl border border-slate-200 dark:border-slate-700 ${tabId==='mismatch'?'overflow-x-hidden':'overflow-x-auto'}`}>
         <table className={`w-full ${tabId==='mismatch'?'text-[10px]':'text-xs min-w-[860px]'}`} style={tabId==='mismatch'?{tableLayout:'fixed'}:{}}>
           {tabId === 'mismatch' && (
             <colgroup>
+              {canSelect && <col style={{width:'2%'}}/>}
               <col style={{width:'3%'}}/>
               <col style={{width:'9%'}}/>
               <col style={{width:'10%'}}/>
@@ -3607,6 +3715,7 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, manualTradeNames
           )}
           <thead>
             <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+              {canSelect && <th className="pl-3 pr-0 py-2.5 w-6"><SelBox state={headState} onClick={toggleAll} title={headState === 'all' ? 'Unselect all shown rows' : 'Select all shown rows (every page)'}/></th>}
               <th className="px-3 py-2.5 text-left font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap w-8">#</th>
               <th className="px-3 py-2.5 text-left font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">GSTIN</th>
               {tabId !== 'booksOnly'
@@ -3649,7 +3758,8 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, manualTradeNames
               return (
                 <tr key={r.key||idx}
                   onClick={() => onRowClick && onRowClick(r)}
-                  className={`border-b border-slate-100 dark:border-slate-700/50 ${onRowClick ? 'cursor-pointer' : ''} ${isPrefixRow ? 'bg-yellow-50 dark:bg-yellow-900/20 hover:bg-yellow-100 dark:hover:bg-yellow-900/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}>
+                  className={`border-b border-slate-100 dark:border-slate-700/50 ${onRowClick ? 'cursor-pointer' : ''} ${canSelect && sel.has(rowId(r)) ? 'bg-blue-50 dark:bg-blue-900/20' : ''} ${isPrefixRow ? 'bg-yellow-50 dark:bg-yellow-900/20 hover:bg-yellow-100 dark:hover:bg-yellow-900/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}>
+                  {canSelect && <td className="pl-3 pr-0 py-1.5" onClick={e => e.stopPropagation()}><SelBox state={sel.has(rowId(r)) ? 'all' : ''} onClick={() => toggleOne(r)} title="Select this invoice"/></td>}
                   <td className={`${tabId==='mismatch'?'px-2 py-1.5':'px-3 py-2'} text-slate-400`}>{n}</td>
                   <td className={`${tabId==='mismatch'?'px-2 py-1.5':'px-3 py-2'} ${GSTIN_CELL_CLASS} text-slate-600 dark:text-slate-300`}>{inv?.gstin}</td>
                   {tabId === 'booksOnly'
@@ -3799,6 +3909,7 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, manualTradeNames
           {/* ── Totals footer ─────────────────────────────────────────────── */}
           <tfoot>
             <tr className="bg-slate-100 dark:bg-slate-800/80 border-t-2 border-slate-300 dark:border-slate-600 font-bold text-slate-700 dark:text-slate-200 text-xs">
+              {canSelect && <td className="px-1 py-2.5"/>}
               <td className="px-3 py-2.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">TOTAL</td>
               <td className="px-3 py-2.5 text-[10px] text-slate-400">{filtered.length} rows</td>
               <td className="px-3 py-2.5"/>
@@ -3806,39 +3917,39 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, manualTradeNames
               <td className="px-3 py-2.5"/>
               {tabId === 'mismatch' ? <>
                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                  ₹{fmt(records.reduce((s,r)=>s+(r.portal?.invoiceValue||0),0))}
+                  ₹{fmt(filtered.reduce((s,r)=>s+(r.portal?.invoiceValue||0),0))}
                 </td>
                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                  ₹{fmt(records.reduce((s,r)=>s+(r.books?.invoiceValue||0),0))}
+                  ₹{fmt(filtered.reduce((s,r)=>s+(r.books?.invoiceValue||0),0))}
                 </td>
-                <td className={`px-3 py-2.5 text-right whitespace-nowrap ${records.reduce((s,r)=>s+(r.valueDiff||0),0)>=0?'text-blue-700 dark:text-blue-400':'text-rose-700 dark:text-rose-400'}`}>
-                  ₹{fmt(records.reduce((s,r)=>s+(r.valueDiff||0),0))}
-                </td>
-                <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                  ₹{fmt(records.reduce((s,r)=>s+((r.portal?.igst||0)+(r.portal?.cgst||0)+(r.portal?.sgst||0)),0))}
+                <td className={`px-3 py-2.5 text-right whitespace-nowrap ${filtered.reduce((s,r)=>s+(r.valueDiff||0),0)>=0?'text-blue-700 dark:text-blue-400':'text-rose-700 dark:text-rose-400'}`}>
+                  ₹{fmt(filtered.reduce((s,r)=>s+(r.valueDiff||0),0))}
                 </td>
                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                  ₹{fmt(records.reduce((s,r)=>s+((r.books?.igst||0)+(r.books?.cgst||0)+(r.books?.sgst||0)),0))}
+                  ₹{fmt(filtered.reduce((s,r)=>s+((r.portal?.igst||0)+(r.portal?.cgst||0)+(r.portal?.sgst||0)),0))}
                 </td>
-                <td className={`px-3 py-2.5 text-right whitespace-nowrap ${records.reduce((s,r)=>s+(r.taxDiff||0),0)>=0?'text-blue-700 dark:text-blue-400':'text-rose-700 dark:text-rose-400'}`}>
-                  ₹{fmt(records.reduce((s,r)=>s+(r.taxDiff||0),0))}
+                <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                  ₹{fmt(filtered.reduce((s,r)=>s+((r.books?.igst||0)+(r.books?.cgst||0)+(r.books?.sgst||0)),0))}
+                </td>
+                <td className={`px-3 py-2.5 text-right whitespace-nowrap ${filtered.reduce((s,r)=>s+(r.taxDiff||0),0)>=0?'text-blue-700 dark:text-blue-400':'text-rose-700 dark:text-rose-400'}`}>
+                  ₹{fmt(filtered.reduce((s,r)=>s+(r.taxDiff||0),0))}
                 </td>
                 <td className="px-3 py-2.5"/>
               </> : <>
                 <td className="px-3 py-2.5 text-right">
-                  ₹{fmt(records.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.invoiceValue||0);},0))}
+                  ₹{fmt(filtered.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.invoiceValue||0);},0))}
                 </td>
                 <td className="px-3 py-2.5 text-right">
-                  ₹{fmt(records.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.taxableValue||0);},0))}
+                  ₹{fmt(filtered.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.taxableValue||0);},0))}
                 </td>
                 <td className="px-3 py-2.5 text-right">
-                  ₹{fmt(records.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.igst||0);},0))}
+                  ₹{fmt(filtered.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.igst||0);},0))}
                 </td>
                 <td className="px-3 py-2.5 text-right">
-                  ₹{fmt(records.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.cgst||0);},0))}
+                  ₹{fmt(filtered.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.cgst||0);},0))}
                 </td>
                 <td className="px-3 py-2.5 text-right">
-                  ₹{fmt(records.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.sgst||0);},0))}
+                  ₹{fmt(filtered.reduce((s,r)=>{const inv=tabId==='booksOnly'?r.books:r.portal;return s+(inv?.sgst||0);},0))}
                 </td>
                 {tabId==='portalOnly' && <td className="px-3 py-2.5"/>}
               </>}
@@ -4183,22 +4294,53 @@ const InvoiceDetailModal = ({ record, tabId, manualTradeNames, comments, onClose
    CROSS-GSTIN TABLE — dedicated view for GSTIN-conflict invoice pairs
    Shows portal vs books side by side with full diff highlighting
 ═══════════════════════════════════════════════════════════════════════════ */
-const CrossGstinTable = ({ records, manualTradeNames, onSaveTradeName, comments, onSaveComment, onConfirmMatch, onRowClick }) => {
+const CrossGstinTable = ({ records, manualTradeNames, onSaveTradeName, comments, onSaveComment, onConfirmMatch, onBulkConfirm, onRowClick }) => {
   const [search, setSearch] = useState('');
   const [page,   setPage]   = useState(1);
+  const [flt, setFlt] = useState(FLT_EMPTY);
+  const [sel, setSel] = useState(() => new Set());
+  const sideP = (r) => r.portal?.portal || r.portal;
+  const sideB = (r) => r.books?.books   || r.books;
+  const rowId = (r) => r.key || `${sideP(r)?.gstin}__${sideP(r)?.invoiceNoRaw || sideP(r)?.invoiceNo}__${sideB(r)?.gstin}`;
+  const setF  = (k, v) => { setFlt(f => ({ ...f, [k]: v })); setPage(1); };
+  const filtersOn = Object.values(flt).some(Boolean);
+  const partyOptions = [...new Map(records.flatMap(r => [sideP(r), sideB(r)]).filter(i => i?.gstin).map(i => [i.gstin, `${i.tradeOrLegalName || manualTradeNames?.[i.gstin] || ''} ${i.gstin}`.trim()])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
 
   const filtered = records.filter(r => {
-    if (!search.trim()) return true;
-    const q  = search.toLowerCase();
     const p  = r.portal?.portal || r.portal;
     const b  = r.books?.books   || r.books;
-    const pN = (p?.tradeOrLegalName || manualTradeNames?.[p?.gstin] || '').toLowerCase();
-    const bN = (b?.tradeOrLegalName || manualTradeNames?.[b?.gstin] || '').toLowerCase();
-    return (p?.gstin||'').toLowerCase().includes(q) ||
-           (b?.gstin||'').toLowerCase().includes(q) ||
-           (p?.invoiceNoRaw||p?.invoiceNo||'').toLowerCase().includes(q) ||
-           (b?.invoiceNoRaw||b?.invoiceNo||'').toLowerCase().includes(q) ||
-           pN.includes(q) || bN.includes(q);
+    if (search.trim()) {
+      const q  = search.toLowerCase();
+      const pN = (p?.tradeOrLegalName || manualTradeNames?.[p?.gstin] || '').toLowerCase();
+      const bN = (b?.tradeOrLegalName || manualTradeNames?.[b?.gstin] || '').toLowerCase();
+      const hit = (p?.gstin||'').toLowerCase().includes(q) ||
+             (b?.gstin||'').toLowerCase().includes(q) ||
+             (p?.invoiceNoRaw||p?.invoiceNo||'').toLowerCase().includes(q) ||
+             (b?.invoiceNoRaw||b?.invoiceNo||'').toLowerCase().includes(q) ||
+             pN.includes(q) || bN.includes(q);
+      if (!hit) return false;
+    }
+    if (flt.party && p?.gstin !== flt.party && b?.gstin !== flt.party) return false;
+    if (flt.from || flt.to) {
+      const d = _flDate(p?.invoiceDate || b?.invoiceDate);
+      if (!d) return false;
+      if (flt.from && d < new Date(flt.from)) return false;
+      if (flt.to && d > new Date(flt.to)) return false;
+    }
+    const val = Math.abs(Number(p?.invoiceValue ?? b?.invoiceValue) || 0);
+    if (flt.min !== '' && val < Number(flt.min)) return false;
+    if (flt.max !== '' && val > Number(flt.max)) return false;
+    return true;
+  });
+  const canSelect = !!onBulkConfirm;
+  const selectedRows = canSelect ? records.filter(r => sel.has(rowId(r))) : [];
+  const selInFiltered = filtered.filter(r => sel.has(rowId(r))).length;
+  const headState = !filtered.length || !selInFiltered ? '' : selInFiltered === filtered.length ? 'all' : 'some';
+  const toggleOne = (r) => setSel(prev => { const n = new Set(prev); const k = rowId(r); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const toggleAll = () => setSel(prev => {
+    const n = new Set(prev);
+    if (headState === 'all') filtered.forEach(r => n.delete(rowId(r))); else filtered.forEach(r => n.add(rowId(r)));
+    return n;
   });
 
   const totalPages   = Math.ceil(filtered.length / PAGE_SIZE);
@@ -4240,12 +4382,38 @@ const CrossGstinTable = ({ records, manualTradeNames, onSaveTradeName, comments,
         <input value={search} onChange={e=>{setSearch(e.target.value);setPage(1);}} placeholder="Search GSTIN, Invoice No, Party Name…"
           className="w-full pl-9 pr-4 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500"/>
       </div>
+      {canSelect && (
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <select value={flt.party} onChange={e=>setF('party', e.target.value)} className={`${FLT_INPUT} max-w-[240px]`} title="Filter by party (either side)">
+            <option value="">Party: All</option>
+            {partyOptions.map(([g, label]) => <option key={g} value={g}>{label}</option>)}
+          </select>
+          <label className="flex items-center gap-1 text-[11px] text-slate-500">Date
+            <input type="date" value={flt.from} onChange={e=>setF('from', e.target.value)} className={FLT_INPUT}/>
+            <span>–</span>
+            <input type="date" value={flt.to} onChange={e=>setF('to', e.target.value)} className={FLT_INPUT}/>
+          </label>
+          <label className="flex items-center gap-1 text-[11px] text-slate-500">Value ₹
+            <input inputMode="decimal" placeholder="min" value={flt.min} onChange={e=>setF('min', e.target.value)} className={`${FLT_INPUT} w-20`}/>
+            <span>–</span>
+            <input inputMode="decimal" placeholder="max" value={flt.max} onChange={e=>setF('max', e.target.value)} className={`${FLT_INPUT} w-20`}/>
+          </label>
+          {filtersOn && <button type="button" onClick={() => { setFlt(FLT_EMPTY); setPage(1); }} className="text-[11px] text-blue-600 underline">Clear filters</button>}
+        </div>
+      )}
+      {canSelect && (
+        <BulkBar count={selectedRows.length} shown={filtered.length} noun="GSTIN conflicts"
+          onSelectAll={() => setSel(prev => { const n = new Set(prev); filtered.forEach(r => n.add(rowId(r))); return n; })}
+          onClear={() => setSel(new Set())}
+          onMatch={() => { onBulkConfirm(selectedRows); setSel(new Set()); }} />
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-orange-200 dark:border-orange-800">
         <table className="w-full text-xs min-w-[1100px]">
           <thead>
             {/* Section headers */}
             <tr>
+              {canSelect && <th className="px-2 py-1.5 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 w-6"/>}
               <th className="px-2 py-1.5 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 w-8"/>
               <th colSpan={5} className="px-3 py-1.5 text-center font-bold text-blue-700 bg-blue-50 dark:bg-blue-900/30 border-b border-slate-200 dark:border-slate-700">
                 🌐 GST Portal (GSTR-2B)
@@ -4258,6 +4426,7 @@ const CrossGstinTable = ({ records, manualTradeNames, onSaveTradeName, comments,
             </tr>
             {/* Column headers */}
             <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+              {canSelect && <th className="pl-3 pr-0 py-2 w-6"><SelBox state={headState} onClick={toggleAll} title={headState === 'all' ? 'Unselect all shown rows' : 'Select all shown rows (every page)'}/></th>}
               <th className="px-2 py-2 text-slate-400 font-semibold text-center">#</th>
               <th className="px-3 py-2 text-blue-600 font-semibold whitespace-nowrap">GSTIN</th>
               <th className="px-3 py-2 text-blue-600 font-semibold whitespace-nowrap">Party</th>
@@ -4285,9 +4454,10 @@ const CrossGstinTable = ({ records, manualTradeNames, onSaveTradeName, comments,
               const dateDiff = p?.invoiceDate && b?.invoiceDate && !dateMatches(p.invoiceDate, b.invoiceDate);
               return (
                 <tr key={idx}
-                  className="border-b border-orange-100 dark:border-orange-900/30 hover:bg-orange-50/40 dark:hover:bg-orange-900/10 cursor-pointer transition-colors"
+                  className={`border-b border-orange-100 dark:border-orange-900/30 hover:bg-orange-50/40 dark:hover:bg-orange-900/10 cursor-pointer transition-colors ${canSelect && sel.has(rowId(r)) ? 'bg-blue-50 dark:bg-blue-900/20' : ''}`}
                   onClick={() => onRowClick && onRowClick(r)}
                 >
+                  {canSelect && <td className="pl-3 pr-0 py-2" onClick={e => e.stopPropagation()}><SelBox state={sel.has(rowId(r)) ? 'all' : ''} onClick={() => toggleOne(r)} title="Select this conflict"/></td>}
                   <td className="px-2 py-2 text-center text-slate-400">{(page-1)*PAGE_SIZE+idx+1}</td>
                   {/* Portal side */}
                   <td className="px-3 py-2">
@@ -4337,6 +4507,7 @@ const CrossGstinTable = ({ records, manualTradeNames, onSaveTradeName, comments,
           {/* Totals footer */}
           <tfoot>
             <tr className="bg-slate-100 dark:bg-slate-800 border-t-2 border-orange-200 dark:border-orange-800 font-bold text-xs">
+              {canSelect && <td className="px-1 py-2.5"/>}
               <td className="px-3 py-2.5 text-slate-500">TOTAL</td>
               <td className="px-3 py-2.5 text-[10px] text-slate-400" colSpan={4}>{filtered.length} conflicts</td>
               <td className="px-3 py-2.5 text-right text-blue-700 dark:text-blue-300">₹{fmt(totalPortal)}</td>
@@ -6754,6 +6925,22 @@ export default function GSTReconciliation() {
     toast.success('Invoice marked as Matched');
   }, [guardEdit]);
 
+  // Mark many invoices (selected in a list) as matched in one go
+  const handleBulkMatched = useCallback((list, tabId) => {
+    if (!list?.length) return;
+    guardEdit(() => setResults(prev => {
+      if (!prev) return prev;
+      const gone = new Set(list.map(r => r.key));
+      const updated = { ...prev };
+      if (tabId === 'mismatch')   updated.mismatch   = prev.mismatch.filter(r => !gone.has(r.key));
+      if (tabId === 'portalOnly') updated.portalOnly = prev.portalOnly.filter(r => !gone.has(r.key));
+      if (tabId === 'booksOnly')  updated.booksOnly  = prev.booksOnly.filter(r => !gone.has(r.key));
+      updated.matched = [...prev.matched, ...list.map(r => ({ ...r, portal: r.portal || r.books, books: r.books || r.portal, manualMatch: true }))];
+      return updated;
+    }));
+    toast.success(`${list.length} invoice${list.length > 1 ? 's' : ''} marked as Matched`);
+  }, [guardEdit]);
+
   // Confirm a pair from Side-by-Side Compare as manually matched
   const handleConfirmMatch = useCallback((pair) => {
     guardEdit(() => setResults(prev => {
@@ -6778,6 +6965,29 @@ export default function GSTReconciliation() {
     const pInv = pair.portal?.portal || pair.portal;
     const bInv = pair.books?.books   || pair.books;
     toast.success(`GSTIN Conflict Resolved: ${pInv?.invoiceNoRaw} ↔ ${bInv?.invoiceNoRaw}`);
+  }, [guardEdit]);
+
+  // Resolve many GSTIN-conflict pairs in one go (same rule as one pair)
+  const handleBulkConfirm = useCallback((pairs) => {
+    if (!pairs?.length) return;
+    guardEdit(() => setResults(prev => {
+      if (!prev) return prev;
+      const pk = new Set(pairs.map(x => x.portal?.key).filter(Boolean));
+      const bk = new Set(pairs.map(x => x.books?.key).filter(Boolean));
+      const ck = new Set(pairs.flatMap(x => [x.key, x.portal?.key]).filter(Boolean));
+      const updated = { ...prev };
+      updated.portalOnly = prev.portalOnly.filter(r => !pk.has(r.key));
+      updated.booksOnly  = prev.booksOnly.filter(r => !bk.has(r.key));
+      updated.crossGstin = (prev.crossGstin || []).filter(r => !ck.has(r.key));
+      updated.matched = [...prev.matched, ...pairs.map(pair => {
+        const pInv = pair.portal?.portal || pair.portal;
+        const bInv = pair.books?.books   || pair.books;
+        return { portal: pInv, books: bInv, key: pair.portal?.key || pair.books?.key || pair.key, manualMatch: true, gstinMismatchResolved: true,
+                 normalizedMatch: (pInv?.invoiceNoRaw || '') !== (bInv?.invoiceNoRaw || '') };
+      })];
+      return updated;
+    }));
+    toast.success(`${pairs.length} GSTIN conflict${pairs.length > 1 ? 's' : ''} resolved`);
   }, [guardEdit]);
 
   // Load shared trade names from backend on mount — merges with localStorage cache.
@@ -8047,6 +8257,7 @@ export default function GSTReconciliation() {
                         comments={invoiceComments}
                         onSaveComment={onSaveComment}
                         onConfirmMatch={handleConfirmMatch}
+                        onBulkConfirm={handleBulkConfirm}
                         onRowClick={record => setInvoiceDetail({ record, tabId: 'crossGstin' })}
                       />
                     : <ResultTable
@@ -8054,6 +8265,7 @@ export default function GSTReconciliation() {
                         tabId={activeTab}
                         records={activeRecords}
                         onMarkMatched={['mismatch','portalOnly','booksOnly'].includes(activeTab) ? (r) => handleMarkMatched(r, activeTab) : undefined}
+                        onBulkMatch={['mismatch','portalOnly','booksOnly'].includes(activeTab) ? (list) => handleBulkMatched(list, activeTab) : undefined}
                         manualTradeNames={manualTradeNames}
                         onSaveTradeName={onSaveTradeName}
                         comments={invoiceComments}
