@@ -411,6 +411,19 @@ async def transcribe(audio: UploadFile = File(...), language: str = Form(""), us
 
 
 # ── vocabulary & self-learning ───────────────────────────────────────────
+class PolishIn(BaseModel):
+    text: str = Field(min_length=1, max_length=12000)
+
+
+@router.post("/polish")
+async def polish(body: PolishIn, user: User = Depends(get_current_user)):
+    """Tidy a dictation: fillers out, self-corrections resolved, punctuation in. Falls back to the text as sent."""
+    _ctx(user)
+    prefs = await get_prefs(user)
+    res = await ai.polish_text(apply_vocab(body.text, (await _vocab(*_ctx(user)))["replacements"]), prefs.get("engine_mode") != "free_only")
+    return res
+
+
 class VocabIn(BaseModel):
     term: str = Field(min_length=1, max_length=80)
     heard_as: str = Field(default="", max_length=80)

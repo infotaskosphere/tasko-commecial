@@ -338,3 +338,32 @@ def test_lexicon_spelling_hints_and_meeting_words():
     assert lexicon.meeting_type_from_words("आज बोर्ड बैठक हुई") == "Board Meeting"
     assert lexicon.meeting_type_from_words("ઓડિટ સમિતિની બેઠક") == "Audit Committee"
     assert lexicon.meeting_type_from_words("hello") is None
+
+
+def test_dictation_polish_keeps_the_meaning_and_falls_back_safely(monkeypatch):
+    from backend.meetrix import ai
+    assert ai.polish_ok("um the meeting is on friday no wait monday at 5", "The meeting is on Monday at 5.")
+    assert not ai.polish_ok("the meeting is on monday at 5", "The meeting is on monday at 6.")      # a new number is a new fact
+    assert not ai.polish_ok("a long dictated paragraph " * 5, "ok")                                   # cut short
+    answers = iter(["The meeting is on Monday at 5.", "Total is 9999 rupees", "boom"])
+
+    async def fake(*a, **k):
+        r = next(answers)
+        if r == "boom":
+            raise RuntimeError("gemini down")
+        return r
+    monkeypatch.setattr(ai, "gemini_configured", lambda: True)
+    monkeypatch.setattr(ai, "_generate", fake)
+    with swapped_database("mx_polish") as (app, raw, dep):
+        seed_company(raw, "co-a", "Polish Co"); _buy_meetrix(raw, "co-a")
+        client = TestClient(app); h = headers(dep, "co-a-admin")
+        client.put("/api/meetrix/prefs", headers=h, json={"accepted": True, "mic": True, "informed_participants": True})
+        src = "um the meeting is on friday no wait monday at 5"
+        r = client.post("/api/meetrix/polish", headers=h, json={"text": src}).json()
+        assert r == {"text": "The meeting is on Monday at 5.", "polished": True}
+        r = client.post("/api/meetrix/polish", headers=h, json={"text": "total is 500 rupees"}).json()
+        assert r == {"text": "total is 500 rupees", "polished": False}                                # invented number: refused
+        r = client.post("/api/meetrix/polish", headers=h, json={"text": src}).json()
+        assert r["polished"] is False and r["text"] == src                                             # Gemini error: text unchanged
+        client.put("/api/meetrix/prefs", headers=h, json={"engine_mode": "free_only"})
+        assert client.post("/api/meetrix/polish", headers=h, json={"text": src}).json()["polished"] is False   # free-only never calls Gemini

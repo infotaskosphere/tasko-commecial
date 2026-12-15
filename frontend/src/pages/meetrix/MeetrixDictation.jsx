@@ -21,7 +21,15 @@ export default function MeetrixDictation() {
       await eng.current.start(); setOn(true);
     } catch (e) { toast.error(e?.message || meetrixError(e)); }
   };
-  const stop = async () => { setOn(false); setInterim(''); setLevel(0); const out = await eng.current.stop(); setText(smartClean(`${base.current}${out.segments.map((g) => g.text).join(' ')}`, reps)); eng.current = null; };
+  const stop = async () => {
+    setOn(false); setInterim(''); setLevel(0);
+    const out = await eng.current.stop(); eng.current = null;
+    const raw = smartClean(`${base.current}${out.segments.map((g) => g.text).join(' ')}`, reps);
+    setText(raw);
+    if (raw.trim().length < 12) return;
+    setStatus('Polishing…');
+    try { const r = await meetrixApi.polish(raw); if (r?.polished && r.text) setText(r.text); setStatus(''); } catch { setStatus(''); }   // the tidy-up is a bonus: keep the plain text if it fails
+  };
   const save = async () => { try { const s = await meetrixApi.createSession({ type: 'dictation', title: text.slice(0, 40) || 'Dictation' }); await meetrixApi.saveSession(s.id, { segments: text.split('\n').filter(Boolean).map((t) => ({ text: t, engine: 'browser' })), status: 'done' }); toast.success('Saved to History'); } catch (e) { toast.error(meetrixError(e)); } };
   return (
     <div className="w-full min-w-0 space-y-4">

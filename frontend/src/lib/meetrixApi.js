@@ -34,6 +34,7 @@ export const meetrixApi = {
     // The shared api client defaults to JSON; audio must go as multipart or the server answers 422.
     return d(api.post(`${B}/transcribe`, f, { timeout: 120000, headers: { 'Content-Type': 'multipart/form-data' } }));
   },
+  polish: (text) => d(api.post(`${B}/polish`, { text }, { timeout: 60000 })),
   vocab: () => d(api.get(`${B}/vocab`, T)),
   addVocab: (term, heard_as = '') => d(api.post(`${B}/vocab`, { term, heard_as }, T)),
   delVocab: (id) => d(api.delete(`${B}/vocab/${id}`, T)),

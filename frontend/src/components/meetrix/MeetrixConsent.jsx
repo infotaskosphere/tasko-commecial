@@ -39,7 +39,9 @@ export default function MeetrixConsent() {
 
   // Dictate into whichever text box is focused: Ctrl+Shift+Space to start, again to stop.
   const toggleDictation = useCallback(async () => {
-    if (hot.current) { const { eng, el, base } = hot.current; hot.current = null; toast.dismiss('mx-dict'); const out = await eng.stop(); put(el, base, smartClean(out.segments.map((g) => g.text).join(' '))); return; }
+    if (hot.current) { const { eng, el, base } = hot.current; hot.current = null; toast.dismiss('mx-dict'); const out = await eng.stop(); const raw = smartClean(out.segments.map((g) => g.text).join(' ')); put(el, base, raw);
+      if (raw.length >= 12) { try { const r = await meetrixApi.polish(raw); if (r?.polished && r.text && (el.isContentEditable ? el.textContent : el.value).includes(raw)) put(el, base, r.text); } catch { /* keep plain text */ } }
+      return; }
     const el = document.activeElement;
     if (!el || !(el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|)$/.test(el.type)) || el.isContentEditable)) { toast.info('Click a text box first, then press Ctrl+Shift+Space.'); return; }
     const base = el.isContentEditable ? el.textContent : el.value;

@@ -92,6 +92,42 @@ async def transcribe_audio(audio: bytes, mime: str, language_hint: str = "", voc
                                                               "data": base64.b64encode(audio).decode()}}])).strip()
 
 
+POLISH_PROMPT = """You tidy dictated text, like a careful editor. Rules:
+- Keep the speaker's words, language and script exactly (English stays English, Hindi stays Devanagari, Gujarati stays Gujarati script). Never translate.
+- Remove filler sounds and hesitations (um, uh, hmm, you know, I mean, matlab, yaani, मतलब, यानी, એટલે કે when only filler).
+- When the speaker corrects themselves ("no wait", "I mean", "sorry, not X but Y", "actually"), keep only the corrected version.
+- Add punctuation and capital letters; use "।" or "." the way the text already does; keep line breaks.
+- Do NOT add, explain, summarise or answer anything. Do not change names, numbers, dates or amounts.
+Return ONLY the tidied text.
+Text:
+{text}"""
+
+_DIGITS = re.compile(r"\d+")
+
+
+def polish_ok(original: str, polished: str) -> bool:
+    """Accept the editor's answer only if it still looks like the same dictation (no new facts, not cut short, not padded)."""
+    o, p = original.strip(), polished.strip()
+    if not p or len(p) < 0.4 * len(o) or len(p) > 1.3 * len(o) + 20:
+        return False
+    return set(_DIGITS.findall(p)) <= set(_DIGITS.findall(o))
+
+
+async def polish_text(text: str, allow_cloud: bool = True) -> dict:
+    """Tidy a dictation with Gemini (fillers, self-corrections, punctuation). Never raises: returns the text unchanged on any problem."""
+    text = (text or "").strip()
+    if not text or not allow_cloud or not gemini_configured() or len(text) > 12000:
+        return {"text": text, "polished": False}
+    try:
+        out = (await _generate([{"text": POLISH_PROMPT.replace("{text}", text)}], max_tokens=4096)).strip()
+        out = lexicon.fix_spelling(out)
+        if polish_ok(text, out):
+            return {"text": out, "polished": True}
+    except Exception:
+        pass
+    return {"text": text, "polished": False}
+
+
 MINUTES_PROMPT = """You are an expert company secretary preparing minutes. From the transcript return ONLY JSON:
 {"summary": str, "decisions": [str], "action_items": [{"text": str, "assignee": str, "due": str}],
  "leads": [{"name": str, "interest": str, "phone": str, "email": str}], "next_meeting": str}
