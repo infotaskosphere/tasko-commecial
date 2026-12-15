@@ -286,3 +286,34 @@ def test_meetings_file_themselves_from_what_was_said():
         client.put(f"/api/meetrix/sessions/{b}", headers=h, json={"client_name": "Eritara", "client_id": "c3", "meeting_type": "AGM"})
         again = client.post("/api/meetrix/sessions/classify", headers=h, json={"ids": [b]}).json()["results"][0]
         assert again["filed"] is False and again["reason"] == "already_filed"
+
+
+def test_meeting_about_a_company_outside_clientsync_gets_its_own_folder(monkeypatch):
+    from backend.meetrix import ai
+    replies = iter([
+        '{"company_index": -1, "heard_company": "Zenith Traders", "meeting_type": "Client Meeting", "confidence": 0.9}',
+        '{"company_index": -1, "heard_company": "ZENITH  TRADERS", "meeting_type": "Board Meeting", "confidence": 0.85}',
+        '{"company_index": -1, "heard_company": "Vague Co", "meeting_type": "Other", "confidence": 0.3}',
+    ])
+
+    async def fake_generate(*a, **k):
+        return next(replies)
+    monkeypatch.setattr(ai, "gemini_configured", lambda: True)
+    monkeypatch.setattr(ai, "_generate", fake_generate)
+    with swapped_database("mx_outside") as (app, raw, dep):
+        seed_company(raw, "co-a", "Out Co"); _buy_meetrix(raw, "co-a")
+        run(raw["clients"].insert_many([{"id": "x9", "company_id": "other-co", "company_name": "Secret Other Tenant Ltd"}]))
+        client = TestClient(app); h = headers(dep, "co-a-admin")
+        client.put("/api/meetrix/prefs", headers=h, json={"accepted": True, "mic": True, "informed_participants": True})
+
+        def meeting(text):
+            s = client.post("/api/meetrix/sessions", headers=h, json={"type": "meeting", "title": "", "participants_informed": True}).json()
+            client.put(f"/api/meetrix/sessions/{s['id']}", headers=h, json={"segments": [{"text": text, "engine": "browser"}], "duration_sec": 60, "status": "done"})
+            return s["id"]
+        ids = [meeting("We discussed Zenith Traders stock audit"), meeting("Board of Zenith Traders approves loan"), meeting("some vague talk")]
+        r = client.post("/api/meetrix/sessions/classify", headers=h, json={"ids": ids}).json()
+        assert r["filed"] == 2
+        tree = client.get("/api/meetrix/folders", headers=h).json()
+        assert [c["client_name"] for c in tree["companies"]] == ["Zenith Traders"] and tree["companies"][0]["count"] == 2   # one folder, not two
+        assert tree["unfiled"] == 1
+        assert client.get(f"/api/meetrix/sessions/{ids[0]}", headers=h).json()["title"] == "Client Meeting of Zenith Traders"

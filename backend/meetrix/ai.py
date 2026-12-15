@@ -217,7 +217,9 @@ and Gujarati; names may be spelled by sound) and return ONLY JSON:
  "heard_company": "<the company name as spoken, or empty>",
  "meeting_type": "<one of: Board Meeting, AGM, Audit Committee, Client Meeting, Other>",
  "confidence": <0 to 1>}
-Choose a company_index only when the transcript clearly refers to that company. Companies:
+Choose a company_index only when the transcript clearly refers to that company. If the meeting is mainly about a company
+that is NOT in the list, use -1 and put that company's name in heard_company (the company being discussed, not the
+firm holding the meeting). confidence is how sure you are about the company and type. Companies:
 {companies}
 Transcript:
 {transcript}"""
@@ -244,6 +246,9 @@ async def classify_meeting(transcript: str, candidates: list[dict], allow_cloud:
                 out.update(id=candidates[idx].get("id", ""), name=candidates[idx]["name"])
             elif rules:
                 out.update(id=rules["id"], name=rules["name"], confidence=max(out["confidence"], rules["confidence"]))
+            elif out["heard_company"].strip():
+                # A company outside ClientSync: file it under the name that was spoken.
+                out.update(name=out["heard_company"].strip(), id="", outside_clientsync=True)
             return out
         except Exception:
             pass   # Gemini unavailable: use the plain rules below

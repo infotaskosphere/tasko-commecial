@@ -263,6 +263,17 @@ async def _client_candidates() -> list[dict]:
     return [{"id": str(r.get("id") or ""), "name": str(r.get("company_name") or "").strip()} for r in rows if r.get("company_name")]
 
 
+async def _existing_folder_name(doc: dict, name: str) -> str:
+    """Reuse the spelling of a folder that already exists (ignoring capitals and spacing) so one company gets one folder."""
+    key = "".join(name.lower().split())
+    cur = raw_db()[SESSIONS].find(scoped(company_id_of_doc(doc), {"type": "meeting", "client_name": {"$nin": ["", None]}}), {"client_name": 1})
+    async for d in cur:
+        existing = str(d.get("client_name") or "")
+        if "".join(existing.lower().split()) == key:
+            return existing
+    return name
+
+
 async def _classify_doc(doc: dict, candidates: list[dict], allow_cloud: bool, force: bool) -> dict:
     """Read the transcript, find the company and meeting type, and file the meeting when it is clear."""
     sid = doc["id"]
@@ -272,6 +283,8 @@ async def _classify_doc(doc: dict, candidates: list[dict], allow_cloud: bool, fo
     if not (doc.get("transcript") or "").strip():
         return {"id": sid, "filed": False, "reason": "no_transcript"}
     res = await ai.classify_meeting(doc["transcript"], candidates, allow_cloud)
+    if res.get("outside_clientsync") and res["name"]:
+        res["name"] = await _existing_folder_name(doc, res["name"])
     sets: dict[str, Any] = {"updated_at": iso()}
     filed = bool(res["name"]) and res["confidence"] >= AUTO_CONFIDENCE
     if filed:
