@@ -29,6 +29,8 @@ class FakeAdapter:
 
 
 def build(monkeypatch, gem_err):
+    from backend.ai.omni import health
+    health.reset()   # what earlier tests taught the router must not leak in
     gem = {"id": "g", "provider": "gemini", "credential_encrypted": "x"}
     grq = {"id": "q", "provider": "groq", "credential_encrypted": "x"}
     cands = [(gem, FakeCap(f"gem-{i}")) for i in range(10)] + [(grq, FakeCap("llama"))]

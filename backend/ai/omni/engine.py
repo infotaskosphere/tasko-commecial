@@ -14,6 +14,7 @@ from backend.ai.omni.adapters.base import ProviderError
 from backend.ai.omni.adapters.registry import ADAPTER_REGISTRY
 from backend.ai.omni.selector import CANDIDATE_SELECTOR
 from backend.ai.omni.accounts import ACCOUNT_HEALTH_MANAGER
+from backend.ai.omni import health
 
 logger = logging.getLogger("aiweave.fallback_engine")
 
@@ -74,6 +75,14 @@ class FallbackEngine:
         self.touch_account_fn = touch_account_fn
         self.record_execution_fn = record_execution_fn
 
+    @staticmethod
+    def _attempt_timeout(req: OmniRequest, routing_config: Dict[str, Any]) -> float:
+        """Seconds to wait on one try. Ordinary chats give up on a silent model after 20 s so the next one can answer;
+        long documents keep the configured allowance."""
+        configured = float(routing_config.get("timeoutMs", 60000)) / 1000.0
+        long_job = bool(req.document_context or req.files) or len(req.prompt or "") > 6000
+        return configured if long_job else min(configured, 20.0)
+
     async def execute_request(
         self,
         req: OmniRequest,
@@ -83,9 +92,9 @@ class FallbackEngine:
         user: Any = None,
         scope_info: Dict[str, Any] = None
     ) -> OmniResponse:
-        candidates = CANDIDATE_SELECTOR.build_candidate_list(
+        candidates = health.order(CANDIDATE_SELECTOR.build_candidate_list(
             req, accounts, discovered_models, routing_config
-        )
+        ))
 
         if not candidates:
             raise ProviderError(
@@ -96,7 +105,7 @@ class FallbackEngine:
 
         trail: List[FallbackAttempt] = []
         max_attempts = min(self.MAX_TOTAL_ATTEMPTS, int(routing_config.get("maxTotalAttempts", 12)))
-        timeout = float(routing_config.get("timeoutMs", 60000)) / 1000.0
+        timeout = self._attempt_timeout(req, routing_config)
 
         attempts = 0
         started = time.perf_counter()
@@ -152,6 +161,7 @@ class FallbackEngine:
                 response.fallback_trail = trail
                 response.model_name = model_cap.name
 
+                health.mark_ok(pid, model_cap.id, latency)
                 await self.touch_account_fn(
                     account, True, latency=latency,
                     inp=response.usage.input_tokens,
@@ -168,6 +178,7 @@ class FallbackEngine:
             except ProviderError as pe:
                 latency = int((time.perf_counter() - attempt_start) * 1000)
                 await self.touch_account_fn(account, False, pe.kind, latency=latency, error=pe.message)
+                health.mark_failed(pid, str(account.get("id")), model_cap.id, pe.kind, pe.message)
                 logger.warning("AIWeave provider attempt failed: provider=%s, model=%s, kind=%s", pid, model_cap.id, pe.kind)
                 if pe.kind in ACCOUNT_WIDE_FAILURES:
                     dead_accounts.add(account.get("id"))
@@ -212,9 +223,9 @@ class FallbackEngine:
         user: Any = None,
         scope_info: Dict[str, Any] = None
     ) -> AsyncIterator[OmniStreamChunk]:
-        candidates = CANDIDATE_SELECTOR.build_candidate_list(
+        candidates = health.order(CANDIDATE_SELECTOR.build_candidate_list(
             req, accounts, discovered_models, routing_config
-        )
+        ))
 
         if not candidates:
             yield OmniStreamChunk(
@@ -224,7 +235,7 @@ class FallbackEngine:
             )
             return
 
-        timeout = float(routing_config.get("timeoutMs", 60000)) / 1000.0
+        timeout = self._attempt_timeout(req, routing_config)
         max_attempts = min(self.MAX_TOTAL_ATTEMPTS, int(routing_config.get("maxTotalAttempts", 12)))
         attempts = 0
         trail: List[FallbackAttempt] = []
@@ -273,6 +284,7 @@ class FallbackEngine:
                     inp = estimate_input_tokens(req)
                     out = estimate_tokens(total_text)
                     usage = TokenUsage(input_tokens=inp, output_tokens=out, total_tokens=inp + out, provider_reported=False)
+                health.mark_ok(pid, model_cap.id, latency)
                 await self.touch_account_fn(
                     account, True, latency=latency,
                     inp=usage.input_tokens, out=usage.output_tokens
@@ -320,6 +332,7 @@ class FallbackEngine:
                 pe_kind = getattr(ex, "kind", "STREAMING_ERROR")
                 msg = getattr(ex, "message", str(ex))
                 await self.touch_account_fn(account, False, pe_kind, latency=latency, error=msg)
+                health.mark_failed(pid, str(account.get("id")), model_cap.id, pe_kind, msg)
                 if pe_kind in ACCOUNT_WIDE_FAILURES:
                     dead_accounts.add(account.get("id"))
 
