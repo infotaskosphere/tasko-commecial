@@ -3592,11 +3592,47 @@ const _flDate = (v) => {
 };
 const SelBox = ({ state, onClick, title }) => (
   <button type="button" onClick={onClick} title={title} aria-label={title}
-    style={{ width: 16, height: 16, minWidth: 16, minHeight: 16, padding: 0, borderRadius: 0, boxSizing: 'border-box' }}
-    className={`inline-flex items-center justify-center border text-[11px] leading-none font-bold flex-shrink-0 ${state ? 'bg-[#0D3B66] border-[#0D3B66] text-white' : 'bg-white dark:bg-slate-800 border-slate-400'}`}>
+    style={{ width: 13, height: 13, minWidth: 13, minHeight: 13, padding: 0, borderRadius: 0, boxSizing: 'border-box' }}
+    className={`inline-flex items-center justify-center border text-[9px] leading-none font-bold flex-shrink-0 ${state ? 'bg-[#0D3B66] border-[#0D3B66] text-white' : 'bg-white dark:bg-slate-800 border-slate-400'}`}>
     {state === 'all' ? '✓' : state === 'some' ? '–' : ''}
   </button>
 );
+const PartyPicker = ({ value, onChange, options, title }) => {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const ref = useRef(null);
+  useEffect(() => {
+    const h = e => { if (ref.current && !ref.current.contains(e.target)) { setOpen(false); setQ(''); } };
+    document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h);
+  }, []);
+  const cur = (options.find(([g]) => g === value) || [])[1];
+  const ql = q.trim().toLowerCase();
+  const list = ql ? options.filter(([g, l]) => (l || '').toLowerCase().includes(ql) || (g || '').toLowerCase().includes(ql)) : options;
+  const pick = v => { onChange(v); setOpen(false); setQ(''); };
+  return (
+    <div ref={ref} className="relative" title={title}>
+      <input
+        value={open ? q : (cur || '')}
+        placeholder="Party: All — type to search"
+        onFocus={() => setOpen(true)}
+        onChange={e => { setQ(e.target.value); setOpen(true); }}
+        onKeyDown={e => { if (e.key === 'Enter' && list.length) pick(list[0][0]); if (e.key === 'Escape') { setOpen(false); setQ(''); } }}
+        className="text-xs px-2 py-1.5 pr-6 w-[260px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500"/>
+      {value
+        ? <button type="button" onClick={() => pick('')} title="Clear party filter" style={{ padding: 0, borderRadius: 0 }} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs leading-none">✕</button>
+        : <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 text-[9px] pointer-events-none">▼</span>}
+      {open && (
+        <div className="absolute z-50 left-0 mt-0.5 w-[360px] max-h-64 overflow-auto bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 shadow-lg">
+          <button type="button" onClick={() => pick('')} style={{ borderRadius: 0 }} className={`block w-full text-left text-xs px-2 py-1.5 hover:bg-blue-50 dark:hover:bg-slate-700 ${!value ? 'font-semibold text-[#0D3B66]' : 'text-slate-600 dark:text-slate-300'}`}>Party: All</button>
+          {list.map(([g, l]) => (
+            <button type="button" key={g} onClick={() => pick(g)} style={{ borderRadius: 0 }} className={`block w-full text-left text-xs px-2 py-1.5 hover:bg-blue-50 dark:hover:bg-slate-700 ${g === value ? 'font-semibold text-[#0D3B66]' : 'text-slate-700 dark:text-slate-200'}`}>{l}</button>
+          ))}
+          {!list.length && <div className="px-2 py-2 text-xs text-slate-400">No party matches "{q}"</div>}
+        </div>
+      )}
+    </div>
+  );
+};
 const BulkBar = ({ count, shown, onSelectAll, onClear, onMatch, noun = 'invoices' }) => {
   const [ask, setAsk] = useState(false);
   if (!count) return null;
@@ -3716,10 +3752,7 @@ const ResultTable = ({ tabId, records, onDelete, onMarkMatched, onBulkMatch, man
       </div>
       {canSelect && (
         <div className="flex flex-wrap items-center gap-2 mb-3">
-          <select value={flt.party} onChange={e=>setF('party', e.target.value)} className={`${FLT_INPUT} max-w-[240px]`} title="Filter by party">
-            <option value="">Party: All</option>
-            {partyOptions.map(([g, label]) => <option key={g} value={g}>{label}</option>)}
-          </select>
+          <PartyPicker value={flt.party} onChange={v=>setF('party', v)} options={partyOptions} title="Filter by party"/>
           {tabId === 'portalOnly' && (
             <select value={flt.itc} onChange={e=>setF('itc', e.target.value)} className={FLT_INPUT} title="Filter by ITC availability">
               <option value="">ITC: All</option><option value="yes">ITC: Yes</option><option value="no">ITC: No</option>
@@ -4443,10 +4476,7 @@ const CrossGstinTable = ({ records, manualTradeNames, onSaveTradeName, comments,
       </div>
       {canSelect && (
         <div className="flex flex-wrap items-center gap-2 mb-3">
-          <select value={flt.party} onChange={e=>setF('party', e.target.value)} className={`${FLT_INPUT} max-w-[240px]`} title="Filter by party (either side)">
-            <option value="">Party: All</option>
-            {partyOptions.map(([g, label]) => <option key={g} value={g}>{label}</option>)}
-          </select>
+          <PartyPicker value={flt.party} onChange={v=>setF('party', v)} options={partyOptions} title="Filter by party (either side)"/>
           <label className="flex items-center gap-1 text-[11px] text-slate-500">Date
             <input type="date" value={flt.from} onChange={e=>setF('from', e.target.value)} className={FLT_INPUT}/>
             <span>–</span>
