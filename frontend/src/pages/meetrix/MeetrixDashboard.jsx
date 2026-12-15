@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Mic } from 'lucide-react';
 import { Box, MeetrixBanner, NAVY, fmtDur, fmtWhen } from '@/components/meetrix/MeetrixCommon';
 import { meetrixApi, meetrixError } from '@/lib/meetrixApi';
 
@@ -15,7 +15,9 @@ export default function MeetrixDashboard() {
   useEffect(() => { meetrixApi.dashboard().then(setD).catch((e) => setErr(meetrixError(e))); }, []);
   return (
     <div className="w-full min-w-0 space-y-4">
-      <MeetrixBanner title="Dashboard" subtitle="Your meetings, tasks and leads at a glance" />
+      <MeetrixBanner subtitle="Your meetings, tasks and leads at a glance" actions={
+        <button type="button" onClick={() => nav('/meetrix/studio')} className="inline-flex items-center gap-2 bg-white px-4 py-2 text-sm font-bold" style={{ color: NAVY }} data-testid="meetrix-record"><Mic className="h-4 w-4" style={{ color: '#dc2626' }} /> Record</button>
+      } />
       {err && <p className="text-sm text-red-600">{err}</p>}
       {!d && !err && <div className="flex justify-center p-10"><Loader2 className="h-6 w-6 animate-spin" style={{ color: NAVY }} /></div>}
       {d && <>
