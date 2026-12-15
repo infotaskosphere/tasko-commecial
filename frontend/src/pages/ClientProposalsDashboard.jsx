@@ -98,8 +98,7 @@ export default function ClientProposalsDashboard() {
     <div>
       <HubBanner
         icon={Target}
-        eyebrow="LeadSense"
-        title="LeadSense Dashboard"
+        title="LeadSense"
         subtitle="Everything between a first conversation and a signed quotation."
         isDark={isDark}
       />

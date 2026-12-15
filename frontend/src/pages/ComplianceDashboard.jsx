@@ -173,8 +173,7 @@ export default function ComplianceDashboard() {
     <div>
       <HubBanner
         icon={ShieldCheck}
-        eyebrow="CompliGenie"
-        title="CompliGenie Dashboard"
+        title="CompliGenie"
         subtitle="A single hub for statutory tracking, GST reconciliation and trademark monitoring."
         isDark={isDark}
       />

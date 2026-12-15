@@ -321,8 +321,7 @@ export default function EngageXDashboard() {
     <div className="space-y-5 sm:space-y-6 w-full min-w-0 text-slate-800 dark:text-slate-100">
       <PageBanner
         icon={Megaphone}
-        eyebrow="EngageX"
-        title="Communications Dashboard"
+        title="EngageX"
         subtitle="WhatsApp broadcasts, MailMaster campaigns and every message your team sends — in one place."
         stats={[
           { label: 'WA sent', value: fmtNumber(k.whatsapp_sent), loading },
