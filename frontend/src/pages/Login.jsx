@@ -193,7 +193,7 @@ export default function Login() {
       setCompanyName("");
       setMode("signin");
       if (searchParams.get("activate")) setSearchParams({}, { replace: true });
-      toast.success("Admin login created. Sign in with your new email and password.");
+      toast.success("Super Admin login created. Sign in with your new email and password.");
     } catch (error) {
       if (error?.response?.status === 409) {
         // The administrator already exists (e.g. a second click): take them to sign in.
@@ -201,10 +201,10 @@ export default function Login() {
         setAdminPassword("");
         setLicensedCustomer(null);
         setMode("signin");
-        toast.info("This company's admin login already exists. Please sign in.");
+        toast.info("This company's Super Admin login already exists. Please sign in.");
         return;
       }
-      toast.error(error?.response?.data?.detail || "Unable to create the admin account.");
+      toast.error(error?.response?.data?.detail || "Unable to create the Super Admin account.");
     } finally { setLookupBusy(false); }
   };
 
@@ -267,7 +267,7 @@ export default function Login() {
           </main>
           <aside className="relative flex min-w-0 flex-col border-t border-slate-200 bg-white px-6 py-9 sm:px-10 lg:border-l lg:border-t-0 lg:px-10 xl:px-12">
             <div className="my-auto w-full max-w-[350px] mx-auto">
-              <div className="mb-8"><div className="mb-5 flex h-10 w-10 items-center justify-center border border-blue-100 bg-blue-50 text-[#1769ff]"><LockKeyhole size={19} /></div><h2 className="text-3xl font-black tracking-[-.045em] text-[#102f62]">{mode === "signin" ? "Welcome back." : "Activate your workspace."}</h2><p className="mt-2 text-sm leading-6 text-slate-500">{mode === "signin" ? "Sign in to continue to your ONENEXA workspace." : "Verify your license and create the first administrator account."}</p></div>
+              <div className="mb-8"><div className="mb-5 flex h-10 w-10 items-center justify-center border border-blue-100 bg-blue-50 text-[#1769ff]"><LockKeyhole size={19} /></div><h2 className="text-3xl font-black tracking-[-.045em] text-[#102f62]">{mode === "signin" ? "Welcome back." : "Activate your workspace."}</h2><p className="mt-2 text-sm leading-6 text-slate-500">{mode === "signin" ? "Sign in to continue to your ONENEXA workspace." : "Verify your license and create the Super Admin account."}</p></div>
               <div className="mb-8 flex border-b border-slate-200">
                 <button type="button" onClick={() => setMode("signin")} className={`relative flex-1 pb-3 text-sm font-bold ${mode === "signin" ? "text-[#102f62]" : "text-slate-400"}`}>Sign in{mode === "signin" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#1769ff]" />}</button>
                 <button type="button" onClick={() => setMode("license")} className={`relative flex-1 pb-3 text-sm font-bold ${mode === "license" ? "text-[#102f62]" : "text-slate-400"}`}>I have a license{mode === "license" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#1769ff]" />}</button>
@@ -305,10 +305,10 @@ export default function Login() {
                 </form> : <form onSubmit={handleCreateAdmin} className="space-y-4">
                   <div className="border border-emerald-200 bg-emerald-50 p-4"><div className="flex items-start gap-3"><CheckCircle2 size={19} className="mt-0.5 text-emerald-600" /><div><p className="font-bold text-slate-900">License verified</p><p className="mt-1 text-xs text-slate-600">{licensedCustomer.customer.company_name} · {licensedCustomer.license?.package_name} · {licensedCustomer.license?.validity_months || "—"} months</p></div></div></div>
                   <div className="border border-slate-200 bg-slate-50 p-4"><p className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-500">Company details</p><div className="grid gap-3 text-sm sm:grid-cols-2"><div><span className="text-xs text-slate-400">Company</span><p className="font-semibold">{licensedCustomer.customer.company_name}</p></div><div><span className="text-xs text-slate-400">GSTIN</span><p className="font-semibold">{licensedCustomer.customer.gstin || "—"}</p></div><div><span className="text-xs text-slate-400">Email</span><p className="font-semibold">{licensedCustomer.customer.email || "—"}</p></div><div><span className="text-xs text-slate-400">Phone</span><p className="font-semibold">{licensedCustomer.customer.phone || "—"}</p></div><div className="sm:col-span-2"><span className="text-xs text-slate-400">Address</span><p className="font-semibold">{licensedCustomer.customer.gst_address || licensedCustomer.customer.address || "—"}</p></div></div></div>
-                  <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-500">Admin full name</span><Input required value={adminName} onChange={(e) => setAdminName(e.target.value)} placeholder="Owner / administrator name" className="h-12 rounded-none" /></label>
-                  <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-500">Admin login email</span><Input required type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} className="h-12 rounded-none" /></label>
+                  <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-500">Super Admin full name</span><Input required value={adminName} onChange={(e) => setAdminName(e.target.value)} placeholder="Owner / Super Admin name" className="h-12 rounded-none" /></label>
+                  <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-500">Super Admin login email</span><Input required type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} className="h-12 rounded-none" /></label>
                   <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-500">Create password</span><div className="relative"><Input required minLength={8} type={showAdminPassword ? "text" : "password"} value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder="Minimum 8 characters" className="h-12 rounded-none pr-11" /><button type="button" onClick={() => setShowAdminPassword((v) => !v)} className="absolute right-3 top-3 text-slate-400">{showAdminPassword ? <EyeOff size={19} /> : <Eye size={19} />}</button></div></label>
-                  <button type="submit" disabled={lookupBusy} className="flex h-12 w-full items-center justify-center gap-2 bg-[#102f62] text-sm font-bold text-white disabled:opacity-60">{lookupBusy ? "Creating admin workspace…" : <>Create Admin Login <UserPlus size={17} /></>}</button>
+                  <button type="submit" disabled={lookupBusy} className="flex h-12 w-full items-center justify-center gap-2 bg-[#102f62] text-sm font-bold text-white disabled:opacity-60">{lookupBusy ? "Creating Super Admin login…" : <>Create Super Admin Login <UserPlus size={17} /></>}</button>
                   <button type="button" onClick={() => setLicensedCustomer(null)} className="w-full text-xs font-semibold text-slate-500 hover:text-slate-900">Use a different license</button>
                 </form>}
               </>}

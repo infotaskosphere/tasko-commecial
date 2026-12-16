@@ -621,7 +621,7 @@ async def create_custom_admin(payload: Dict[str, Any]):
         if not pending_setup:
             raise HTTPException(
                 status_code=409,
-                detail="The company administrator has already been created. Please sign in with the existing administrator account.",
+                detail="The company's Super Admin has already been created. Please sign in with the existing Super Admin account.",
             )
 
         existing_admin_id = str(existing_admin.get("id") or "").strip()

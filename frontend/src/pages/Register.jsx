@@ -30,9 +30,9 @@ export default function Register() {
             >
               <KeyRound className="mt-0.5 h-5 w-5 text-emerald-600" />
               <span className="flex-1">
-                <span className="block text-sm font-bold text-slate-900">I am the company administrator</span>
+                <span className="block text-sm font-bold text-slate-900">I am the company's Super Admin</span>
                 <span className="block text-xs text-slate-500">
-                  On the sign-in page choose &ldquo;I have a license&rdquo; and enter your company name and licence number to set up your administrator login.
+                  On the sign-in page choose &ldquo;I have a license&rdquo; and enter your company name and licence number to set up your Super Admin login.
                 </span>
               </span>
               <ArrowRight className="mt-1 h-4 w-4 text-slate-400" />

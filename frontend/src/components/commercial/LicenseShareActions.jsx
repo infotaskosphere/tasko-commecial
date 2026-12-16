@@ -52,7 +52,7 @@ export function licenseMessage(license, moduleLabels = {}) {
     license.validity_months ? `Validity: ${license.validity_months} months${expires ? ` (until ${expires})` : ""}` : null,
     invoice ? `Tax invoice: ${invoice}` : null,
     "",
-    "To activate, open this link, check your company details and create your administrator login:",
+    "To activate, open this link, check your company details and create your Super Admin login:",
     link,
     "",
     "After that, sign in with the email and password you chose.",
