@@ -4,7 +4,7 @@ import {
   Building2, CheckCircle2, Copy, KeyRound, Plus, Search, ShieldCheck,
   Users, X, XCircle, Save, Trash2, ReceiptText, ChevronDown, ChevronRight,
   Loader2, Settings2, Pencil, Globe, RefreshCw, Bell, Sliders, ExternalLink,
-  Mail
+  Mail, CalendarClock, Server
 } from "lucide-react";
 import { toast } from "sonner";
 import { PopupHeader } from "@/components/ui/popup-header";
@@ -29,7 +29,9 @@ import {
 } from "@/lib/commercialConsoleApi";
 import OnboardingApprovalTab from "@/components/commercial/OnboardingApprovalTab.jsx";
 
-import CommercialSidebar from "@/components/commercial/CommercialSidebar.jsx";
+import CommercialSidebar, { SECTIONS } from "@/components/commercial/CommercialSidebar.jsx";
+import { ConsoleBanner, KpiStrip, bannerButton, bannerButtonSolid } from "@/components/commercial/consoleKit.jsx";
+import LicenseRegistry from "@/components/commercial/LicenseRegistry.jsx";
 import GlobalSearch from "@/components/commercial/GlobalSearch.jsx";
 import OverviewTab from "@/components/commercial/OverviewTab.jsx";
 import AIWeaveManagementTab from "@/components/commercial/AIWeaveManagementTab.jsx";
@@ -261,6 +263,40 @@ export default function MasterConsole() {
     return { total, active, expired, customers };
   }, [state.licenses, state.customers]);
 
+  // Figures strip (Overview, Customers, Licenses): all from the live licence list and service health.
+  const kpis = useMemo(() => {
+    const now = Date.now();
+    const list = state.licenses || [];
+    const soon = list
+      .filter((l) => l.status === "active" && l.expires_at)
+      .map((l) => ({ l, left: Math.ceil((new Date(l.expires_at).getTime() - now) / 86400000) }))
+      .filter((x) => x.left >= 0 && x.left <= 30)
+      .sort((a, b) => a.left - b.left);
+    const monthly = list.filter((l) => l.status === "active").reduce((sum, l) => sum + Number(l.monthly_module_price || 0), 0);
+    const services = Array.isArray(systemHealth?.services) ? systemHealth.services : [];
+    const healthy = services.filter((x) => String(x.status).toLowerCase() === "healthy").length;
+    const infraOk = String(systemHealth?.status || "Healthy").toLowerCase() === "healthy";
+    return [
+      { label: "Commercial customers", value: stats.customers, sub: "Active multi-tenant organizations", icon: Users, color: "#1F6FB2", tint: "#eaf2fb", onClick: () => setTab("customers") },
+      { label: "Active licenses", value: stats.active, sub: stats.expired ? `${stats.expired} expired / revoked` : "All licenses current", icon: KeyRound, color: "#15803d", tint: "#f0fdf4", onClick: () => setTab("licenses") },
+      { label: "Expiring in 30 days", value: soon.length, sub: soon.length ? `Next: ${soon[0].l.company_name || soon[0].l.customer_name || "licence"} in ${soon[0].left} day${soon[0].left === 1 ? "" : "s"}` : "No renewals due", icon: CalendarClock, color: "#b45309", tint: "#fffbeb", onClick: () => setTab("licenses") },
+      { label: "Monthly billing", value: `₹${Math.round(monthly).toLocaleString("en-IN")}`, sub: "From active licences", icon: ReceiptText, color: "#0D3B66", tint: "#e8eef6", onClick: () => setTab("licenses") },
+      { label: "Infrastructure", value: systemHealth?.status || "Healthy", sub: services.length ? `${healthy} / ${services.length} services healthy` : "Open System Health for details", icon: Server, color: infraOk ? "#15803d" : "#b45309", tint: infraOk ? "#f0fdf4" : "#fffbeb", onClick: () => setTab("health") },
+    ];
+  }, [state.licenses, stats, systemHealth]);
+
+  const bannerCopy = useMemo(() => {
+    const label = SECTIONS.find((x) => x.id === tab)?.label || "Master Console";
+    const map = {
+      overview: ["Commercial Master Console", "Central command center for customer organizations, module permissions, multi-tenant licensing, universal AIWeave Omni routing, and visual Website Studio operations."],
+      customers: ["Customer Organizations", "Manage customer accounts, tenant boundaries, and primary points of contact."],
+      licenses: ["Commercial License Registry", "Multi-tenant key distribution, module allowances, expiration and invoices."],
+      modules: ["Module Catalog & Pricing Matrix", "Configure base module prices and individual feature charges."],
+    };
+    const [title, subtitle] = map[tab] || [label, undefined];
+    return { title, subtitle, crumb: `Master Console  ›  ${label}` };
+  }, [tab]);
+
   const openCreate = () => {
     const defaultFeatures = { ...defaultSelectedFeatures };
     const initialModules = activeModules.map((m) => m.id);
@@ -408,55 +444,39 @@ export default function MasterConsole() {
   return (
     <div className="master-console-shell min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* Sidebar Control Center Navigation */}
-      <CommercialSidebar currentTab={tab} setTab={setTab} stats={stats} />
+      <CommercialSidebar currentTab={tab} setTab={setTab} stats={stats} health={systemHealth} />
 
       {/* Main Administrative Control Workspace */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        {/* Top Operational Command Bar */}
-        <header className="sticky top-0 z-30 bg-white/80 backdrop-blur-md border-b border-slate-200 px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4 flex-1 max-w-xl">
-            <GlobalSearch
-              licenses={state.licenses}
-              modules={modules}
-              onSelect={handleGlobalSelect}
-            />
+        {/* Banner: where you are, global search and the two main actions */}
+        <ConsoleBanner
+          crumb={bannerCopy.crumb}
+          title={bannerCopy.title}
+          subtitle={bannerCopy.subtitle}
+          pill={tab === "overview" ? (<><ShieldCheck size={13} className="text-emerald-300" /> Commercial Operating System active</>) : null}
+        >
+          <div className="w-64 max-w-full text-slate-900">
+            <GlobalSearch licenses={state.licenses} modules={modules} onSelect={handleGlobalSelect} />
           </div>
-
-          <div className="flex items-center gap-2.5">
-            <button
-              onClick={refreshAll}
-              disabled={refreshing}
-              title="Refresh Platform State"
-              className="p-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50 transition"
-            >
-              <RefreshCw size={15} className={refreshing ? "animate-spin" : ""} />
-            </button>
-
-            <Link
-              to="/master-console/website"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 transition"
-            >
-              <Globe size={14} className="text-blue-600" />
-              <span>Website Studio</span>
-            </Link>
-
-            <button
-              onClick={openCreate}
-              disabled={generating}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800 disabled:opacity-60 transition"
-            >
-              <Plus size={14} />
-              <span>Issue License</span>
-            </button>
-          </div>
-        </header>
+          <button type="button" onClick={refreshAll} disabled={refreshing} title="Refresh Platform State" aria-label="Refresh platform state" className={`${bannerButton} px-2.5`}>
+            <RefreshCw size={15} className={refreshing ? "animate-spin" : ""} />
+          </button>
+          <Link to="/master-console/website" className={bannerButton}>
+            <Globe size={14} />
+            <span>Website Studio</span>
+          </Link>
+          <button type="button" onClick={openCreate} disabled={generating} className={bannerButtonSolid}>
+            <Plus size={14} />
+            <span>Issue License</span>
+          </button>
+        </ConsoleBanner>
 
         {/* Dynamic Section View */}
-        <main className="p-6 md:p-8 flex-1">
+        <main className="flex-1 space-y-5 p-6 md:px-8 md:py-6">
+          {(tab === "overview" || tab === "customers" || tab === "licenses") && <KpiStrip items={kpis} />}
           {tab === "overview" && (
             <OverviewTab
-              stats={stats}
-              analytics={analytics}
+              licenses={state.licenses || []}
               health={systemHealth}
               onNavigate={(section) => setTab(section)}
               onOpenCreateLicense={openCreate}
@@ -464,184 +484,29 @@ export default function MasterConsole() {
           )}
 
           {(tab === "customers" || tab === "licenses") && (
-            <div className="space-y-6">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    {tab === "customers" ? "Customer Organizations" : "Commercial License Registry"}
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    {tab === "customers"
-                      ? "Manage customer accounts, tenant boundaries, and primary points of contact."
-                      : "Multi-tenant key distribution, module allowances, expiration and invoices."}
-                  </p>
-                </div>
-                <div className="relative w-72 max-w-full">
-                  <Search size={15} className="absolute left-3.5 top-2.5 text-slate-400" />
-                  <input
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search company, GSTIN, license..."
-                    className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-xs outline-none focus:border-[#1F6FB2]"
-                  />
-                </div>
-              </div>
-
-              {/* License / Customer Registry Table */}
-              <div className="rounded-3xl border border-slate-200 bg-white overflow-hidden shadow-sm">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs min-w-[1100px]">
-                    <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-400">
-                      <tr>
-                        <th className="p-3.5">Admin & Primary Contact</th>
-                        <th className="p-3.5">Organization / Company</th>
-                        <th className="p-3.5">Identity IDs</th>
-                        <th className="p-3.5">License Key</th>
-                        <th className="p-3.5">Licensed Modules</th>
-                        <th className="p-3.5">Monthly</th>
-                        <th className="p-3.5">Charged</th>
-                        <th className="p-3.5">Invoice</th>
-                        <th className="p-3.5">Validity</th>
-                        <th className="p-3.5">Status</th>
-                        <th className="p-3.5 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredLicenses.map((license) => {
-                        const customer = customerFor(license);
-                        return (
-                          <tr key={license.id} className="hover:bg-slate-50 transition">
-                            <td className="p-3.5">
-                              <button
-                                type="button"
-                                onClick={() => setEditingLicense(license)}
-                                className="group text-left"
-                              >
-                                <div className="flex items-center gap-1.5 font-bold text-slate-900 group-hover:text-[#1F6FB2]">
-                                  <span>{license.admin_name || customer.admin_name || license.customer_name || "Unnamed admin"}</span>
-                                  <Pencil size={11} className="text-slate-300 group-hover:text-[#1F6FB2]" />
-                                </div>
-                                <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                                  {customer.email || "No email"}
-                                </div>
-                              </button>
-                            </td>
-                            <td className="p-3.5">
-                              <button
-                                type="button"
-                                onClick={() => setEditingLicense(license)}
-                                className="group text-left"
-                              >
-                                <div className="font-semibold text-slate-900 group-hover:text-[#1F6FB2]">
-                                  {license.company_name || customer.company_name || "Unnamed company"}
-                                </div>
-                                <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                                  GST: {customer.gstin || "Not provided"}
-                                </div>
-                              </button>
-                            </td>
-                            <td className="p-3.5">
-                              <div className="space-y-1 font-mono text-[10px]">
-                                <div className="font-semibold text-[#0D3B66]">{license.licensee_uid || customer.licensee_uid || "—"}</div>
-                                <div className="text-slate-400">{license.license_uid || "—"}</div>
-                              </div>
-                            </td>
-                            <td className="p-3.5">
-                              <button
-                                onClick={() => copy(license.license_key)}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-200 transition"
-                              >
-                                <span>{license.license_key}</span>
-                                <Copy size={11} className="shrink-0 text-slate-400" />
-                              </button>
-                            </td>
-                            <td className="p-3.5">
-                              <div className="flex flex-wrap gap-1 max-w-[200px]">
-                                {(license.modules || []).map((mod) => (
-                                  <span key={mod} className="rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-semibold text-slate-700">
-                                    {MODULE_LABELS[mod] || mod}
-                                  </span>
-                                ))}
-                                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[9px] font-semibold text-blue-700">
-                                  {selectedFeatureCount(license)} features
-                                </span>
-                              </div>
-                            </td>
-                            <td className="p-3.5 font-semibold text-slate-800 whitespace-nowrap">
-                              {money(license.monthly_module_price)}
-                            </td>
-                            <td className="p-3.5 font-semibold text-slate-800 whitespace-nowrap">
-                              {money(license.amount_charged)}
-                            </td>
-                            <td className="p-3.5 whitespace-nowrap">
-                              <span className="inline-flex items-center gap-1 text-slate-600 font-mono text-[11px]">
-                                <ReceiptText size={12} className="text-slate-400" />
-                                {license.invoice_no || "—"}
-                              </span>
-                            </td>
-                            <td className="p-3.5 text-slate-500 whitespace-nowrap">
-                              {formatDate(license.expires_at)}
-                            </td>
-                            <td className="p-3.5">
-                              <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                                license.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"
-                              }`}>
-                                {license.status}
-                              </span>
-                            </td>
-                            <td className="p-3.5 text-right whitespace-nowrap">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingLicense(license)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 transition"
-                                >
-                                  <Pencil size={11} /> Details
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setLicenseeEmailCustomer({ id: license.company_id || customer.id, name: license.company_name || customer.company_name })}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0D3B66] transition"
-                                  title="Configure Licensee Email & Notifications"
-                                >
-                                  <Mail size={11} /> Email
-                                </button>
-                                {canEditLicense && <select
-                                  aria-label="Change status"
-                                  value=""
-                                  onChange={(e) => e.target.value && changeStatus(license, e.target.value)}
-                                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none"
-                                >
-                                  <option value="">Status</option>
-                                  <option value="active">Activate</option>
-                                  <option value="suspended">Suspend</option>
-                                  <option value="revoked">Revoke</option>
-                                </select>}
-                                {canDeleteLicensee && <button
-                                  type="button"
-                                  onClick={() => removeCompany(license)}
-                                  title="Remove customer"
-                                  className="rounded-lg border border-red-200 p-1 text-red-600 hover:bg-red-50 transition"
-                                >
-                                  <Trash2 size={13} />
-                                </button>}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                      {!filteredLicenses.length && (
-                        <tr>
-                          <td colSpan="10" className="p-10 text-center text-slate-400">
-                            {loading ? "Loading commercial platform records…" : "No licenses found matching query."}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+            <LicenseRegistry
+              licenses={filteredLicenses}
+              allLicenses={state.licenses || []}
+              customerFor={customerFor}
+              query={query}
+              onQuery={setQuery}
+              loading={loading}
+              heading={tab === "customers" ? "Customer Organizations" : "Commercial License Registry"}
+              subheading={tab === "customers"
+                ? "Manage customer accounts, tenant boundaries, and primary points of contact."
+                : "Multi-tenant key distribution, module allowances, expiration and invoices."}
+              moduleLabels={MODULE_LABELS}
+              selectedFeatureCount={selectedFeatureCount}
+              money={money}
+              formatDate={formatDate}
+              canEditLicense={canEditLicense}
+              canDeleteLicensee={canDeleteLicensee}
+              onOpen={setEditingLicense}
+              onEmail={(license) => setLicenseeEmailCustomer({ id: license.company_id || customerFor(license).id, name: license.company_name || customerFor(license).company_name })}
+              onStatus={changeStatus}
+              onRemove={removeCompany}
+              onCopy={copy}
+            />
           )}
 
           {tab === "plans" && (
