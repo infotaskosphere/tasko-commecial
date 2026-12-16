@@ -835,7 +835,8 @@ export default function MasterConsole() {
             />
 
             <div className="grid gap-5 lg:grid-cols-3">
-              <div className="lg:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-4">
+              <div className="lg:col-span-2 space-y-5">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-4">
                 <div className="flex items-center gap-2 font-bold text-xs text-slate-900 uppercase tracking-wider">
                   <Building2 size={16} className="text-[#1F6FB2]" />
                   <span>Customer & GST Details</span>
@@ -843,9 +844,7 @@ export default function MasterConsole() {
                 <div className="grid gap-3 sm:grid-cols-2">
                   {[
                     ["Company Name *", "company_name"],
-                    ["Admin Name *", "admin_name"],
                     ["Contact Person", "contact_name"],
-                    ["Email *", "email"],
                     ["Phone", "phone"],
                     ["GSTIN", "gstin"],
                     ["Pincode", "pincode"],
@@ -871,6 +870,34 @@ export default function MasterConsole() {
                     <Input disabled={generating} value={form.gst_address} onChange={(e) => setForm({ ...form, gst_address: e.target.value })} />
                   </Field>
                 </div>
+              </div>
+
+              <div className="rounded-2xl border-2 border-[#0D3B66] bg-white p-4 space-y-3">
+                <div className="flex items-center gap-2 font-bold text-xs text-slate-900 uppercase tracking-wider">
+                  <ShieldCheck size={16} className="text-[#0D3B66]" />
+                  <span>Super Admin</span>
+                  <span className="bg-[#0D3B66] px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">LICENCE OWNER</span>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {[
+                    ["Admin Name *", "admin_name"],
+                    ["Email *", "email"],
+                  ].map(([label, key]) => (
+                    <Field key={key} label={label}>
+                      <Input
+                        required
+                        disabled={generating}
+                        type={key === "email" ? "email" : "text"}
+                        value={form[key]}
+                        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                      />
+                    </Field>
+                  ))}
+                </div>
+                <p className="border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-500">
+                  Created with the licence. The Super Admin sets their own password from <span className="font-semibold text-slate-700">I have a license</span> on the login page. This account can't be deleted from User Management.
+                </p>
+              </div>
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
