@@ -42,6 +42,65 @@ def gemini_configured() -> bool:
     return bool(gemini_key())
 
 
+def groq_keys() -> list[str]:
+    """Groq keys the server holds, in order: Meetrix's own first, then the AIWeave ones (same Groq account family)."""
+    names = ["MEETRIX_GROQ_API_KEY", "AIWEAVE_GROQ_API_KEY"] + [f"AIWEAVE_GROQ_API_KEY_{i}" for i in range(2, 9)]
+    out: list[str] = []
+    for n in names:
+        v = (os.environ.get(n) or "").strip()
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def groq_configured() -> bool:
+    return bool(groq_keys())
+
+
+def transcription_configured() -> bool:
+    return gemini_configured() or groq_configured()
+
+
+_GROQ_STT_MODEL = "whisper-large-v3-turbo"
+_GROQ_LANG = {"en": "en", "hi": "hi", "gu": "gu"}
+
+
+async def _groq_transcribe(audio: bytes, mime: str, language_hint: str = "", vocab: Optional[list[str]] = None) -> str:
+    """Backup engine: Groq's Whisper. Tries each Groq key; a rate-limited or busy key moves on to the next."""
+    import httpx
+    keys = groq_keys()
+    if not keys:
+        raise HTTPException(status_code=503, detail="groq_not_configured")
+    ext = "mp4" if "mp4" in (mime or "") else "ogg" if "ogg" in (mime or "") else "wav" if "wav" in (mime or "") else "webm"
+    data: dict[str, str] = {"model": _GROQ_STT_MODEL, "response_format": "json", "temperature": "0"}
+    lang = _GROQ_LANG.get((language_hint or "").split("-")[0].lower())
+    if lang:
+        data["language"] = lang
+    terms = list(vocab or []) + lexicon.hint_terms(language_hint, 60)
+    if terms:
+        data["prompt"] = ", ".join(terms)[:600]          # Whisper reads this as spelling hints for names and terms
+    last = 0
+    async with httpx.AsyncClient(timeout=120) as client:
+        for key in keys:
+            try:
+                r = await client.post("https://api.groq.com/openai/v1/audio/transcriptions",
+                                      headers={"Authorization": f"Bearer {key}"}, data=data,
+                                      files={"file": (f"segment.{ext}", audio, mime or "audio/webm")})
+            except httpx.HTTPError:
+                last = 0
+                continue
+            last = r.status_code
+            if r.status_code == 200:
+                return str((r.json() or {}).get("text") or "").strip()
+            if r.status_code not in (429, 500, 502, 503, 504):
+                break
+    if last == 429:
+        raise HTTPException(status_code=429, detail="Groq limit reached. Please try again shortly.")
+    if last in (401, 403):
+        raise HTTPException(status_code=502, detail="Groq refused the request. Check the Groq API key in Railway Variables.")
+    raise HTTPException(status_code=502, detail="Groq could not transcribe this segment.")
+
+
 async def _generate(parts: list[dict], *, json_mode: bool = False, max_tokens: int = 4096) -> str:
     import httpx
 
@@ -91,8 +150,9 @@ async def _generate(parts: list[dict], *, json_mode: bool = False, max_tokens: i
         raise HTTPException(status_code=502, detail="Gemini returned an empty response.")
 
 
-async def transcribe_audio(audio: bytes, mime: str, language_hint: str = "", vocab: Optional[list[str]] = None) -> str:
-    """Fallback engine: transcribe one spoken segment the free engine could not read."""
+async def transcribe_audio_ex(audio: bytes, mime: str, language_hint: str = "", vocab: Optional[list[str]] = None) -> tuple[str, str]:
+    """Fallback engine: transcribe one spoken segment the free engine could not read. Gemini first; Groq Whisper when
+    Gemini is not set up, busy or rate-limited. Returns (text, engine)."""
     prompt = ("Transcribe this audio exactly as spoken, word for word, without translating or summarising. "
               "The speech may mix English, Hindi and Gujarati within the same sentence. Write Hindi words in Devanagari, "
               "Gujarati words in Gujarati script and English words in English letters, exactly as the speaker said them. "
@@ -108,8 +168,28 @@ async def transcribe_audio(audio: bytes, mime: str, language_hint: str = "", voc
     terms += [t for t in lexicon.hint_terms(language_hint, 260) if t.lower() not in seen]
     if terms:
         prompt += " Spell these names and terms correctly when heard: " + ", ".join(terms[:420]) + "."
-    return (await _generate([{"text": prompt}, {"inline_data": {"mime_type": mime or "audio/webm",
-                                                              "data": base64.b64encode(audio).decode()}}])).strip()
+    gemini_error: Optional[HTTPException] = None
+    if gemini_configured():
+        try:
+            text = (await _generate([{"text": prompt}, {"inline_data": {"mime_type": mime or "audio/webm",
+                                                                         "data": base64.b64encode(audio).decode()}}])).strip()
+            return text, "gemini"
+        except HTTPException as exc:
+            gemini_error = exc
+    if groq_configured():
+        try:
+            return await _groq_transcribe(audio, mime, language_hint, vocab), "groq"
+        except HTTPException as exc:
+            if gemini_error is None:
+                raise exc
+            raise gemini_error                       # both failed: report Gemini's reason, it is the main engine
+    raise gemini_error or HTTPException(status_code=503, detail="gemini_not_configured")
+
+
+async def transcribe_audio(audio: bytes, mime: str, language_hint: str = "", vocab: Optional[list[str]] = None) -> str:
+    return (await transcribe_audio_ex(audio, mime, language_hint, vocab))[0]
+
+
 
 
 POLISH_PROMPT = """You tidy dictated text, like a careful editor. Rules:

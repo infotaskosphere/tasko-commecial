@@ -36,6 +36,7 @@ export default function MeetrixSettings() {
           <input type="range" min="0.4" max="0.95" step="0.05" value={p.confidence_threshold} onChange={(e) => set('confidence_threshold')(e.target.value)} className="block w-64 mt-1" /></label>
         <p className="text-xs text-slate-500 mt-3">The free engine in Chrome and Edge sends audio to Google’s servers. For confidential meetings choose “Gemini only”, which sends audio only through your Meetrix server.</p>
         <p className="text-xs mt-2">Gemini: {st ? (st.gemini_configured ? <span className="text-green-700 font-semibold">connected ({st.model})</span> : <span className="text-amber-700 font-semibold">not set up. Your administrator adds MEETRIX_GEMINI_API_KEY on the server.</span>) : '…'}</p>
+        <p className="text-xs mt-1">Backup speech engine (Groq Whisper): {st ? (st.groq_configured ? <span className="text-green-700 font-semibold">connected</span> : <span className="text-amber-700 font-semibold">not set up. Your administrator adds MEETRIX_GROQ_API_KEY on the server.</span>) : '…'}</p>
       </Box>
       <Button onClick={submit} className="rounded-none text-white" style={{ background: NAVY }}><Check className="h-4 w-4 mr-1.5" />Save settings</Button>
     </div>

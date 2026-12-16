@@ -42,7 +42,8 @@ async def _vocab(cid: str, uid: str) -> dict:
 @router.get("/status")
 async def status(user: User = Depends(get_current_user)):
     require_access(user)
-    return {"gemini_configured": ai.gemini_configured(), "model": ai.gemini_model() if ai.gemini_configured() else None}
+    return {"gemini_configured": ai.gemini_configured(), "model": ai.gemini_model() if ai.gemini_configured() else None,
+            "groq_configured": ai.groq_configured()}
 
 
 DEFAULT_PREFS = {"accepted": False, "mic": True, "ask_before_recording": True, "agent_dictation": False,
@@ -402,12 +403,12 @@ async def transcribe(audio: UploadFile = File(...), language: str = Form(""), us
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio.")
     v = await _vocab(cid, uid)
-    text = await ai.transcribe_audio(data, audio.content_type or "audio/webm", language[:10], v["terms"])
+    text, engine = await ai.transcribe_audio_ex(data, audio.content_type or "audio/webm", language[:10], v["terms"])
     text = lexicon.fix_spelling(apply_vocab(text, v["replacements"]))
     month = utcnow().strftime("%Y-%m")
-    await raw_db()[USAGE].update_one(scoped(cid, {"month": month}), {"$inc": {"gemini_segments": 1, "gemini_bytes": len(data)}},
+    await raw_db()[USAGE].update_one(scoped(cid, {"month": month}), {"$inc": {f"{engine}_segments": 1, f"{engine}_bytes": len(data)}},
                                      upsert=True)
-    return {"text": text, "engine": "gemini"}
+    return {"text": text, "engine": engine}
 
 
 # ── vocabulary & self-learning ───────────────────────────────────────────

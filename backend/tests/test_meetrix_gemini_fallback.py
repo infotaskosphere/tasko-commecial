@@ -66,3 +66,92 @@ def test_bad_key_message(monkeypatch):
     with pytest.raises(HTTPException) as e:
         _go(ai._generate([{"text": "x"}]))
     assert "API key" in e.value.detail
+
+
+# ── Groq Whisper backup ────────────────────────────────────────────────────
+class _G:
+    def __init__(self, code, text="namaste"):
+        self.status_code, self._t = code, text
+    def json(self):
+        return {"text": self._t}
+
+
+def _groq_client(codes, seen):
+    class C:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, **kw):
+            seen.append((url, kw.get("headers", {}).get("Authorization"), kw.get("data", {})))
+            return _G(codes.pop(0))
+    return C
+
+
+def _env(monkeypatch, gemini=True, groq=("g-key",)):
+    for n in ("MEETRIX_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "MEETRIX_GROQ_API_KEY") + tuple(
+            f"AIWEAVE_GROQ_API_KEY{s}" for s in ("", "_2", "_3", "_4", "_5", "_6", "_7", "_8")):
+        monkeypatch.delenv(n, raising=False)
+    if gemini:
+        monkeypatch.setenv("MEETRIX_GEMINI_API_KEY", "gem")
+    for i, k in enumerate(groq):
+        monkeypatch.setenv("MEETRIX_GROQ_API_KEY" if i == 0 else f"AIWEAVE_GROQ_API_KEY_{i + 1}", k)
+
+
+def test_busy_gemini_hands_the_segment_to_groq(monkeypatch):
+    import httpx
+    _env(monkeypatch)
+    seen = []
+
+    async def busy(*a, **k):
+        raise HTTPException(status_code=503, detail="Gemini is busy right now. Please try again in a minute.")
+    monkeypatch.setattr(ai, "_generate", busy)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: _groq_client([200], seen)())
+    text, engine = _go(ai.transcribe_audio_ex(b"abc", "audio/webm;codecs=opus", "hi", ["Taskosphere"]))
+    assert (text, engine) == ("namaste", "groq")
+    url, auth, data = seen[0]
+    assert url.endswith("/audio/transcriptions") and auth == "Bearer g-key"
+    assert data["model"] == "whisper-large-v3-turbo" and data["language"] == "hi" and "Taskosphere" in data["prompt"]
+
+
+def test_groq_alone_works_when_gemini_is_not_set_up(monkeypatch):
+    import httpx
+    _env(monkeypatch, gemini=False)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: _groq_client([200], [])())
+    assert _go(ai.transcribe_audio_ex(b"abc", "audio/webm", "mixed", []))[1] == "groq"      # "mixed" sends no language so Whisper can code-switch
+
+
+def test_rate_limited_groq_key_moves_to_the_next_key(monkeypatch):
+    import httpx
+    _env(monkeypatch, gemini=False, groq=("k1", "k2"))
+    seen = []
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: _groq_client([429, 200], seen)())
+    assert _go(ai.transcribe_audio_ex(b"abc", "audio/webm", "", []))[0] == "namaste"
+    assert [a for _, a, _ in seen] == ["Bearer k1", "Bearer k2"]
+
+
+def test_gemini_working_means_groq_is_not_called(monkeypatch):
+    _env(monkeypatch)
+
+    async def fine(*a, **k):
+        return " hello "
+    monkeypatch.setattr(ai, "_generate", fine)
+    assert _go(ai.transcribe_audio_ex(b"abc", "audio/webm", "", [])) == ("hello", "gemini")
+
+
+def test_both_engines_failing_reports_geminis_reason(monkeypatch):
+    import httpx
+    _env(monkeypatch)
+
+    async def busy(*a, **k):
+        raise HTTPException(status_code=503, detail="Gemini is busy right now. Please try again in a minute.")
+    monkeypatch.setattr(ai, "_generate", busy)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: _groq_client([500], [])())
+    with pytest.raises(HTTPException) as e:
+        _go(ai.transcribe_audio_ex(b"abc", "audio/webm", "", []))
+    assert "busy" in e.value.detail
+
+
+def test_nothing_configured_keeps_the_old_signal(monkeypatch):
+    _env(monkeypatch, gemini=False, groq=())
+    with pytest.raises(HTTPException) as e:
+        _go(ai.transcribe_audio_ex(b"abc", "audio/webm", "", []))
+    assert e.value.detail == "gemini_not_configured"
