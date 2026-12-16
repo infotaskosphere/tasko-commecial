@@ -84,6 +84,7 @@ import {
 import LayoutCustomizer from '../components/layout/LayoutCustomizer';
 import { usePageLayout } from '../hooks/usePageLayout';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
+import AttendanceExcel from '@/components/AttendanceExcel';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTANTS & TOKENS
@@ -1983,6 +1984,16 @@ export default function Attendance() {
   const [holidays,           setHolidays]           = useState([]);
   const [pendingHolidays,    setPendingHolidays]    = useState([]);
   const [allUsers,           setAllUsers]           = useState([]);
+  // People offered in the Excel export: the same ones the employee selector offers.
+  const excelEmployees = useMemo(() => {
+    const list = [];
+    if (isAdmin || hasCrossVisAttendance) list.push({ id: '__all__', label: isAdmin ? 'All employees' : 'All employees I can view' });
+    if (user?.id) list.push({ id: user.id, label: `${user.full_name || 'My attendance'} (Me)` });
+    (Array.isArray(allUsers) ? allUsers : [])
+      .filter((u) => u.id !== user?.id && (isAdmin || visibleCrossUserIds.has(String(u.id))))
+      .forEach((u) => list.push({ id: u.id, label: u.full_name || u.email || u.id }));
+    return list;
+  }, [isAdmin, hasCrossVisAttendance, user?.id, user?.full_name, allUsers, visibleCrossUserIds]);
   const [allCompanies,       setAllCompanies]       = useState([]);
   const [tasksCompleted,     setTasksCompleted]     = useState(0);
   const [myRank,             setMyRank]             = useState('—');
@@ -3958,6 +3969,13 @@ Taskosphere HR Management System · Confidential
                 >
                   {exportingPDF ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />Exporting…</> : 'Export PDF'}
                 </button>
+                <AttendanceExcel
+                  employees={excelEmployees}
+                  canImport={isAdmin}
+                  defaultEmployee={selectedUserId && selectedUserId !== 'everyone' ? selectedUserId : (excelEmployees[0]?.id || user?.id || '')}
+                  onImported={() => fetchData(selectedUserId)}
+                  isDark={isDark}
+                />
               </div>
             </div>
           </div>

@@ -772,7 +772,8 @@ def plan_import(rows: List[Tuple[int, Dict[str, Any]]], users: List[dict], exist
                 it["action"] = "skip"
                 it["skip"] = "A record already exists for this date"
             else:
-                changes = [{"field": HEADERS.get(_fk, _fk), "old": _show(old.get(_fk)), "new": _show(nv)}
+                changes = [{"field": HEADERS.get(_fk) or _fk.replace("_", " ").title(),
+                            "old": _show(old.get(_fk), _fk), "new": _show(nv, _fk)}
                            for _fk, nv in it["fields"].items() if not _same(old.get(_fk), nv, _fk)]
                 it["changes"] = changes
                 it["action"] = "update" if changes else "unchanged"
@@ -781,7 +782,9 @@ def plan_import(rows: List[Tuple[int, Dict[str, Any]]], users: List[dict], exist
     return {"items": items, "counts": counts, "total": len(items)}
 
 
-def _show(v: Any) -> Any:
+def _show(v: Any, field: str = "") -> Any:
+    if field == "status" and isinstance(v, str):
+        return STATUS_LABELS.get(v, v)
     if isinstance(v, datetime):
         return _to_ist_naive(v).strftime("%d-%b-%Y %I:%M %p") if _as_utc(v) else str(v)
     return v
