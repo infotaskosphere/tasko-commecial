@@ -54,15 +54,46 @@ def _google_client_config() -> Dict[str, Any]:
     return {"web": {"client_id": client_id, "client_secret": client_secret, "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}
 
 
+CALLBACK_PATH = "/api/email/oauth/google/callback"
+_WARNED: set = set()
+
+
+def _warn_once(message: str, *args: Any) -> None:
+    key = message % args
+    if key not in _WARNED:
+        _WARNED.add(key)
+        logger.warning(key)
+
+
+def _request_host(request: Request) -> str:
+    return (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+
+
 def _redirect_uri(request: Request) -> str:
+    """The exact address Google sends the user back to.
+
+    It must also be listed, character for character, under Authorized redirect URIs of the Google
+    OAuth client (GOOGLE_CLIENT_ID). GOOGLE_EMAIL_REDIRECT_URI overrides the derived value; a host or
+    path that differs from this server is logged, because that is what produces Google's
+    "Error 400: redirect_uri_mismatch" or a "Not Found" page after approval.
+    """
+    host = _request_host(request)
     configured = (os.getenv("GOOGLE_EMAIL_REDIRECT_URI") or "").strip()
     if configured:
-        return configured.rstrip("/")
+        uri = configured.rstrip("/")
+        parsed = urlparse(uri)
+        if host and (parsed.hostname or "").lower() != host.split(":")[0].lower():
+            _warn_once("Gmail OAuth: GOOGLE_EMAIL_REDIRECT_URI host %s differs from this server %s. "
+                       "Expected https://%s%s", parsed.hostname, host, host, CALLBACK_PATH)
+        if parsed.path != CALLBACK_PATH:
+            _warn_once("Gmail OAuth: GOOGLE_EMAIL_REDIRECT_URI path %s should be %s", parsed.path or "/", CALLBACK_PATH)
+        if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
+            _warn_once("Gmail OAuth: GOOGLE_EMAIL_REDIRECT_URI should start with https://")
+        return uri
     proto = (request.headers.get("x-forwarded-proto") or "https").split(",")[0].strip()
-    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
     if not host:
         raise HTTPException(status_code=503, detail="Unable to determine the Gmail OAuth callback URL.")
-    return f"{proto}://{host}/api/email/oauth/google/callback"
+    return f"{proto}://{host}{CALLBACK_PATH}"
 
 
 def _frontend_origin(request: Request) -> str:
@@ -137,7 +168,8 @@ async def start_google_gmail_oauth(request: Request, linked_page: str = Query("a
     flow = _flow(redirect_uri, state=state)
     authorization_url, _ = flow.authorization_url(access_type="offline", include_granted_scopes="true", prompt="consent select_account", state=state)
     await _save_state(state=state, current_user=current_user, redirect_uri=redirect_uri, return_url=return_url, linked_page=linked_page, auto_sync=auto_sync, label=label)
-    return {"auth_url": authorization_url}
+    logger.info("Gmail OAuth start: Google will be told to return to %s", redirect_uri)
+    return {"auth_url": authorization_url, "redirect_uri": redirect_uri}
 
 
 async def _redirect_result(return_url: str, result: str, reason: Optional[str] = None):
