@@ -1,18 +1,19 @@
-// RecordsDashboard.jsx — Records ▸ Dashboard
-// A data-dense overview of everything held in the Records module: clients,
-// DSC certificates, physical documents and vault credentials — plus the
-// actionable slices (expiring DSCs, documents out of office, clients waiting
-// for admin approval) instead of just a row of counters.
+// RecordsDashboard.jsx — Records ▸ Dashboard (ClientSync)
+// A calm overview of the Records module: four things that need attention, two
+// donut charts (DSC health, document status), one short action list and the module shortcuts with their counts.
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   FileText, Users, KeyRound, Archive, AlertTriangle, Clock, UserPlus,
-  ShieldCheck, TrendingUp, MapPin, ArrowRight, Loader2, CheckCircle2,
+  ShieldCheck, MapPin, PieChart, CheckCircle2,
 } from 'lucide-react';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext.jsx';
-import { HubBanner, StatCard, LinkCard, HUB_COLORS, extractCount } from '@/components/SectionHub.jsx';
+import { HubBanner, HUB_COLORS, extractCount } from '@/components/SectionHub.jsx';
+import {
+  DashSection, KpiTile, DashPanel, PanelFoot, DashRow, LeadIcon, EmptyState, SkeletonRows,
+  StatStrip, DonutChart,
+} from '@/components/hub/DashboardKit.jsx';
 
 const MODULES = [
   {
@@ -57,90 +58,10 @@ const fmtDate = (d) => {
     : dt.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: '2-digit' });
 };
 
-/* ── Small building blocks ─────────────────────────────────────────────── */
-
-function Panel({ title, subtitle, icon: Icon, color, isDark, action, onAction, children }) {
-  return (
-    <section
-      className={`records-dashboard-panel ${isDark ? 'records-dashboard-panel-dark' : ''}`}
-      style={{
-        border: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
-        borderRadius: 0,
-        backgroundColor: isDark ? '#1e293b' : '#ffffff'
-      }}
-    >
-      <header
-        className="records-dashboard-panel-header"
-        style={{
-          borderBottom: isDark ? '1px solid #334155' : '1px solid #e2e8f0',
-          backgroundColor: isDark ? '#1e293b' : '#ffffff',
-          borderRadius: 0
-        }}
-      >
-        {Icon && (
-          <div className="records-dashboard-panel-icon" style={{ background: `${color}18`, borderRadius: 0 }}>
-            <Icon className="h-4 w-4" style={{ color }} />
-          </div>
-        )}
-        <div className="min-w-0 flex-1">
-          <h3 className={`records-dashboard-panel-title ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>{title}</h3>
-          {subtitle && <p className={`records-dashboard-panel-subtitle ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{subtitle}</p>}
-        </div>
-        {action && (
-          <button onClick={onAction} className="records-dashboard-panel-action">
-            {action} <ArrowRight className="h-3 w-3" />
-          </button>
-        )}
-      </header>
-      <div
-        className="records-dashboard-panel-body"
-        style={{
-          backgroundColor: 'transparent',
-          border: 0,
-          borderRadius: 0
-        }}
-      >
-        {children}
-      </div>
-    </section>
-  );
-}
-
-function EmptyRow({ text, isDark }) {
-  return (
-    <p
-      className={`records-dashboard-empty ${isDark ? 'records-dashboard-empty-dark text-slate-400' : 'text-slate-500'}`}
-      style={{
-        backgroundColor: 'transparent',
-        border: 0,
-        borderRadius: 0
-      }}
-    >
-      {text}
-    </p>
-  );
-}
-
-function Bar({ label, value, max, color, isDark }) {
-  const pct = max > 0 ? Math.max(4, Math.round((value / max) * 100)) : 0;
-  return (
-    <div className="records-dashboard-bar" style={{ backgroundColor: 'transparent', border: 0, borderRadius: 0 }}>
-      <div className="flex items-center justify-between mb-1.5">
-        <span className={`text-xs font-semibold truncate pr-2 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>{label}</span>
-        <span className="text-xs font-extrabold shrink-0" style={{ color }}>{value}</span>
-      </div>
-      <div className={`h-1.5 ${isDark ? 'bg-slate-700/80' : 'bg-slate-100'}`} style={{ borderRadius: 0 }}>
-        <div className="h-1.5 transition-all" style={{ width: `${pct}%`, background: color, borderRadius: 0 }} />
-      </div>
-    </div>
-  );
-}
-
 /* ── Page ──────────────────────────────────────────────────────────────── */
 
 export default function RecordsDashboard() {
   const isDark = useDark();
-  const navigate = useNavigate();
   const { user, hasPermission } = useAuth();
   const [loading, setLoading] = useState(true);
   const [counts, setCounts] = useState({});
@@ -215,168 +136,148 @@ export default function RecordsDashboard() {
     const expired = withDays.filter((d) => d._days < 0);
     const expiring30 = withDays.filter((d) => d._days >= 0 && d._days <= 30);
     const expiring90 = withDays.filter((d) => d._days > 30 && d._days <= 90);
-    const soon = [...expired, ...expiring30, ...expiring90]
-      .sort((a, b) => a._days - b._days)
-      .slice(0, 6);
-    return { expired, expiring30, expiring90, soon, healthy: withDays.length - expired.length - expiring30.length };
+    const urgent = [...expired, ...expiring30].sort((a, b) => a._days - b._days);
+
+    return { expired, expiring30, expiring90, urgent, counted: withDays.length, healthy: withDays.length - expired.length - expiring30.length - expiring90.length };
   }, [dscList]);
 
   const docInsight = useMemo(() => {
     const byStatus = {};
-    const byLocation = {};
     docList.forEach((d) => {
       const s = d.current_status || 'Unknown';
       byStatus[s] = (byStatus[s] || 0) + 1;
-      const l = d.current_location || 'Unspecified';
-      byLocation[l] = (byLocation[l] || 0) + 1;
     });
-    const top = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const sorted = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]);
+    // Colour follows the status itself, so it never changes when the counts do.
+    const statusColor = (name) => {
+      const n = name.toLowerCase();
+      if (n.includes('out')) return { color: '#F59E0B', ink: '#1E293B' };
+      if (n.includes('return')) return { color: '#0D9488', ink: '#fff' };
+      if (n.includes('in')) return { color: '#2563EB', ink: '#fff' };
+      return { color: '#7C3AED', ink: '#fff' };
+    };
+    const statusParts = sorted(byStatus).slice(0, 4).map(([label, value]) => ({ label, value, ...statusColor(label) }));
+    const rest = sorted(byStatus).slice(4).reduce((a, [, v]) => a + v, 0);
+    if (rest > 0) statusParts.push({ label: 'Other', value: rest, color: '#94A3B8', ink: '#1E293B' });
     const outside = docList.filter((d) => (d.current_status || '').toLowerCase().includes('out'));
-    return { statuses: top(byStatus), locations: top(byLocation), outside, recent: docList.slice(0, 6) };
+    return { statusParts, outside };
   }, [docList]);
 
-  const stats = [
-    { label: 'Clients', value: fmt(counts.clients), loading },
-    { label: 'DSC Records', value: fmt(counts.dsc), loading },
-    { label: 'Documents', value: fmt(counts.documents), loading },
-    { label: 'Pending Approval', value: fmt(counts.pending ?? pendingList.length), loading },
-  ];
+  const pendingCount = counts.pending ?? pendingList.length;
+  const dscTotal = dscInsight.counted;
+  const docTotal = docList.length;
+  // A tile, row or link only goes where this user is allowed to go.
+  const to = (path) => (visibleModules.some((m) => m.path === path) ? path : undefined);
 
-  const maxStatus = Math.max(1, ...docInsight.statuses.map(([, v]) => v));
-  const maxLoc = Math.max(1, ...docInsight.locations.map(([, v]) => v));
-  const rowBase = `flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors ${
-    isDark ? 'hover:bg-slate-700/50' : 'hover:bg-slate-50'
-  }`;
+  // One short action list: the most overdue DSCs first, then clients to approve, then documents still out.
+  const attention = [
+    ...dscInsight.urgent.slice(0, 3).map((d, i) => {
+      const overdue = d._days < 0;
+      const color = overdue ? '#DC2626' : '#F59E0B';
+      return {
+        key: `dsc-${d.id || i}`, to: to('/dsc'), color, icon: FileText,
+        title: d.holder_name || 'Unnamed holder',
+        meta: ['DSC', d.client_name, fmtDate(d.expiry_date)].filter(Boolean).join(' · '),
+        chip: overdue ? `${Math.abs(d._days)}d overdue` : `${d._days}d left`,
+      };
+    }),
+    ...pendingList.slice(0, 1).map((c, i) => ({
+      key: `cl-${c.id || i}`, to: to('/client-approvals'), color: '#EC4899', icon: UserPlus,
+      title: c.company_name || 'Unnamed client',
+      meta: ['Client approval', fmtDate(c.created_at)].filter(Boolean).join(' · '),
+      chip: 'Pending',
+    })),
+    ...docInsight.outside.slice(0, 1).map((d, i) => ({
+      key: `doc-${d.id || i}`, to: to('/documents'), color: '#0EA5E9', icon: Archive,
+      title: d.document_type || 'Document',
+      meta: ['Document', d.holder_name, d.current_location].filter(Boolean).join(' · '),
+      chip: d.current_status || 'Out of Office',
+    })),
+  ];
+  const attentionTotal = dscInsight.urgent.length + pendingCount + docInsight.outside.length;
+
+  const moduleItems = visibleModules.map((m) => ({
+    icon: m.icon, label: m.label, color: m.color, to: m.path, title: m.description, value: fmt(counts[m.countKey]),
+  }));
 
   return (
-    <div className={`records-dashboard-root pb-4 ${isDark ? 'records-dashboard-root-dark' : ''}`}>
+    <div className="dk-root pb-6">
       <HubBanner
         icon={Archive}
         title="ClientSync"
         subtitle="Everything you keep on file — clients, DSCs, documents and credentials — with the items that need attention first."
         isDark={isDark}
-        /* No header counters: the stat cards below already show clients,
-           DSCs, documents and pending approvals. */
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-        <StatCard icon={AlertTriangle} label="DSC Expired" value={loading ? '' : dscInsight.expired.length} loading={loading} color="#EF4444" isDark={isDark} />
-        <StatCard icon={Clock} label="DSC Expiring ≤30d" value={loading ? '' : dscInsight.expiring30.length} loading={loading} color="#F59E0B" isDark={isDark} />
-        <StatCard icon={MapPin} label="Documents Out of Office" value={loading ? '' : docInsight.outside.length} loading={loading} color="#0EA5E9" isDark={isDark} />
-        <StatCard icon={UserPlus} label="Clients Awaiting Approval" value={loading ? '' : (counts.pending ?? pendingList.length)} loading={loading} color="#EC4899" isDark={isDark} />
+      <div className="dk-kpis mb-4">
+        <KpiTile icon={AlertTriangle} label="DSC Expired" value={dscInsight.expired.length} hint="Past their expiry date" loading={loading} color="#EF4444" to={to('/dsc')} accent calmWhenZero />
+        <KpiTile icon={Clock} label="DSC Expiring ≤30d" value={dscInsight.expiring30.length} hint="Renew this month" loading={loading} color="#F59E0B" to={to('/dsc')} accent calmWhenZero />
+        <KpiTile icon={MapPin} label="Documents Out of Office" value={docInsight.outside.length} hint="Not back in the office" loading={loading} color="#0EA5E9" to={to('/documents')} accent calmWhenZero />
+        <KpiTile icon={UserPlus} label="Clients Awaiting Approval" value={pendingCount} hint="Waiting for admin sign-off" loading={loading} color="#EC4899" to={to('/client-approvals')} accent calmWhenZero />
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-        <StatCard icon={Users} label="Clients" value={fmt(counts.clients)} loading={loading} color={HUB_COLORS.emeraldGreen} isDark={isDark} />
-        <StatCard icon={FileText} label="DSC Records" value={fmt(counts.dsc)} loading={loading} color={HUB_COLORS.mediumBlue} isDark={isDark} />
-        <StatCard icon={Archive} label="Documents" value={fmt(counts.documents)} loading={loading} color="#F59E0B" isDark={isDark} />
-        <StatCard icon={KeyRound} label="Vault Credentials" value={fmt(counts.passwords)} loading={loading} color="#7C3AED" isDark={isDark} />
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 mb-6">
-        <Panel title="DSCs needing attention" subtitle="Soonest expiry first" icon={AlertTriangle} color="#EF4444" isDark={isDark} action="DSC Register" onAction={() => navigate('/dsc')}>
-          {loading ? (
-            <EmptyRow text="Loading…" isDark={isDark} />
-          ) : dscInsight.soon.length === 0 ? (
-            <EmptyRow text="No certificates expiring in the next 90 days." isDark={isDark} />
-          ) : (
-            dscInsight.soon.map((d, i) => {
-              const overdue = d._days < 0;
-              const urgent = d._days >= 0 && d._days <= 30;
-              const color = overdue ? '#EF4444' : urgent ? '#F59E0B' : '#0EA5E9';
-              return (
-                <div key={d.id || i} className={rowBase}>
-                  <div className="w-1.5 h-8 rounded-full shrink-0" style={{ background: color }} />
-                  <div className="min-w-0 flex-1">
-                    <p className={`text-xs font-bold truncate ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{d.holder_name || 'Unnamed holder'}</p>
-                    <p className="text-[11px] text-slate-500 truncate">{[d.client_name, d.certificate_type, fmtDate(d.expiry_date)].filter(Boolean).join(' · ')}</p>
-                  </div>
-                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0" style={{ background: `${color}18`, color }}>
-                    {overdue ? `${Math.abs(d._days)}d overdue` : `${d._days}d left`}
-                  </span>
-                </div>
-              );
-            })
-          )}
-        </Panel>
-
-        <Panel title="Recent documents" subtitle="Latest entries in the register" icon={Archive} color="#F59E0B" isDark={isDark} action="Document Register" onAction={() => navigate('/documents')}>
-          {loading ? (
-            <EmptyRow text="Loading…" isDark={isDark} />
-          ) : docInsight.recent.length === 0 ? (
-            <EmptyRow text="No documents recorded yet." isDark={isDark} />
-          ) : (
-            docInsight.recent.map((d, i) => (
-              <div key={d.id || i} className={rowBase}>
-                <div className="p-1.5 rounded-lg shrink-0" style={{ background: '#F59E0B18' }}><FileText className="h-3.5 w-3.5" style={{ color: '#F59E0B' }} /></div>
-                <div className="min-w-0 flex-1">
-                  <p className={`text-xs font-bold truncate ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{d.document_type || 'Document'}</p>
-                  <p className="text-[11px] text-slate-500 truncate">{[d.holder_name, d.associated_with, d.current_location].filter(Boolean).join(' · ') || '—'}</p>
-                </div>
-                {d.current_status && (
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${isDark ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-600'}`}>{d.current_status}</span>
-                )}
-              </div>
-            ))
-          )}
-        </Panel>
-
-        <Panel title="Clients awaiting approval" subtitle="Added by the team, pending admin sign-off" icon={UserPlus} color="#EC4899" isDark={isDark} action="Review" onAction={() => navigate('/client-approvals')}>
-          {loading ? (
-            <EmptyRow text="Loading…" isDark={isDark} />
-          ) : pendingList.length === 0 ? (
-            <div className="records-dashboard-approval-empty" style={{ backgroundColor: 'transparent', border: 0, borderRadius: 0 }}>
-              <CheckCircle2 className="h-5 w-5 mx-auto mb-2 text-emerald-500" />
-              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>All clients are approved.</p>
-            </div>
-          ) : (
-            pendingList.slice(0, 6).map((c, i) => (
-              <div key={c.id || i} className={rowBase}>
-                <div className="p-1.5 rounded-lg shrink-0" style={{ background: '#EC489918' }}><Users className="h-3.5 w-3.5" style={{ color: '#EC4899' }} /></div>
-                <div className="min-w-0 flex-1">
-                  <p className={`text-xs font-bold truncate ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{c.company_name || 'Unnamed client'}</p>
-                  <p className="text-[11px] text-slate-500 truncate">{[c.client_type, fmtDate(c.created_at)].filter(Boolean).join(' · ')}</p>
-                </div>
-                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 bg-amber-100 text-amber-700">Pending</span>
-              </div>
-            ))
-          )}
-        </Panel>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
-        <Panel title="Document status mix" subtitle="Where every registered document stands" icon={TrendingUp} color={HUB_COLORS.mediumBlue} isDark={isDark}>
-          {docInsight.statuses.length === 0
-            ? <EmptyRow text={loading ? 'Loading…' : 'No status data yet.'} isDark={isDark} />
-            : docInsight.statuses.map(([label, value]) => <Bar key={label} label={label} value={value} max={maxStatus} color={HUB_COLORS.mediumBlue} isDark={isDark} />)}
-        </Panel>
-        <Panel title="Document locations" subtitle="Top physical locations in use" icon={MapPin} color="#0EA5E9" isDark={isDark}>
-          {docInsight.locations.length === 0
-            ? <EmptyRow text={loading ? 'Loading…' : 'No location data yet.'} isDark={isDark} />
-            : docInsight.locations.map(([label, value]) => <Bar key={label} label={label} value={value} max={maxLoc} color="#0EA5E9" isDark={isDark} />)}
-        </Panel>
-        <Panel title="DSC health" subtitle="Certificate validity spread" icon={ShieldCheck} color={HUB_COLORS.emeraldGreen} isDark={isDark}>
-          {loading ? (
-            <EmptyRow text="Loading…" isDark={isDark} />
-          ) : (
-            <>
-              <Bar label="Expired" value={dscInsight.expired.length} max={Math.max(1, dscList.length)} color="#EF4444" isDark={isDark} />
-              <Bar label="Expiring within 30 days" value={dscInsight.expiring30.length} max={Math.max(1, dscList.length)} color="#F59E0B" isDark={isDark} />
-              <Bar label="Expiring in 31–90 days" value={dscInsight.expiring90.length} max={Math.max(1, dscList.length)} color="#0EA5E9" isDark={isDark} />
-              <Bar label="Valid beyond 90 days" value={Math.max(0, dscList.length - dscInsight.expired.length - dscInsight.expiring30.length - dscInsight.expiring90.length)} max={Math.max(1, dscList.length)} color={HUB_COLORS.emeraldGreen} isDark={isDark} />
-            </>
-          )}
-        </Panel>
-      </div>
-
-      <h2 className={`text-sm font-extrabold uppercase tracking-widest mb-3 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Record Modules</h2>
-      {visibleModules.length === 0 ? (
-        <p className={`text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>You don't have access to any record modules yet. Contact your admin to request access.</p>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {visibleModules.map((m) => <LinkCard key={m.path} {...m} badge={fmt(counts[m.countKey])} isDark={isDark} />)}
+      <div className="dk-board mb-4">
+        <div className="dk-c6 flex">
+          <DashPanel title="DSC health" subtitle="Certificate validity spread" icon={ShieldCheck} color={HUB_COLORS.emeraldGreen} pad>
+            {loading ? <SkeletonRows /> : dscTotal === 0 ? (
+              <EmptyState icon={ShieldCheck} text="No certificates on file yet." />
+            ) : (
+              <DonutChart
+                total={dscTotal} centerLabel="certificates"
+                ariaLabel={`DSC health: ${dscInsight.expired.length} expired, ${dscInsight.expiring30.length} expiring within 30 days, ${dscInsight.expiring90.length} in 31 to 90 days, ${dscInsight.healthy} valid beyond 90 days`}
+                parts={[
+                  { label: 'Expired', value: dscInsight.expired.length, color: '#DC2626' },
+                  { label: 'Expiring within 30 days', value: dscInsight.expiring30.length, color: '#F59E0B' },
+                  { label: 'Expiring in 31–90 days', value: dscInsight.expiring90.length, color: '#0EA5E9' },
+                  { label: 'Valid beyond 90 days', value: dscInsight.healthy, color: '#16A34A' },
+                ]}
+              />
+            )}
+          </DashPanel>
         </div>
-      )}
+
+        <div className="dk-c6 flex">
+          <DashPanel title="Document status mix" subtitle="Where every registered document stands" icon={PieChart} color="#F59E0B" pad>
+            {loading ? <SkeletonRows /> : docTotal === 0 ? (
+              <EmptyState icon={Archive} text="No documents recorded yet." />
+            ) : (
+              <DonutChart
+                total={docTotal} centerLabel="documents"
+                ariaLabel={`Documents by status: ${docInsight.statusParts.map((p) => `${p.value} ${p.label}`).join(', ')}`}
+                parts={docInsight.statusParts}
+              />
+            )}
+          </DashPanel>
+        </div>
+
+        <div className="dk-c12 flex">
+          <DashPanel
+            title="Needs attention" subtitle="DSCs, clients and documents to act on first" icon={AlertTriangle} color="#EF4444"
+            footer={!loading && attention.length > 0 ? <PanelFoot left={`Showing ${attention.length} of ${attentionTotal}`} /> : null}
+          >
+            {loading ? <SkeletonRows /> : attention.length === 0 ? (
+              <EmptyState icon={CheckCircle2} text="Nothing needs attention right now." tone="#16A34A" />
+            ) : (
+              attention.map((a) => (
+                <DashRow
+                  key={a.key} to={a.to}
+                  lead={<LeadIcon icon={a.icon} color={a.color} />}
+                  title={a.title} meta={a.meta}
+                  chip={a.chip} chipColor={a.color}
+                />
+              ))
+            )}
+          </DashPanel>
+        </div>
+      </div>
+
+      <DashSection label="Record Modules">
+        {moduleItems.length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">You don't have access to any record modules yet. Contact your admin to request access.</p>
+        ) : (
+          <StatStrip items={moduleItems} />
+        )}
+      </DashSection>
     </div>
   );
 }

@@ -1,0 +1,89 @@
+/* Section-dashboard building blocks (ClientSync first).
+   Layout is by screen width so no card is ever squeezed narrower than its text needs:
+   tiles 1 -> 2 -> 4 across, panels 1 -> 2 -> 3 across (an odd last panel spans the row). */
+.dk-kpis { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+/* 12-column board: one column on small screens, two panels side by side (6 + 6) from 1240px. */
+.dk-board { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+@media (min-width: 640px) { .dk-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1240px) {
+  .dk-board { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .dk-c6 { grid-column: span 6; }
+  .dk-c12 { grid-column: 1 / -1; }
+}
+@media (min-width: 1340px) { .dk-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+/* Text never breaks inside a word; long names get an ellipsis and a tooltip instead. */
+.dk-root, .dk-root * { overflow-wrap: normal; word-break: normal; hyphens: manual; }
+.dk-clip { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-nowrap { white-space: nowrap; }
+/* Long names wrap at word boundaries onto more lines (rows simply grow); nothing is cut off. A single unbroken string longer than the row is the only thing that may break. */
+.dk-root .dk-wrap { display: block; min-width: 0; overflow-wrap: break-word; }
+
+.dk-tile { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px; text-align: left;
+  background: #fff; border: 1px solid #e2e8f0; box-shadow: 0 1px 2px rgba(15, 23, 42, .05); transition: box-shadow .15s, transform .15s, border-color .15s; }
+.dk-tile[data-accent="1"] { border-left-width: 3px; }
+.dk-tile[data-link="1"] { cursor: pointer; }
+.dk-tile[data-link="1"]:hover { box-shadow: 0 6px 16px rgba(15, 23, 42, .10); transform: translateY(-1px); border-color: #cbd5e1; }
+.dk-tile:focus-visible, .dk-link:focus-visible { outline: 2px solid #1F6FB2; outline-offset: 2px; }
+.dk-panel { display: flex; flex-direction: column; min-width: 0; background: #fff; border: 1px solid #e2e8f0; box-shadow: 0 1px 2px rgba(15, 23, 42, .05); }
+.dk-panel-head { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #e2e8f0; }
+.dk-panel-body { flex: 1 1 auto; min-width: 0; padding: 4px 16px; }
+.dk-panel-pad { display: flex; flex-direction: column; justify-content: center; padding: 18px 16px; }
+.dk-panel-pad[data-align="start"] { justify-content: flex-start; }
+.dk-panel-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid #e2e8f0; background: #f8fafc; font-size: 11px; color: #64748b; }
+.dk-row { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 11px 0; border-bottom: 1px solid #f1f5f9; }
+.dk-row:last-child { border-bottom: 0; }
+.dk-chip { flex: 0 0 auto; padding: 2px 8px; font-size: 10.5px; font-weight: 800; line-height: 1.5; white-space: nowrap; }
+.dk-link { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 2px 0; font-size: 11.5px; font-weight: 700; line-height: 1.3; color: #2563eb; white-space: nowrap; background: transparent; border: 0; cursor: pointer; }
+.dk-link:hover { color: #1d4ed8; }
+@keyframes dk-pulse { 0%, 100% { opacity: 1 } 50% { opacity: .45 } }
+.dk-skel { height: 12px; background: #e2e8f0; animation: dk-pulse 1.4s ease-in-out infinite; }
+
+/* dark mode */
+html.dark .dk-tile, html.dark .dk-panel { background: #1e293b; border-color: #334155; box-shadow: none; }
+html.dark .dk-panel-head { border-color: #334155; }
+html.dark .dk-panel-foot { background: #172033; border-color: #334155; color: #94a3b8; }
+html.dark .dk-row { border-color: #263449; }
+html.dark html.dark .dk-skel { background: #334155; }
+html.dark .dk-tile[data-link="1"]:hover { border-color: #475569; }
+html.dark .dk-link { color: #60a5fa; }
+
+/* Row that opens a page */
+.dk-row-link { width: 100%; text-align: left; background: transparent; border-top: 0; border-left: 0; border-right: 0; cursor: pointer; }
+.dk-row-link:hover { background: #f8fafc; }
+.dk-row-link:last-child { border-bottom: 0; }
+.dk-row-link:focus-visible { outline: 2px solid #1F6FB2; outline-offset: -2px; }
+
+/* Strip of figures: cells share one card, divided by hairlines; a short last row stretches to fill. */
+.dk-strip { display: flex; flex-wrap: wrap; gap: 1px; background: #e2e8f0; border: 1px solid #e2e8f0; box-shadow: 0 1px 2px rgba(15, 23, 42, .05); }
+.dk-strip-cell { display: flex; flex: 1 1 100%; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px; text-align: left; background: #fff; border: 0; }
+/* How many cells per row, by screen width and cell count, so a row is never left with one stray stretched cell on a desktop. */
+@media (min-width: 640px) { .dk-strip-cell { flex-basis: calc(50% - 1px); } .dk-strip[data-n="1"] .dk-strip-cell { flex-basis: 100%; } .dk-strip[data-n="3"] .dk-strip-cell { flex-basis: calc(33.333% - 1px); } }
+@media (min-width: 1100px) { .dk-strip[data-n="5"] .dk-strip-cell { flex-basis: calc(33.333% - 1px); } }
+@media (min-width: 1340px) { .dk-strip[data-n="4"] .dk-strip-cell { flex-basis: calc(25% - 1px); } }
+@media (min-width: 1400px) { .dk-strip[data-n="5"] .dk-strip-cell { flex-basis: calc(20% - 1px); } }
+.dk-strip-link { cursor: pointer; transition: background .15s; }
+.dk-strip-link:hover { background: #f8fafc; }
+.dk-strip-link:focus-visible { outline: 2px solid #1F6FB2; outline-offset: -2px; }
+
+/* Donut */
+.dk-donut-wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 18px 22px; }
+.dk-donut { position: relative; flex: 0 0 auto; width: 148px; height: 148px; }
+.dk-donut-track { stroke: #f1f5f9; }
+.dk-donut circle:not(.dk-donut-track) { transition: opacity .15s; }
+.dk-donut svg:hover circle:not(.dk-donut-track) { opacity: .55; }
+.dk-donut svg circle:not(.dk-donut-track):hover { opacity: 1; }
+.dk-donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.dk-legend { display: flex; flex: 1 1 190px; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.dk-legend-row { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 6px 0; border-bottom: 1px solid #f1f5f9; }
+.dk-legend-row:last-child { border-bottom: 0; }
+
+html.dark .dk-strip { background: #334155; border-color: #334155; box-shadow: none; }
+html.dark .dk-strip-cell { background: #1e293b; }
+html.dark .dk-strip-link:hover, html.dark .dk-row-link:hover { background: #243247; }
+html.dark .dk-donut-track { stroke: #334155; }
+html.dark .dk-legend-row { border-color: #263449; }
+
+/* A panel inside a board cell fills the cell, so a pair of panels always ends on the same line. */
+.dk-board > div > .dk-panel { flex: 1 1 0%; }
+html.dark .dk-row .dk-chip[style] { filter: brightness(1.45); }
