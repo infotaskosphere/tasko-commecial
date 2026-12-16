@@ -73,6 +73,19 @@
   white-space: nowrap !important; overflow: hidden !important; font-size: 11.5px !important; box-shadow: none !important; transform: none !important;
   position: relative; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
+/* A dropdown that lives in the bar (e.g. Attendance → "choose employee"): pages style it white-on-blue for the banner,
+ * so once it is moved onto the white bar it must be restyled or it is invisible. Same height and square look as the buttons. */
+#root#root main [data-banner-bar].ts-task-actionbar > select {
+  width: 100% !important; min-width: 200px !important; height: 40px !important; min-height: 40px !important; max-height: 40px !important;
+  margin: 0 !important; padding: 0 28px 0 10px !important; box-sizing: border-box !important; cursor: pointer;
+  border-radius: 0 !important; border: 1px solid #1f6fb2 !important; background-color: #fff !important;
+  color: #0d3b66 !important; font-size: 12px !important; font-weight: 700 !important; line-height: 1 !important;
+  box-shadow: none !important; backdrop-filter: none !important; transform: none !important;
+}
+#root#root main [data-banner-bar].ts-task-actionbar > select:focus { outline: 2px solid #93c5fd; outline-offset: -1px; }
+#root#root main [data-banner-bar].ts-task-actionbar > select option { color: #1e293b; background: #fff; }
+.dark #root#root main [data-banner-bar].ts-task-actionbar > select { background-color: #0f172a !important; border-color: #3b82f6 !important; color: #e2e8f0 !important; }
+.dark #root#root main [data-banner-bar].ts-task-actionbar > select option { color: #e2e8f0; background: #0f172a; }
 #root#root main [data-banner-bar].ts-task-actionbar > button:hover:not(:disabled) { background: #eef4fb !important; border-color: #1f6fb2 !important; color: #0d3b66 !important; }
 #root#root main [data-banner-bar].ts-task-actionbar > button:disabled { opacity: .55; cursor: not-allowed; }
 #root#root main [data-banner-bar].ts-task-actionbar > button svg { width: 14px !important; height: 14px !important; flex: 0 0 14px !important; }
