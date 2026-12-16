@@ -5,13 +5,50 @@ from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email import encoders
+import errno
 import logging
 import smtplib
+import socket
 import ssl
 from typing import Any, Dict, List, Optional
 import httpx
 
 logger = logging.getLogger("email_service.providers")
+
+
+class SMTPUnreachableError(RuntimeError):
+    """The SMTP server cannot be reached from this host at all.
+
+    Raised instead of the bare socket error ("[Errno 101] Network is
+    unreachable") so the delivery log, the Email Settings test and the server
+    log say what to do about it. Hosting plans such as Railway Free/Hobby block
+    outgoing SMTP, and no SMTP setting can get around that.
+    """
+
+
+_UNREACHABLE_ERRNOS = {
+    errno.ENETUNREACH,
+    errno.EHOSTUNREACH,
+    errno.ECONNREFUSED,
+    errno.ETIMEDOUT,
+}
+
+
+def explain_smtp_unreachable(exc: BaseException, host: str, port: int) -> Optional[SMTPUnreachableError]:
+    """Return a plain-language error when `exc` means the SMTP port is blocked or
+    unreachable, else None (SMTP-level errors such as bad logins are left alone)."""
+    if isinstance(exc, (smtplib.SMTPException, ssl.SSLError, socket.gaierror)):
+        return None
+    if isinstance(exc, (socket.timeout, TimeoutError)) or (
+        isinstance(exc, OSError) and exc.errno in _UNREACHABLE_ERRNOS
+    ):
+        return SMTPUnreachableError(
+            f"Cannot reach the SMTP server {host}:{port} from this server ({exc}). "
+            "Hosting plans such as Railway Free/Hobby block outgoing SMTP, so mail "
+            "cannot be sent this way. In Email Settings use Continue with Google or "
+            "Microsoft, Brevo or SendGrid instead; they send over HTTPS."
+        )
+    return None
 
 
 class BaseEmailProvider:
@@ -119,22 +156,29 @@ class SMTPProvider(BaseEmailProvider):
                     logger.warning("Could not attach file %s: %s", filename, ex)
 
         # Connect and send
-        if self.use_ssl:
-            context = ssl.create_default_context()
-            with smtplib.SMTP_SSL(self.host, self.port, context=context, timeout=25) as server:
-                if self.username and self.password:
-                    server.login(self.username, self.password)
-                server.sendmail(f_email, [to_email], msg.as_string())
-        else:
-            with smtplib.SMTP(self.host, self.port, timeout=25) as server:
-                server.ehlo()
-                if self.use_tls:
-                    context = ssl.create_default_context()
-                    server.starttls(context=context)
+        try:
+            if self.use_ssl:
+                context = ssl.create_default_context()
+                with smtplib.SMTP_SSL(self.host, self.port, context=context, timeout=25) as server:
+                    if self.username and self.password:
+                        server.login(self.username, self.password)
+                    server.sendmail(f_email, [to_email], msg.as_string())
+            else:
+                with smtplib.SMTP(self.host, self.port, timeout=25) as server:
                     server.ehlo()
-                if self.username and self.password:
-                    server.login(self.username, self.password)
-                server.sendmail(f_email, [to_email], msg.as_string())
+                    if self.use_tls:
+                        context = ssl.create_default_context()
+                        server.starttls(context=context)
+                        server.ehlo()
+                    if self.username and self.password:
+                        server.login(self.username, self.password)
+                    server.sendmail(f_email, [to_email], msg.as_string())
+
+        except OSError as exc:
+            friendly = explain_smtp_unreachable(exc, self.host, self.port)
+            if friendly is not None:
+                raise friendly from exc
+            raise
 
         return True
 
@@ -183,7 +227,8 @@ class SMTPProvider(BaseEmailProvider):
                         s.login(self.username, self.password)
             return {"status": "success", "message": "SMTP Connection established successfully"}
         except Exception as e:
-            return {"status": "error", "message": f"SMTP Check failed: {str(e)}"}
+            friendly = explain_smtp_unreachable(e, self.host, self.port)
+            return {"status": "error", "message": f"SMTP Check failed: {friendly or e}"}
 
     async def verify_connection(self) -> Dict[str, Any]:
         loop = asyncio.get_running_loop()
