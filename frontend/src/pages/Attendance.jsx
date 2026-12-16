@@ -5185,7 +5185,7 @@ Taskosphere HR Management System · Confidential
                           classNames={{
                             months: 'w-full', month: 'w-full space-y-2', table: 'w-full border-collapse',
                             head_row: 'flex w-full justify-between mb-1.5',
-                            head_cell: 'rounded-lg w-9 font-bold text-[0.7rem] text-center text-slate-400',
+                            head_cell: 'rounded-lg w-10 flex-shrink-0 px-0 whitespace-nowrap font-bold text-[0.7rem] text-center text-slate-400',
                             row: 'flex w-full mt-1.5 justify-between',
                             cell: 'relative p-0 text-center text-sm focus-within:relative focus-within:z-20',
                             day: 'h-9 w-9 p-0 font-semibold rounded-full transition-all',
