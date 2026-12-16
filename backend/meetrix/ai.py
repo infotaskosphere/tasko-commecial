@@ -61,7 +61,7 @@ def transcription_configured() -> bool:
     return gemini_configured() or groq_configured()
 
 
-_GROQ_STT_MODEL = "whisper-large-v3-turbo"
+_GROQ_STT_MODEL = "whisper-large-v3-turbo"          # set MEETRIX_GROQ_MODEL=whisper-large-v3 for the slightly more accurate one
 _GROQ_LANG = {"en": "en", "hi": "hi", "gu": "gu"}
 
 
@@ -72,13 +72,14 @@ async def _groq_transcribe(audio: bytes, mime: str, language_hint: str = "", voc
     if not keys:
         raise HTTPException(status_code=503, detail="groq_not_configured")
     ext = "mp4" if "mp4" in (mime or "") else "ogg" if "ogg" in (mime or "") else "wav" if "wav" in (mime or "") else "webm"
-    data: dict[str, str] = {"model": _GROQ_STT_MODEL, "response_format": "json", "temperature": "0"}
+    data: dict[str, str] = {"model": (os.environ.get("MEETRIX_GROQ_MODEL") or _GROQ_STT_MODEL).strip(), "response_format": "json", "temperature": "0"}
     lang = _GROQ_LANG.get((language_hint or "").split("-")[0].lower())
     if lang:
         data["language"] = lang
     terms = list(vocab or []) + lexicon.hint_terms(language_hint, 60)
     if terms:
-        data["prompt"] = ", ".join(terms)[:600]          # Whisper reads this as spelling hints for names and terms
+        # Whisper reads this as spelling hints; Groq caps it at 224 tokens and Hindi/Gujarati letters cost several tokens each
+        data["prompt"] = ", ".join(terms)[:180]
     last = 0
     async with httpx.AsyncClient(timeout=120) as client:
         for key in keys:
@@ -89,6 +90,15 @@ async def _groq_transcribe(audio: bytes, mime: str, language_hint: str = "", voc
             except httpx.HTTPError:
                 last = 0
                 continue
+            if r.status_code == 400 and "prompt" in data:
+                # a spelling-hint prompt over Groq's token cap is refused: read the audio again without it
+                data = {k: v for k, v in data.items() if k != "prompt"}
+                try:
+                    r = await client.post("https://api.groq.com/openai/v1/audio/transcriptions",
+                                          headers={"Authorization": f"Bearer {key}"}, data=data,
+                                          files={"file": (f"segment.{ext}", audio, mime or "audio/webm")})
+                except httpx.HTTPError:
+                    continue
             last = r.status_code
             if r.status_code == 200:
                 return str((r.json() or {}).get("text") or "").strip()

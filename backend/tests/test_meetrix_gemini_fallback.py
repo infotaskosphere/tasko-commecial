@@ -155,3 +155,13 @@ def test_nothing_configured_keeps_the_old_signal(monkeypatch):
     with pytest.raises(HTTPException) as e:
         _go(ai.transcribe_audio_ex(b"abc", "audio/webm", "", []))
     assert e.value.detail == "gemini_not_configured"
+
+
+def test_groq_prompt_is_kept_short_and_dropped_if_groq_refuses_it(monkeypatch):
+    import httpx
+    _env(monkeypatch, gemini=False)
+    seen = []
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: _groq_client([400, 200], seen)())
+    long_terms = ["\u0a97\u0ac1\u0a9c\u0ab0\u0abe\u0aa4\u0ac0" * 40]
+    assert _go(ai._groq_transcribe(b"abc", "audio/webm", "gu", long_terms)) == "namaste"
+    assert len(seen[0][2]["prompt"]) <= 180 and "prompt" not in seen[1][2]
