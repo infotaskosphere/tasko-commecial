@@ -917,6 +917,13 @@ async def _summaries(user_docs: List[dict], start: date, end: date) -> List[dict
             for u in user_docs[:MAX_SUMMARY_PEOPLE]:
                 rep = await compute(u, yy, mm, hol)
                 rep.pop("days", None)
+                # Older payroll reports (Final-Taskosphere-3) lack the month-summary fields: derive them.
+                rep.setdefault("month_total_days", rep.get("total_working_days"))
+                rep.setdefault("half_day_total", rep.get("half_days"))
+                rep.setdefault("absent_total", rep.get("absent_days"))
+                rep.setdefault("month_off_days", rep.get("holiday_days") or 0)
+                if rep.get("month_working_days") is None and rep.get("month_total_days") is not None:
+                    rep["month_working_days"] = rep["month_total_days"] - (rep.get("month_off_days") or 0)
                 out.append(rep)
         except Exception:  # noqa: BLE001
             logger.debug("summary sheet skipped", exc_info=True)

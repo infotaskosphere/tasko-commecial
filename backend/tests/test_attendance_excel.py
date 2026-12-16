@@ -17,7 +17,15 @@ from openpyxl import Workbook, load_workbook
 
 import backend.server  # noqa: F401  (loads api_router before the route modules)
 from backend import attendance_excel as ax
-from backend.server_modules.routes import salary_reports as sr
+try:                                                   # tasko-commecial keeps payroll in its own module
+    from backend.server_modules.routes import salary_reports as sr
+except ImportError:                                    # Final-Taskosphere-3 keeps it in server.py
+    import backend.server as sr
+try:
+    import backend.attendance_rules  # noqa: F401  (month-summary fields exist only with the shared rules)
+    NEW_RULES = True
+except ImportError:
+    NEW_RULES = False
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -142,7 +150,9 @@ def test_export_has_every_detail_and_summary_without_salary(monkeypatch):
     assert not any("salary" in str(h).lower() or "payable" in str(h).lower() for h in s_head)
     a = next(r for r in s_rows if r["Email"] == "asha@x.com")
     assert a["Month"] == "2026-11" and a["Days in month"] == 30
-    assert a["Half days"] >= 1 and a["Sundays / holidays"] >= 5
+    assert a["Half days"] >= 1
+    if NEW_RULES:
+        assert a["Sundays / holidays"] >= 5
 
 
 def test_export_period_and_single_employee_filter(monkeypatch):

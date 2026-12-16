@@ -74,7 +74,8 @@ function csvCell(v) {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-export default function AttendanceExcel({ employees = [], canImport = false, defaultEmployee = '', onImported, isDark = false }) {
+// buttonClassName / buttonStyle: only for pages whose action bar does not style its direct-child buttons itself.
+export default function AttendanceExcel({ employees = [], canImport = false, defaultEmployee = '', onImported, isDark = false, buttonClassName, buttonStyle }) {
   const btnRef = useRef(null);
   const fileRef = useRef(null);
   const [menu, setMenu] = useState(false);
@@ -222,6 +223,8 @@ export default function AttendanceExcel({ employees = [], canImport = false, def
         ref={btnRef}
         type="button"
         data-att-excel
+        className={buttonClassName}
+        style={buttonStyle}
         aria-haspopup="menu"
         aria-expanded={menu || panel}
         onClick={() => { place(290); setPanel(false); setMenu((v) => !v); }}
