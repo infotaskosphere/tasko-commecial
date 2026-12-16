@@ -276,6 +276,12 @@ async def list_company_users(current_user: User = Depends(get_current_user)):
             "platform_owner": True,
         }
     owner_emails = sorted(platform_owner_emails())
+    # Users the Master Console added to this licensee but stamped with a company /
+    # licence id instead of the customer id would be invisible below (and on every
+    # other licensee screen). Re-stamp exactly those before listing.
+    from backend.licensee_user_links import repair_licensee_user_links
+
+    await repair_licensee_user_links(current_user, force=True)
     # User seats belong to the commercial license/customer, not only the
     # currently selected legal company. _license_user_query also includes
     # legacy users through every company attached to this customer.

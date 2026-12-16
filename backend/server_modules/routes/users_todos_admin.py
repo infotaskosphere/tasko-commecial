@@ -531,6 +531,9 @@ async def get_users(
     user_id: Optional[str] = None, current_user: User = Depends(get_current_user)
 ):
     if current_user.role == "admin":
+        from backend.licensee_user_links import repair_licensee_user_links
+
+        await repair_licensee_user_links(current_user)
         base_q = _make_user_id_query(user_id) if user_id else {}
         query = await _scope_users_query_by_company(current_user, base_q)
         users_raw = await db.users.find(query, {"password": 0, "password_hash": 0, "password_salt": 0}).to_list(1000)
