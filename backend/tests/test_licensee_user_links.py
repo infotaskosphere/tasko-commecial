@@ -34,6 +34,7 @@ def world(monkeypatch):
     client = AsyncMongoMockClient()
     raw = client["t"]
     monkeypatch.setattr(deps, "_raw_db", raw, raising=False)
+    monkeypatch.setattr(deps, "client", client, raising=False)
     luls._LAST_RUN.clear()
     monkeypatch.setattr(luls, "platform_owner_emails", lambda: {"owner@platform.test"})
     audits = []
@@ -70,6 +71,9 @@ def world(monkeypatch):
             _user("by_license", company_id="co-unknown", license_id=LICENSE),
             _user("legacy_stamp", company_id="co-legacy", commercial_customer_id="cust-legacy"),
             _user("no_company", commercial_customer_id=CUSTOMER),
+            # right customer stamp, but a company the licensee does not own: hidden by the company scope
+            _user("stale_company", company_id="co-gone", commercial_customer_id=CUSTOMER),
+            _user("foreign_company", company_id="co-other", commercial_customer_id=CUSTOMER),
             _user("other_customer", company_id=MAIN_CO, commercial_customer_id="cust-2"),
             _user("other_tenant", company_id="co-other", commercial_customer_id="cust-2"),
             _user("other_tenant_blank", company_id="co-other"),
@@ -88,10 +92,11 @@ def world(monkeypatch):
             {"id": "a5", "user_id": "other_tenant", "date": "2026-12-01"},                   # someone else's: keep
             {"id": "a6", "user_id": "no_link_at_all", "date": "2026-12-01"},                 # unattributable: keep
             {"id": "a7", "user_id": "owner", "date": "2026-12-01"},
+            {"id": "a8", "user_id": "stale_company", "date": "2026-12-01"},                  # moved user -> login co
         ])
 
     _go(seed())
-    yield SimpleNamespace(raw=raw, admin=admin, audits=audits)
+    yield SimpleNamespace(raw=raw, client=client, admin=admin, audits=audits)
     for tok, reset in zip(
         reversed(tokens),
         [tr.reset_tenant_company_ids, tr.reset_authenticated_company, cts._current_license_id.reset, cts.reset_authenticated_customer],
@@ -115,13 +120,15 @@ def test_restamps_only_the_licensees_own_users(world):
     assert stamps["other_tenant"] == "cust-2"
     assert stamps["other_tenant_blank"] is None
     assert stamps["no_link_at_all"] is None
+    assert stamps["stale_company"] == CUSTOMER and stamps["foreign_company"] == CUSTOMER
     assert stamps["owner"] is None
     assert stamps["platform"] == "platform-owner"
     assert stamps["internal"] is None
     assert stamps["super"] is None
     assert world.audits and world.audits[0][0] == "REPAIR_LICENSEE_USER_LINKS"
     assert world.audits[0][2]["restamped_users"] == 6
-    assert world.audits[0][2]["attendance_records_stamped"] == 3
+    assert world.audits[0][2]["attendance_records_stamped"] == 4
+    assert world.audits[0][2]["users_moved_to_company"] == 3
 
 
 def test_second_run_changes_nothing(world):
@@ -168,3 +175,48 @@ def test_old_attendance_gets_its_employees_company(world):
     assert rows["a5"] is None          # another tenant's employee
     assert rows["a6"] is None          # nothing ties this user to the licensee
     assert rows["a7"] is None          # Platform Owner identity
+
+
+def _companies(world):
+    async def read():
+        return {u["id"]: u.get("company_id") async for u in world.raw.users.find({})}
+    return _go(read())
+
+
+def test_users_in_a_company_the_licensee_does_not_own_are_moved_to_its_login_company(world):
+    _go(luls.repair_licensee_user_links(world.admin, force=True))
+    companies = _companies(world)
+    # right customer, company unknown / missing -> the licensee's login company
+    for moved in ("no_company", "stale_company", "by_license"):
+        assert companies[moved] == MAIN_CO, moved
+    # right customer but the company belongs to another customer: left for a human to look at
+    assert companies["foreign_company"] == "co-other"
+    # everything already inside the licensee's companies stays where it was
+    assert companies["blank"] == SECOND_CO and companies["legacy_stamp"] == "co-legacy"
+    # someone else's users are never moved
+    assert companies["other_tenant"] == "co-other" and companies["other_tenant_blank"] == "co-other"
+    assert companies["no_link_at_all"] is None
+
+
+def test_attendance_is_stamped_in_the_licensees_own_database_when_it_has_one(world):
+    async def seed_tenant():
+        await world.client["tnt_x"].attendance.insert_many([
+            {"id": "t1", "user_id": "nostamp", "date": "2026-12-01"},
+            {"id": "t2", "user_id": "ok", "date": "2026-12-01", "company_id": MAIN_CO},
+        ])
+
+    _go(seed_tenant())
+    token = tr.set_authenticated_tenant_database("tnt_x")
+    try:
+        _go(luls.repair_licensee_user_links(world.admin, force=True))
+    finally:
+        tr.reset_authenticated_tenant_database(token)
+
+    async def read():
+        tenant = {r["id"]: r.get("company_id") async for r in world.client["tnt_x"].attendance.find({})}
+        central = {r["id"]: r.get("company_id") async for r in world.raw.attendance.find({})}
+        return tenant, central
+
+    tenant, central = _go(read())
+    assert tenant == {"t1": MAIN_CO, "t2": MAIN_CO}
+    assert central["a1"] is None  # the shared database is not touched for a tenant that has its own

@@ -371,7 +371,8 @@ async def create_platform_company_user(payload: Dict[str, Any], current_user: Us
     assert_login_email_allowed(email)
 
     max_users = max(1, int(license_doc.get("max_users", 1)))
-    cust_id = str(company.get("commercial_customer_id") or license_doc.get("customer_id") or "")
+    stamp = await _licensee_stamp(license_doc, company)
+    cust_id = stamp["commercial_customer_id"]
     comp_id = str(company.get("id") or "")
     user_count_query: Dict[str, Any] = {
         "status": {"$ne": "deleted"},
@@ -410,7 +411,7 @@ async def create_platform_company_user(payload: Dict[str, Any], current_user: Us
         "company_id": comp_id,
         "company_name": company.get("name") or company.get("company_name"),
         "commercial_customer_id": cust_id or comp_id,
-        "license_id": license_doc.get("id"),
+        "license_id": stamp["license_id"] or license_doc.get("id"),
         "license_key": license_doc.get("license_key"),
         "licensed_modules": list(license_doc.get("modules") or []),
         "selected_features": license_doc.get("selected_features") or {},
@@ -693,6 +694,7 @@ async def create_company_user(payload: Dict[str, Any], current_user: User = Depe
     else:
         user_perms = _license_permissions(role, license_doc, current_user)
 
+    stamp = await _licensee_stamp(license_doc, company)
     doc = {
         "id": user_id,
         "email": email,
@@ -714,8 +716,8 @@ async def create_company_user(payload: Dict[str, Any], current_user: User = Depe
         "created_at": now,
         "company_id": company_id,
         "company_name": company_name,
-        "commercial_customer_id": company.get("commercial_customer_id") or license_doc.get("customer_id"),
-        "license_id": license_doc.get("id"),
+        "commercial_customer_id": stamp["commercial_customer_id"],
+        "license_id": stamp["license_id"] or license_doc.get("id"),
         "license_key": license_doc.get("license_key"),
         "licensed_modules": list(license_doc.get("modules") or []),
         "selected_features": license_doc.get("selected_features") or {},
@@ -751,6 +753,34 @@ async def _licence_user(license_doc: Dict[str, Any], company: Dict[str, Any], us
     scope = await _license_user_query(license_doc, company)
     query = {**scope, "id": user_id, **(extra or {})}
     return await db.users.find_one(query, {"_id": 0}), {**scope, "id": user_id}
+
+
+async def _licensee_stamp(license_doc: Dict[str, Any], company: Dict[str, Any]) -> Dict[str, Any]:
+    """The identity a new user must carry so the licensee's own screens can see it.
+
+    The licensee's session scopes the user master by the customer id on the licensee admin's own record,
+    so every new user is stamped from that record (the Master Console and the licensee admin therefore
+    always stamp the same way). Falls back to the licence / company only when no admin record exists.
+    """
+    customer_id = str(license_doc.get("customer_id") or company.get("commercial_customer_id") or "").strip()
+    license_id = str(license_doc.get("id") or "").strip()
+    clauses: List[Dict[str, Any]] = []
+    if customer_id:
+        clauses.append({"commercial_customer_id": customer_id})
+    if license_id:
+        clauses.append({"license_id": license_id})
+    admin: Dict[str, Any] = {}
+    if clauses:
+        admin = await db.users.find_one(
+            {"identity_type": "licensee_admin", "role": "admin", "$or": clauses},
+            {"_id": 0, "commercial_customer_id": 1, "license_id": 1},
+        ) or {}
+    return {
+        "commercial_customer_id": str(
+            admin.get("commercial_customer_id") or customer_id or company.get("id") or ""
+        ).strip(),
+        "license_id": str(admin.get("license_id") or license_id).strip() or None,
+    }
 
 
 async def _licence_company_ids(license_doc: Dict[str, Any], company: Dict[str, Any]) -> List[str]:

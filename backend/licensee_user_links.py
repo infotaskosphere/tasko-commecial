@@ -17,6 +17,11 @@ This repairs exactly those rows, and nothing else, for the authenticated license
 A user stamped with some *other* customer id is never touched, nor are Platform Owner
 or internal commercial-admin identities.
 
+A user who already carries the licensee's customer id but whose ``company_id`` is missing or
+is not one of the licensee's own legal companies is just as hidden (the company scope only
+admits the licensee's companies), so such a user is moved to the licensee's login company
+unless that company id belongs to a different customer.
+
 Attendance written before company stamping existed has no ``company_id`` and is hidden by
 the company scope even once its employee is visible, so the licensee's users' attendance
 rows that lack a company get their employee's company (else the login company).
@@ -30,7 +35,7 @@ from typing import Any
 from backend import dependencies as _dependencies
 from backend.commercial_tenant_scope import authenticated_customer_id, current_license_id
 from backend.platform_owner import is_platform_owner, platform_owner_emails
-from backend.tenant_runtime import authenticated_company_id, tenant_company_ids
+from backend.tenant_runtime import authenticated_company_id, authenticated_tenant_database_name, tenant_company_ids
 
 logger = logging.getLogger("licensee_user_links")
 
@@ -43,9 +48,49 @@ def _role_of(user: Any) -> str:
     return str(getattr(raw, "value", raw) or "").strip().lower()
 
 
-async def _stamp_attendance(raw_db: Any, customer_id: str, company_ids: set[str], login_company: str) -> int:
+def _fallback_company(company_ids: set[str], login_company: str) -> str:
+    return login_company if login_company in company_ids else (sorted(company_ids)[0] if company_ids else "")
+
+
+async def _fix_user_companies(raw_db: Any, customer_id: str, company_ids: set[str], fallback: str) -> tuple[int, int]:
+    """Move customer-stamped users with a missing / unknown company into the licensee's login company.
+
+    Returns (moved, held_back_foreign_company).
+    """
+    if not fallback:
+        return 0, 0
+    rows = await raw_db.users.find(
+        {"commercial_customer_id": customer_id, "is_internal_commercial_admin": {"$ne": True},
+         "role": {"$ne": "superadmin"}, "email": {"$nin": sorted(platform_owner_emails())},
+         "company_id": {"$nin": sorted(company_ids)}},
+        {"_id": 0, "id": 1, "company_id": 1},
+    ).to_list(10000)
+    if not rows:
+        return 0, 0
+    stale = sorted({str(r.get("company_id") or "").strip() for r in rows} - {""})
+    foreign: set[str] = set()
+    if stale:
+        foreign = {
+            str(c.get("id") or "")
+            for c in await raw_db.companies.find(
+                {"id": {"$in": stale}, "commercial_customer_id": {"$nin": [None, "", customer_id]}},
+                {"_id": 0, "id": 1},
+            ).to_list(1000)
+        }
+    movable = [str(r["id"]) for r in rows if r.get("id") and str(r.get("company_id") or "").strip() not in foreign]
+    held = len(rows) - len(movable)
+    moved = 0
+    for start in range(0, len(movable), 500):
+        result = await raw_db.users.update_many(
+            {"id": {"$in": movable[start:start + 500]}, "commercial_customer_id": customer_id},
+            {"$set": {"company_id": fallback}},
+        )
+        moved += int(getattr(result, "modified_count", 0) or 0)
+    return moved, held
+
+
+async def _stamp_attendance(raw_db: Any, attendance_db: Any, customer_id: str, company_ids: set[str], fallback: str) -> int:
     """Give attendance rows that have no company the company of their (licensee) employee."""
-    fallback = login_company if login_company in company_ids else (sorted(company_ids)[0] if company_ids else "")
     users = await raw_db.users.find(
         {"commercial_customer_id": customer_id, "is_internal_commercial_admin": {"$ne": True},
          "role": {"$ne": "superadmin"}},
@@ -63,7 +108,7 @@ async def _stamp_attendance(raw_db: Any, customer_id: str, company_ids: set[str]
     stamped = 0
     for company, uids in by_company.items():
         for start in range(0, len(uids), 500):
-            result = await raw_db.attendance.update_many(
+            result = await attendance_db.attendance.update_many(
                 {"user_id": {"$in": uids[start:start + 500]}, "company_id": {"$in": [None, ""]}},
                 {"$set": {"company_id": company}},
             )
@@ -81,6 +126,8 @@ async def repair_licensee_user_links(current_user: Any, *, force: bool = False) 
             return 0
         customer_id = str(authenticated_customer_id() or "").strip()
         if not customer_id or customer_id == "platform-owner":
+            logger.info("licensee user links skipped: request carries no licensee customer id (user=%s)",
+                        getattr(current_user, "id", None))
             return 0
         license_id = str(current_license_id() or getattr(current_user, "license_id", "") or "").strip()
         if license_id == "platform-owner-license":
@@ -148,17 +195,36 @@ async def repair_licensee_user_links(current_user: Any, *, force: bool = False) 
             {"$and": [{"$or": mine}, {"commercial_customer_id": {"$nin": [None, "", customer_id, *own_ids]}},
                       *not_other_identity[1:]]}
         )
-        attendance_fixed = await _stamp_attendance(raw_db, customer_id, company_ids, login_company)
-        if fixed or attendance_fixed or still_other:
-            logger.info(
-                "licensee user links customer=%s restamped=%d attendance_stamped=%d held_back_other_customer=%d",
-                customer_id, fixed, attendance_fixed, still_other,
-            )
-        if fixed or attendance_fixed:
+        fallback = _fallback_company(company_ids, login_company)
+        company_moved, held_foreign = await _fix_user_companies(raw_db, customer_id, company_ids, fallback)
+
+        # Attendance is a tenant business collection: it lives in the licensee's own database
+        # once that is provisioned, otherwise in the shared one.
+        tenant_db = authenticated_tenant_database_name()
+        mongo_client = getattr(_dependencies, "client", None)
+        attendance_db = mongo_client[tenant_db] if (tenant_db and mongo_client is not None) else raw_db
+        attendance_fixed = await _stamp_attendance(raw_db, attendance_db, customer_id, company_ids, fallback)
+
+        visible = await raw_db.users.count_documents({
+            "commercial_customer_id": customer_id, "company_id": {"$in": sorted(company_ids)},
+            "status": {"$ne": "deleted"}, "is_internal_commercial_admin": {"$ne": True},
+            "role": {"$ne": "superadmin"}, "email": {"$nin": sorted(platform_owner_emails())},
+        })
+        linked = await raw_db.users.count_documents({"$or": [*mine, {"commercial_customer_id": customer_id}]})
+        # One summary line per run (counts only, no personal data) so a "users still missing"
+        # report can be answered from the service logs.
+        logger.info(
+            "licensee user links customer=%s license=%s companies=%d linked=%d visible=%d restamped=%d "
+            "company_moved=%d attendance_stamped=%d held_other_customer=%d held_foreign_company=%d tenant_db=%s",
+            customer_id, license_id or "-", len(company_ids), linked, visible, fixed, company_moved,
+            attendance_fixed, still_other, held_foreign, bool(tenant_db),
+        )
+        if fixed or company_moved or attendance_fixed:
             try:
                 await _dependencies.create_audit_log(
                     current_user, "REPAIR_LICENSEE_USER_LINKS", "company_master_users", customer_id,
-                    new_data={"restamped_users": fixed, "attendance_records_stamped": attendance_fixed,
+                    new_data={"restamped_users": fixed, "users_moved_to_company": company_moved,
+                              "attendance_records_stamped": attendance_fixed,
                               "commercial_customer_id": customer_id},
                 )
             except Exception:  # the repair already happened; the audit row is best-effort
