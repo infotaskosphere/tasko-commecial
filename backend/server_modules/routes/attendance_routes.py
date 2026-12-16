@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/attendance_routes.py via backend.server_modules.routes.load_into().
 """
+from backend.attendance_rules import is_late_punch_in
 from backend.dependencies import db
 from backend.dependencies import get_current_user
 from backend.dependencies import get_team_user_ids
@@ -50,20 +51,8 @@ def get_real_client_ip(request: Request):
 
 
 def check_is_late(user: dict, punch_in_ist: datetime) -> bool:
-    try:
-        pit = datetime.strptime(user.get("punch_in_time", "10:30"), "%H:%M")
-        if user.get("late_grace_minutes") is not None:
-            grace_minutes = int(user["late_grace_minutes"])
-        else:
-            raw = str(user.get("grace_time", "00:10"))
-            gt = datetime.strptime(raw, "%H:%M")
-            grace_minutes = gt.hour * 60 + gt.minute
-        deadline = punch_in_ist.replace(
-            hour=pit.hour, minute=pit.minute, second=0, microsecond=0
-        ) + timedelta(minutes=grace_minutes)
-        return punch_in_ist > deadline
-    except Exception:
-        return False
+    # One shared rule for web and biometric punch-ins (backend/attendance_rules.py).
+    return is_late_punch_in(user, punch_in_ist)
 
 
 def check_punched_out_early(user: dict, punch_out_ist: datetime) -> bool:

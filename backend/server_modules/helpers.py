@@ -3,6 +3,7 @@ from datetime import datetime, date, time, timedelta, timezone
 from typing import Any
 import pytz
 from bson import ObjectId
+from backend.attendance_rules import is_working_day
 from backend.dependencies import db
 from backend.models import AuditLog, User
 IST=pytz.timezone("Asia/Kolkata")
@@ -142,7 +143,7 @@ def _expected_hours_pure(
     total_hours = 0
     current_date = start
     while current_date <= end:
-        if current_date.weekday() < 5 and current_date.isoformat() not in holidays:
+        if is_working_day(current_date, holidays):
             total_hours += hrs_per_day
         current_date += timedelta(days=1)
     return round(total_hours, 2)

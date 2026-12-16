@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef, memo } from '
 import { PopupHeader } from '@/components/ui/popup-header';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatInTimeZone } from 'date-fns-tz';
+import { formatClock12 } from '@/lib/clock12';
 import { useAuth } from '@/contexts/AuthContext';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import EmailEventImporter from '@/components/EmailEventImporter';
@@ -412,18 +413,39 @@ function StatCard({ icon: Icon, label, value, unit, color, trend, isDark }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// PAYROLL-RULE LABEL FOR A LATE LOGIN / EARLY OUT
+// A login after the grace time or an early out is a half day; both on the same
+// day is a full day. `summaryDay` is the day row from GET /attendance/month-summary.
+// ─────────────────────────────────────────────────────────────────────────────
+function punchRuleLabel(summaryDay, record) {
+  if (summaryDay) {
+    if (summaryDay.status === 'late') return 'Late · half day';
+    if (summaryDay.status === 'early_out') return 'Early out · half day';
+    if (summaryDay.status === 'late_and_early_out') return 'Late + early out · 1 day';
+    return null; // present, half_day, absent, holiday: other badges already cover these
+  }
+  return record?.is_late ? 'Late · half day' : null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // CUSTOM CALENDAR DAY
 // ─────────────────────────────────────────────────────────────────────────────
-function CustomDay({ date, displayMonth, attendance = {}, holidays = [] }) {
+function CustomDay({ date, displayMonth, attendance = {}, holidays = [], summaryDays = {} }) {
   const dateStr = format(date, 'yyyy-MM-dd');
   const dayRecord = attendance[dateStr];
   const holiday = (Array.isArray(holidays) ? holidays : []).find(h => h.date === dateStr);
+  const summaryDay = summaryDays[dateStr];
+
+  // Sunday is the automatic weekly holiday. The one exception is a "continuing
+  // holiday" the salary rules deduct as an absent day (absent Saturday + Monday).
+  const isAutoSunday = date.getDay() === 0 && summaryDay?.status !== 'absent';
+  const punchRule = punchRuleLabel(summaryDay, dayRecord);
 
   const isHalfDayHoliday = holiday?.type === 'half_day';
-  const isFullHoliday = !!holiday && !isHalfDayHoliday;
+  const isFullHoliday = (!!holiday && !isHalfDayHoliday) || isAutoSunday;
   const isHalfDayLeave = dayRecord?.status === 'leave' && HALF_DAY_LEAVE_TYPES.includes(dayRecord?.leave_type);
   const isHalfDayPresent = !!dayRecord?.is_half_day || dayRecord?.status === 'half_day';
-  const isLate = !!dayRecord?.is_late || dayRecord?.status === 'late';
+  const isLate = !!dayRecord?.is_late || dayRecord?.status === 'late' || (!!punchRule && !isAutoSunday);
   const isAbsent = dayRecord?.status === 'absent';
   const isLeave = dayRecord?.status === 'leave';
   const isPresent = !!dayRecord?.punch_in && !isAbsent && !isLeave;
@@ -456,14 +478,15 @@ function CustomDay({ date, displayMonth, attendance = {}, holidays = [] }) {
   // This lets one date show combinations such as: Half Day + Late + Punch In/Out,
   // or Holiday + Half Day, without hiding the other applicable information.
   const statusLines = [];
-  if (isFullHoliday) statusLines.push({ label: `🏖 Holiday${holiday.name ? ` — ${holiday.name}` : ''}`, color: ATT_COLORS.holiday.fg });
+  if (holiday && !isHalfDayHoliday) statusLines.push({ label: `🏖 Holiday${holiday.name ? ` — ${holiday.name}` : ''}`, color: ATT_COLORS.holiday.fg });
+  else if (isAutoSunday) statusLines.push({ label: '🏖 Sunday — weekly holiday', color: ATT_COLORS.holiday.fg });
   if (isHalfDayHoliday) statusLines.push({ label: `🌗 Half Day${holiday.name ? ` — ${holiday.name}` : ''}`, color: ATT_COLORS.half_day.fg });
   if (isHalfDayLeave) statusLines.push({ label: `🌗 Half Day Leave${dayRecord?.leave_reason ? ` — ${dayRecord.leave_reason}` : ''}`, color: ATT_COLORS.half_day.fg });
   else if (isLeave) statusLines.push({ label: `🏖 On Leave${dayRecord?.leave_reason ? ` — ${dayRecord.leave_reason}` : ''}`, color: ATT_COLORS.absent.fg });
   if (isAbsent) statusLines.push({ label: `❌ Absent${dayRecord?.auto_marked ? ' (auto-marked)' : ''}`, color: ATT_COLORS.absent.fg });
   if (isHalfDayPresent && !isHalfDayLeave) statusLines.push({ label: '🌗 Half Day', color: ATT_COLORS.half_day.fg });
-  if (isLate) statusLines.push({ label: '⏰ Late', color: ATT_COLORS.late.fg });
-  if (isPresent && !isLate) statusLines.push({ label: '✓ Present', color: ATT_COLORS.present.fg });
+  if (isLate && !isFullHoliday) statusLines.push({ label: `⏰ ${punchRule || (summaryDay ? 'Late' : 'Late · half day')}`, color: ATT_COLORS.late.fg });
+  if (isPresent && (!isLate || isFullHoliday)) statusLines.push({ label: '✓ Present', color: ATT_COLORS.present.fg });
 
   return (
     <Tooltip>
@@ -3389,6 +3412,34 @@ Taskosphere HR Management System · Confidential
     return map;
   }, [attendanceHistory, displayTodayAttendance, isEveryoneView, isViewingOther, user?.id]);
 
+  // ── Month summary: the payroll rules applied to this month, from the server ──
+  // One source for the Attendance page and People Matrix so the numbers match:
+  // Sundays are holidays, a late login after grace / early out is a half day.
+  const summaryMonthKey = format(selectedDate, 'yyyy-MM');
+  const summaryUserId = isEveryoneView ? null : (isViewingOther ? selectedUserId : user?.id);
+  const summaryKey = summaryUserId ? `${summaryUserId}|${summaryMonthKey}` : null;
+  const [monthSummaryState, setMonthSummaryState] = useState(null);
+  useEffect(() => {
+    if (!summaryKey) return undefined;
+    let cancelled = false;
+    api.get('/attendance/month-summary', { params: { user_id: summaryUserId, month: summaryMonthKey } })
+      .then(res => { if (!cancelled) setMonthSummaryState({ key: summaryKey, data: res.data || null }); })
+      .catch(() => { if (!cancelled) setMonthSummaryState({ key: summaryKey, data: null }); });
+    return () => { cancelled = true; };
+  }, [summaryKey, summaryUserId, summaryMonthKey, attendanceHistory, holidays]);
+  const monthSummary = monthSummaryState?.key === summaryKey ? monthSummaryState.data : null;
+  const summaryDays = useMemo(() => {
+    const map = {};
+    (monthSummary?.days || []).forEach(d => { map[d.date] = d; });
+    return map;
+  }, [monthSummary]);
+  // Sunday is the fixed weekly holiday, so the list is the same without the server.
+  const monthSundays = useMemo(() => (
+    eachDayOfInterval({ start: startOfMonth(selectedDate), end: endOfMonth(selectedDate) })
+      .filter(d => d.getDay() === 0)
+      .map(d => format(d, 'yyyy-MM-dd'))
+  ), [selectedDate]);
+
   const viewedUserName = useMemo(() => {
     if (isEveryoneView) return 'All Employees';
     if (!isViewingOther) return null;
@@ -3620,6 +3671,16 @@ Taskosphere HR Management System · Confidential
     }),
     [holidays, selectedDate]
   );
+
+  // Holidays card: declared holidays plus every Sunday (automatic weekly holiday),
+  // in date order. A Sunday that is also a declared holiday is listed once.
+  const holidayCardRows = useMemo(() => {
+    const declared = new Set(monthHolidaysGrid.map(h => h.date));
+    return [
+      ...monthHolidaysGrid.map(h => ({ kind: 'holiday', date: h.date, h })),
+      ...monthSundays.filter(d => !declared.has(d)).map(d => ({ kind: 'sunday', date: d })),
+    ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  }, [monthHolidaysGrid, monthSundays]);
 
   // Count upcoming leaves from attendance history
   const upcomingLeaves = useMemo(() => {
@@ -4876,8 +4937,8 @@ Taskosphere HR Management System · Confidential
                 iconBg={isDark ? 'bg-blue-900/40' : 'bg-blue-50'}
                 icon={<CalendarIcon className="h-4 w-4 text-blue-500" />}
                 title={`Holidays — ${format(selectedDate, 'MMM yyyy')}`}
-                subtitle={`${monthHolidaysGrid.length} holiday${monthHolidaysGrid.length !== 1 ? 's' : ''} this month`}
-                badge={monthHolidaysGrid.length}
+                subtitle={`${monthSundays.length} Sunday${monthSundays.length !== 1 ? 's' : ''} (automatic) · ${monthHolidaysGrid.length} declared holiday${monthHolidaysGrid.length !== 1 ? 's' : ''}`}
+                badge={holidayCardRows.length}
                 action={isAdmin && (
                   <div className="flex items-center gap-1.5">
                     <Button size="sm" onClick={() => {
@@ -4908,12 +4969,27 @@ Taskosphere HR Management System · Confidential
                 )}
               />
               <div className="flex-1 overflow-y-auto slim-scroll p-2 space-y-1" style={{ ...slimScroll, maxHeight: 300 }}>
-                {monthHolidaysGrid.length === 0 ? (
+                {holidayCardRows.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-16">
                     <CalendarIcon className="w-8 h-8 mb-2 text-slate-300 dark:text-slate-600" />
                     <p className="text-sm font-medium text-slate-400 dark:text-slate-500">No holidays this month</p>
                   </div>
-                ) : monthHolidaysGrid.map(h => (
+                ) : holidayCardRows.map(row => {
+                  if (row.kind === 'sunday') {
+                    return (
+                      <div key={`sunday-${row.date}`}
+                        className="flex items-center justify-between gap-2 px-3 py-2 border"
+                        style={{ borderColor: isDark ? ATT_COLORS.holiday.borderDark : ATT_COLORS.holiday.border, backgroundColor: isDark ? ATT_COLORS.holiday.bgDark : ATT_COLORS.holiday.bg }}>
+                        <span className="text-xs font-bold" style={{ color: isDark ? '#93c5fd' : ATT_COLORS.holiday.fg }}>
+                          {safeFormatDate(row.date, 'EEE, MMM d', row.date)}
+                        </span>
+                        <span className="text-[9px] font-bold tracking-wider px-1.5 py-0.5 text-white flex-shrink-0"
+                          style={{ backgroundColor: COLORS.deepBlue }}>SUNDAY · AUTO</span>
+                      </div>
+                    );
+                  }
+                  const h = row.h;
+                  return (
                   <motion.div key={h.date}
                     className="relative flex items-center gap-2.5 px-2.5 py-2 rounded-xl border cursor-pointer group transition-all hover:shadow-sm"
                     style={{
@@ -4964,7 +5040,13 @@ Taskosphere HR Management System · Confidential
                       </div>
                     )}
                   </motion.div>
-                ))}
+                  );
+                })}
+                {holidayCardRows.length > 0 && (
+                  <p className="text-[11px] text-center pt-1.5 text-slate-400 dark:text-slate-500">
+                    Sundays are added automatically and counted in total days.
+                  </p>
+                )}
               </div>
             </SectionCard>
 
@@ -4992,48 +5074,33 @@ Taskosphere HR Management System · Confidential
                   }
                 />
                 <div className="flex-1 p-3 overflow-y-auto slim-scroll" style={slimScroll}>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="flex flex-col items-center justify-center px-2 py-2.5 rounded-xl border text-center"
-                      style={{ backgroundColor: isDark ? ATT_COLORS.present.bgDark : ATT_COLORS.present.bg, borderColor: isDark ? ATT_COLORS.present.borderDark : ATT_COLORS.present.border }}>
-                      <CheckCircle2 className="w-4 h-4 mb-1" style={{ color: ATT_COLORS.present.fg }} />
-                      <p className="text-xl font-black tabular-nums" style={{ color: ATT_COLORS.present.fg }}>{monthDaysPresent}</p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">Present</p>
-                    </div>
-                    <div className="flex flex-col items-center justify-center px-2 py-2.5 rounded-xl border text-center"
-                      style={{ backgroundColor: isDark ? ATT_COLORS.absent.bgDark : ATT_COLORS.absent.bg, borderColor: isDark ? ATT_COLORS.absent.borderDark : ATT_COLORS.absent.border }}>
-                      <UserX className="w-4 h-4 mb-1" style={{ color: ATT_COLORS.absent.fg }} />
-                      <p className="text-xl font-black tabular-nums" style={{ color: ATT_COLORS.absent.fg }}>{monthDaysAbsent}</p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">Absent</p>
-                    </div>
-                    <div className="flex flex-col items-center justify-center px-2 py-2.5 rounded-xl border text-center"
-                      style={{ backgroundColor: isDark ? ATT_COLORS.late.bgDark : ATT_COLORS.late.bg, borderColor: isDark ? ATT_COLORS.late.borderDark : ATT_COLORS.late.border }}>
-                      <AlarmClock className="w-4 h-4 mb-1" style={{ color: ATT_COLORS.late.fg }} />
-                      <p className="text-xl font-black tabular-nums" style={{ color: ATT_COLORS.late.fg }}>{totalDaysLateThisMonth}</p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">Late</p>
-                    </div>
-                    <div className="flex flex-col items-center justify-center px-2 py-2.5 rounded-xl border text-center"
-                      style={{ backgroundColor: isDark ? `${COLORS.deepBlue}18` : `${COLORS.deepBlue}08`, borderColor: isDark ? '#1d4ed8' : '#bfdbfe' }}>
-                      <Clock className="w-4 h-4 mb-1" style={{ color: COLORS.deepBlue }} />
-                      <p className="text-xl font-black tabular-nums font-mono" style={{ color: isDark ? '#60a5fa' : COLORS.deepBlue }}>
-                        {Math.floor(monthTotalMinutes / 60)}h
-                      </p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">{monthTotalMinutes % 60}m total</p>
-                    </div>
-                    <div className="flex flex-col items-center justify-center px-2 py-2.5 rounded-xl border text-center"
-                      style={{ backgroundColor: isDark ? 'rgba(139,92,246,0.08)' : '#f5f3ff', borderColor: isDark ? '#4c1d95' : '#ddd6fe' }}>
-                      <BarChart3 className="w-4 h-4 mb-1 text-purple-500" />
-                      <p className="text-xl font-black tabular-nums" style={{ color: COLORS.purple }}>{avgDailyHours}h</p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">Avg/Day</p>
-                    </div>
-                    <div className="flex flex-col items-center justify-center px-2 py-2.5 rounded-xl border text-center"
-                      style={{ backgroundColor: isDark ? 'rgba(245,158,11,0.08)' : '#fffbeb', borderColor: isDark ? '#92400e' : '#fde68a' }}>
-                      <Flame className="w-4 h-4 mb-1 text-amber-400" />
-                      <p className="text-xl font-black tabular-nums" style={{ color: COLORS.amber }}>{attendanceStreak}</p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">
-                        {attendanceStreak >= 10 ? '🔥 Streak' : '⚡ Streak'}
-                      </p>
-                    </div>
-                  </div>
+                  {(() => {
+                    // Counts come from the server (same payroll rules as People Matrix).
+                    const m = monthSummary;
+                    const num = (v) => (m ? v : '—');
+                    const tiles = [
+                      { label: 'Total days', value: num(m?.month_total_days), sub: 'calendar days', fg: COLORS.deepBlue, c: { bg: `${COLORS.deepBlue}08`, bgDark: `${COLORS.deepBlue}18`, border: '#bfdbfe', borderDark: '#1d4ed8' } },
+                      { label: 'Sundays / holidays', value: num(m?.month_off_days), sub: 'Sundays are automatic', fg: ATT_COLORS.holiday.fg, c: ATT_COLORS.holiday },
+                      { label: 'Working days', value: num(m?.month_working_days), sub: 'Mon to Sat', fg: COLORS.deepBlue, c: { bg: `${COLORS.deepBlue}08`, bgDark: `${COLORS.deepBlue}18`, border: '#bfdbfe', borderDark: '#1d4ed8' } },
+                      { label: 'Present', value: num(m?.present_days), sub: 'full days', fg: ATT_COLORS.present.fg, c: ATT_COLORS.present },
+                      { label: 'Half days', value: num(m?.half_day_total), sub: 'late, early out or marked', fg: ATT_COLORS.half_day.fg, c: ATT_COLORS.half_day },
+                      { label: 'Absent', value: num(m?.absent_total), sub: 'late + early out = 1 day', fg: ATT_COLORS.absent.fg, c: ATT_COLORS.absent },
+                      { label: 'Late logins', value: num(m?.late_days), sub: 'counted as half day', fg: ATT_COLORS.late.fg, c: ATT_COLORS.late },
+                      { label: 'Deduction days', value: num(m?.total_deduction_days), sub: m ? `${m.half_day_total} half · ${m.absent_total} full` : '', fg: ATT_COLORS.absent.fg, c: ATT_COLORS.absent },
+                    ];
+                    return (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {tiles.map(t => (
+                          <div key={t.label} className="flex flex-col items-center justify-center px-2 py-2.5 rounded-xl border text-center"
+                            style={{ backgroundColor: isDark ? t.c.bgDark : t.c.bg, borderColor: isDark ? t.c.borderDark : t.c.border }}>
+                            <p className="text-xl font-black tabular-nums" style={{ color: t.fg }}>{t.value}</p>
+                            <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">{t.label}</p>
+                            {t.sub && <p className="text-[9px] text-slate-400 mt-0.5 leading-tight">{t.sub}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {/* Punctuality bar */}
                   <div className="flex flex-col justify-center gap-2 px-3 py-3 rounded-2xl border mt-3"
                     style={{ backgroundColor: isDark ? D.raised : '#f8fafc', borderColor: isDark ? D.border : '#e2e8f0' }}>
@@ -5062,6 +5129,10 @@ Taskosphere HR Management System · Confidential
                     <p className="text-[11px] font-medium text-center" style={{ color: isDark ? D.muted : '#64748b' }}>
                       {onTimeCount} on-time · {totalDaysLateThisMonth} late
                     </p>
+                  </div>
+                  <div className="mt-2 px-3 py-2 border text-[11px] leading-relaxed"
+                    style={{ backgroundColor: isDark ? D.raised : '#f8fafc', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.muted : '#475569' }}>
+                    Late after <b>{monthSummary?.late_after ? formatClock12(monthSummary.late_after) : '10:40 AM'}</b> = half day · early out before <b>{monthSummary?.early_out_before ? formatClock12(monthSummary.early_out_before) : '6:00 PM'}</b> = half day · both = 1 day · Sunday is a holiday and counts in total days.
                   </div>
                 </div>
               </SectionCard>
@@ -5120,13 +5191,13 @@ Taskosphere HR Management System · Confidential
                             day: 'h-9 w-9 p-0 font-semibold rounded-full transition-all',
                             day_today: 'font-black',
                           }}
-                          components={{ Day: props => <CustomDay {...props} attendance={attendanceMap} holidays={holidays} /> }}
+                          components={{ Day: props => <CustomDay {...props} attendance={attendanceMap} holidays={holidays} summaryDays={summaryDays} /> }}
                         />
                         <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700 text-xs justify-center">
                           {[
                             { color: COLORS.emeraldGreen,      label: 'Present'      },
-                            { color: ATT_COLORS.late.fg,       label: 'Late'         },
-                            { color: '#1e3a8a',                label: 'Holiday'      },
+                            { color: ATT_COLORS.late.fg,       label: 'Late / early out (half day)' },
+                            { color: '#1e3a8a',                label: 'Holiday / Sunday' },
                             { color: ATT_COLORS.half_day.fg,   label: 'Half Day'     },
                             { color: ATT_COLORS.absent.fg,     label: 'Leave/Absent' },
                           ].map(({ color, label }) => (
@@ -5195,7 +5266,9 @@ Taskosphere HR Management System · Confidential
                                 <div className="flex justify-between items-center">
                                   <span className="font-medium text-slate-400">Status</span>
                                   <span className="text-[10px] font-bold text-red-500 px-2 py-0.5 rounded"
-                                    style={{ backgroundColor: isDark ? 'rgba(239,68,68,0.18)' : '#fee2e2' }}>Late</span>
+                                    style={{ backgroundColor: isDark ? 'rgba(239,68,68,0.18)' : '#fee2e2' }}>
+                                    {punchRuleLabel(summaryDays[selectedAttendance.date], selectedAttendance) || 'Late'}
+                                  </span>
                                 </div>
                               )}
                               <div className="pt-1.5 flex justify-between items-center border-t border-slate-100 dark:border-slate-700">
@@ -5490,10 +5563,13 @@ Taskosphere HR Management System · Confidential
                                   📍 Remote
                                 </span>
                               )}
-                              {record.is_late && !isAbsent && (
-                                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded"
-                                  style={{ color: ATT_COLORS.late.fg, backgroundColor: isDark ? ATT_COLORS.late.bgDark : ATT_COLORS.late.bg }}>Late</span>
-                              )}
+                              {!isAbsent && (() => {
+                                const tag = punchRuleLabel(summaryDays[record.date], record);
+                                return tag ? (
+                                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded whitespace-nowrap"
+                                    style={{ color: ATT_COLORS.late.fg, backgroundColor: isDark ? ATT_COLORS.late.bgDark : ATT_COLORS.late.bg }}>{tag}</span>
+                                ) : null;
+                              })()}
                               {canEditAttendance && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); openEditAttendance(record); }}

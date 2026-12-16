@@ -14,6 +14,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import api from '@/lib/api';
+import { formatClock12 } from '@/lib/clock12';
 import UserImportDialog from '@/components/UserImportDialog';
 import { normalizeCompanies } from "@/lib/companies";
 import { toast } from 'sonner';
@@ -3587,6 +3588,7 @@ export default function Users() {
                 <div>
                   <p className={`text-sm font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>Salary Due — {format(new Date(`${salaryMonth}-01`), 'MMMM yyyy')}</p>
                   <p className={`text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{salaryReports.length} employee{salaryReports.length === 1 ? '' : 's'} with salary configured</p>
+                  <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>Present + Half-Day + Absent + Sun / Holiday = days elapsed. Late and early-out on the same day counts as 1 absent day.</p>
                 </div>
               </div>
             </div>
@@ -3595,14 +3597,15 @@ export default function Users() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className={`border-b ${isDark ? 'border-slate-700/80 bg-slate-800/50' : 'border-slate-100 bg-slate-50/50'}`}>
-                    {['Member', 'Monthly Salary', 'Present', 'Absent', 'Half-Day', 'Late', 'Early-Out', 'Deduction', 'Payable', ''].map(h => (
-                      <th key={h} className={`text-left py-2.5 px-4 text-[10px] font-semibold uppercase tracking-wider whitespace-nowrap ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{h}</th>
+                    {['Member', 'Monthly Salary', 'Present', 'Half-Day', 'Absent', 'Sun / Holiday', 'Late', 'Early-Out', 'Deduction', 'Payable', ''].map(h => (
+                      <th key={h} className={`text-left py-2.5 px-4 text-[10px] font-semibold uppercase tracking-wider whitespace-nowrap ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
+                        style={h === 'Member' ? { width: 200 } : h === 'Monthly Salary' ? { width: 140 } : undefined}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className={`divide-y ${isDark ? 'divide-slate-700/40' : 'divide-slate-50'}`}>
                   {salaryLoading && (
-                    <tr><td colSpan={10} className="py-14 text-center">
+                    <tr><td colSpan={11} className="py-14 text-center">
                       <Loader2 className="h-6 w-6 mx-auto animate-spin text-slate-400" />
                     </td></tr>
                   )}
@@ -3629,8 +3632,9 @@ export default function Users() {
                             </td>
                             <td className="py-3 px-4 text-xs font-semibold">₹{(r.monthly_salary || 0).toLocaleString('en-IN')}</td>
                             <td className="py-3 px-4 text-xs"><span className="text-emerald-600 font-semibold">{r.present_days}</span></td>
-                            <td className="py-3 px-4 text-xs"><span className="text-red-500 font-semibold">{r.absent_days}</span></td>
-                            <td className="py-3 px-4 text-xs"><span className="text-amber-600 font-semibold">{r.half_days}</span></td>
+                            <td className="py-3 px-4 text-xs"><span className="text-amber-600 font-semibold">{r.half_day_total ?? r.half_days}</span></td>
+                            <td className="py-3 px-4 text-xs"><span className="text-red-500 font-semibold">{r.absent_total ?? r.absent_days}</span></td>
+                            <td className="py-3 px-4 text-xs"><span className="font-semibold" style={{ color: '#1e3a8a' }}>{r.holiday_days}</span></td>
                             <td className="py-3 px-4 text-xs"><span className="text-orange-500 font-semibold">{r.late_days}</span></td>
                             <td className="py-3 px-4 text-xs"><span className="text-orange-500 font-semibold">{r.early_out_days}</span></td>
                             <td className="py-3 px-4 text-xs font-semibold text-red-500">−₹{(r.deduction_amount || 0).toLocaleString('en-IN')}</td>
@@ -3641,7 +3645,7 @@ export default function Users() {
                           </tr>
                           {isOpen && (
                             <tr>
-                              <td colSpan={10} className={`p-0 ${isDark ? 'bg-slate-900/40' : 'bg-slate-50/60'}`}>
+                              <td colSpan={11} className={`p-0 ${isDark ? 'bg-slate-900/40' : 'bg-slate-50/60'}`}>
                                 <div className="px-5 py-4">
                                   {salaryDetailLoadingId === r.user_id && !detail && (
                                     <div className="flex items-center gap-2 text-xs text-slate-400 py-4">
@@ -3652,10 +3656,14 @@ export default function Users() {
                                     <>
                                       <div className="flex flex-wrap items-center gap-4 mb-3 text-[11px]">
                                         <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
-                                          {detail.total_working_days} days this month · ₹{detail.per_day_salary?.toLocaleString('en-IN')}/day
+                                          {detail.month_total_days ?? detail.total_working_days} days this month
+                                          {detail.month_off_days != null && (
+                                            <> · {(detail.sunday_dates || []).length} Sundays + {detail.month_off_days - (detail.sunday_dates || []).length} holidays = {detail.month_off_days} off · {detail.month_working_days} working</>
+                                          )}
+                                          {' '}· ₹{detail.per_day_salary?.toLocaleString('en-IN')}/day
                                         </span>
                                         <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
-                                          Late after {detail.late_after} AM · Early-out before {detail.early_out_before}
+                                          Late after {formatClock12(detail.late_after)} = half day · Early-out before {formatClock12(detail.early_out_before)} = half day · both = 1 day
                                         </span>
                                         <span className="font-semibold text-red-500">
                                           Total deduction: {detail.total_deduction_days} day(s) = ₹{detail.deduction_amount?.toLocaleString('en-IN')}

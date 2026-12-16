@@ -279,7 +279,7 @@ app.add_middleware(
 #
 # Rules:
 #   - Skip confirmed holidays
-#   - Skip weekends (Saturday=5, Sunday=6)
+#   - Skip Sunday (weekly holiday); Saturday is a normal working day
 #   - For every active user with no present/leave/absent record
 #     insert a new absent record with auto_marked=True
 #   - If a record exists but has an unexpected status update to absent

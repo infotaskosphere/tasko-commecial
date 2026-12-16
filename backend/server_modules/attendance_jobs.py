@@ -8,6 +8,7 @@ from typing import Optional
 import pytz
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
+from backend.attendance_rules import is_weekly_off
 from backend.dependencies import db
 from backend.tenant_runtime import system_context
 logger=logging.getLogger(__name__)
@@ -318,7 +319,7 @@ app.add_middleware(
 #
 # Rules:
 #   - Skip confirmed holidays
-#   - Skip weekends (Saturday=5, Sunday=6)
+#   - Skip Sunday (weekly holiday); Saturday is a normal working day
 #   - For every active user with no present/leave/absent record
 #     insert a new absent record with auto_marked=True
 #   - If a record exists but has an unexpected status update to absent
@@ -342,12 +343,13 @@ async def _mark_absent_for_date(target_date_str: str, target_user_id: Optional[s
             "date": target_date_str,
         }
 
-    # Skip weekends
+    # Skip Sunday (the weekly holiday). Saturday is a normal working day, the
+    # same as in the salary report, so an unrecorded Saturday is marked absent.
     target_date_obj = date.fromisoformat(target_date_str)
-    if target_date_obj.weekday() >= 5:
+    if is_weekly_off(target_date_obj):
         return {
             "skipped": True,
-            "reason": "Weekend",
+            "reason": "Sunday (weekly holiday)",
             "marked": 0,
             "date": target_date_str,
         }

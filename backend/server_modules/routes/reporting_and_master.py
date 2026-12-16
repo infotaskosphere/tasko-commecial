@@ -7,6 +7,7 @@ object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/reporting_and_master.py via backend.server_modules.routes.load_into().
 """
 from backend.dependencies import check_module_permission
+from backend.attendance_rules import is_working_day
 from backend.dependencies import db
 from backend.dependencies import get_current_user
 from backend.dependencies import get_user_permissions
@@ -242,7 +243,7 @@ async def get_performance_rankings(
     # starts — e.g. viewing "monthly" on the 1st compares 0-1 days present against
     # 22 expected days, so the attendance component (25% of the score) rounds to 0
     # for the whole team. We now count only the working days that have actually
-    # ELAPSED so far in the period (Mon-Fri, minus confirmed company holidays).
+    # ELAPSED so far in the period (Mon-Sat, minus Sundays and confirmed company holidays).
     holiday_docs = await db.holidays.find(
         {
             "date": {"$gte": start_date_str, "$lte": end_date_str},
@@ -255,7 +256,7 @@ async def get_performance_rankings(
     cursor_date = start_date.date()
     today_date = now.date()
     while cursor_date <= today_date:
-        if cursor_date.weekday() < 5 and cursor_date.isoformat() not in holiday_dates:
+        if is_working_day(cursor_date, holiday_dates):
             expected_working_days += 1
         cursor_date += timedelta(days=1)
     expected_working_days = max(expected_working_days, 1)

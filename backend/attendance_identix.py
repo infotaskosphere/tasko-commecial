@@ -50,6 +50,7 @@ from pydantic import BaseModel
 
 logger = logging.getLogger("identix")
 
+from backend.attendance_rules import is_late_punch_in
 from backend.dependencies import db, get_current_user, require_admin
 from backend.models import User
 
@@ -632,16 +633,8 @@ def _read_attendance_datetime(value: Any) -> Optional[datetime]:
 
 
 def _late_for_user(user: dict, punch_dt_ist: datetime) -> bool:
-    try:
-        pit = datetime.strptime(user.get("punch_in_time") or "10:30", "%H:%M")
-        gt = datetime.strptime(user.get("grace_time") or "00:10", "%H:%M")
-        grace_minutes = gt.hour * 60 + gt.minute
-        deadline = punch_dt_ist.replace(
-            hour=pit.hour, minute=pit.minute, second=0, microsecond=0
-        ) + timedelta(minutes=grace_minutes)
-        return punch_dt_ist > deadline
-    except Exception:
-        return False
+    # Same rule as the web punch-in (backend/attendance_rules.py).
+    return is_late_punch_in(user, punch_dt_ist)
 
 
 def _early_out_for_user(user: dict, punch_dt_ist: datetime) -> bool:

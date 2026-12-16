@@ -6,8 +6,11 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/salary_reports.py via backend.server_modules.routes.load_into().
 """
+from backend.attendance_rules import hhmm_to_minutes, late_deadline_minutes, sundays_in_month
 from backend.dependencies import db
 from backend.dependencies import get_current_user
+from backend.dependencies import get_team_user_ids
+from backend.dependencies import get_user_permissions
 from backend.models import User
 from datetime import date
 from datetime import datetime
@@ -20,12 +23,7 @@ import calendar
 from backend.server import IST, api_router  # created in backend/server.py before route modules load
 
 def _hhmm_to_minutes(value: Optional[str], default: str) -> int:
-    try:
-        t = datetime.strptime(value or default, "%H:%M")
-        return t.hour * 60 + t.minute
-    except Exception:
-        d = datetime.strptime(default, "%H:%M")
-        return d.hour * 60 + d.minute
+    return hhmm_to_minutes(value, default)
 
 
 async def _compute_salary_report_for_user(
@@ -69,9 +67,8 @@ async def _compute_salary_report_for_user(
     monthly_salary = float(user.get("monthly_salary") or 0)
     per_day_salary = monthly_salary / total_working_days
 
-    late_deadline_min = _hhmm_to_minutes(
-        user.get("punch_in_time"), "10:30"
-    ) + (_hhmm_to_minutes(user.get("grace_time"), "00:10"))
+    # Same deadline the punch-in screens use (backend/attendance_rules.py).
+    late_deadline_min = late_deadline_minutes(user)
 
     # Derive separate date sets from holiday_data for clarity:
     #   full_holiday_dates  — paid day off, 0.0 deduction (type != 'half_day')
@@ -118,6 +115,8 @@ async def _compute_salary_report_for_user(
     late_days = 0
     early_out_days = 0
     holiday_days = 0
+    punch_half_days = 0      # late-only or early-out-only day (0.5 deducted)
+    punch_absent_days = 0    # late AND early-out on one day (1.0 deducted, capped)
     total_deduction_days = 0.0
 
     d = first_day
@@ -248,6 +247,10 @@ async def _compute_salary_report_for_user(
                 day_info["status"] = "present"
                 present_days += 1
             else:
+                if deduction >= 1.0:
+                    punch_absent_days += 1
+                else:
+                    punch_half_days += 1
                 day_info["status"] = "late" if is_late and not early_out else (
                     "early_out" if early_out and not is_late else "late_and_early_out"
                 )
@@ -258,6 +261,15 @@ async def _compute_salary_report_for_user(
 
     deduction_amount = round(per_day_salary * total_deduction_days, 2)
     payable_salary = round(monthly_salary - deduction_amount, 2)
+
+    # Whole-month calendar facts (not just the days elapsed so far): Sundays
+    # are the automatic weekly holiday, plus any confirmed full holiday that
+    # falls inside the month (a Sunday that is also a holiday counts once).
+    sunday_dates = sundays_in_month(year, mon)
+    month_off_dates = set(sunday_dates) | {
+        iso for iso in full_holiday_dates if start_str <= iso <= end_str
+    }
+    month_off_days = len(month_off_dates)
 
     return {
         "user_id": user["id"],
@@ -276,6 +288,16 @@ async def _compute_salary_report_for_user(
         "late_days": late_days,
         "early_out_days": early_out_days,
         "holiday_days": holiday_days,
+        # Month summary shared by the Attendance page and People Matrix.
+        # present + half_day_total + absent_total + holiday_days = days elapsed.
+        "half_day_total": half_days + punch_half_days,
+        "absent_total": absent_days + punch_absent_days,
+        "punch_half_days": punch_half_days,
+        "punch_absent_days": punch_absent_days,
+        "month_total_days": total_working_days,
+        "month_off_days": month_off_days,
+        "month_working_days": total_working_days - month_off_days,
+        "sunday_dates": sunday_dates,
         "total_deduction_days": round(total_deduction_days, 2),
         "deduction_amount": deduction_amount,
         "payable_salary": payable_salary,
@@ -429,6 +451,64 @@ async def get_salary_report_for_user(
         first_day.isoformat(), last_day.isoformat()
     )
     return await _compute_salary_report_for_user(user, year, mon, holiday_data)
+
+
+_SALARY_ONLY_FIELDS = (
+    "monthly_salary", "per_day_salary", "deduction_amount", "payable_salary",
+    "profile_picture", "departments", "email",
+)
+
+
+async def _can_view_attendance_of(current_user: User, target_id: str) -> bool:
+    """Same visibility rules as GET /attendance/history for a single user."""
+    if target_id == current_user.id:
+        return True
+    role = (current_user.role or "").lower()
+    if role == "admin":
+        return True
+    permissions = get_user_permissions(current_user)
+    if role == "manager":
+        if not permissions.get("can_view_attendance", False):
+            return False
+        team_ids = await get_team_user_ids(current_user.id)
+        allowed = set((permissions.get("view_other_attendance", []) or []) + team_ids)
+        return target_id in allowed
+    return target_id in (permissions.get("view_other_attendance", []) or [])
+
+
+@api_router.get("/attendance/month-summary")
+async def get_attendance_month_summary(
+    user_id: Optional[str] = None,
+    month: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """One month of attendance counted by the payroll rules, for the Attendance
+    page and People Matrix. Same numbers as the salary report, without any
+    salary amounts, so anyone allowed to see a person's attendance can see it.
+
+    present + half_day_total + absent_total + holiday_days = working_days_elapsed
+    plus Sundays/holidays elapsed. A late login after the grace time or an
+    early-out is a half day; both on one day is a full absent day.
+    """
+    target_id = user_id or current_user.id
+    if not await _can_view_attendance_of(current_user, target_id):
+        raise HTTPException(
+            status_code=403, detail="Not authorized to view other users' attendance"
+        )
+    user = await db.users.find_one({"id": target_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    year, mon = _parse_month_param(month)
+    first_day = date(year, mon, 1)
+    last_day = date(year, mon, calendar.monthrange(year, mon)[1])
+    holiday_data = await _get_confirmed_holiday_data(
+        first_day.isoformat(), last_day.isoformat()
+    )
+    report = await _compute_salary_report_for_user(user, year, mon, holiday_data)
+    for field in _SALARY_ONLY_FIELDS:
+        report.pop(field, None)
+    return report
 
 
 async def get_top_performers_data(period: str = "monthly", limit: int = 5, db=None):
