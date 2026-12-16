@@ -556,6 +556,34 @@ async def lookup_custom_license(payload: Dict[str, Any]):
     return {"valid": True, "customer": _customer_public(customer), "license": _public_license(license_doc), "company": company}
 
 
+
+async def _find_licensee_admin_placeholder(customer: Dict[str, Any], license_doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The licence's own administrator record, found by the licence / customer it was issued for.
+
+    The record the licence creates normally sits in the company master, but one saved from another
+    company record of the same licensee can carry a different company_id. Looking only by company_id
+    missed it, so setup created a second administrator and left that one "awaiting setup" forever.
+    A pending one is preferred; if the administrator is already complete it is returned so the caller
+    answers "already created" instead of making a duplicate.
+    """
+    keys = []
+    if customer.get("id"):
+        keys.append({"commercial_customer_id": str(customer.get("id"))})
+    if license_doc.get("id"):
+        keys.append({"license_id": str(license_doc.get("id"))})
+    if not keys:
+        return None
+    candidates = await db.users.find(
+        {"identity_type": "licensee_admin", "role": "admin", "status": {"$ne": "deleted"}, "$or": keys},
+        {"_id": 0},
+    ).to_list(20)
+    pending = [
+        u for u in candidates
+        if u.get("admin_credentials_pending") or not u.get("password") or u.get("status") == "pending_admin_setup"
+    ]
+    return (pending or candidates or [None])[0]
+
+
 @router.post("/create-admin")
 async def create_custom_admin(payload: Dict[str, Any]):
     customer, license_doc = await _find_customer_for_license(payload.get("license_key"), payload.get("company_name"))
@@ -571,6 +599,8 @@ async def create_custom_admin(payload: Dict[str, Any]):
         {"company_id": company_id, "role": "admin"},
         {"_id": 0},
     )
+    if not existing_admin:
+        existing_admin = await _find_licensee_admin_placeholder(customer, license_doc)
 
     # A license creates the administrator identity before the customer has
     # chosen credentials. Complete that existing placeholder instead of
@@ -619,7 +649,6 @@ async def create_custom_admin(payload: Dict[str, Any]):
 
         now = _now().isoformat()
         from backend.commercial_licensee_admin import get_all_admin_permissions
-        from backend.identity_hierarchy import ensure_licensee_uid, ensure_user_uid
         licensee_uid = str(customer.get("licensee_uid") or license_doc.get("licensee_uid") or "").strip()
         if not licensee_uid:
             licensee_uid = await ensure_licensee_uid(db, str(customer.get("id") or license_doc.get("customer_id") or ""), customer)
@@ -643,6 +672,10 @@ async def create_custom_admin(payload: Dict[str, Any]):
             "approved_at": now,
             "license_id": license_doc.get("id"),
             "license_key": license_doc.get("license_key"),
+            "role": "admin",
+            "company_id": company_id,
+            "company_name": customer.get("company_name"),
+            "commercial_customer_id": str(customer.get("id") or ""),
             "licensee_uid": licensee_uid,
             "identity_org_uid": licensee_uid,
             "user_uid": existing_admin_uid,
