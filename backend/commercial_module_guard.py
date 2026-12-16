@@ -185,6 +185,7 @@ MODULE_PREFIXES = {
         "/mis-report",
         "/salary-slips",
         "/roc-sphere",
+        "/databridge",
         # Trademark Sphere / MIS APIs that previously had no module owner.
         "/trademark-qc",
         "/mis",
@@ -356,7 +357,7 @@ FEATURE_PREFIXES = {
     },
     "compliance": {
         "can_view_compliance_dashboard": ("/compliance-dashboard",),
-        "can_view_compliance": ("/compliance",),
+        "can_view_compliance": ("/compliance", "/databridge"),
         "can_manage_compliance": ("/compliance/manage",),
         "can_view_gst_reconciliation": ("/gst-reconciliation", "/gst-sphere", "/gst-annual"),
         "can_view_trademark_sphere": (

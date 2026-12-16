@@ -36,6 +36,8 @@ VOUCHER_TYPES: Dict[str, Tuple[str, str]] = {
 _SOURCE_KIND = {
     "sale": "sales",
     "purchase": "purchase",
+    "databridge_sales": "sales",            # Databridge (CompliGenie): invoices posted into Finix
+    "databridge_purchase": "purchase",
     "payment": "receipt",            # money received against a sales invoice
     "purchase_payment": "payment",   # money paid against a purchase bill
     "voucher_payment": "payment",

@@ -42,6 +42,7 @@ const ROUTE_PREFETCHERS = {
   "/gst-reconciliation": () => import("./pages/GSTReconciliation.jsx"),
   "/trademark-sphere": () => import("./pages/TrademarkSphere.jsx"),
   "/roc-sphere": () => import("./pages/ROCSpherePage.jsx"),
+  "/databridge": () => import("./pages/Databridge.jsx"),
   "/records-dashboard": () => import("./pages/RecordsDashboard.jsx"),
   "/clients": () => import("./pages/Clients.jsx"),
   "/client-proposals-dashboard": () => import("./pages/ClientProposalsDashboard.jsx"),
@@ -92,7 +93,7 @@ function NavProgressBar() {
 // Modules, so the pages you are most likely to open next are downloaded first.
 const WARM_GROUPS = [
   ["/dashboard", "/tasks", "/todos", "/attendance", "/reminders", "/action-center"],
-  ["/compliance-dashboard", "/compliance", "/gst-reconciliation", "/trademark-sphere", "/roc-sphere"],
+  ["/compliance-dashboard", "/compliance", "/gst-reconciliation", "/trademark-sphere", "/roc-sphere", "/databridge"],
   ["/records-dashboard", "/clients"],
   ["/client-proposals-dashboard", "/leads", "/quotations"],
   ["/finix-dashboard", "/invoicing", "/bank-accounts", "/accounting-reports"],
@@ -145,7 +146,7 @@ function RoutePrefetcher() {
 
 const BUSINESS_PAGE_TITLES = {
   "/compliance-dashboard": "CompliGenie Dashboard", "/tasks": "Tasks", "/todos": "To Do", "/attendance": "Attendance", "/reminders": "Reminders", "/action-center": "Action Center", "/visits": "Client Visits", "/aiweave": "AIWeave",
-  "/compliance": "Compliance Tracker", "/gst-reconciliation": "GST Sphere", "/gst-sphere": "GST Sphere", "/trademark-sphere": "Trademark Sphere", "/roc-sphere": "ROC Sphere", "/mis-report": "MIS Report", "/salary-slips": "Salary Slip Generator",
+  "/compliance": "Compliance Tracker", "/gst-reconciliation": "GST Sphere", "/gst-sphere": "GST Sphere", "/trademark-sphere": "Trademark Sphere", "/roc-sphere": "ROC Sphere", "/databridge": "Databridge", "/mis-report": "MIS Report", "/salary-slips": "Salary Slip Generator",
   "/records-dashboard": "ClientSync Dashboard", "/client-approvals": "Client Approvals", "/dsc": "DSC Register", "/documents": "Document Register", "/clients": "Clients", "/passwords": "Password Vault",
   "/client-proposals-dashboard": "LeadSense Dashboard", "/leads": "Lead Management", "/quotations": "Quotations", "/finix-dashboard": "Finix", "/invoicing": "Sales & Invoicing", "/purchase": "Purchase", "/bank-accounts": "Bank Accounts", "/chart-of-accounts": "Chart of Accounts", "/journal-entries": "Journal Entries", "/accounting-reports": "Accounting Reports",
   "/people-matrix": "People Matrix", "/users": "Users", "/admin/users": "Users", "/leave": "Leave", "/payroll": "Payroll", "/hr": "Human Resources", "/recruitment": "Recruitment", "/performance": "Performance", "/reports": "Reports", "/activity-tracker": "Activity Tracker", "/settings/general": "General Settings", "/settings/email": "Email Accounts", "/settings/organisation-email": "Organisation Email", "/settings/google-drive": "Google Drive", "/settings/whatsapp": "Message Automation", "/settings/backup": "Backup & Restore", "/admin-dashboard": "Admin Dashboard", "/permission-matrix": "Permission Matrix", "/master-data": "Master Data", "/roles": "Roles & Access", "/contact-details": "Contact Details", "/departments": "Departments", "/master-console": "Commercial Console", "/master-console/website": "Website Studio", "/automation/approvals": "Automation Approvals",

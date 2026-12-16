@@ -24,6 +24,8 @@ from backend.automation_engine import follow_up_reminder_job
 from backend.automation_engine import router as automation_router
 from backend.automation_engine import service_expiry_alert_job
 from backend.bank_accounts import router as bank_accounts_router
+from backend.databridge import router as databridge_router
+from backend.databridge_bank import router as databridge_bank_router
 from backend.client_activity import router as client_activity_router
 from backend.client_portal import router as client_portal_router
 from backend.compliance import create_compliance_indexes
@@ -767,6 +769,8 @@ api_router.include_router(visits_router)
 api_router.include_router(website_tracking_router)
 api_router.include_router(quotation_router)
 api_router.include_router(purchases_router)
+api_router.include_router(databridge_router)        # CompliGenie > Databridge: invoices and bank statements to Tally files or Finix entries
+api_router.include_router(databridge_bank_router)
 api_router.include_router(telegram_router)
 api_router.include_router(leads_router)
 api_router.include_router(client_activity_router)

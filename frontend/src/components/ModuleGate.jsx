@@ -100,6 +100,7 @@ const ROUTE_PAGE_PREFIXES = {
     ['can_view_gst_reconciliation', '/gst-reconciliation'],
     ['can_view_trademark_sphere', '/trademark-sphere'],
     ['can_view_roc_sphere', '/roc-sphere'],
+    ['can_view_compliance', '/databridge'],
     ['can_view_mis_report', '/mis-report'],
     ['can_view_salary_slips', '/salary-slips'],
   ],

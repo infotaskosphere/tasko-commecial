@@ -38,6 +38,7 @@ const TrademarkSphere = lazy(() => import('./pages/TrademarkSphere.jsx'));
 const MISReport = lazy(() => import('./pages/MISReport.jsx'));
 const SalarySlips = lazy(() => import('./pages/SalarySlips.jsx'));
 const ROCSpherePage = lazy(() => import('./pages/ROCSpherePage.jsx'));
+const DatabridgePage = lazy(() => import('./pages/Databridge.jsx'));
 const ClientApprovals = lazy(() => import('./pages/ClientApprovals.jsx'));
 const RecordsDashboard = lazy(() => import('./pages/RecordsDashboard.jsx'));
 const PeopleMatrixDashboard = lazy(() => import('./pages/PeopleMatrixDashboard.jsx'));
@@ -316,6 +317,7 @@ export default function AppRoutes() {
           <Route path="/mis-report" element={<ModuleGate module="compliance"><PageGuard module="compliance" page="can_view_mis_report"><MISReport /></PageGuard></ModuleGate>} />
           <Route path="/salary-slips" element={<ModuleGate module="compliance"><PageGuard module="compliance" page="can_view_salary_slips"><SalarySlips /></PageGuard></ModuleGate>} />
           <Route path="/roc-sphere" element={<ModuleGate module="compliance"><ROCSpherePage /></ModuleGate>} />
+          <Route path="/databridge" element={<ModuleGate module="compliance"><DatabridgePage /></ModuleGate>} />
 
           <Route path="/records-dashboard" element={<ModuleGate module="records"><RecordsDashboard /></ModuleGate>} />
           <Route path="/client-approvals" element={<ModuleGate module="records"><ClientApprovals /></ModuleGate>} />
