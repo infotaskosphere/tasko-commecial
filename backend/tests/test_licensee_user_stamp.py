@@ -112,3 +112,20 @@ def test_without_a_licensee_admin_record_the_licence_decides(world):
     stamp = _go(cmd._licensee_stamp(
         {"id": LICENSE, "customer_id": CUSTOMER}, {"id": SECOND_CO, "commercial_customer_id": "cust-legacy"}))
     assert stamp == {"commercial_customer_id": CUSTOMER, "license_id": LICENSE}
+
+
+def test_the_super_admin_cannot_be_deleted_from_the_master_console(world, monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(cmd, "require_platform_owner_action", lambda *a, **k: None)
+    with pytest.raises(HTTPException) as exc:
+        _go(cmd.delete_platform_company_user("admin", company_id=CUSTOMER, customer_id=None, current_user=world.owner))
+    assert exc.value.status_code == 409 and "Super Admin" in exc.value.detail
+    assert _go(world.db.users.count_documents({"id": "admin"})) == 1
+
+    # an ordinary user of the licensee is still deletable
+    payload = {"full_name": "Riya", "email": "riya@example.com", "password": "password123",
+               "role": "staff", "customer_id": CUSTOMER, "company_id": CUSTOMER}
+    created = _go(cmd.create_platform_company_user(payload, world.owner))
+    _go(cmd.delete_platform_company_user(created["id"], company_id=CUSTOMER, customer_id=None, current_user=world.owner))
+    assert _go(world.db.users.count_documents({"id": created["id"]})) == 0

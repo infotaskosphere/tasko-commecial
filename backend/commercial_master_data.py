@@ -616,6 +616,19 @@ async def delete_platform_company_user(
     if not existing:
         raise HTTPException(status_code=404, detail="Company user not found.")
 
+    # The Super Admin is the account the licence was issued to: deleting it locks the licensee out and
+    # detaches everything recorded under it. Not even the platform owner removes it from User Management.
+    from backend.super_admin import is_super_admin
+
+    if is_super_admin(existing):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This is the licensee's Super Admin - the account the licence was issued to - and it cannot "
+                "be deleted from User Management. Edit its details or deactivate it instead."
+            ),
+        )
+
     now = _now()
 
     # Hard-delete the MongoDB user. Deleted users are no longer retained in a
