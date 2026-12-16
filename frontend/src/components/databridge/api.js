@@ -26,6 +26,9 @@ const post = (url, body, cfg) => api.post(url, body, cfg).then((r) => r.data);
 
 export const dbApi = {
   context: () => get('/databridge/context'),
+  addClient: (body) => post('/databridge/clients', body),
+  editClient: (id, body) => api.put(`/databridge/clients/${id}`, body).then((r) => r.data),
+  removeClient: (id) => api.delete(`/databridge/clients/${id}`).then((r) => r.data),
   settings: (client_id) => get('/databridge/settings', { client_id }),
   saveSettings: (client_id, body) => api.put('/databridge/settings', body, { params: { client_id } }).then((r) => r.data),
   ledgers: (client_id, q = '') => get('/databridge/ledgers', { client_id, q, limit: 80 }),

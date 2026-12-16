@@ -1,6 +1,6 @@
 // Databridge (CompliGenie): invoices and bank statements to Tally files or Finix entries, read on our own server with no paid APIs.
 import React, { useCallback, useEffect, useState } from 'react';
-import { Waypoints } from 'lucide-react';
+import { Plus, Waypoints } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { DbProvider } from '@/components/databridge/DbContext';
 import { dbApi, errText } from '@/components/databridge/api';
@@ -13,11 +13,13 @@ import RulesTab from '@/components/databridge/RulesTab';
 import ExcelFlow from '@/components/databridge/ExcelFlow';
 import ExportDialog from '@/components/databridge/ExportDialog';
 import ExportResult from '@/components/databridge/ExportResult';
-import { Note, cx } from '@/components/databridge/ui';
+import ClientDialog from '@/components/databridge/ClientDialog';
+import { Chip, Note, cx } from '@/components/databridge/ui';
 
 const TABS = [
   ['purchase', 'Purchase'], ['sales', 'Sales'], ['bank', 'Bank statements'], ['masters', 'Masters'], ['history', 'Export history'], ['rules', 'Mapping rules'],
 ];
+const ADD_CLIENT = '__add_client__';      // last entry of the client picker: opens the "add a client not in your list" popup
 const store = {
   get: (k) => { try { return window.localStorage.getItem(k) || ''; } catch { return ''; } },
   set: (k, v) => { try { window.localStorage.setItem(k, v); } catch { /* storage may be blocked */ } },
@@ -36,6 +38,7 @@ export default function Databridge() {
   const [result, setResult] = useState(null);
   const [bump, setBump] = useState(0);
   const [counts, setCounts] = useState({});
+  const [clientDialog, setClientDialog] = useState(null);     // null | 'add' | 'edit'
 
   useEffect(() => {
     let alive = true;
@@ -43,7 +46,7 @@ export default function Databridge() {
       if (!alive) return;
       setCtx(c);
       const saved = store.get('databridge:client');
-      setClientId(c.clients.some((x) => x.id === saved) ? saved : '');
+      setClientId([...c.clients, ...(c.other_clients || [])].some((x) => x.id === saved) ? saved : '');
       const sfy = store.get('databridge:fy');
       setFy(c.fy_choices.includes(sfy) ? sfy : c.fy);
     }).catch((e) => { if (alive) setDenied(e?.response?.status === 403 ? 'You do not have access to Databridge. Ask your administrator to switch on CompliGenie for you.' : errText(e, 'Databridge could not be opened.')); });
@@ -71,6 +74,17 @@ export default function Databridge() {
     return () => { alive = false; };
   }, [clientId, fy, bump]);
 
+  const sortByName = (list) => [...list].sort((a, b) => (a.company_name || '').localeCompare(b.company_name || ''));
+  const clientSaved = (c) => {
+    setCtx((x) => ({ ...x, other_clients: sortByName([...(x.other_clients || []).filter((o) => o.id !== c.id), c]) }));
+    setClientDialog(null);
+    pickClient(c.id);
+  };
+  const clientRemoved = (id) => {
+    setCtx((x) => ({ ...x, other_clients: (x.other_clients || []).filter((o) => o.id !== id) }));
+    setClientDialog(null);
+    pickClient('');
+  };
   const pickClient = (id) => { setClientId(id); store.set('databridge:client', id); setView('tabs'); setReview({ ids: [], index: 0 }); };
   const pickFy = (v) => { setFy(v); store.set('databridge:fy', v); };
 
@@ -89,15 +103,22 @@ export default function Databridge() {
   const exported = (r) => { setExportSpec(null); setResult(r); setView('result'); changed(); };
 
   const inReview = view === 'review';
+  const chosen = ctx ? (ctx.other_clients || []).find((c) => c.id === clientId) : null;     // set only for a client added inside Databridge
 
   const selectors = ctx && !inReview ? (
     <div className="flex flex-wrap items-end gap-3 text-white">
       <label className="block min-w-0">
         <span className="mb-1 block text-[10px] font-bold uppercase tracking-widest text-white/70">Client</span>
-        <select aria-label="Client" value={clientId} onChange={(e) => pickClient(e.target.value)}
+        <select aria-label="Client" value={clientId} onChange={(e) => { if (e.target.value === ADD_CLIENT) setClientDialog('add'); else pickClient(e.target.value); }}
           className="h-9 w-[230px] max-w-full border border-white/40 bg-white px-2.5 text-sm font-semibold text-[#0D3B66] outline-none">
           <option value="">Choose a client…</option>
-          {ctx.clients.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}
+          {(ctx.other_clients || []).length ? (
+            <>
+              <optgroup label="Your clients">{ctx.clients.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}</optgroup>
+              <optgroup label="Not in your client list">{ctx.other_clients.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}</optgroup>
+            </>
+          ) : ctx.clients.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}
+          <option value={ADD_CLIENT}>+ Add a client not in the list…</option>
         </select>
       </label>
       <label className="block">
@@ -126,10 +147,23 @@ export default function Databridge() {
 
       {ctx && (
         <DbProvider ctx={ctx} clientId={clientId} fy={fy}>
+          {chosen && !inReview && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border border-amber-200 bg-amber-50 px-4 py-2 text-[13px] dark:border-amber-800 dark:bg-[#2a2310]" data-testid="db-adhoc-strip">
+              <span className="min-w-0 font-bold text-slate-900 dark:text-slate-100">{chosen.company_name}</span>
+              <Chip tone="amber">Not in your client list</Chip>
+              <span className="text-slate-500 dark:text-slate-300">{chosen.gstin ? `GSTIN ${chosen.gstin}` : 'No GSTIN added'}</span>
+              <button type="button" data-no-save="1" onClick={() => setClientDialog('edit')} data-testid="db-edit-client" className="ml-auto font-bold text-[#1F6FB2] hover:underline dark:text-sky-300">Edit details</button>
+            </div>
+          )}
           {!clientId ? (
             <div className="border border-slate-200 bg-white px-6 py-12 text-center shadow-sm">
               <p className="text-base font-bold text-slate-800">Choose a client to begin</p>
               <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">Everything in Databridge is kept per client and financial year, so entries never mix between clients.</p>
+              <p className="mx-auto mt-4 max-w-md text-sm text-slate-500">Working for someone who is not in your client list?</p>
+              <button type="button" data-no-save="1" onClick={() => setClientDialog('add')} data-testid="db-add-client-empty"
+                className="mt-2 inline-flex h-9 items-center gap-1.5 border border-[#0D3B66] bg-white px-4 text-[13px] font-semibold text-[#0D3B66] transition-colors hover:bg-slate-50">
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add a client not in your list
+              </button>
             </div>
           ) : view === 'review' ? (
             <InvoiceReview
@@ -170,6 +204,9 @@ export default function Databridge() {
           )}
           <ExportDialog spec={exportSpec} onClose={() => setExportSpec(null)} onDone={exported} />
         </DbProvider>
+      )}
+      {ctx && (
+        <ClientDialog open={!!clientDialog} mode={clientDialog} client={chosen} onClose={() => setClientDialog(null)} onSaved={clientSaved} onRemoved={clientRemoved} />
       )}
     </div>
   );

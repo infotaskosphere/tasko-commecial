@@ -97,12 +97,33 @@ def check_fy(fy: str) -> str:
 # ---------------------------------------------------------------------------- clients and settings
 
 
+ADHOC_PREFIX = "dbx_"          # clients added inside Databridge (not in the client master) carry this id prefix
+
+
+def adhoc_query(user: Any) -> Dict[str, Any]:
+    """Databridge-only clients: an administrator (or anyone who sees every client) sees all of them, everyone else
+    only the ones they added, the same way the client list is limited to the clients assigned to them."""
+    from backend.dependencies import build_client_query
+    return {} if not build_client_query(user) else {"created_by": str(getattr(user, "id", "") or "")}
+
+
+def adhoc_as_client(c: Dict[str, Any]) -> Dict[str, Any]:
+    """A Databridge-only client in the same shape as a client-list entry."""
+    return {"id": c["id"], "company_name": c.get("name") or "", "gstin": c.get("gstin") or "", "state": c.get("state") or "", "adhoc": True}
+
+
 async def get_client(user: Any, client_id: str) -> Dict[str, Any]:
-    """The client (company whose books are being prepared), only if this user may see it."""
+    """The client (company whose books are being prepared), only if this user may see it. It is either in the
+    client list or one added inside Databridge."""
     from backend.dependencies import build_client_query
     client_id = (client_id or "").strip()
     if not client_id:
         raise HTTPException(400, "Choose a client first.")
+    if client_id.startswith(ADHOC_PREFIX):
+        a = await db.databridge_clients.find_one({"id": client_id, **adhoc_query(user)}, {"_id": 0})
+        if not a:
+            raise HTTPException(404, "Client not found, or you do not have access to it.")
+        return adhoc_as_client(a)
     q = {"id": client_id, **build_client_query(user)}
     c = await db.clients.find_one(q, {"_id": 0})
     if not c:

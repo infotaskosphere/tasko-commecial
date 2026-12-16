@@ -64,7 +64,7 @@ TENANT_COLLECTIONS = {
     "tm_agents", "tm_lookalikes", "tm_journal_hits", "tm_portfolio_settings", "tm_hearings", "tm_deadlines", "tm_client_settings", "tm_boards", "tm_cards", "tm_drafts", "tm_reminders", "tm_task_links",
     "trademark_qc_reports", "trademark_qc_branding", "roc_companies", "roc_documents",
     "databridge_documents", "databridge_files", "databridge_statements", "databridge_bank_lines", "databridge_batches",
-    "databridge_rules", "databridge_settings", "databridge_ledgers",
+    "databridge_rules", "databridge_settings", "databridge_ledgers", "databridge_clients",
     "gst_reconciliation_history", "gst_reconciliation_sessions", "gst_returns", "gst_annual_returns", "gst_annual_docs", "gst_annual_records", "gst_annual_audit", "gst_vendor_contacts", "gst_vendor_followups", "gst_annual_batches", "gst_portal_inbox", "gst_gsp_sessions", "gst_gsp_jobs", "gst_einvoice_docs", "gst_einvoice_batches", "gst_einvoice_settings", "gst_gstin_monitor", "gst_einvoice_parties",
     "gst_compliances", "gst_compliance", "gst_audit", "gst_portal_snapshots", "gst_portal_registrations",
     "gst_trade_names", "gst_vendor_profiles", "gst_portal_audit_risk", "gst_learning", "gst_processing_history", "gst_validation", "itc_register",

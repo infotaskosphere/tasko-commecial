@@ -5,7 +5,7 @@ Everything here reads files on this server (text layer, local OCR). The free-AI 
 ticks "Also use free AI for blurry files" for that upload. No paid API is called anywhere in this module.
 
 Routes (all under /api/databridge):
-  context, settings, ledgers, rules
+  context, clients (add / rename / remove a client that is not in the client list), settings, ledgers, rules
   documents      upload, list, open, edit, confirm, delete, file preview
   excel          preview (column matching), import
   masters        template, check, create
@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from backend import databridge_excel as dx
 from backend import databridge_tally as dt
 from backend.databridge_common import (
-    can_post_finix, can_see_finix, check_fy, current_fy, db, fy_choices, get_client, get_settings, now_iso, norm,
+    ADHOC_PREFIX, adhoc_as_client, adhoc_query, can_post_finix, can_see_finix, check_fy, current_fy, db, fy_choices, get_client, get_settings, now_iso, norm,
     party_key, require_use, rule_for, save_rule, uid,
 )
 from backend.dependencies import build_client_query, get_current_user
@@ -179,6 +179,7 @@ async def context(current_user: User = Depends(get_current_user)):
     from backend import purchase_reader as pr
     clients = await db.clients.find(build_client_query(current_user),
                                     {"_id": 0, "id": 1, "company_name": 1, "gstin": 1, "state": 1}).sort("company_name", 1).to_list(3000)
+    others = [adhoc_as_client(a) for a in await db.databridge_clients.find(adhoc_query(current_user), {"_id": 0}).sort("name", 1).to_list(3000)]
     companies: List[Dict[str, Any]] = []
     if can_see_finix(current_user):
         try:
@@ -188,12 +189,72 @@ async def context(current_user: User = Depends(get_current_user)):
         except Exception:                                           # the picker must never take the page down
             companies = []
     return {
-        "clients": clients, "fy": current_fy(), "fy_choices": fy_choices(), "companies": companies,
+        "clients": clients, "other_clients": others, "fy": current_fy(), "fy_choices": fy_choices(), "companies": companies,
         "finix": {"visible": can_see_finix(current_user), "can_post": can_post_finix(current_user)},
         "tally_versions": list(dt.TALLY_VERSIONS), "fields": [{"field": f, "label": l} for f, (l, _k) in dx.FIELDS.items()],
         "reader": {"ocr": pr.tesseract_available(), "ai": pr.ai_configured()},
         "limits": {"file_mb": MAX_FILE_BYTES // (1024 * 1024), "vouchers_per_file": dt.VOUCHERS_PER_FILE},
     }
+
+
+# ---------------------------------------------------------------------------- clients that are not in the client list
+
+
+class AdhocClientBody(BaseModel):
+    name: str = Field(..., max_length=160)
+    gstin: str = Field("", max_length=20)
+
+
+async def _check_adhoc(user: Any, body: AdhocClientBody, exclude_id: str = "") -> Dict[str, str]:
+    name = re.sub(r"\s+", " ", body.name or "").strip()
+    if len(name) < 2:
+        raise HTTPException(400, "Type the client's name.")
+    gstin = (body.gstin or "").strip().upper()
+    if gstin and not dt.GSTIN_RE.fullmatch(gstin):
+        raise HTTPException(400, "That GSTIN does not look right. It has 15 letters and digits, like 24ABCDE1234F1Z5. Leave it empty if you do not have it.")
+    key = norm(name)
+    for c in await db.clients.find({}, {"_id": 0, "company_name": 1}).to_list(20000):
+        if norm(c.get("company_name")) == key:
+            raise HTTPException(409, f"{name} is already in your client list. Choose it from the list instead.")
+    for a in await db.databridge_clients.find(adhoc_query(user), {"_id": 0, "id": 1, "name": 1}).to_list(5000):
+        if a["id"] != exclude_id and norm(a.get("name")) == key:
+            raise HTTPException(409, f"{name} is already added. Choose it from the list instead.")
+    return {"name": name, "gstin": gstin}
+
+
+@router.post("/clients")
+async def add_client(body: AdhocClientBody, current_user: User = Depends(get_current_user)):
+    require_use(current_user)
+    v = await _check_adhoc(current_user, body)
+    doc = {"id": ADHOC_PREFIX + uid(), **v, "created_by": str(current_user.id), "created_at": now_iso()}
+    await db.databridge_clients.insert_one(dict(doc))
+    return adhoc_as_client(doc)
+
+
+@router.put("/clients/{client_id}")
+async def edit_client(client_id: str, body: AdhocClientBody, current_user: User = Depends(get_current_user)):
+    require_use(current_user)
+    c = await get_client(current_user, client_id)
+    if not c.get("adhoc"):
+        raise HTTPException(400, "Only clients added inside Databridge can be changed here. Change the others in ClientSync.")
+    v = await _check_adhoc(current_user, body, exclude_id=client_id)
+    await db.databridge_clients.update_one({"id": client_id}, {"$set": {**v, "updated_at": now_iso()}})
+    await db.databridge_documents.update_many({"client_id": client_id}, {"$set": {"client_name": v["name"]}})
+    return adhoc_as_client({"id": client_id, **v})
+
+
+@router.delete("/clients/{client_id}")
+async def remove_client(client_id: str, current_user: User = Depends(get_current_user)):
+    require_use(current_user)
+    c = await get_client(current_user, client_id)
+    if not c.get("adhoc"):
+        raise HTTPException(400, "Only clients added inside Databridge can be removed here.")
+    for coll in ("databridge_documents", "databridge_statements", "databridge_batches", "databridge_ledgers", "databridge_rules"):
+        if await getattr(db, coll).find_one({"client_id": client_id}, {"_id": 0, "id": 1}):
+            raise HTTPException(409, "This client already has entries in Databridge, so it cannot be removed.")
+    await db.databridge_settings.delete_many({"client_id": client_id})
+    await db.databridge_clients.delete_one({"id": client_id})
+    return {"ok": True}
 
 
 @router.get("/settings")

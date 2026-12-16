@@ -26,7 +26,7 @@ export function DbProvider({ ctx, clientId, fy, children }) {
 
   useEffect(() => { reloadLedgers(); reloadSettings(); }, [reloadLedgers, reloadSettings]);
 
-  const client = useMemo(() => (ctx?.clients || []).find((c) => c.id === clientId) || null, [ctx, clientId]);
+  const client = useMemo(() => [...(ctx?.clients || []), ...(ctx?.other_clients || [])].find((c) => c.id === clientId) || null, [ctx, clientId]);
   const value = useMemo(
     () => ({ ctx, clientId, client, fy, ledgers, groups, settings, setSettings, reloadLedgers, reloadSettings }),
     [ctx, clientId, client, fy, ledgers, groups, settings, reloadLedgers, reloadSettings],
