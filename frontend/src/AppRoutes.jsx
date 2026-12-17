@@ -44,6 +44,7 @@ const RecordsDashboard = lazy(() => import('./pages/RecordsDashboard.jsx'));
 const PeopleMatrixDashboard = lazy(() => import('./pages/PeopleMatrixDashboard.jsx'));
 const DSCRegister = lazy(() => import('./pages/DSCRegister.jsx'));
 const DocumentRegister = lazy(() => import('./pages/DocumentsRegister.jsx'));
+const DocumentsDepot = lazy(() => import('./pages/DocumentsDepot.jsx'));
 const Clients = lazy(() => import('./pages/Clients.jsx'));
 const PasswordRepository = lazy(() => import('./pages/Passvault.jsx'));
 const ClientProposalsDashboard = lazy(() => import('./pages/ClientProposalsDashboard.jsx'));
@@ -323,6 +324,7 @@ export default function AppRoutes() {
           <Route path="/client-approvals" element={<ModuleGate module="records"><ClientApprovals /></ModuleGate>} />
           <Route path="/dsc" element={<ModuleGate module="records"><DSCRegister /></ModuleGate>} />
           <Route path="/documents" element={<ModuleGate module="records"><DocumentRegister /></ModuleGate>} />
+          <Route path="/documents-depot" element={<ModuleGate module="records"><DocumentsDepot /></ModuleGate>} />
           <Route path="/clients" element={<ModuleGate module="records"><Clients /></ModuleGate>} />
           <Route path="/passwords" element={<ModuleGate module="records"><PasswordRepository /></ModuleGate>} />
 

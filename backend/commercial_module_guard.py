@@ -216,6 +216,7 @@ MODULE_PREFIXES = {
         "/client-approvals",
         "/dsc",
         "/documents",
+        "/documents-depot",
         "/clients",
         "/passwords",
         "/whatsapp-hub",
@@ -381,7 +382,7 @@ FEATURE_PREFIXES = {
     "records": {
         "can_view_records_dashboard": ("/records-dashboard",),
         "can_view_all_dsc": ("/dsc",),
-        "can_view_documents": ("/documents",),
+        "can_view_documents": ("/documents", "/documents-depot"),
         "can_view_passwords": ("/passwords",),
         "can_edit_passwords": ("/passwords/manage",),
         "can_view_clients_page": ("/clients",),

@@ -26,7 +26,7 @@ const routeModule = () => {
   if (/^\/(finix-dashboard|invoicing|purchase|bank-accounts|chart-of-accounts|journal-entries|accounting-reports|tax-rules|accounting-books|day-book|cash-bank-book|cash-flow|outstanding-report|bank-reconciliation|depreciation|tds-tcs|financial-ratios|comparative-report|yearly-report|opening-balances|accounting-audit-trail|bulk-import|due-dates|import-invoices)(\/|$)/.test(p)) return 'accounts';
   if (/^\/(people-matrix|users|leave|payroll|hr|recruitment)(\/|$)/.test(p)) return 'people-matrix';
   if (/^\/aiweave(\/|$)/.test(p)) return 'aiweave';
-  if (/^\/(records-dashboard|dsc|documents|clients|passwords|client-approvals)(\/|$)/.test(p)) return 'records';
+  if (/^\/(records-dashboard|dsc|documents|documents-depot|clients|passwords|client-approvals)(\/|$)/.test(p)) return 'records';
   if (/^\/admin-dashboard|^\/admin\//.test(p)) return 'admin';
   if (/^\/settings(\/|$)/.test(p)) return 'settings';
   return 'core';

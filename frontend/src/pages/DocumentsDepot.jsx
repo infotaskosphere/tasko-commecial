@@ -1,0 +1,645 @@
+// ClientSync > Documents Depot.
+// A client asks for a document in their WhatsApp group; the file is found in that client's Drive folder only and is sent back
+// automatically, after staff approval, or only by an Admin, depending on three lists. It shares only DATA with the Client Portal
+// (the client's saved Drive folder and the hidden-file list); it does not use any Client Portal page.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Check, FileSearch, FolderOpen, Lock, Plus, RefreshCcw, Search } from 'lucide-react';
+import { toast } from 'sonner';
+import api from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext.jsx';
+import { PageHeader } from '@/components/layout/PageHeader';
+import Modal from '@/components/databridge/Modal';
+import { Btn, Card, Chip, Field, Note, Seg, SquareSwitch, Tick, cx, inputCls } from '@/components/databridge/ui';
+import { errText } from '@/components/databridge/api';
+
+const BASE = '/documents-depot';
+const TIER_LABEL = { auto: 'Send automatically', approve: 'Staff approves first', admin: 'Admin only' };
+const TIER_TONE = { auto: 'green', approve: 'amber', admin: 'red' };
+
+const get = (u, params) => api.get(BASE + u, { params }).then((r) => r.data);
+const send = (method, u, body) => api({ method, url: BASE + u, data: body }).then((r) => r.data);
+
+function when(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date().toDateString() === d.toDateString();
+  return d.toLocaleString('en-IN', today ? { hour: 'numeric', minute: '2-digit', hour12: true } : { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+}
+
+function size(n) {
+  if (!n) return '';
+  return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function Tabs({ value, onChange, pending, groups }) {
+  return (
+    <Seg label="Section" value={value} onChange={onChange} options={[
+      { value: 'requests', label: 'Requests', count: pending },
+      { value: 'groups', label: 'Linked groups', count: groups },
+      { value: 'rules', label: 'Document rules' },
+    ]} />
+  );
+}
+
+/* ───────────────────────────── Requests ───────────────────────────── */
+
+function FileRow({ name, path, meta, tone, chip, picked, radio, onPick, locked }) {
+  const Wrap = onPick ? 'label' : 'div';
+  return (
+    <Wrap className={cx('flex items-center gap-3 border px-3 py-2.5', onPick && 'cursor-pointer', picked ? 'border-[#1F6FB2] bg-blue-50/50 dark:bg-sky-950/30' : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900')}>
+      {onPick && (
+        <>
+          <input type="radio" checked={!!radio} onChange={onPick} aria-label={name} className="sr-only" />
+          <span aria-hidden="true" className={cx('flex h-4 w-4 shrink-0 items-center justify-center border-2', radio ? 'border-[#0D3B66] bg-[#0D3B66] dark:border-sky-400 dark:bg-sky-500' : 'border-slate-400 bg-white dark:border-slate-500 dark:bg-slate-900')}>
+            {radio && <Check className="h-3 w-3 text-white" strokeWidth={3} />}
+          </span>
+        </>
+      )}
+      <div className={cx('flex h-9 w-9 shrink-0 items-center justify-center border text-[10px] font-extrabold', locked ? 'border-slate-300 bg-white text-slate-500' : 'border-red-200 bg-red-50 text-red-600')}>
+        {locked ? <Lock className="h-4 w-4" /> : (String(name || '').split('.').pop() || 'FILE').slice(0, 4).toUpperCase()}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="break-words text-[13px] font-bold text-slate-900 dark:text-slate-100">{name}</div>
+        {(path || meta) && <div className="break-words text-xs text-slate-500 dark:text-slate-400">{[path, meta].filter(Boolean).join(' · ')}</div>}
+      </div>
+      {chip && <Chip tone={tone}>{chip}</Chip>}
+    </Wrap>
+  );
+}
+
+function ReqCard({ r, isAdmin, onDone, onFind }) {
+  const [sel, setSel] = useState(() => (r.suggested_file_id && !r.candidates.find((c) => c.file_id === r.suggested_file_id)?.locked ? r.suggested_file_id : ''));
+  const [extra, setExtra] = useState(null);          // a file picked from Drive through "Choose another file"
+  const [busy, setBusy] = useState('');
+  const cands = r.candidates.filter((c) => !c.locked || !isAdmin);
+  const adminOnlyForMe = r.admin_only && !isAdmin;
+  const shown = extra && !cands.find((c) => c.file_id === extra.file_id) ? [...cands, { ...extra, picked: true }] : cands;
+  const lockedCount = r.candidates.filter((c) => c.locked).length;
+
+  const act = async (kind, fn, ok) => {
+    setBusy(kind);
+    try { await fn(); if (ok) toast.success(ok); await onDone(); } catch (e) { toast.error(errText(e)); await onDone(); } finally { setBusy(''); }
+  };
+
+  return (
+    <Card padded={false}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-200 px-4 py-2.5 text-[13px] dark:border-slate-700">
+        {r.admin_only ? <Chip tone="red"><Lock className="h-3 w-3" /> Admin only</Chip> : <Chip tone="amber">Waiting for you</Chip>}
+        <span className="font-bold text-slate-900 dark:text-slate-100">{r.group_name || r.client_name}</span>
+        <span className="text-slate-500">{r.sender_name} · client</span>
+        {r.needs_admin && <Chip tone="blue">Admin told</Chip>}
+        <span className="ml-auto text-xs text-slate-400">{when(r.created_at)}</span>
+      </div>
+      <div className="space-y-3 px-4 py-3">
+        <div className="border-l-4 border-[#0D3B66] bg-slate-50 px-3 py-2 text-[14px] text-slate-800 dark:bg-slate-900 dark:text-slate-100">“{r.text}”</div>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          {r.tags?.length > 0 && <><span>Understood as</span>{r.tags.map((t) => <Chip key={t} tone="blue">{t}</Chip>)}</>}
+          <Chip tone={TIER_TONE[r.tier] || 'amber'}>{TIER_LABEL[r.tier] || 'Staff approves first'}</Chip>
+          {r.replied_at && <Chip tone="grey">Replied: we will share it shortly</Chip>}
+        </div>
+
+        {r.portal_link_sent && (
+          <div className="flex flex-wrap items-center gap-2 border border-green-200 bg-green-50 px-3 py-2 text-[13px] text-green-800">
+            <Chip tone="green"><Check className="h-3 w-3" /> Portal link sent</Chip>
+            <span>The group was told to open their Client Portal, so the client is not left waiting.</span>
+          </div>
+        )}
+        {r.note === 'no_folder' && <Note tone="amber">This client has no Drive folder yet. Set one in Linked groups, then ask again.</Note>}
+        {r.note === 'drive_error' && <Note tone="amber">Google Drive could not be read just now. Use “Choose another file” to try again.</Note>}
+        {r.note === 'auto_failed' && <Note tone="amber">It should have gone automatically but did not send. You can send it yourself.</Note>}
+
+        {adminOnlyForMe ? (
+          <div className="flex items-center gap-3 border border-slate-200 bg-slate-50 px-3 py-2.5 opacity-80 dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center border border-slate-300 bg-white text-slate-500"><Lock className="h-4 w-4" /></div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-bold text-slate-700 dark:text-slate-200">{lockedCount ? 'A matching file was found' : 'This is an Admin-only document'}</div>
+              <div className="text-xs text-slate-500">The name is hidden from staff for restricted documents.</div>
+            </div>
+          </div>
+        ) : shown.length > 0 ? (
+          <div className="space-y-2">
+            {shown.map((c) => (
+              c.locked
+                ? <FileRow key={c.file_id || Math.random()} name="Admin-only file" meta="Only an Admin can choose this" locked />
+                : <FileRow key={c.file_id} name={c.name} path={c.path} meta={size(c.size)} onPick={() => setSel(c.file_id)} radio={sel === c.file_id} picked={sel === c.file_id}
+                    tone={c.tier === 'admin' ? 'red' : 'green'} chip={c.file_id === r.suggested_file_id ? 'Best match' : c.tier === 'admin' ? 'Admin only' : undefined} />
+            ))}
+            {shown.length > 1 && !sel && <p className="text-xs text-slate-500">More than one file fits. Choose the right one.</p>}
+          </div>
+        ) : (
+          !r.note && <p className="text-[13px] text-slate-600 dark:text-slate-300">Nothing found in this client's folder for this request.</p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-700 dark:bg-slate-900">
+        {adminOnlyForMe ? (
+          <>
+            <Btn kind="navy" icon={Check} busy={busy === 'tell'} disabled={r.needs_admin || !!busy} onClick={() => act('tell', () => send('post', `/requests/${r.id}/tell-admin`), 'An admin has been told.')}>
+              {r.needs_admin ? 'Admin told' : 'Tell an admin'}
+            </Btn>
+            <Btn busy={busy === 'ignore'} disabled={!!busy} onClick={() => act('ignore', () => send('post', `/requests/${r.id}/ignore`))}>Ignore</Btn>
+            <span className="text-xs text-slate-500">Staff cannot send this file, even by picking it from Drive. An admin or super admin will see this card with a Send button.</span>
+          </>
+        ) : (
+          <>
+            <Btn kind="green" icon={Check} busy={busy === 'send'} disabled={!sel || !!busy}
+              onClick={() => act('send', () => send('post', `/requests/${r.id}/send`, { file_id: sel }), 'Sent to the group.')}>Send to group</Btn>
+            <Btn icon={Search} disabled={!!busy} onClick={() => onFind(r, (f) => { setExtra(f); setSel(f.file_id); })}>{shown.length ? 'Choose another file' : 'Pick a file from Drive'}</Btn>
+            {!r.replied_at && <Btn disabled={!!busy} busy={busy === 'reply'} onClick={() => act('reply', () => send('post', `/requests/${r.id}/reply`, {}), 'Reply sent to the group.')}>Reply: we will share it shortly</Btn>}
+            <Btn busy={busy === 'ignore'} disabled={!!busy} onClick={() => act('ignore', () => send('post', `/requests/${r.id}/ignore`))}>Ignore</Btn>
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function DoneRow({ r, isAdmin }) {
+  const auto = r.status === 'auto_sent';
+  const sent = r.status === 'sent';
+  const fname = r.sent_file?.name;
+  return (
+    <Card padded={false}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-[13px]">
+        {auto ? <Chip tone="green"><Check className="h-3 w-3" /> Sent automatically</Chip>
+          : sent ? <Chip tone="blue"><Check className="h-3 w-3" /> Sent{r.handled_by_name ? ` by ${r.handled_by_name}` : ''}</Chip>
+            : <Chip tone="grey">Ignored</Chip>}
+        <span className="font-bold text-slate-900 dark:text-slate-100">{r.group_name || r.client_name}</span>
+        <span className="text-slate-500">{r.sender_name} asked for “{(r.tags && r.tags[0]) || r.text}”</span>
+        {(auto || sent) && <span className="text-slate-700 dark:text-slate-300">{fname || (isAdmin ? '' : 'An Admin-only file')}</span>}
+        <span className="ml-auto text-xs text-slate-400">{when(r.handled_at || r.created_at)}</span>
+      </div>
+    </Card>
+  );
+}
+
+function FindFileDialog({ target, onClose }) {
+  const [q, setQ] = useState('');
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    if (!target) return undefined;
+    let live = true;
+    const t = setTimeout(() => {
+      get(`/requests/${target.r.id}/search`, { q }).then((d) => { if (live) { setRows(d.items); setErr(d.note === 'no_folder' ? 'This client has no Drive folder yet.' : d.note === 'drive_error' ? 'Google Drive could not be read just now.' : ''); } })
+        .catch((e) => { if (live) setErr(errText(e)); });
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [target, q]);
+  useEffect(() => { if (target) { setQ(''); setRows(null); setErr(''); } }, [target]);
+  return (
+    <Modal open={!!target} onClose={onClose} title="Choose a file from this client's folder" subtitle="Only files inside this client's Drive folder are shown."
+      footer={<Btn onClick={onClose}>Close</Btn>}>
+      <div className="space-y-3">
+        <input autoFocus aria-label="Search the client's folder" className={inputCls} placeholder="Type part of the file name" value={q} onChange={(e) => setQ(e.target.value)} />
+        {err && <Note tone="amber">{err}</Note>}
+        {rows && rows.length === 0 && !err && <p className="text-sm text-slate-500">No file found. Try a shorter name.</p>}
+        <div className="max-h-[22rem] space-y-2 overflow-y-auto">
+          {(rows || []).map((f, i) => (f.locked
+            ? <FileRow key={i} name="Admin-only file" meta="Only an Admin can choose this" locked />
+            : (
+              <button key={f.file_id} type="button" data-no-save="1" className="block w-full text-left" onClick={() => { target.pick(f); onClose(); }}>
+                <FileRow name={f.name} path={f.path} meta={size(f.size)} chip={f.tier === 'admin' ? 'Admin only' : undefined} tone="red" />
+              </button>
+            )))}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function RequestsPage({ isAdminHint, onCount }) {
+  const { user } = useAuth() || {};
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [find, setFind] = useState(null);
+  const timer = useRef(null);
+  const load = useCallback(async () => {
+    try {
+      const d = await get('/requests', { status: 'all', limit: 100 });
+      setData(d); setErr('');
+      if (onCount) onCount((d.items || []).filter((r) => r.status === 'pending').length);
+    } catch (e) { setErr(errText(e)); }
+  }, [onCount]);
+  useEffect(() => {
+    load();
+    timer.current = setInterval(() => { if (!document.hidden) load(); }, 20000);
+    return () => clearInterval(timer.current);
+  }, [load]);
+  const isAdmin = data?.is_admin ?? isAdminHint;
+  const pending = (data?.items || []).filter((r) => r.status === 'pending');
+  const done = (data?.items || []).filter((r) => r.status !== 'pending').slice(0, 20);
+  const name = user?.full_name || user?.name || '';
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="flex items-center gap-2 text-xs text-slate-500">Signed in as <Chip tone="grey">{isAdmin ? 'Admin' : 'Staff'}{name ? ` · ${name}` : ''}</Chip></span>
+        <Btn icon={RefreshCcw} onClick={load}>Refresh</Btn>
+      </div>
+      {err && <Note tone="red">{err}</Note>}
+      {!data && !err && <p className="px-1 text-sm text-slate-500">Loading…</p>}
+      {data && pending.length === 0 && (
+        <Card><p className="text-sm text-slate-600 dark:text-slate-300">Nothing is waiting. When a client asks for a document in a linked WhatsApp group, it appears here.</p></Card>
+      )}
+      {pending.map((r) => <ReqCard key={r.id} r={r} isAdmin={isAdmin} onDone={load} onFind={(req, pick) => setFind({ r: req, pick })} />)}
+      {done.length > 0 && <h2 className="pt-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Handled</h2>}
+      {done.map((r) => <DoneRow key={r.id} r={r} isAdmin={isAdmin} />)}
+      <FindFileDialog target={find} onClose={() => setFind(null)} />
+    </div>
+  );
+}
+
+/* ───────────────────────────── Linked groups ───────────────────────────── */
+
+function guessClient(groupName, clients) {
+  const g = ` ${String(groupName || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  let best = null;
+  clients.forEach((c) => {
+    const n = String(c.name || '').toLowerCase().replace(/\b(pvt|private|ltd|limited|llp|and|co)\b/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+    if (n.length >= 4 && g.includes(` ${n} `) && (!best || n.length > best.len)) best = { c, len: n.length };
+  });
+  return best?.c || null;
+}
+
+function LinkDialog({ open, onClose, options, editing, preset, onSaved, canUnlink }) {
+  const [jid, setJid] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [picked, setPicked] = useState({});          // phone -> {name, on}
+  const [anyone, setAnyone] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const client = options?.clients.find((c) => c.id === clientId);
+  const group = options?.groups.find((g) => g.jid === jid);
+
+  useEffect(() => {
+    if (!open) return;
+    setConfirmUnlink(false); setPhone('');
+    if (editing) {
+      setJid(editing.group_jid); setClientId(editing.client_id); setAnyone(!!editing.anyone);
+      const p = {}; (editing.requesters || []).forEach((r) => { p[r.phone] = { name: r.name, on: true }; });
+      setPicked(p);
+    } else {
+      setJid(preset?.jid || ''); setClientId(preset?.clientId || ''); setAnyone(false); setPicked({});
+    }
+  }, [open, editing, preset]);
+
+  // people come from the client's contact list; ticking is the person's choice
+  useEffect(() => {
+    if (!client) return;
+    setPicked((cur) => {
+      const next = { ...cur };
+      client.people.forEach((p) => { if (!next[p.phone]) next[p.phone] = { name: p.name, on: !editing && Object.keys(cur).length === 0 ? true : false }; });
+      return next;
+    });
+  }, [client, editing]);
+
+  const people = useMemo(() => Object.entries(picked).map(([ph, v]) => ({ phone: ph, ...v })), [picked]);
+  const onGroup = (v) => {
+    setJid(v);
+    if (!editing && !clientId && options) { const g = options.groups.find((x) => x.jid === v); const c = guessClient(g?.name, options.clients); if (c) setClientId(c.id); }
+  };
+  const addPhone = () => {
+    const d = phone.replace(/\D/g, '');
+    if (d.length < 10) { toast.error('Type the full 10-digit mobile number.'); return; }
+    setPicked((p) => ({ ...p, [d.slice(-10)]: { name: '', on: true } })); setPhone('');
+  };
+  const save = async () => {
+    const requesters = people.filter((p) => p.on).map((p) => ({ name: p.name || '', phone: p.phone }));
+    if (!jid) { toast.error('Choose the WhatsApp group.'); return; }
+    if (!clientId) { toast.error('Choose the client.'); return; }
+    if (!requesters.length && !anyone) { toast.error('Tick at least one person who may ask, or choose Anyone in this group.'); return; }
+    setBusy(true);
+    try {
+      const body = { group_jid: jid, group_name: group?.name || editing?.group_name || '', session_id: group?.session_id || editing?.session_id || null, client_id: clientId, requesters, anyone };
+      if (editing) await send('put', `/groups/${editing.id}`, body); else await send('post', '/groups', body);
+      toast.success(editing ? 'Saved.' : 'Linked. This group is now being watched.');
+      await onSaved(); onClose();
+    } catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
+  };
+  const unlink = async () => {
+    if (!confirmUnlink) { setConfirmUnlink(true); return; }
+    setBusy(true);
+    try { await send('delete', `/groups/${editing.id}`); toast.success('Unlinked.'); await onSaved(); onClose(); } catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
+  };
+  const choices = (options?.groups || []).filter((g) => !g.linked || g.jid === jid);
+  return (
+    <Modal open={open} onClose={onClose} title={editing ? 'Edit linked group' : 'Link a WhatsApp group to a client'}
+      subtitle="Requests in this group are matched only to this client's Drive folder."
+      footer={<>
+        {editing && canUnlink && <Btn kind="danger" busy={busy} onClick={unlink} className="mr-auto">{confirmUnlink ? 'Click again to unlink' : 'Unlink group'}</Btn>}
+        <Btn onClick={onClose}>Cancel</Btn>
+        <Btn kind="green" icon={Check} busy={busy} onClick={save}>{editing ? 'Save' : 'Save and start watching'}</Btn>
+      </>}>
+      <div className="space-y-4">
+        <Field label="WhatsApp group">
+          <select className={inputCls} value={jid} disabled={!!editing} onChange={(e) => onGroup(e.target.value)}>
+            <option value="">Choose a group…</option>
+            {choices.map((g) => <option key={g.jid} value={g.jid}>{g.name}</option>)}
+          </select>
+          {options && choices.length === 0 && <span className="mt-1 block text-xs text-slate-500">No WhatsApp groups yet. Groups appear after your connected number receives a message in them.</span>}
+        </Field>
+        <Field label="Client">
+          <select className={inputCls} value={clientId} onChange={(e) => { setClientId(e.target.value); if (!editing) setPicked({}); }}>
+            <option value="">Choose a client…</option>
+            {(options?.clients || []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          {!editing && clientId && guessClient(group?.name, options.clients)?.id === clientId && <span className="mt-1 block text-xs text-slate-500">Picked from the group name. Change it if it is wrong.</span>}
+        </Field>
+        <Field label="Drive folder">
+          <div className="flex min-h-9 items-center justify-between gap-2 border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-sm text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">
+            <span className="flex min-w-0 items-center gap-2"><FolderOpen className="h-4 w-4 shrink-0 text-slate-500" /><span className="min-w-0">{client?.drive_folder_name || (client ? 'Not set yet' : 'Choose a client first')}</span></span>
+            {client && (client.drive_folder_id ? <Chip tone="green"><Check className="h-3 w-3" /> Found</Chip> : <Chip tone="amber">Folder not set</Chip>)}
+          </div>
+          {client && !client.drive_folder_id && <span className="mt-1 block text-xs text-slate-500">You can link now and set the folder after, or connect it in Client Portal › Smart Connect.</span>}
+        </Field>
+        <div>
+          <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-500">Who can ask for documents</span>
+          <div className="space-y-2 border border-slate-200 p-3 text-[13px] dark:border-slate-700">
+            {people.map((p) => (
+              <label key={p.phone} className="flex flex-wrap items-center gap-2.5">
+                <Tick checked={p.on} label={p.name || p.phone} onChange={(v) => setPicked((c) => ({ ...c, [p.phone]: { ...c[p.phone], on: v } }))} />
+                <span className="font-semibold text-slate-800 dark:text-slate-100">{p.name || 'Contact'}</span>
+                <span className="text-slate-500">+91 {p.phone.slice(0, 2)}•••• ••{p.phone.slice(-3)}</span>
+              </label>
+            ))}
+            {people.length === 0 && <p className="text-xs text-slate-500">{client ? 'This client has no mobile numbers saved. Add one below, or choose Anyone in this group.' : 'Choose a client to see its contact people.'}</p>}
+            <label className="flex items-center gap-2.5"><Tick checked={anyone} label="Anyone in this group" onChange={setAnyone} /><span className="font-semibold text-slate-800 dark:text-slate-100">Anyone in this group</span><Chip tone="amber">Not advised</Chip></label>
+          </div>
+          <div className="mt-2 flex gap-2">
+            <input aria-label="Add a mobile number" className={cx(inputCls, 'flex-1')} placeholder="Add a mobile number" inputMode="numeric" value={phone} onChange={(e) => setPhone(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addPhone(); } }} />
+            <Btn onClick={addPhone}>Add</Btn>
+          </div>
+          <span className="mt-1 block text-xs text-slate-500">People come from the client's contact list. Others in the group are ignored.</span>
+        </div>
+        <div className="border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs text-slate-700">
+          What may go without approval, what needs approval and what only an admin can send is set once for the whole firm, in <span className="font-bold">Document rules</span>.
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function FolderDialog({ target, onClose, onSaved }) {
+  const [v, setV] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (target) setV(''); }, [target]);
+  const save = async () => {
+    setBusy(true);
+    try { await send('post', `/groups/${target.id}/folder`, { folder_id_or_url: v }); toast.success('Drive folder saved for this client.'); await onSaved(); onClose(); } catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open={!!target} onClose={onClose} title="Set the Drive folder" subtitle={target ? `For ${target.client_name}. Nothing in Drive is moved or created.` : ''}
+      footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="green" icon={Check} busy={busy} disabled={!v.trim()} onClick={save}>Save folder</Btn></>}>
+      <Field label="Drive folder link or ID">
+        <input autoFocus className={inputCls} placeholder="Paste the folder link" value={v} onChange={(e) => setV(e.target.value)} />
+        <span className="mt-1 block text-xs text-slate-500">To connect every client at once, use Client Portal › Smart Connect › Auto-connect all clients.</span>
+      </Field>
+    </Modal>
+  );
+}
+
+function GroupsPage({ onCount }) {
+  const [data, setData] = useState(null);
+  const [options, setOptions] = useState(null);
+  const [folders, setFolders] = useState({});
+  const [err, setErr] = useState('');
+  const [dlg, setDlg] = useState({ open: false, editing: null, preset: null });
+  const [folderFor, setFolderFor] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const d = await get('/groups'); setData(d); setErr('');
+      if (onCount) onCount(d.items.length);
+      if (d.can_manage) get('/groups/options').then(setOptions).catch(() => setOptions({ groups: [], clients: [] }));
+      d.items.forEach((g) => {
+        if (!g.drive_folder_id) { setFolders((f) => ({ ...f, [g.id]: { status: 'missing' } })); return; }
+        get(`/groups/${g.id}/folder`).then((x) => setFolders((f) => ({ ...f, [g.id]: x }))).catch(() => setFolders((f) => ({ ...f, [g.id]: { status: 'error' } })));
+      });
+    } catch (e) { setErr(errText(e)); }
+  }, [onCount]);
+  useEffect(() => { load(); }, [load]);
+
+  const can = !!data?.can_manage;
+  const watch = async (g, v) => {
+    try { await send('patch', `/groups/${g.id}/watching`, { watching: v }); setData((d) => ({ ...d, items: d.items.map((x) => (x.id === g.id ? { ...x, watching: v } : x)) })); }
+    catch (e) { toast.error(errText(e)); }
+  };
+  const unlinked = (options?.groups || []).filter((g) => !g.linked).slice(0, 20);
+  const cols = 'grid-cols-1 lg:grid-cols-[2.2fr_1.9fr_1fr_1.3fr_1.6fr_auto]';
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="text-xs text-slate-500">Only linked groups are watched. Every other group is left alone.</span>
+        {can && <Btn kind="navy" icon={Plus} onClick={() => setDlg({ open: true, editing: null, preset: null })}>Link a group</Btn>}
+      </div>
+      {err && <Note tone="red">{err}</Note>}
+      {data && (
+        <Card padded={false}>
+          <div className={cx('hidden items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:border-slate-700 dark:bg-slate-900 lg:grid', cols)}>
+            <div>WhatsApp group</div><div>Client</div><div>Who can ask</div><div>Watching</div><div>Drive folder</div><div className="w-[84px]" />
+          </div>
+          {data.items.map((g, i) => {
+            const f = folders[g.id];
+            const n = g.anyone ? 'Anyone' : `${g.requesters.length} ${g.requesters.length === 1 ? 'person' : 'people'}`;
+            return (
+              <div key={g.id} className={cx('grid items-center gap-3 px-4 py-3 text-[13px]', cols, i > 0 && 'border-t border-slate-100 dark:border-slate-700')}>
+                <div className="min-w-0 break-words font-bold text-slate-900 dark:text-slate-100">{g.group_name || g.group_jid}</div>
+                <div className="min-w-0 break-words text-slate-800 dark:text-slate-200">{g.client_name}</div>
+                <div className="text-slate-600 dark:text-slate-300">{n}</div>
+                <div><SquareSwitch on={g.watching} disabled={!can} onChange={(v) => watch(g, v)} label={g.watching ? 'Watching' : 'Not watching'} /></div>
+                <div>
+                  {!f ? <span className="text-xs text-slate-400">Checking…</span>
+                    : f.status === 'found' ? <Chip tone="green"><Check className="h-3 w-3" /> Found · {f.files}{f.capped ? '+' : ''} files</Chip>
+                      : f.status === 'error' ? <Chip tone="amber">Could not read Drive</Chip>
+                        : <Chip tone="amber">Folder not set</Chip>}
+                </div>
+                <div className="flex justify-start lg:w-[84px] lg:justify-end">
+                  {can && (f?.status === 'missing'
+                    ? <Btn small kind="navy" onClick={() => setFolderFor(g)}>Set folder</Btn>
+                    : <Btn small onClick={() => setDlg({ open: true, editing: g, preset: null })}>Edit</Btn>)}
+                </div>
+              </div>
+            );
+          })}
+          {can && unlinked.map((u) => {
+            const c = options ? guessClient(u.name, options.clients) : null;
+            return (
+              <div key={u.jid} className={cx('grid items-center gap-3 border-t border-slate-100 px-4 py-3 text-[13px] dark:border-slate-700', cols)}>
+                <div className="min-w-0 break-words font-bold text-slate-900 dark:text-slate-100">{u.name}</div>
+                <div className="flex flex-wrap items-center gap-2 text-slate-500 lg:col-span-3">
+                  {c && <Chip tone="blue">Looks like {c.name}</Chip>}
+                  <span className="text-xs">Not linked yet, so requests here are ignored.</span>
+                </div>
+                <div />
+                <div className="flex justify-start lg:w-[84px] lg:justify-end"><Btn small kind="green" icon={Check} onClick={() => setDlg({ open: true, editing: null, preset: { jid: u.jid, clientId: c?.id || '' } })}>Link</Btn></div>
+              </div>
+            );
+          })}
+          {data.items.length === 0 && unlinked.length === 0 && (
+            <p className="px-4 py-6 text-sm text-slate-600 dark:text-slate-300">
+              {can ? 'No groups yet. When your connected WhatsApp number receives a message in a client group, the group appears here to be linked.' : 'No groups are linked yet. An Admin or Manager can link them.'}
+            </p>
+          )}
+        </Card>
+      )}
+      <LinkDialog open={dlg.open} onClose={() => setDlg((d) => ({ ...d, open: false }))} options={options} editing={dlg.editing} preset={dlg.preset} onSaved={load} canUnlink={can} />
+      <FolderDialog target={folderFor} onClose={() => setFolderFor(null)} onSaved={load} />
+    </div>
+  );
+}
+
+/* ───────────────────────────── Document rules ───────────────────────────── */
+
+const TOPC = { green: 'border-t-green-600', amber: 'border-t-amber-500', red: 'border-t-red-600' };
+const LISTS = [
+  { key: 'auto', tone: 'green', title: 'Send automatically', desc: 'Goes to the group straight away, nobody approves.' },
+  { key: 'approve', tone: 'amber', title: 'Staff approves first', desc: 'Your team taps ✓ Send before it goes.' },
+  { key: 'admin', tone: 'red', title: 'Admin only', desc: 'Only an Admin or Super Admin can send. Staff cannot, even by picking the file.' },
+];
+
+function RuleList({ def, items, canEdit, onMove, onAdd }) {
+  return (
+    <section className={cx('flex min-w-0 flex-col border border-t-[3px] border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800', TOPC[def.tone])}>
+      <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-700">
+        <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">{def.title}</h2>
+        <p className="mt-0.5 text-xs text-slate-500">{def.desc}</p>
+      </div>
+      <div className="flex-1">
+        {items.map((it, i) => (
+          <div key={it.id} className={cx('flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]', i > 0 && 'border-t border-slate-100 dark:border-slate-700')}>
+            <span style={{ wordBreak: 'normal', overflowWrap: 'normal' }} className="min-w-0 flex-1 font-semibold text-slate-800 dark:text-slate-100">{it.label}</span>
+            {canEdit && (
+              <select aria-label={`Move ${it.label}`} value="" onChange={(e) => e.target.value && onMove(it, def.key, e.target.value)}
+                className="h-7 w-[128px] shrink-0 border border-slate-300 bg-white px-1.5 text-xs text-slate-600 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">
+                <option value="">Move to…</option>
+                {LISTS.filter((l) => l.key !== def.key).map((l) => <option key={l.key} value={l.key}>{l.title}</option>)}
+                <option value="remove">Remove from lists</option>
+              </select>
+            )}
+          </div>
+        ))}
+        {items.length === 0 && <p className="px-4 py-3 text-xs text-slate-500">Nothing here.</p>}
+      </div>
+      {canEdit && <div className="border-t border-slate-200 px-4 py-2.5 dark:border-slate-700"><Btn small icon={Plus} onClick={() => onAdd(def.key)}>Add document type</Btn></div>}
+    </section>
+  );
+}
+
+function AddTypeDialog({ list, onClose, onAdd }) {
+  const [label, setLabel] = useState('');
+  const [words, setWords] = useState('');
+  useEffect(() => { if (list) { setLabel(''); setWords(''); } }, [list]);
+  const title = LISTS.find((l) => l.key === list)?.title || '';
+  return (
+    <Modal open={!!list} onClose={onClose} title="Add a document type" subtitle={`It goes on the “${title}” list.`}
+      footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="green" icon={Check} disabled={!label.trim()} onClick={() => { onAdd(list, label.trim(), words); onClose(); }}>Add</Btn></>}>
+      <div className="space-y-4">
+        <Field label="Name"><input autoFocus className={inputCls} placeholder="For example: Lease agreement" value={label} onChange={(e) => setLabel(e.target.value)} /></Field>
+        <Field label="Other words that mean the same (optional)">
+          <input className={inputCls} placeholder="Separate with commas" value={words} onChange={(e) => setWords(e.target.value)} />
+          <span className="mt-1 block text-xs text-slate-500">Used to recognise the document in a client's message and in file names.</span>
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+function RulesPage() {
+  const [rules, setRules] = useState(null);
+  const [orig, setOrig] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(null);
+  const load = useCallback(async () => {
+    try { const d = await get('/rules'); setRules(d); setOrig(JSON.stringify({ l: d.lists, s: d.safety })); setErr(''); } catch (e) { setErr(errText(e)); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const dirty = rules && JSON.stringify({ l: rules.lists, s: rules.safety }) !== orig;
+  const can = !!rules?.can_edit;
+  const move = (it, from, to) => setRules((r) => {
+    const lists = { ...r.lists, [from]: r.lists[from].filter((x) => x.id !== it.id) };
+    if (to !== 'remove') lists[to] = [...r.lists[to], it];
+    return { ...r, lists };
+  });
+  const add = (list, label, words) => setRules((r) => ({ ...r, lists: { ...r.lists, [list]: [...r.lists[list], { id: `n${Date.now().toString(36)}`, label, keywords: String(words || '').split(',').map((w) => w.trim()).filter(Boolean) }] } }));
+  const safe = (patch) => setRules((r) => ({ ...r, safety: { ...r.safety, ...patch } }));
+  const save = async () => {
+    setBusy(true);
+    try { const d = await send('put', '/rules', { lists: rules.lists, safety: rules.safety }); setRules((r) => ({ ...r, ...d })); setOrig(JSON.stringify({ l: d.lists, s: d.safety })); toast.success('Document rules saved.'); }
+    catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
+  };
+  if (err) return <Note tone="red">{err}</Note>;
+  if (!rules) return <p className="px-1 text-sm text-slate-500">Loading…</p>;
+  const s = rules.safety;
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="text-xs text-slate-500">{can ? 'Only Admin and Super Admin can change these lists.' : 'You can see these lists. Only an Admin or Super Admin can change them.'}</span>
+        {can && <Btn kind="green" icon={Check} busy={busy} disabled={!dirty} onClick={save}>Save rules</Btn>}
+      </div>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        {LISTS.map((l) => <RuleList key={l.key} def={l} items={rules.lists[l.key]} canEdit={can} onMove={move} onAdd={setAdding} />)}
+      </div>
+      <Card title="Safety settings">
+        <div className="space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
+            <div><div className="font-bold text-slate-900 dark:text-slate-100">A document that is not on any list</div><div className="text-xs text-slate-500">Never sent on its own.</div></div>
+            <Seg label="Unlisted" value={s.unlisted} onChange={(v) => can && safe({ unlisted: v })} options={[{ value: 'approve', label: 'Staff approves first' }, { value: 'admin', label: 'Admin only' }]} />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-[13px] dark:border-slate-700">
+            <div><div className="font-bold text-slate-900 dark:text-slate-100">Files inside a Drive folder named “Restricted”</div><div className="text-xs text-slate-500">Always Admin only, whatever the file is called.</div></div>
+            <SquareSwitch on={!!s.restricted_folder} disabled={!can} onChange={(v) => safe({ restricted_folder: v })} label="Restricted folder" />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-[13px] dark:border-slate-700">
+            <div><div className="font-bold text-slate-900 dark:text-slate-100">Files you hide from the client in the Client Portal</div><div className="text-xs text-slate-500">Also never sent on WhatsApp, unless an Admin sends them.</div></div>
+            <SquareSwitch on={!!s.hidden_in_portal} disabled={!can} onChange={(v) => safe({ hidden_in_portal: v })} label="Hidden in portal" />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-[13px] dark:border-slate-700">
+            <div><div className="font-bold text-slate-900 dark:text-slate-100">When a client asks for an Admin-only document</div><div className="text-xs text-slate-500">The client is not left waiting: a link to their Client Portal goes to the group instead of the file.</div></div>
+            <Seg label="Admin only reply" value={s.admin_reply} onChange={(v) => can && safe({ admin_reply: v })} options={[{ value: 'portal_link', label: 'Send portal link' }, { value: 'silent', label: 'Say nothing' }]} />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-[13px] dark:border-slate-700">
+            <div><div className="font-bold text-slate-900 dark:text-slate-100">If a file fits two lists</div><div className="text-xs text-slate-500">The stricter list wins. An automatic file also waits for approval when more than one file could match.</div></div>
+            <Chip tone="grey">Fixed</Chip>
+          </div>
+        </div>
+      </Card>
+      <AddTypeDialog list={adding} onClose={() => setAdding(null)} onAdd={add} />
+    </div>
+  );
+}
+
+/* ───────────────────────────── Page ───────────────────────────── */
+
+export default function DocumentsDepot() {
+  const [sp, setSp] = useSearchParams();
+  const tab = ['requests', 'groups', 'rules'].includes(sp.get('tab')) ? sp.get('tab') : 'requests';
+  const { user } = useAuth() || {};
+  const [counts, setCounts] = useState({ pending: undefined, groups: undefined });
+  const setPending = useCallback((n) => setCounts((c) => (c.pending === n ? c : { ...c, pending: n })), []);
+  const setGroups = useCallback((n) => setCounts((c) => (c.groups === n ? c : { ...c, groups: n })), []);
+  useEffect(() => {
+    let live = true;
+    Promise.all([get('/requests', { status: 'pending', limit: 1 }).catch(() => null), get('/groups').catch(() => null)]).then(([r, g]) => {
+      if (live) setCounts({ pending: r?.counts?.pending, groups: g?.items?.length });
+    });
+    return () => { live = false; };
+  }, [tab]);
+  const hint = ['admin', 'super_admin'].includes(String(user?.role || '').toLowerCase());
+  return (
+    <div className="w-full min-w-0 space-y-4" data-testid="documents-depot-page">
+      <PageHeader
+        icon={FileSearch}
+        eyebrow="ClientSync › Documents Depot"
+        title="Documents Depot"
+        subtitle="Clients ask in their WhatsApp group. The file is found in their Drive folder and sent back."
+      />
+      <Tabs value={tab} onChange={(v) => setSp({ tab: v }, { replace: true })} pending={counts.pending} groups={counts.groups} />
+      {tab === 'requests' && <RequestsPage isAdminHint={hint} onCount={setPending} />}
+      {tab === 'groups' && <GroupsPage onCount={setGroups} />}
+      {tab === 'rules' && <RulesPage />}
+    </div>
+  );
+}

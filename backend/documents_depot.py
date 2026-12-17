@@ -1,0 +1,952 @@
+"""Documents Depot (ClientSync).
+
+A client asks for a document in the client's WhatsApp group. The software looks in THAT client's Drive folder only and
+either sends the file back (documents on the "Send automatically" list), or puts a card in a queue for staff to approve
+(everything else), or - for "Admin only" documents - lets only an Admin or Super Admin send it.
+
+Safety rules (all enforced here on the server, never only in the screen):
+  * Nothing happens until an Admin links a WhatsApp group to a client and the group is switched to Watching.
+  * Only the client's listed contact people (or "anyone in the group", if chosen) can ask.
+  * Search is limited to the client's own folder (and what is inside it).
+  * Three lists of document types: Send automatically < Staff approves first < Admin only. The strictest list wins.
+    A document on no list is never sent on its own (default: Staff approves first; Admin only if chosen).
+  * A Drive folder named "Restricted" is always Admin only. Files hidden from the client in the Client Portal can also
+    be made Admin only. Staff cannot send an Admin-only file even by picking it from Drive themselves.
+  * Automatic sending also needs exactly one matching file, exactly one document type asked for, and a size within limit.
+  * Every send, ignore and reply is written to the audit log.
+
+It shares only DATA with the Client Portal (the client's saved Drive folder and the hidden-file list); it does not call
+or depend on any Client Portal page.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import os
+import re
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from backend.dependencies import db, get_current_user
+from backend.models import User
+from backend.platform_owner import is_platform_owner
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/documents-depot", tags=["documents-depot"])
+
+TIERS = ("auto", "approve", "admin")                 # weakest -> strictest
+TIER_NAME = {"auto": "Send automatically", "approve": "Staff approves first", "admin": "Admin only"}
+FOLDER_MIME = "application/vnd.google-apps.folder"
+MAX_DEPTH, MAX_FOLDERS, MAX_FILES = 4, 400, 4000
+TREE_TTL = 90.0
+MIN_SCORE = 3.0
+CLEAR_GAP = 1.5
+
+DEFAULT_LISTS: Dict[str, List[dict]] = {
+    "auto": [
+        {"id": "pan", "label": "PAN card", "keywords": ["pan card", "pan"]},
+        {"id": "gst_cert", "label": "GST registration certificate", "keywords": ["gst registration", "gst certificate", "gst reg certificate", "gst registration certificate"]},
+        {"id": "udyam", "label": "Udyam certificate", "keywords": ["udyam", "msme certificate", "udyog aadhaar"]},
+        {"id": "ack", "label": "Filed return acknowledgement", "keywords": ["acknowledgement", "acknowledgment", "ack"]},
+    ],
+    "approve": [
+        {"id": "gst_returns", "label": "GST returns", "keywords": ["gstr", "gstr 1", "gstr1", "gstr 3b", "gstr3b", "gst return", "gst returns"]},
+        {"id": "bs_pl", "label": "Balance sheet and P&L", "keywords": ["balance sheet", "profit and loss", "profit loss", "p and l", "pnl", "financial statements", "financials"]},
+        {"id": "it_returns", "label": "Income-tax returns", "keywords": ["itr", "income tax return", "income tax returns"]},
+        {"id": "audit", "label": "Audit reports", "keywords": ["audit report", "tax audit", "3cd", "3ca", "3cb"]},
+        {"id": "ledgers", "label": "Ledgers and invoices", "keywords": ["ledger", "ledgers", "invoice", "invoices"]},
+    ],
+    "admin": [
+        {"id": "bank", "label": "Bank statements", "keywords": ["bank statement", "bank statements", "statement of account", "passbook"]},
+        {"id": "id_proof", "label": "Aadhaar and ID proofs", "keywords": ["aadhaar", "aadhar", "passport", "voter id", "driving licence", "driving license", "id proof"]},
+        {"id": "passwords", "label": "Passwords and logins", "keywords": ["password", "passwords", "login", "logins", "credentials", "otp"]},
+        {"id": "agreements", "label": "Agreements and working papers", "keywords": ["agreement", "working paper", "working papers", "workings", "mou", "deed"]},
+    ],
+}
+DEFAULT_SAFETY = {
+    "unlisted": "approve",          # approve | admin
+    "restricted_folder": True,      # a Drive folder named "Restricted" is always Admin only
+    "hidden_in_portal": True,       # files hidden from the client in the Client Portal are Admin only here too
+    "admin_reply": "portal_link",   # portal_link | silent
+    "max_file_mb": 18,
+}
+
+CUES = ["send", "share", "need", "want", "give", "provide", "please", "pls", "plz", "kindly", "required", "require", "urgent",
+        "copy", "can you", "could you", "do you have", "forward", "upload", "attach", "bhej", "bhejo", "bhejna", "bhej do",
+        "chahiye", "chahie", "chaiye", "de do", "dedo", "dena", "mokal", "mokalo", "aapo", "joiye", "joie", "mangta", "mangte"]
+DOC_NOUNS = ["copy", "document", "documents", "doc", "docs", "certificate", "return", "returns", "statement", "report", "invoice",
+             "invoices", "challan", "receipt", "pdf", "file", "files", "papers", "letter", "form", "acknowledgement", "ack", "proof",
+             "registration", "licence", "license", "ledger", "agreement", "pan", "aadhaar", "aadhar", "itr", "gstr", "gst", "balance sheet"]
+STOP = set("""the a an to of for me us my our your you pls plz please kindly sir madam hi hello hey dear thanks thank can could would
+ send share need want give provide required require urgent copy forward upload attach bhej bhejo chahiye chahie dena dedo do
+ and or in on at by with from this that these those it is are be have has had will shall pdf file files document documents doc docs
+ latest new old last latest year month all any also just now today tomorrow asap regards team""".split())
+MONTHS = {"jan": "January", "feb": "February", "mar": "March", "apr": "April", "may": "May", "jun": "June", "jul": "July",
+          "aug": "August", "sep": "September", "oct": "October", "nov": "November", "dec": "December"}
+MONTH_FULL = {v.lower(): k for k, v in MONTHS.items()}
+MONTH_FULL["sept"] = "sep"
+
+
+# ── small helpers ───────────────────────────────────────────────────────────
+
+def norm(value) -> str:
+    s = str(value or "").lower().replace("&", " and ")
+    s = re.sub(r"[^a-z0-9\u0900-\u097f]+", " ", s)
+    return " ".join(s.split())
+
+
+def kw_hit(text: str, keywords) -> bool:
+    """True when any keyword appears in `text` as whole words (text and keywords already normalised or not)."""
+    t = f" {norm(text)} "
+    return any(k and f" {norm(k)} " in t for k in keywords or [])
+
+
+def phone10(value) -> str:
+    d = "".join(ch for ch in str(value or "") if ch.isdigit())
+    return d[-10:] if len(d) >= 7 else ""
+
+
+def strictest(*tiers) -> str:
+    best = "auto"
+    for t in tiers:
+        if t in TIERS and TIERS.index(t) > TIERS.index(best):
+            best = t
+    return best
+
+
+def is_admin(user) -> bool:
+    """Admin and Super Admin (and the platform owner)."""
+    if is_platform_owner(user):
+        return True
+    role = str(getattr(getattr(user, "role", ""), "value", getattr(user, "role", "")) or "").strip().lower().replace("-", "_").replace(" ", "_")
+    ident = str(getattr(user, "identity_type", "") or "").strip().lower()
+    return role in {"admin", "super_admin", "superadmin", "licensee_admin", "tenant_admin"} or ident == "licensee_admin"
+
+
+def can_manage(user) -> bool:
+    return is_admin(user) or str(getattr(getattr(user, "role", ""), "value", getattr(user, "role", "")) or "").lower() == "manager"
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ── rules ───────────────────────────────────────────────────────────────────
+
+def default_rules() -> dict:
+    return {"lists": {k: [dict(i, keywords=list(i["keywords"])) for i in v] for k, v in DEFAULT_LISTS.items()}, "safety": dict(DEFAULT_SAFETY)}
+
+
+def clean_rules(body: dict) -> dict:
+    """Validate what the screen sends. Each document type lives in exactly one list; the strictest list wins on a clash."""
+    lists_in = (body or {}).get("lists") or {}
+    out: Dict[str, List[dict]] = {k: [] for k in TIERS}
+    seen: Dict[str, str] = {}
+    for tier in reversed(TIERS):                      # admin first, so a clash keeps the stricter list
+        for it in lists_in.get(tier) or []:
+            label = re.sub(r"\s+", " ", str(it.get("label") or "")).strip()[:80]
+            if not label or norm(label) in seen:
+                continue
+            seen[norm(label)] = tier
+            kws = [re.sub(r"\s+", " ", str(k)).strip()[:60] for k in (it.get("keywords") or []) if str(k).strip()][:30]
+            if not any(norm(k) == norm(label) for k in kws):
+                kws.append(label)
+            out[tier].append({"id": str(it.get("id") or uuid.uuid4().hex[:8])[:40], "label": label, "keywords": kws})
+    if sum(len(v) for v in out.values()) > 200:
+        raise HTTPException(400, "Too many document types (200 at most).")
+    s_in = (body or {}).get("safety") or {}
+    s = dict(DEFAULT_SAFETY)
+    if s_in.get("unlisted") in ("approve", "admin"):
+        s["unlisted"] = s_in["unlisted"]
+    if s_in.get("admin_reply") in ("portal_link", "silent"):
+        s["admin_reply"] = s_in["admin_reply"]
+    for k in ("restricted_folder", "hidden_in_portal"):
+        if k in s_in:
+            s[k] = bool(s_in[k])
+    try:
+        s["max_file_mb"] = max(1, min(18, int(s_in.get("max_file_mb", s["max_file_mb"]))))
+    except Exception:
+        pass
+    return {"lists": {k: out[k] for k in TIERS}, "safety": s}
+
+
+async def load_rules() -> dict:
+    doc = await db.depot_settings.find_one({"id": "rules"}, {"_id": 0})
+    if not doc or "lists" not in doc:
+        return default_rules()
+    base = default_rules()
+    return {"lists": {k: doc["lists"].get(k, []) for k in TIERS}, "safety": {**base["safety"], **(doc.get("safety") or {})}}
+
+
+# ── understanding a message ────────────────────────────────────────────────
+
+def looks_like_request(text: str, rules: dict) -> bool:
+    t = norm(text)
+    if not t:
+        return False
+    cue = any(f" {norm(c)} " in f" {t} " or (len(c) >= 4 and norm(c) in t.split()) for c in CUES)
+    if not cue:
+        return False
+    if any(f" {n} " in f" {t} " for n in DOC_NOUNS):
+        return True
+    return any(kw_hit(t, it["keywords"]) for tier in TIERS for it in rules["lists"].get(tier, []))
+
+
+def doc_types_in(text: str, rules: dict) -> List[dict]:
+    out = []
+    for tier in TIERS:
+        for it in rules["lists"].get(tier, []):
+            if kw_hit(text, it["keywords"]):
+                out.append({"id": it["id"], "label": it["label"], "tier": tier, "keywords": it["keywords"]})
+    return out
+
+
+def period_in(text: str) -> dict:
+    t = norm(text)
+    toks = t.split()
+    months = []
+    for w in toks:
+        m = MONTH_FULL.get(w) or (w if w in MONTHS else None)
+        if m and m not in months and not (m == "may" and w == "may" and "may i" in t):
+            months.append(m)
+    fy = None
+    m = re.search(r"\b(20\d\d)\s*(?:to|[-/])?\s*(\d{2,4})\b", t)
+    if m:
+        a, b = m.group(1), m.group(2)
+        if len(b) == 4:
+            b = b[2:]
+        if int(b) == (int(a[2:]) + 1) % 100:
+            fy = f"{a}-{b}"
+    if not fy:
+        m = re.search(r"\b(?:fy|ay)\s*(\d{2})\s*[-/ ]\s*(\d{2})\b", t)
+        if m and int(m.group(2)) == (int(m.group(1)) + 1) % 100:
+            fy = f"20{m.group(1)}-{m.group(2)}"
+    return {"months": months, "fy": fy}
+
+
+def _fy_forms(fy: str) -> List[str]:
+    a, b = fy.split("-")
+    return [f"{a} {b}", f"{a[2:]} {b}", f"{a}{b}", f"{a[2:]}{b}"]
+
+
+def content_tokens(text: str, extra_stop=()) -> List[str]:
+    out = []
+    for w in norm(text).split():
+        if len(w) < 3 or w in STOP or w in extra_stop or w in MONTHS or w in MONTH_FULL or w.isdigit():
+            continue
+        out.append(w)
+    return out
+
+
+def score_file(f: dict, types: List[dict], toks: List[str], period: dict) -> float:
+    text = norm(" ".join(f.get("path") or []) + " " + f.get("name", ""))
+    words = set(text.split())
+    sc = 0.0
+    for t in types:
+        if kw_hit(text, t["keywords"]):
+            sc += 3.0
+    sc += min(len([w for w in toks if w in words]), 3)
+    for m in period.get("months") or []:
+        if m in words or MONTHS[m].lower() in words:
+            sc += 1.5
+            break
+    if period.get("fy") and any(f" {x} " in f" {text} " or x.replace(" ", "") in text.replace(" ", "") for x in _fy_forms(period["fy"])):
+        sc += 1.5
+    return round(sc, 2)
+
+
+def file_tier(f: dict, rules: dict, hidden_ids: set) -> Tuple[str, str]:
+    """The tier of one file on its own: strictest of its list match, a Restricted folder, and portal-hidden."""
+    s = rules["safety"]
+    text = norm(" ".join(f.get("path") or []) + " " + f.get("name", ""))
+    if s.get("restricted_folder") and any(norm(p) == "restricted" for p in (f.get("path") or [])):
+        return "admin", "restricted_folder"
+    if s.get("hidden_in_portal") and f.get("id") in hidden_ids:
+        return "admin", "hidden_in_portal"
+    hit = None
+    for tier in reversed(TIERS):
+        if any(kw_hit(text, it["keywords"]) for it in rules["lists"].get(tier, [])):
+            hit = tier
+            break
+    if hit:
+        return hit, "listed"
+    return ("admin" if s.get("unlisted") == "admin" else "approve"), "unlisted"
+
+
+def rank_files(files: List[dict], types: List[dict], toks: List[str], period: dict, rules: dict, hidden_ids: set) -> List[dict]:
+    req_tier = strictest(*[t["tier"] for t in types]) if types else ("admin" if rules["safety"].get("unlisted") == "admin" else "approve")
+    out = []
+    for f in files:
+        sc = score_file(f, types, toks, period)
+        if sc < MIN_SCORE:
+            continue
+        ft, why = file_tier(f, rules, hidden_ids)
+        out.append({"file_id": f["id"], "name": f["name"], "path": "/".join(f.get("path") or []), "mime": f.get("mimeType"),
+                    "size": int(f["size"]) if str(f.get("size") or "").isdigit() else None, "score": sc,
+                    "tier": strictest(ft, req_tier), "why": why})
+    out.sort(key=lambda c: (-c["score"], c["name"].lower()))
+    return out[:5]
+
+
+# ── Drive and WhatsApp (patched in tests) ──────────────────────────────────
+
+def _list_tree_sync(root_id: str) -> dict:
+    """Every file inside the client's folder (a few levels down). Read-only."""
+    from backend.google_drive_service import _drive_configured, get_drive_service_for_folder
+
+    if not _drive_configured():
+        raise HTTPException(503, "Google Drive is not configured.")
+    service = get_drive_service_for_folder(root_id)
+    files: List[dict] = []
+    queue: List[Tuple[str, List[str], int]] = [(root_id, [], 0)]
+    seen_folders = 0
+    capped = False
+    while queue:
+        fid, path, depth = queue.pop(0)
+        token = None
+        while True:
+            r = service.files().list(
+                q=f"'{fid}' in parents and trashed = false", fields="nextPageToken, files(id,name,mimeType,size,modifiedTime)",
+                pageSize=1000, supportsAllDrives=True, includeItemsFromAllDrives=True, **({"pageToken": token} if token else {})).execute()
+            for it in r.get("files", []):
+                if it.get("mimeType") == FOLDER_MIME:
+                    if depth + 1 < MAX_DEPTH and seen_folders < MAX_FOLDERS:
+                        seen_folders += 1
+                        queue.append((it["id"], path + [it.get("name") or ""], depth + 1))
+                    else:
+                        capped = True
+                else:
+                    files.append({"id": it["id"], "name": it.get("name") or "", "mimeType": it.get("mimeType"), "size": it.get("size"),
+                                  "modifiedTime": it.get("modifiedTime"), "path": path})
+            token = r.get("nextPageToken")
+            if not token or len(files) >= MAX_FILES:
+                break
+        if len(files) >= MAX_FILES:
+            capped = True
+            break
+    return {"files": files[:MAX_FILES], "capped": capped}
+
+
+_TREE_CACHE: Dict[str, Tuple[float, dict]] = {}
+
+
+async def get_tree(root_id: str, fresh: bool = False) -> dict:
+    hit = _TREE_CACHE.get(root_id)
+    if hit and not fresh and time.time() - hit[0] < TREE_TTL:
+        return hit[1]
+    from backend.client_portal import DRIVE_LIST_SEMAPHORE
+
+    async with DRIVE_LIST_SEMAPHORE:
+        tree = await asyncio.to_thread(_list_tree_sync, root_id)
+    _TREE_CACHE[root_id] = (time.time(), tree)
+    return tree
+
+
+def _meta_sync(file_id: str, root_id: str) -> Optional[dict]:
+    """File details, and the folder names from the client folder down to it. None when it is not inside the client folder."""
+    from backend.google_drive_service import get_drive_service_for_folder
+
+    service = get_drive_service_for_folder(root_id)
+    meta = service.files().get(fileId=file_id, fields="id,name,mimeType,size,parents,trashed", supportsAllDrives=True).execute()
+    if meta.get("trashed") or meta.get("mimeType") == FOLDER_MIME:
+        return None
+    names: List[str] = []
+    parents = meta.get("parents") or []
+    for _ in range(MAX_DEPTH + 4):
+        if root_id in parents:
+            return {"id": meta["id"], "name": meta.get("name") or "", "mimeType": meta.get("mimeType"), "size": meta.get("size"), "path": list(reversed(names))}
+        if not parents:
+            return None
+        p = service.files().get(fileId=parents[0], fields="id,name,parents,trashed", supportsAllDrives=True).execute()
+        if p.get("trashed"):
+            return None
+        names.append(p.get("name") or "")
+        parents = p.get("parents") or []
+    return None
+
+
+def _download_sync(file_id: str, root_id: str, max_bytes: int) -> Tuple[bytes, str, str]:
+    import io
+
+    import googleapiclient.http as gapi_http
+
+    from backend.client_portal import EXPORT_MIME_MAP
+    from backend.google_drive_service import get_drive_service_for_folder
+
+    service = get_drive_service_for_folder(root_id)
+    meta = service.files().get(fileId=file_id, fields="id,name,mimeType,size", supportsAllDrives=True).execute()
+    mime, name = meta.get("mimeType", "application/octet-stream"), meta.get("name", file_id)
+    if str(meta.get("size") or "").isdigit() and int(meta["size"]) > max_bytes:
+        raise ValueError("too_big")
+    if mime in EXPORT_MIME_MAP:
+        export_mime, ext = EXPORT_MIME_MAP[mime]
+        req = service.files().export_media(fileId=file_id, mimeType=export_mime)
+        if not name.endswith(ext):
+            name += ext
+        mime = export_mime
+    else:
+        req = service.files().get_media(fileId=file_id)
+    buf = io.BytesIO()
+    dl = gapi_http.MediaIoBaseDownload(buf, req)
+    done = False
+    while not done:
+        _, done = dl.next_chunk()
+        if buf.tell() > max_bytes:
+            raise ValueError("too_big")
+    return buf.getvalue(), mime, name
+
+
+async def _send_media(session_id: str, jid: str, data: bytes, mime: str, filename: str, caption: str) -> None:
+    from backend.whatsapp_integration import _bridge_post_large
+
+    res = await _bridge_post_large("/send-media-base64", {"to": jid, "sessionId": session_id, "base64": base64.b64encode(data).decode(),
+                                                          "mimeType": mime, "filename": filename, "caption": caption})
+    if not res.get("success"):
+        raise HTTPException(502, res.get("error", "WhatsApp could not send the file."))
+    await _log_out(session_id, jid, caption or f"[document] {filename}", res.get("messageId", ""), filename=filename, media_type="document")
+
+
+async def _send_text(session_id: str, jid: str, text: str) -> None:
+    from backend.whatsapp_integration import _bridge_post
+
+    res = await _bridge_post("/send", {"to": jid, "message": text, "sessionId": session_id})
+    if not res.get("success"):
+        raise HTTPException(502, res.get("error", "WhatsApp could not send the message."))
+    await _log_out(session_id, jid, text, res.get("messageId", ""))
+
+
+async def _log_out(session_id, jid, body, message_id, filename=None, media_type=None) -> None:
+    """Keep the WhatsApp Hub conversation complete: the message we sent appears in the group's history."""
+    try:
+        ts = datetime.now(timezone.utc)
+        await db["whatsapp_hub_messages"].insert_one({
+            "jid": jid, "message_id": message_id, "session_id": session_id, "direction": "out", "from": session_id, "to": jid.split("@")[0],
+            "is_group": jid.endswith("@g.us"), "body": body, "media_url": None, "media_type": media_type, "filename": filename,
+            "file_size": None, "timestamp": ts, "read": True, "assigned_to": None, "sent_by": "documents_depot"})
+        await db["whatsapp_hub_contacts"].update_one({"jid": jid}, {"$set": {"last_message_at": ts}}, upsert=False)
+    except Exception:
+        logger.warning("documents depot: could not log the outgoing message", exc_info=True)
+
+
+def portal_link() -> Optional[str]:
+    base = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+    return f"{base}/client-portal" if base else None
+
+
+# ── shared data from the Client Portal (read only) ─────────────────────────
+
+async def hidden_ids_for(client_id: str) -> set:
+    rows = await db.client_drive_visibility.find({"client_id": client_id}, {"_id": 0, "hidden_ids": 1}).to_list(200)
+    return {i for r in rows for i in (r.get("hidden_ids") or [])}
+
+
+async def audit(action: str, req: Optional[dict], user=None, **extra) -> None:
+    try:
+        await db.depot_audit.insert_one({
+            "id": str(uuid.uuid4()), "action": action, "request_id": (req or {}).get("id"), "client_id": (req or {}).get("client_id"),
+            "group_jid": (req or {}).get("group_jid"), "by_user_id": getattr(user, "id", None) if user else None,
+            "by_name": (getattr(user, "full_name", None) or getattr(user, "email", None)) if user else "Automatic", "at": now_iso(), **extra})
+    except Exception:
+        logger.warning("documents depot: could not write the audit row", exc_info=True)
+
+
+# ── receiving a message ────────────────────────────────────────────────────
+
+def schedule_group_message(**kw) -> None:
+    """Called by the WhatsApp webhook. Runs in the background and can never break the webhook."""
+    asyncio.create_task(_safe_handle(**kw))
+
+
+async def _safe_handle(**kw) -> None:
+    try:
+        await handle_group_message(**kw)
+    except Exception:
+        logger.exception("documents depot: could not handle a group message")
+
+
+async def handle_group_message(*, session_id: str, jid: str, message_id: str, sender_phone: Optional[str], sender_name: Optional[str],
+                               text: str, group_subject: Optional[str] = None) -> Optional[dict]:
+    link = await db.depot_groups.find_one({"group_jid": jid}, {"_id": 0})
+    if not link or not link.get("watching"):
+        return None
+    if not link.get("anyone"):
+        ok = {phone10(r.get("phone")) for r in link.get("requesters") or []} - {""}
+        if phone10(sender_phone) not in ok:
+            return None
+    if message_id and await db.depot_requests.find_one({"message_id": message_id, "session_id": session_id}, {"_id": 0, "id": 1}):
+        return None
+    rules = await load_rules()
+    if not looks_like_request(text, rules):
+        return None
+
+    client = await db.clients.find_one({"id": link["client_id"]}, {"_id": 0}) or {}
+    client_name = (client.get("company_name") or client.get("name") or link.get("client_name") or "").strip()
+    types = doc_types_in(text, rules)
+    period = period_in(text)
+    toks = content_tokens(text, extra_stop=set(norm(client_name).split()))
+    req_tier = strictest(*[t["tier"] for t in types]) if types else ("admin" if rules["safety"].get("unlisted") == "admin" else "approve")
+
+    cands: List[dict] = []
+    folder_id = client.get("drive_folder_id")
+    note = None
+    if not folder_id:
+        note = "no_folder"
+    else:
+        try:
+            tree = await get_tree(folder_id)
+            cands = rank_files(tree["files"], types, toks, period, rules, await hidden_ids_for(link["client_id"]))
+        except Exception as exc:
+            logger.warning("documents depot: could not read the Drive folder: %s", exc)
+            note = "drive_error"
+
+    suggested = None
+    if cands and (len(cands) == 1 or cands[0]["score"] - cands[1]["score"] >= CLEAR_GAP):
+        suggested = cands[0]["file_id"]
+    admin_only = req_tier == "admin" or (bool(cands) and all(c["tier"] == "admin" for c in cands))
+    tags = [t["label"] for t in types] + [MONTHS[m] for m in period["months"]] + ([f"FY {period['fy']}"] if period["fy"] else [])
+    top = next((c for c in cands if c["file_id"] == suggested), None)
+    req = {
+        "id": str(uuid.uuid4()), "group_id": link["id"], "group_jid": jid, "group_name": link.get("group_name") or group_subject or "",
+        "client_id": link["client_id"], "client_name": client_name, "session_id": session_id, "message_id": message_id,
+        "sender_phone": sender_phone, "sender_name": sender_name or sender_phone or "", "text": text[:1000], "created_at": now_iso(),
+        "status": "pending", "tier": (top or {}).get("tier") or ("admin" if admin_only else req_tier), "admin_only": admin_only,
+        "tags": tags, "doc_types": [t["id"] for t in types], "candidates": cands, "suggested_file_id": suggested, "note": note,
+        "needs_admin": False, "portal_link_sent": False,
+    }
+
+    one_clear = len(cands) == 1 and len(types) == 1
+    if (one_clear and note is None and cands[0]["tier"] == "auto" and req_tier == "auto" and not admin_only):
+        await db.depot_requests.insert_one(dict(req))
+        try:
+            await _send_file(req, cands[0]["file_id"], user=None, allow_tiers=("auto",), root_id=folder_id, rules=rules)
+        except Exception as exc:
+            detail = getattr(exc, "detail", None) or str(exc)
+            await db.depot_requests.update_one({"id": req["id"]}, {"$set": {"note": "auto_failed", "auto_error": str(detail)[:200]}})
+            await audit("auto_send_failed", req, error=str(detail)[:200])
+        return await db.depot_requests.find_one({"id": req["id"]}, {"_id": 0})
+
+    await db.depot_requests.insert_one(dict(req))
+    await audit("request_received", req, text=text[:200], tier=req["tier"], candidates=len(cands))
+    if admin_only and rules["safety"].get("admin_reply") == "portal_link":
+        try:
+            first = (sender_name or "").split(" ")[0] if sender_name else ""
+            url = portal_link()
+            msg = (f"Hello{(' ' + first) if first else ''}, this document is not shared on WhatsApp. "
+                   + (f"Please download it from your client portal: {url}" if url else "Please download it from your client portal."))
+            await _send_text(session_id, jid, msg)
+            await db.depot_requests.update_one({"id": req["id"]}, {"$set": {"portal_link_sent": True}})
+            await audit("portal_link_sent", req)
+            req["portal_link_sent"] = True
+        except Exception:
+            logger.warning("documents depot: could not send the portal-link reply", exc_info=True)
+    return req
+
+
+# ── sending ────────────────────────────────────────────────────────────────
+
+async def _send_file(req: dict, file_id: str, user, allow_tiers=None, root_id: Optional[str] = None, rules: Optional[dict] = None) -> dict:
+    """Check the file again, here and now, then send it. `user` is None for the automatic path."""
+    rules = rules or await load_rules()
+    client = await db.clients.find_one({"id": req["client_id"]}, {"_id": 0}) or {}
+    root_id = root_id or client.get("drive_folder_id")
+    if not root_id:
+        raise HTTPException(409, "This client has no Drive folder yet.")
+    try:
+        meta = await asyncio.to_thread(_meta_sync, file_id, root_id)
+    except HTTPException:
+        raise
+    except Exception:
+        meta = None
+    if not meta:
+        raise HTTPException(403, "That file is not inside this client's folder.")
+    types = [t for t in doc_types_in(req.get("text", ""), rules)]
+    req_tier = strictest(*[t["tier"] for t in types]) if types else ("admin" if rules["safety"].get("unlisted") == "admin" else "approve")
+    ft, _why = file_tier(meta, rules, await hidden_ids_for(req["client_id"]))
+    tier = strictest(ft, req_tier)
+    if tier == "admin" and not (user is not None and is_admin(user)):
+        raise HTTPException(403, "Only an Admin or Super Admin can send this document.")
+    if allow_tiers is not None and tier not in allow_tiers:
+        raise HTTPException(403, "This document needs a person to approve it first.")
+    max_bytes = int(rules["safety"].get("max_file_mb", 18)) * 1024 * 1024
+    try:
+        data, mime, fname = await asyncio.to_thread(_download_sync, file_id, root_id, max_bytes)
+    except ValueError:
+        raise HTTPException(413, f"This file is bigger than {rules['safety'].get('max_file_mb', 18)} MB, so it cannot go on WhatsApp. Share it from the Client Portal instead.")
+    if len(data) > max_bytes:
+        raise HTTPException(413, f"This file is bigger than {rules['safety'].get('max_file_mb', 18)} MB, so it cannot go on WhatsApp. Share it from the Client Portal instead.")
+    jid, session_id = req["group_jid"], req.get("session_id")
+    if user is not None and not is_platform_owner(user):
+        from backend.whatsapp_integration import resolve_sendable_session
+
+        session_id = await resolve_sendable_session(user, session_id)
+    if not session_id:
+        raise HTTPException(503, "No connected WhatsApp number for this group.")
+    await _send_media(session_id, jid, data, mime, fname, f"As requested: {fname}")
+    done = {"status": "sent" if user is not None else "auto_sent", "sent_file": {"id": file_id, "name": fname, "tier": tier},
+            "handled_at": now_iso(), "handled_by": getattr(user, "id", None) if user else None,
+            "handled_by_name": (getattr(user, "full_name", None) or getattr(user, "email", None)) if user else "Automatic"}
+    await db.depot_requests.update_one({"id": req["id"]}, {"$set": done})
+    await audit("sent" if user is not None else "auto_sent", req, user, file_id=file_id, file_name=fname, tier=tier)
+    return done
+
+
+# ── screens: views ─────────────────────────────────────────────────────────
+
+def view_request(r: dict, admin: bool) -> dict:
+    """What a person is allowed to see. Admin-only file names are hidden from everyone else."""
+    out = {k: r.get(k) for k in ("id", "group_id", "group_name", "client_id", "client_name", "sender_name", "text", "created_at", "status", "tier",
+                                 "admin_only", "tags", "suggested_file_id", "note", "needs_admin", "portal_link_sent", "handled_at", "handled_by_name",
+                                 "replied_at")}
+    cands = []
+    for c in r.get("candidates") or []:
+        if c.get("tier") == "admin" and not admin:
+            cands.append({"file_id": None, "name": None, "path": None, "tier": "admin", "locked": True})
+        else:
+            cands.append({k: c.get(k) for k in ("file_id", "name", "path", "mime", "size", "tier", "score")} | {"locked": False})
+    out["candidates"] = cands
+    if out["suggested_file_id"] and not admin and any(c.get("file_id") == out["suggested_file_id"] and c.get("tier") == "admin" for c in r.get("candidates") or []):
+        out["suggested_file_id"] = None
+    sf = r.get("sent_file")
+    if sf:
+        out["sent_file"] = {"name": sf.get("name") if (admin or sf.get("tier") != "admin") else None, "tier": sf.get("tier")}
+    return out
+
+
+# ── API: groups ────────────────────────────────────────────────────────────
+
+class RequesterIn(BaseModel):
+    name: Optional[str] = ""
+    phone: str
+
+
+class GroupIn(BaseModel):
+    group_jid: str
+    group_name: Optional[str] = None
+    session_id: Optional[str] = None
+    client_id: str
+    requesters: List[RequesterIn] = Field(default_factory=list, max_length=50)
+    anyone: bool = False
+    watching: Optional[bool] = None
+
+
+def _require_manage(user):
+    if not can_manage(user):
+        raise HTTPException(403, "Only an Admin or Manager can change linked groups.")
+
+
+async def _client_people(c: dict) -> List[dict]:
+    people, seen = [], set()
+    for cp in c.get("contact_persons") or []:
+        p = phone10(cp.get("phone") or cp.get("mobile"))
+        if p and p not in seen:
+            seen.add(p)
+            people.append({"name": (cp.get("name") or "").strip(), "phone": p})
+    for key in ("phone", "mobile", "whatsapp"):
+        p = phone10(c.get(key))
+        if p and p not in seen:
+            seen.add(p)
+            people.append({"name": (c.get("company_name") or c.get("name") or "").strip(), "phone": p})
+    return people
+
+
+def _group_out(g: dict, client: Optional[dict], admin: bool) -> dict:
+    return {"id": g["id"], "group_jid": g["group_jid"], "group_name": g.get("group_name") or "", "session_id": g.get("session_id"),
+            "client_id": g["client_id"], "client_name": (client or {}).get("company_name") or (client or {}).get("name") or g.get("client_name") or "",
+            "requesters": g.get("requesters") or [], "anyone": bool(g.get("anyone")), "watching": bool(g.get("watching")),
+            "drive_folder_id": (client or {}).get("drive_folder_id"), "drive_folder_name": (client or {}).get("drive_folder_name"),
+            "created_at": g.get("created_at")}
+
+
+@router.get("/groups")
+async def list_groups(current_user: User = Depends(get_current_user)):
+    rows = await db.depot_groups.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    ids = [r["client_id"] for r in rows]
+    clients = {c["id"]: c for c in await db.clients.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "company_name": 1, "name": 1, "drive_folder_id": 1, "drive_folder_name": 1}).to_list(500)}
+    return {"items": [_group_out(r, clients.get(r["client_id"]), is_admin(current_user)) for r in rows], "can_manage": can_manage(current_user)}
+
+
+@router.get("/groups/options")
+async def group_options(current_user: User = Depends(get_current_user)):
+    _require_manage(current_user)
+    linked = {g["group_jid"] for g in await db.depot_groups.find({}, {"_id": 0, "group_jid": 1}).to_list(1000)}
+    groups = await db.whatsapp_hub_contacts.find({"is_group": True}, {"_id": 0, "jid": 1, "display_name": 1, "session_id": 1}).to_list(1000)
+    clients = await db.clients.find({}, {"_id": 0, "id": 1, "company_name": 1, "name": 1, "drive_folder_id": 1, "drive_folder_name": 1,
+                                         "contact_persons": 1, "phone": 1, "mobile": 1}).to_list(5000)
+    return {
+        "groups": sorted([{"jid": g["jid"], "name": g.get("display_name") or g["jid"].split("@")[0], "session_id": g.get("session_id"), "linked": g["jid"] in linked} for g in groups],
+                         key=lambda x: (x["linked"], x["name"].lower())),
+        "clients": sorted([{"id": c["id"], "name": (c.get("company_name") or c.get("name") or "").strip(), "drive_folder_id": c.get("drive_folder_id"),
+                            "drive_folder_name": c.get("drive_folder_name"), "people": await _client_people(c)} for c in clients if c.get("id")],
+                          key=lambda x: x["name"].lower()),
+    }
+
+
+async def _build_group(body: GroupIn, existing: Optional[dict] = None) -> dict:
+    client = await db.clients.find_one({"id": body.client_id}, {"_id": 0, "id": 1, "company_name": 1, "name": 1})
+    if not client:
+        raise HTTPException(404, "Client not found.")
+    reqs, seen = [], set()
+    for r in body.requesters:
+        p = phone10(r.phone)
+        if p and p not in seen:
+            seen.add(p)
+            reqs.append({"name": (r.name or "").strip()[:80], "phone": p})
+    if not reqs and not body.anyone:
+        raise HTTPException(400, "Tick at least one person who may ask, or choose Anyone in this group.")
+    jid = body.group_jid.strip()
+    if not jid.endswith("@g.us"):
+        raise HTTPException(400, "That is not a WhatsApp group.")
+    return {"group_jid": jid, "group_name": (body.group_name or "").strip()[:120], "session_id": body.session_id, "client_id": body.client_id,
+            "client_name": client.get("company_name") or client.get("name") or "", "requesters": reqs, "anyone": bool(body.anyone)}
+
+
+@router.post("/groups", status_code=201)
+async def link_group(body: GroupIn, current_user: User = Depends(get_current_user)):
+    _require_manage(current_user)
+    data = await _build_group(body)
+    if await db.depot_groups.find_one({"group_jid": data["group_jid"]}, {"_id": 0, "id": 1}):
+        raise HTTPException(409, "This group is already linked.")
+    if not data["session_id"]:
+        c = await db.whatsapp_hub_contacts.find_one({"jid": data["group_jid"]}, {"_id": 0, "session_id": 1, "display_name": 1}) or {}
+        data["session_id"] = c.get("session_id")
+        data["group_name"] = data["group_name"] or c.get("display_name") or ""
+    doc = {"id": str(uuid.uuid4()), **data, "watching": True if body.watching is None else bool(body.watching),
+           "created_by": current_user.id, "created_at": now_iso(), "updated_at": now_iso()}
+    await db.depot_groups.insert_one(dict(doc))
+    await audit("group_linked", {"group_jid": doc["group_jid"], "client_id": doc["client_id"]}, current_user)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+
+@router.put("/groups/{group_id}")
+async def edit_group(group_id: str, body: GroupIn, current_user: User = Depends(get_current_user)):
+    _require_manage(current_user)
+    old = await db.depot_groups.find_one({"id": group_id}, {"_id": 0})
+    if not old:
+        raise HTTPException(404, "Linked group not found.")
+    data = await _build_group(body, old)
+    if data["group_jid"] != old["group_jid"]:
+        raise HTTPException(400, "The group cannot be changed. Unlink it and link the other group.")
+    data["session_id"] = data["session_id"] or old.get("session_id")
+    upd = {**data, "updated_at": now_iso()}
+    if body.watching is not None:
+        upd["watching"] = bool(body.watching)
+    await db.depot_groups.update_one({"id": group_id}, {"$set": upd})
+    await audit("group_edited", {"group_jid": old["group_jid"], "client_id": data["client_id"]}, current_user)
+    return {"ok": True}
+
+
+class WatchIn(BaseModel):
+    watching: bool
+
+
+@router.patch("/groups/{group_id}/watching")
+async def set_watching(group_id: str, body: WatchIn, current_user: User = Depends(get_current_user)):
+    _require_manage(current_user)
+    r = await db.depot_groups.update_one({"id": group_id}, {"$set": {"watching": body.watching, "updated_at": now_iso()}})
+    if not getattr(r, "matched_count", 0):
+        raise HTTPException(404, "Linked group not found.")
+    await audit("watching_on" if body.watching else "watching_off", {"group_jid": group_id}, current_user)
+    return {"ok": True, "watching": body.watching}
+
+
+@router.delete("/groups/{group_id}")
+async def unlink_group(group_id: str, current_user: User = Depends(get_current_user)):
+    _require_manage(current_user)
+    old = await db.depot_groups.find_one({"id": group_id}, {"_id": 0})
+    if not old:
+        raise HTTPException(404, "Linked group not found.")
+    await db.depot_groups.delete_one({"id": group_id})
+    await audit("group_unlinked", {"group_jid": old["group_jid"], "client_id": old["client_id"]}, current_user)
+    return {"ok": True}
+
+
+@router.get("/groups/{group_id}/folder")
+async def group_folder(group_id: str, current_user: User = Depends(get_current_user)):
+    g = await db.depot_groups.find_one({"id": group_id}, {"_id": 0})
+    if not g:
+        raise HTTPException(404, "Linked group not found.")
+    c = await db.clients.find_one({"id": g["client_id"]}, {"_id": 0, "drive_folder_id": 1, "drive_folder_name": 1})
+    if not c or not c.get("drive_folder_id"):
+        return {"status": "missing", "files": 0}
+    try:
+        tree = await get_tree(c["drive_folder_id"])
+    except Exception:
+        return {"status": "error", "files": 0, "name": c.get("drive_folder_name")}
+    return {"status": "found", "files": len(tree["files"]), "capped": tree.get("capped", False), "name": c.get("drive_folder_name")}
+
+
+class FolderIn(BaseModel):
+    folder_id_or_url: str
+
+
+@router.post("/groups/{group_id}/folder")
+async def set_group_folder(group_id: str, body: FolderIn, current_user: User = Depends(get_current_user)):
+    """Save a Drive folder on the client record when the client has none (the same fields the Client Portal link uses)."""
+    _require_manage(current_user)
+    from backend.client_portal import _extract_folder_id
+
+    g = await db.depot_groups.find_one({"id": group_id}, {"_id": 0})
+    if not g:
+        raise HTTPException(404, "Linked group not found.")
+    c = await db.clients.find_one({"id": g["client_id"]}, {"_id": 0})
+    if not c:
+        raise HTTPException(404, "Client not found.")
+    if c.get("drive_folder_id"):
+        raise HTTPException(409, "This client already has a Drive folder. Change it from the Client Portal.")
+    fid = _extract_folder_id(body.folder_id_or_url)
+    if not fid:
+        raise HTTPException(400, "Paste a Drive folder link or ID.")
+    name = None
+    try:
+        from backend.client_portal_autoconnect import _folder_name_sync
+
+        name = await asyncio.to_thread(_folder_name_sync, fid)
+    except Exception:
+        name = None
+    name = name if name and name != fid else (c.get("company_name") or c.get("name") or "My Documents")
+    await db.clients.update_one({"id": g["client_id"], "$or": [{"drive_folder_id": {"$exists": False}}, {"drive_folder_id": None}, {"drive_folder_id": ""}]},
+                                {"$set": {"drive_folder_id": fid, "drive_folder_name": name, "drive_folder_link": f"https://drive.google.com/drive/folders/{fid}"}})
+    await db.client_portal_users.update_many({"client_id": g["client_id"]}, {"$set": {"google_drive_folder_id": fid, "google_drive_folder_name": name}})
+    await audit("folder_set", {"group_jid": g["group_jid"], "client_id": g["client_id"]}, current_user, folder_id=fid)
+    return {"ok": True, "folder_id": fid, "folder_name": name}
+
+
+# ── API: rules ─────────────────────────────────────────────────────────────
+
+@router.get("/rules")
+async def get_rules(current_user: User = Depends(get_current_user)):
+    return {**await load_rules(), "can_edit": is_admin(current_user), "tier_names": TIER_NAME}
+
+
+@router.put("/rules")
+async def save_rules(body: dict, current_user: User = Depends(get_current_user)):
+    if not is_admin(current_user):
+        raise HTTPException(403, "Only an Admin or Super Admin can change the document lists.")
+    clean = clean_rules(body)
+    await db.depot_settings.update_one({"id": "rules"}, {"$set": {"id": "rules", **clean, "updated_by": current_user.id, "updated_at": now_iso()}}, upsert=True)
+    await audit("rules_saved", None, current_user)
+    return {**clean, "can_edit": True, "tier_names": TIER_NAME}
+
+
+# ── API: requests ──────────────────────────────────────────────────────────
+
+@router.get("/requests")
+async def list_requests(status: str = Query("pending", pattern="^(pending|done|all)$"), limit: int = Query(100, ge=1, le=300),
+                        current_user: User = Depends(get_current_user)):
+    admin = is_admin(current_user)
+    q: Dict[str, Any] = {}
+    if status == "pending":
+        q["status"] = "pending"
+    elif status == "done":
+        q["status"] = {"$ne": "pending"}
+    rows = await db.depot_requests.find(q, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    counts = {"pending": await db.depot_requests.count_documents({"status": "pending"}),
+              "done": await db.depot_requests.count_documents({"status": {"$ne": "pending"}})}
+    return {"items": [view_request(r, admin) for r in rows], "counts": counts, "is_admin": admin}
+
+
+async def _get_req(request_id: str, pending_only: bool = True) -> dict:
+    r = await db.depot_requests.find_one({"id": request_id}, {"_id": 0})
+    if not r:
+        raise HTTPException(404, "Request not found.")
+    if pending_only and r.get("status") != "pending":
+        raise HTTPException(409, "This request has already been handled.")
+    return r
+
+
+class SendIn(BaseModel):
+    file_id: str
+
+
+@router.post("/requests/{request_id}/send")
+async def send_request(request_id: str, body: SendIn, current_user: User = Depends(get_current_user)):
+    r = await _get_req(request_id)
+    done = await _send_file(r, body.file_id, current_user)
+    return {"ok": True, **{k: done[k] for k in ("status", "handled_at")}}
+
+
+@router.post("/requests/{request_id}/ignore")
+async def ignore_request(request_id: str, current_user: User = Depends(get_current_user)):
+    r = await _get_req(request_id)
+    await db.depot_requests.update_one({"id": request_id}, {"$set": {"status": "ignored", "handled_at": now_iso(), "handled_by": current_user.id,
+                                                                     "handled_by_name": current_user.full_name or current_user.email}})
+    await audit("ignored", r, current_user)
+    return {"ok": True}
+
+
+class ReplyIn(BaseModel):
+    text: Optional[str] = None
+
+
+@router.post("/requests/{request_id}/reply")
+async def reply_request(request_id: str, body: ReplyIn, current_user: User = Depends(get_current_user)):
+    """Answer in the group without sending a file ("we will share it shortly"). The request stays open."""
+    r = await _get_req(request_id)
+    text = (body.text or "").strip() or "We will share it shortly."
+    session_id = r.get("session_id")
+    if not is_platform_owner(current_user):
+        from backend.whatsapp_integration import resolve_sendable_session
+
+        session_id = await resolve_sendable_session(current_user, session_id)
+    if not session_id:
+        raise HTTPException(503, "No connected WhatsApp number for this group.")
+    await _send_text(session_id, r["group_jid"], text[:1000])
+    await db.depot_requests.update_one({"id": request_id}, {"$set": {"replied_at": now_iso()}})
+    await audit("replied", r, current_user, text=text[:200])
+    return {"ok": True}
+
+
+@router.post("/requests/{request_id}/tell-admin")
+async def tell_admin(request_id: str, current_user: User = Depends(get_current_user)):
+    r = await _get_req(request_id)
+    await db.depot_requests.update_one({"id": request_id}, {"$set": {"needs_admin": True}})
+    await audit("told_admin", r, current_user)
+    return {"ok": True}
+
+
+@router.get("/requests/{request_id}/search")
+async def search_in_folder(request_id: str, q: str = Query("", max_length=80), current_user: User = Depends(get_current_user)):
+    """Look inside this client's folder by name (for "Choose another" / "Pick a file from Drive")."""
+    r = await _get_req(request_id, pending_only=False)
+    c = await db.clients.find_one({"id": r["client_id"]}, {"_id": 0, "drive_folder_id": 1})
+    if not c or not c.get("drive_folder_id"):
+        return {"items": [], "note": "no_folder"}
+    rules = await load_rules()
+    hidden = await hidden_ids_for(r["client_id"])
+    req_types = doc_types_in(r.get("text", ""), rules)
+    req_tier = strictest(*[t["tier"] for t in req_types]) if req_types else ("admin" if rules["safety"].get("unlisted") == "admin" else "approve")
+    try:
+        tree = await get_tree(c["drive_folder_id"])
+    except Exception:
+        return {"items": [], "note": "drive_error"}
+    words = norm(q).split()
+    admin = is_admin(current_user)
+    out = []
+    for f in tree["files"]:
+        text = norm(" ".join(f.get("path") or []) + " " + f["name"])
+        if words and not all(w in text for w in words):
+            continue
+        t, _ = file_tier(f, rules, hidden)
+        t = strictest(t, req_tier)
+        if t == "admin" and not admin:
+            out.append({"file_id": None, "name": None, "path": None, "tier": "admin", "locked": True})
+        else:
+            out.append({"file_id": f["id"], "name": f["name"], "path": "/".join(f.get("path") or []), "tier": t, "locked": False,
+                        "size": int(f["size"]) if str(f.get("size") or "").isdigit() else None})
+        if len(out) >= 25:
+            break
+    return {"items": out}
+
+
+@router.get("/audit")
+async def get_audit(limit: int = Query(100, ge=1, le=500), current_user: User = Depends(get_current_user)):
+    if not is_admin(current_user):
+        raise HTTPException(403, "Only an Admin or Super Admin can see the audit log.")
+    rows = await db.depot_audit.find({}, {"_id": 0}).sort("at", -1).to_list(limit)
+    return {"items": rows}

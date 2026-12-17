@@ -507,6 +507,19 @@ async def hub_incoming_message(request: Request):
             )
         )
 
+    # Documents Depot (ClientSync): a linked client group asking for a document. Cheap when the group is not linked,
+    # runs in the background, and can never break message storage.
+    if is_group and body.strip():
+        try:
+            from backend.documents_depot import schedule_group_message
+
+            schedule_group_message(
+                session_id=session_id, jid=jid, message_id=msg_id, sender_phone=sender_phone,
+                sender_name=payload.get("contact_name"), text=body, group_subject=group_subj,
+            )
+        except Exception:
+            logger.warning("Documents Depot hook failed without affecting the webhook", exc_info=True)
+
     contact_name = group_subj if is_group else payload.get("contact_name")
     media_type   = payload.get("media_type")
     existing_contact = await db["whatsapp_hub_contacts"].find_one({"jid": jid}, {"display_name": 1})
