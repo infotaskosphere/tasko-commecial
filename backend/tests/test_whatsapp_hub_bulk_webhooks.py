@@ -139,6 +139,67 @@ def test_a_number_nobody_added_still_works_as_before(api, env):
     assert r.status_code == 200 and r.json()["contacts_upserted"] == 1
 
 
+def test_opening_an_empty_hub_claims_the_users_own_company_less_number_and_its_saved_chats(api, env):
+    """Chats pushed for a number with no company were saved with no company; the reader's own company is written onto them."""
+    from backend import whatsapp_hub as hub
+    hub._CLAIM_MEMO.clear()
+    run(env[1].whatsapp_sessions.insert_many([
+        {"session_id": "wa_claim_mine", "company_id": None, "added_by": f"{CO2}-admin"},
+        {"session_id": "wa_claim_theirs", "company_id": None, "added_by": f"{CO}-admin"},
+    ]))
+    for sid, n in (("wa_claim_mine", 950), ("wa_claim_theirs", 951)):
+        run(env[1].whatsapp_hub_contacts.insert_one({"jid": jid(n), "session_id": sid, "display_name": f"Orphan {n}", "is_group": False, "last_message_at": datetime.now(timezone.utc)}))
+        run(env[1].whatsapp_hub_groups.insert_one({"jid": f"1203639{n:07d}@g.us", "session_id": sid, "subject": f"Orphan group {n}"}))
+    # firm CO2's admin opens an empty Hub: only the number added by that firm's own people is claimed
+    assert api.get("/api/whatsapp/hub/inbox?session_id=wa_claim_mine", headers=headers(env[2], f"{CO2}-admin")).status_code == 200
+    mine = api.get("/api/whatsapp/hub/inbox?session_id=wa_claim_mine", headers=headers(env[2], f"{CO2}-admin")).json()
+    assert [c["display_name"] for c in mine["contacts"]] == ["Orphan 950"]
+    assert run(env[1].whatsapp_sessions.find_one({"session_id": "wa_claim_mine"}))["company_id"] == CO2
+    assert run(env[1].whatsapp_hub_groups.find_one({"session_id": "wa_claim_mine"}))["company_id"] == CO2
+    # the number added by the other firm's person is still nobody's: not claimed, and not visible to firm CO2
+    assert run(env[1].whatsapp_sessions.find_one({"session_id": "wa_claim_theirs"}))["company_id"] is None
+    assert run(env[1].whatsapp_hub_contacts.find_one({"jid": jid(951)})).get("company_id") is None
+
+
+def test_a_second_number_is_claimed_even_when_the_hub_already_shows_chats_of_the_first(api, env):
+    from backend import whatsapp_hub as hub
+    hub._CLAIM_MEMO.clear()
+    run(env[1].whatsapp_sessions.insert_many([
+        {"session_id": "wa_has_chats", "company_id": CO2, "added_by": f"{CO2}-admin"},
+        {"session_id": "wa_late_number", "company_id": None, "added_by": f"{CO2}-admin"},
+    ]))
+    run(env[1].whatsapp_hub_contacts.insert_one({"jid": jid(970), "session_id": "wa_has_chats", "company_id": CO2, "display_name": "Already there", "is_group": False, "last_message_at": datetime.now(timezone.utc)}))
+    run(env[1].whatsapp_hub_contacts.insert_one({"jid": jid(971), "session_id": "wa_late_number", "display_name": "Late chat", "is_group": False, "last_message_at": datetime.now(timezone.utc)}))
+    first = api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO2}-admin"))
+    assert first.status_code == 200
+    names = {c["display_name"] for c in api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO2}-admin")).json()["contacts"]}
+    assert {"Already there", "Late chat"} <= names
+    assert run(env[1].whatsapp_sessions.find_one({"session_id": "wa_late_number"}))["company_id"] == CO2
+
+
+def test_the_platform_owner_claims_numbers_he_added_or_nobody_added_in_his_own_workspace(env, monkeypatch):
+    from types import SimpleNamespace
+    from backend import tenant_runtime as tr, whatsapp_hub as hub
+
+    hub._CLAIM_MEMO.clear()
+    run(env[1].whatsapp_sessions.insert_many([
+        {"session_id": "wa_own_added", "company_id": None, "added_by": "owner-77"},
+        {"session_id": "wa_own_nobody", "company_id": None},
+        {"session_id": "wa_own_other", "company_id": None, "added_by": f"{CO}-admin"},       # a company's person added it: not the owner's
+        {"session_id": "wa_own_taken", "company_id": CO2, "added_by": "owner-77"},            # already belongs to a company: left alone
+    ]))
+    run(env[1].whatsapp_hub_contacts.insert_one({"jid": jid(960), "session_id": "wa_own_added", "display_name": "Owner chat"}))
+    monkeypatch.setattr(hub, "_is_platform_owner", lambda user: True)
+    monkeypatch.setattr(tr, "_owner_default_company_id", lambda: "owner-workspace")
+    claimed = run(hub._claim_unowned_numbers(SimpleNamespace(id="owner-77")))
+    assert claimed >= 3
+    company = {s["session_id"]: s.get("company_id") for s in run(env[1].whatsapp_sessions.find({"session_id": {"$regex": "^wa_own_"}}).to_list(20))}
+    assert company == {"wa_own_added": "owner-workspace", "wa_own_nobody": "owner-workspace", "wa_own_other": None, "wa_own_taken": CO2}
+    assert run(env[1].whatsapp_hub_contacts.find_one({"jid": jid(960)}))["company_id"] == "owner-workspace"
+    # asked again within a minute it does nothing
+    assert run(hub._claim_unowned_numbers(SimpleNamespace(id="owner-77"))) == 0
+
+
 @pytest.fixture()
 def slow_database(monkeypatch):
     """Every write waits 40 ms, like a database far away. One after another, 300 chats would take 12+ seconds."""

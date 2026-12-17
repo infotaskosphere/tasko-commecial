@@ -470,6 +470,61 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
         logger.warning("Could not scope WhatsApp webhook to a company: %s", exc)
 
 
+_CLAIM_MEMO: Dict[str, float] = {}
+
+
+async def _claim_unowned_numbers(current_user: User) -> int:
+    """Give a WhatsApp number that has no company to the user who owns it, and the chats already pushed for it.
+
+    A number the Platform Owner added is saved with no company, so what the bridge pushed was saved with no company
+    and the owner's Hub (which reads only its own workspace) stayed empty although every push succeeded. The Hub
+    request itself knows exactly which company its reads use, so that company is written onto the owner's own
+    company-less numbers and onto the rows already saved for them. Only numbers added by this user (or by nobody)
+    are touched for the owner, and only the company's own people's numbers for a company user. Returns how many
+    numbers and rows were claimed. Runs at most once a minute per user.
+    """
+    import time as _time
+    from backend import dependencies as _deps
+    from backend import tenant_runtime as _tr
+
+    key = str(current_user.id)
+    now = _time.monotonic()
+    if now - _CLAIM_MEMO.get(key, -1e9) < 60:
+        return 0
+    _CLAIM_MEMO[key] = now
+    try:
+        owner = _is_platform_owner(current_user)
+        company = str((_tr._owner_default_company_id() if owner else _tr.authenticated_company_id()) or "").strip()
+        if not company or company.startswith("__"):
+            return 0
+        raw = _deps._raw_db
+        blank = {"company_id": {"$in": [None, ""]}}
+        if owner:
+            mine: Dict[str, Any] = {"$or": [{"added_by": current_user.id}, {"added_by": {"$in": [None, ""]}}]}
+        else:
+            from backend.whatsapp_integration import _whatsapp_user_ids_for_scope
+            mine = {"added_by": {"$in": await _whatsapp_user_ids_for_scope(current_user)}}
+        numbers = await raw["whatsapp_sessions"].find({"$and": [blank, mine]}, {"_id": 0, "session_id": 1}).to_list(50)
+        claimed = 0
+        for n in numbers:
+            sid = n.get("session_id")
+            if not sid:
+                continue
+            await raw["whatsapp_sessions"].update_one({"session_id": sid, **blank}, {"$set": {"company_id": company}})
+            claimed += 1
+            for coll in ("whatsapp_hub_contacts", "whatsapp_hub_groups", "whatsapp_hub_messages"):
+                try:
+                    res = await raw[coll].update_many({"session_id": sid, **blank}, {"$set": {"company_id": company}})
+                    claimed += int(getattr(res, "modified_count", 0) or 0)
+                except Exception as exc:  # e.g. a chat that already exists in the company: leave the duplicate alone
+                    logger.warning("Could not move %s of number %s into company %s: %s", coll, sid, company, exc)
+            logger.info("WhatsApp number %s had no company; it and its chats now belong to %s", sid, company)
+        return claimed
+    except Exception as exc:
+        logger.warning("Could not claim company-less WhatsApp numbers for %s: %s", key, exc)
+        return 0
+
+
 # ── Webhook: single incoming message ─────────────────────────────────────────
 
 @router.post("/webhook/message")
@@ -822,6 +877,9 @@ async def hub_inbox(
 
     contacts = await db["whatsapp_hub_contacts"].find(filt) \
         .sort("last_message_at", -1).skip(skip).limit(limit).to_list(limit)
+    if skip == 0 and await _claim_unowned_numbers(current_user):
+        contacts = await db["whatsapp_hub_contacts"].find(filt) \
+            .sort("last_message_at", -1).skip(skip).limit(limit).to_list(limit)
 
     result = []
     from datetime import datetime as _dt
