@@ -273,3 +273,63 @@ def test_the_depot_group_list_is_fast_on_a_slow_database(api, env, slow_database
     took = time.perf_counter() - t
     assert r.status_code == 200 and len([g for g in r.json()["groups"] if g["name"].startswith("Live group")]) == 120
     assert took < 5, f"120 groups took {took:.1f}s on a slow database"
+
+
+# ── a licensee that has its own database ─────────────────────────────────────
+
+CO3, S3 = "hbz", "wa_hub_own_db"
+
+
+@pytest.fixture(scope="module")
+def own_db(env):
+    """A firm whose business data lives in its own database (the central registry marks it ready)."""
+    from backend.tenant_database_manager import tenant_database_name
+    raw = env[1]
+    seed_company(raw, CO3, "Own Database Co")
+    mods = ["finix", "records", "taskosphere"]
+    run(raw.commercial_licenses.update_one({"customer_id": CO3}, {"$set": {"modules": mods, "licensed_modules": mods, "selected_features": {"records": ["can_view_documents"]}}}))
+    name = tenant_database_name(CO3)
+    run(raw.commercial_license_customers.insert_one({"id": CO3, "tenant_database_name": name, "tenant_database_status": "ready"}))
+    run(raw.whatsapp_sessions.insert_one({"session_id": S3, "company_id": CO3, "added_by": f"{CO3}-admin"}))
+    return raw.client[name]
+
+
+def test_pushes_for_a_firm_with_its_own_database_are_saved_there_and_its_hub_shows_them(api, env, own_db):
+    body = {"session_id": S3, "session_label": "Office",
+            "contacts": [{"jid": jid(300), "phone": "9825030000", "display_name": "Own DB Client", "last_message_at": "2026-12-17T06:00:00Z"},
+                         {"jid": "120363000000030000@g.us", "display_name": "Own DB Group", "is_group": True}]}
+    assert api.post(URL + "bulk-sync", json=body).status_code == 200
+    assert run(own_db.whatsapp_hub_contacts.count_documents({"company_id": CO3})) == 2       # saved in the firm's own database
+    assert count(env, "whatsapp_hub_contacts", company_id=CO3) == 0                          # nothing left in the shared one
+    got = api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO3}-admin")).json()
+    assert {c["display_name"] for c in got["contacts"]} == {"Own DB Client", "Own DB Group"}
+    # a live message goes the same way
+    live = {"session_id": S3, "jid": jid(300), "message_id": "live-1", "body": "hello from the client", "direction": "in", "timestamp": 1765960000, "contact_name": "Own DB Client"}
+    assert api.post(URL + "message", json=live).status_code == 200
+    assert run(own_db.whatsapp_hub_messages.count_documents({"company_id": CO3, "message_id": "live-1"})) == 1
+    assert count(env, "whatsapp_hub_messages", message_id="live-1") == 0
+
+
+def test_chats_already_saved_in_the_shared_database_are_moved_to_the_firms_own_database(api, env, own_db, monkeypatch):
+    from backend import whatsapp_hub as hub
+    monkeypatch.setattr(hub, "_RUN_HEAL_IN_BACKGROUND", False)
+    hub._CLAIM_MEMO.clear()
+    raw = env[1]
+    now = datetime.now(timezone.utc)
+    run(raw.whatsapp_hub_contacts.insert_many([
+        {"jid": jid(310), "session_id": S3, "company_id": CO3, "display_name": "Saved in the shared database", "is_group": False, "last_message_at": now},
+        {"jid": jid(311), "session_id": S3, "company_id": CO3, "display_name": "Also shared", "is_group": False, "last_message_at": now},
+        {"jid": jid(312), "session_id": S1, "company_id": CO, "display_name": "Another firm's chat", "is_group": False, "last_message_at": now},   # never touched
+    ]))
+    run(raw.whatsapp_hub_messages.insert_one({"jid": jid(310), "session_id": S3, "company_id": CO3, "message_id": "old-shared", "body": "arrived while it was misrouted", "timestamp": now}))
+    api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO3}-admin"))
+    names = {c["display_name"] for c in api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO3}-admin")).json()["contacts"]}
+    assert {"Saved in the shared database", "Also shared", "Own DB Client"} <= names and "Another firm's chat" not in names
+    assert run(own_db.whatsapp_hub_messages.count_documents({"message_id": "old-shared"})) == 1
+    assert run(raw.whatsapp_hub_contacts.find_one({"jid": jid(310)})).get("moved_to_tenant_db")
+    assert not run(raw.whatsapp_hub_contacts.find_one({"jid": jid(312)})).get("moved_to_tenant_db")
+    # asked again, nothing is copied twice
+    hub._CLAIM_MEMO.clear()
+    api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO3}-admin"))
+    assert run(own_db.whatsapp_hub_messages.count_documents({"message_id": "old-shared"})) == 1
+    assert run(own_db.whatsapp_hub_contacts.count_documents({"jid": jid(310)})) == 1

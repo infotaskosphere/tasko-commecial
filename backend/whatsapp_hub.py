@@ -440,7 +440,36 @@ async def _company_for_unowned_session(raw_db: Any, record: Dict[str, Any]) -> s
 _SCOPE_LOGGED: Dict[str, float] = {}
 
 
-def _log_scope_once(session_id: str, record: Optional[Dict[str, Any]], company_id: str) -> None:
+async def _tenant_database_for_company(raw_db: Any, company_id: str, added_by: str = "") -> Optional[str]:
+    """The licensee's own database for a company, from the central customer registry (never from a request).
+
+    The customer is the company's commercial customer, else the commercial customer of the user who added the number,
+    else (a company registered under its customer's id) the company id itself. Nothing is returned for a customer
+    whose database is not marked ready, so those keep using the shared database as before.
+    """
+    from backend import auth_cache as _auth_cache
+    from backend.tenant_database_manager import tenant_database_for_customer
+
+    async def compute() -> Dict[str, Any]:
+        company = await raw_db["companies"].find_one({"id": company_id}, {"_id": 0, "commercial_customer_id": 1, "is_platform_owner_workspace": 1})
+        if (company or {}).get("is_platform_owner_workspace"):
+            return {"name": None}
+        candidates = [str((company or {}).get("commercial_customer_id") or "").strip()]
+        if added_by:
+            adder = await raw_db["users"].find_one({"id": added_by}, {"_id": 0, "commercial_customer_id": 1})
+            candidates.append(str((adder or {}).get("commercial_customer_id") or "").strip())
+        candidates.append(company_id)
+        for customer_id in dict.fromkeys(c for c in candidates if c):
+            customer = await raw_db["commercial_license_customers"].find_one(
+                {"id": customer_id}, {"_id": 0, "tenant_database_name": 1, "tenant_database_status": 1})
+            if customer:
+                return {"name": tenant_database_for_customer(customer_id, customer)}
+        return {"name": None}
+
+    return (await _auth_cache.cached(("wa_hub_tenant_db", company_id, added_by), 60.0, compute)).get("name")
+
+
+def _log_scope_once(session_id: str, record: Optional[Dict[str, Any]], company_id: str, tenant_db: Optional[str] = None) -> None:
     """Say, at most once every five minutes per number, which company the bridge's pushes are saved under."""
     import time as _time
     now = _time.monotonic()
@@ -450,7 +479,8 @@ def _log_scope_once(session_id: str, record: Optional[Dict[str, Any]], company_i
     if record is None:
         logger.warning("WA Hub webhook: number %s has no record in this app, so its chats cannot be given a company", session_id)
     else:
-        logger.info("WA Hub webhook: number %s is saved under company %r (added by %r)", session_id, company_id, record.get("added_by"))
+        logger.info("WA Hub webhook: number %s is saved under company %r in database %s (added by %r)",
+                    session_id, company_id, tenant_db or "shared", record.get("added_by"))
 
 
 async def _scope_webhook_to_session_company(session_id: str) -> None:
@@ -467,12 +497,11 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
     """
     try:
         from backend import dependencies as _deps
-        from backend.tenant_runtime import set_authenticated_company
+        from backend.tenant_runtime import set_authenticated_company, set_authenticated_tenant_database
         record = await _deps._raw_db["whatsapp_sessions"].find_one(
             {"session_id": session_id}, {"_id": 0, "company_id": 1, "added_by": 1}
         )
         company_id = str((record or {}).get("company_id") or "").strip()
-        _log_scope_once(session_id, record, company_id)
         if not company_id and record:
             company_id = await _company_for_unowned_session(_deps._raw_db, record)
             if company_id:
@@ -481,8 +510,16 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
                     {"$set": {"company_id": company_id}},
                 )
                 logger.info("WhatsApp number %s had no company; it now belongs to %s (the company of the user who added it)", session_id, company_id)
+        tenant_db = None
         if company_id:
             set_authenticated_company(company_id)
+            # A licensee with its own database reads the Hub from there (every logged-in request is routed to it).
+            # A bridge callback is not logged in, so without this its chats were saved in the shared database,
+            # where that licensee's Hub can never see them.
+            tenant_db = await _tenant_database_for_company(_deps._raw_db, company_id, str((record or {}).get("added_by") or ""))
+            if tenant_db:
+                set_authenticated_tenant_database(tenant_db)
+        _log_scope_once(session_id, record, company_id, tenant_db)
     except Exception as exc:  # never lose an incoming message over bookkeeping
         logger.warning("Could not scope WhatsApp webhook to a company: %s", exc)
 
@@ -490,36 +527,79 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
 _CLAIM_MEMO: Dict[str, float] = {}
 
 
-async def _check_and_repair_hub_rows(raw: Any, current_user: User, company: str, owner: bool) -> int:
-    """Log where this user's numbers and their saved chats sit, and bring chats saved under another company back.
+_RUN_HEAL_IN_BACKGROUND = True
+_HEALING: set = set()
+_BG_TASKS: set = set()
 
-    A chat that belongs to one of the user's own numbers but was saved under a different company is invisible to the
-    user's Hub. Those rows are moved to the user's company (a chat that already exists there is left alone). Never done
-    for the Platform Owner, whose reach is every company.
+
+async def _move_shared_chats_to_own_database(raw: Any, sids: List[str], company: str) -> int:
+    """Copy the chats, groups and messages of the user's numbers that were saved in the shared database into the
+    licensee's own database, where the Hub reads them. Each copy keeps its id, so a second copy is refused as a duplicate and changes nothing, and
+    what was copied is marked in the shared database so it is not read again."""
+    from backend.tenant_runtime import authenticated_tenant_database_name
+
+    tenant_name = authenticated_tenant_database_name()
+    client = getattr(_db(), "_mongo_client", None)
+    if not tenant_name or client is None or not sids:
+        return 0
+    target = client[tenant_name]
+    copied = 0
+    for coll in ("whatsapp_hub_contacts", "whatsapp_hub_groups", "whatsapp_hub_messages"):
+        while True:
+            docs = await raw[coll].find(
+                {"session_id": {"$in": sids}, "company_id": company, "moved_to_tenant_db": {"$exists": False}}).to_list(1000)
+            if not docs:
+                break
+            try:
+                await target[coll].insert_many(docs, ordered=False)
+            except Exception as exc:  # a chat the licensee's database already has (same jid) is refused; the rest are still saved
+                logger.info("WA Hub: some %s were already in the company's own database: %s", coll, str(exc)[:200])
+            await raw[coll].update_many({"_id": {"$in": [d["_id"] for d in docs]}}, {"$set": {"moved_to_tenant_db": tenant_name}})
+            copied += len(docs)
+            if len(docs) < 1000:
+                break
+    if copied:
+        logger.info("WA Hub: %d chats/groups/messages of the user's numbers moved from the shared database to the company's own (%s)", copied, tenant_name)
+    return copied
+
+
+async def _check_and_repair_hub_rows(raw: Any, current_user: User, company: str, owner: bool) -> int:
+    """Log where this user's numbers and their saved chats sit, and bring chats saved in the wrong place back.
+
+    Two things made a chat of one of the user's own numbers invisible to their Hub: being saved under another company,
+    and (for a licensee with its own database) being saved in the shared database. Both are put right here; a chat that
+    already exists in the right place is left alone. Never done for the Platform Owner, whose reach is every company.
     """
     from backend.whatsapp_integration import _whatsapp_session_scope_query
+    from backend.tenant_runtime import authenticated_tenant_database_name
 
     scope = await _whatsapp_session_scope_query(current_user)
     numbers = await raw["whatsapp_sessions"].find(scope, {"_id": 0, "session_id": 1, "company_id": 1, "added_by": 1}).to_list(50)
     sids = [n["session_id"] for n in numbers if n.get("session_id")]
+    tenant_name = authenticated_tenant_database_name()
+    shared_waiting = 0
+    if sids and not owner:
+        shared_waiting = await _move_shared_chats_to_own_database(raw, sids, company)
+    client = getattr(_db(), "_mongo_client", None)
+    hub = client[tenant_name] if (tenant_name and client is not None and not owner) else raw   # where this user's Hub reads
     by_company: Dict[str, int] = {}
     if sids:
-        for row in await raw["whatsapp_hub_contacts"].aggregate(
+        for row in await hub["whatsapp_hub_contacts"].aggregate(
                 [{"$match": {"session_id": {"$in": sids}}}, {"$group": {"_id": "$company_id", "n": {"$sum": 1}}}]).to_list(50):
             by_company[str(row.get("_id"))] = int(row.get("n") or 0)
-    logger.info("WA Hub inbox check: user=%s reads_as=%r owner=%s numbers=%s chats_by_company=%s",
-                current_user.id, company, owner,
-                [(n.get("session_id"), n.get("company_id"), n.get("added_by")) for n in numbers], by_company)
+    logger.info("WA Hub inbox check: user=%s reads_as=%r owner=%s own_database=%s numbers=%s chats_by_company=%s moved_from_shared=%d",
+                current_user.id, company, owner, tenant_name or "no (shared)",
+                [(n.get("session_id"), n.get("company_id"), n.get("added_by")) for n in numbers], by_company, shared_waiting)
     if owner or not sids or not company:
-        return 0
+        return shared_waiting
 
     moved = 0
     for coll in ("whatsapp_hub_contacts", "whatsapp_hub_groups"):
         try:
-            wrong = await raw[coll].find({"session_id": {"$in": sids}, "company_id": {"$ne": company}}, {"_id": 1, "jid": 1}).to_list(5000)
+            wrong = await hub[coll].find({"session_id": {"$in": sids}, "company_id": {"$ne": company}}, {"_id": 1, "jid": 1}).to_list(5000)
             if not wrong:
                 continue
-            taken = {d.get("jid") for d in await raw[coll].find(
+            taken = {d.get("jid") for d in await hub[coll].find(
                 {"company_id": company, "jid": {"$in": [w.get("jid") for w in wrong]}}, {"_id": 0, "jid": 1}).to_list(len(wrong) + 5)}
             movable = []
             for w in wrong:
@@ -528,19 +608,19 @@ async def _check_and_repair_hub_rows(raw: Any, current_user: User, company: str,
                 taken.add(w.get("jid"))
                 movable.append(w["_id"])
             for part in chunks(movable, 500):
-                res = await raw[coll].update_many({"_id": {"$in": part}}, {"$set": {"company_id": company}})
+                res = await hub[coll].update_many({"_id": {"$in": part}}, {"$set": {"company_id": company}})
                 moved += int(getattr(res, "modified_count", 0) or 0)
         except Exception as exc:
             logger.warning("Could not bring %s of the user's numbers back into company %s: %s", coll, company, exc)
     try:
-        res = await raw["whatsapp_hub_messages"].update_many(
+        res = await hub["whatsapp_hub_messages"].update_many(
             {"session_id": {"$in": sids}, "company_id": {"$ne": company}}, {"$set": {"company_id": company}})
         moved += int(getattr(res, "modified_count", 0) or 0)
     except Exception as exc:
         logger.warning("Could not bring messages of the user's numbers back into company %s: %s", company, exc)
     if moved:
         logger.info("WA Hub: %d saved chats/messages of the user's numbers were under another company; moved to %s", moved, company)
-    return moved
+    return moved + shared_waiting
 
 
 async def _claim_unowned_numbers(current_user: User) -> int:
@@ -589,10 +669,29 @@ async def _claim_unowned_numbers(current_user: User) -> int:
                 except Exception as exc:  # e.g. a chat that already exists in the company: leave the duplicate alone
                     logger.warning("Could not move %s of number %s into company %s: %s", coll, sid, company, exc)
             logger.info("WhatsApp number %s had no company; it and its chats now belong to %s", sid, company)
-        try:
-            claimed += await _check_and_repair_hub_rows(raw, current_user, company, owner)
-        except Exception as exc:  # the check must never undo what was claimed above
-            logger.warning("WA Hub inbox check failed: %s", exc)
+        async def _check() -> int:
+            try:
+                return await _check_and_repair_hub_rows(raw, current_user, company, owner)
+            except Exception as exc:  # the check must never undo what was claimed above
+                logger.warning("WA Hub inbox check failed: %s", exc)
+                return 0
+
+        if _RUN_HEAL_IN_BACKGROUND:
+            # Moving thousands of saved chats takes a while: do it beside the request (it keeps this request's company
+            # and database), and the Hub fills in on its next refresh.
+            if key not in _HEALING:
+                _HEALING.add(key)
+
+                async def _bg() -> None:
+                    try:
+                        await _check()
+                    finally:
+                        _HEALING.discard(key)
+                task = asyncio.get_running_loop().create_task(_bg())
+                _BG_TASKS.add(task)
+                task.add_done_callback(_BG_TASKS.discard)
+        else:
+            claimed += await _check()
         return claimed
     except Exception as exc:
         logger.warning("Could not claim company-less WhatsApp numbers for %s: %s", key, exc)
