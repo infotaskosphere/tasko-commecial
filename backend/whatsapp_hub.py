@@ -416,6 +416,27 @@ class HubAccessUpdate(BaseModel):
     grant: bool
 
 
+async def _company_for_unowned_session(raw_db: Any, record: Dict[str, Any]) -> str:
+    """The company a WhatsApp number belongs to when its record names none.
+
+    A number added by the Platform Owner is saved with no company, so the bridge's pushes were saved with no company
+    either and the owner's Hub (which reads its own workspace) showed "0 chats - 0 groups" although every push
+    succeeded. Resolve the company exactly as a login by the user who added the number would, so what is saved here
+    is what that user's Hub reads.
+    """
+    added_by = str(record.get("added_by") or "").strip()
+    if not added_by:
+        return ""
+    doc = await raw_db["users"].find_one({"id": added_by}, {"_id": 0})
+    if not doc:
+        return ""
+    from backend import dependencies as _deps
+    user = _deps._auth_normalise_user(doc, added_by)
+    if _is_platform_owner(user):
+        user = await _deps._canonicalize_platform_owner_company(user)
+    return str(getattr(user, "company_id", "") or "").strip()
+
+
 async def _scope_webhook_to_session_company(session_id: str) -> None:
     """Run this bridge callback inside the company that owns the WhatsApp number.
 
@@ -423,16 +444,26 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
     tenant collections with no company_id: contacts and messages of different
     companies were mixed under one key and no tenant-scoped read could find
     them. The session record says which company owns the number; from here on
-    every hub read/write in this request is stamped and scoped to it. A session
-    with no company on record (a Platform Owner number) behaves as before.
+    every hub read/write in this request is stamped and scoped to it. A number
+    saved with no company (one the Platform Owner added) takes the company of
+    the user who added it, and that is written onto the number's record so the
+    lookup happens once.
     """
     try:
         from backend import dependencies as _deps
         from backend.tenant_runtime import set_authenticated_company
         record = await _deps._raw_db["whatsapp_sessions"].find_one(
-            {"session_id": session_id}, {"_id": 0, "company_id": 1}
+            {"session_id": session_id}, {"_id": 0, "company_id": 1, "added_by": 1}
         )
         company_id = str((record or {}).get("company_id") or "").strip()
+        if not company_id and record:
+            company_id = await _company_for_unowned_session(_deps._raw_db, record)
+            if company_id:
+                await _deps._raw_db["whatsapp_sessions"].update_one(
+                    {"session_id": session_id, "$or": [{"company_id": None}, {"company_id": ""}, {"company_id": {"$exists": False}}]},
+                    {"$set": {"company_id": company_id}},
+                )
+                logger.info("WhatsApp number %s had no company; it now belongs to %s (the company of the user who added it)", session_id, company_id)
         if company_id:
             set_authenticated_company(company_id)
     except Exception as exc:  # never lose an incoming message over bookkeeping

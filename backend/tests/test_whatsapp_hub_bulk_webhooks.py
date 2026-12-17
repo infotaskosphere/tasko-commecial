@@ -99,6 +99,46 @@ def test_the_same_chat_listed_twice_in_one_push_is_saved_once(api, env):
     assert api.post(URL + "groups", json={"session_id": S1, "groups": [g, g]}).json()["groups_stored"] == 1
 
 
+def test_a_number_with_no_company_takes_the_company_of_the_user_who_added_it(api, env):
+    """Numbers saved without a company used to receive their chats with no company on them, so nobody's Hub could see them."""
+    run(env[1].whatsapp_sessions.insert_one({"session_id": "wa_legacy", "company_id": None, "added_by": f"{CO}-admin"}))
+    r = api.post(URL + "bulk-sync", json={"session_id": "wa_legacy", "contacts": [{"jid": jid(900), "display_name": "Legacy Client"}], "messages": []})
+    assert r.status_code == 200
+    assert run(env[1].whatsapp_hub_contacts.find_one({"company_id": CO, "jid": jid(900)}))["display_name"] == "Legacy Client"
+    assert run(env[1].whatsapp_sessions.find_one({"session_id": "wa_legacy"}))["company_id"] == CO           # remembered on the number
+    inbox = api.get("/api/whatsapp/hub/inbox?limit=300", headers=headers(env[2], f"{CO}-admin")).json()
+    assert jid(900) in {c["jid"] for c in inbox["contacts"]}
+    assert count(env, "whatsapp_hub_contacts", company_id=CO2, jid=jid(900)) == 0
+
+
+def test_a_number_added_by_the_platform_owner_is_saved_in_the_owners_workspace(api, env, monkeypatch):
+    from backend import dependencies as deps
+
+    base = run(env[1].users.find_one({"id": f"{CO}-admin"}, {"_id": 0}))
+    run(env[1].users.insert_one({**base, "id": "owner-1", "email": "info.taskosphere@gmail.com", "company_id": "stale-owner-company"}))
+    seen = []
+
+    async def canonical(user):
+        seen.append(user.id)
+        data = user.model_dump()
+        data["company_id"] = "owner-workspace"
+        return type(user).model_validate(data)
+    monkeypatch.setattr(deps, "_canonicalize_platform_owner_company", canonical)
+    run(env[1].whatsapp_sessions.insert_one({"session_id": "wa_owner", "company_id": None, "added_by": "owner-1"}))
+    r = api.post(URL + "groups", json={"session_id": "wa_owner", "groups": [{"jid": "120363000000005555@g.us", "subject": "Owner group"}]})
+    assert r.status_code == 200 and r.json()["groups_stored"] == 1 and seen == ["owner-1"]
+    assert run(env[1].whatsapp_hub_groups.find_one({"company_id": "owner-workspace", "jid": "120363000000005555@g.us"}))["subject"] == "Owner group"
+    assert run(env[1].whatsapp_sessions.find_one({"session_id": "wa_owner"}))["company_id"] == "owner-workspace"
+    api.post(URL + "groups", json={"session_id": "wa_owner", "groups": [{"jid": "120363000000005556@g.us", "subject": "Second"}]})
+    assert seen == ["owner-1"]                                   # the second push did not work the company out again
+
+
+def test_a_number_nobody_added_still_works_as_before(api, env):
+    run(env[1].whatsapp_sessions.insert_one({"session_id": "wa_orphan", "company_id": None}))
+    r = api.post(URL + "bulk-sync", json={"session_id": "wa_orphan", "contacts": [{"jid": jid(901), "display_name": "X"}], "messages": []})
+    assert r.status_code == 200 and r.json()["contacts_upserted"] == 1
+
+
 @pytest.fixture()
 def slow_database(monkeypatch):
     """Every write waits 40 ms, like a database far away. One after another, 300 chats would take 12+ seconds."""
