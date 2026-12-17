@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from backend.bounded_gather import gather_limited
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.platform_owner import is_platform_owner
@@ -732,6 +733,7 @@ async def _pull_live_groups(current_user: User, honour_gap: bool = True) -> dict
             continue
         out["numbers"] += 1
         now = datetime.now(timezone.utc)
+        ops = []
         for g in data.get("groups") or []:
             jid = str(g.get("jid") or "").strip()
             if not jid.endswith("@g.us"):
@@ -742,17 +744,19 @@ async def _pull_live_groups(current_user: User, honour_gap: bool = True) -> dict
                 first_seen = datetime.fromtimestamp(float(created), tz=timezone.utc) if created else now
             except Exception:
                 first_seen = now
-            await db.whatsapp_hub_contacts.update_one(
+            ops.append(db.whatsapp_hub_contacts.update_one(
                 {"jid": jid},
                 {"$set": {"jid": jid, "phone": jid.split("@")[0], "display_name": name, "is_group": True, "session_id": sid},
                  "$setOnInsert": {"unread_count": 0, "last_message_at": first_seen}},
-                upsert=True)
-            await db.whatsapp_hub_groups.update_one(
+                upsert=True))
+            ops.append(db.whatsapp_hub_groups.update_one(
                 {"jid": jid},
                 {"$set": {"jid": jid, "subject": name, "description": g.get("description"), "owner": g.get("owner"),
                           "participants": g.get("participants") or [], "created_at": created, "session_id": sid, "updated_at": now}},
-                upsert=True)
+                upsert=True))
             out["fetched"] += 1
+        # The database is far away: write a couple of dozen rows at a time, not one after another.
+        await gather_limited(ops, 24, "group saves")
     if problems and not out["fetched"]:
         out["problem"] = "Your number is connected, but WhatsApp did not give its group list (" + problems[0][:140] + "). Try again in a minute."
     return out

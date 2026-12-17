@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.bounded_gather import chunks, gather_limited
 from backend.dependencies import get_current_user, require_admin
 from backend.models import User
 from backend.commercial_user_company_scope import _scope_user_query
@@ -561,6 +562,13 @@ async def hub_incoming_message(request: Request):
 
 @router.post("/webhook/bulk-sync")
 async def hub_bulk_sync(request: Request):
+    """Chats and message history pushed by the bridge after a number connects or on Force Sync.
+
+    The database is far from this server, so every round trip is slow. This used to look up and write each contact and
+    each message one after another (hundreds of round trips, minutes in all), the bridge gave up after 15 seconds and
+    retried, and the Hub stayed empty. It now looks everything up in a few queries and writes a couple of dozen rows at a
+    time, so a few hundred chats finish in seconds.
+    """
     try:
         raw: Dict[str, Any] = await request.json()
     except Exception:
@@ -570,69 +578,89 @@ async def hub_bulk_sync(request: Request):
     session_label = raw.get("session_label", session_id)
     await _scope_webhook_to_session_company(session_id)
     db = _db()
-    contacts_upserted = 0
-    messages_stored   = 0
 
+    # ── contacts ──
+    parsed: List[Dict[str, Any]] = []
+    seen_contacts: Dict[str, Dict[str, Any]] = {}
     for c in raw.get("contacts", []):
         jid = (c.get("jid") or "").strip()
         if not jid:
             continue
-        is_group     = bool(c.get("is_group")) or jid.endswith("@g.us")
-        phone        = c.get("phone") or jid.split("@")[0]
-        candidate_nm = c.get("display_name")
-        last_at      = None
-        ts_str       = c.get("last_message_at")
+        last_at = None
+        ts_str  = c.get("last_message_at")
         if ts_str:
             try:
                 last_at = datetime.fromisoformat(ts_str.rstrip("Z")).replace(tzinfo=timezone.utc)
             except Exception:
                 pass
-        last_at = last_at or datetime.now(timezone.utc)
-        existing = await db["whatsapp_hub_contacts"].find_one({"jid": jid}, {"display_name": 1})
-        if is_group:
-            display_name = candidate_nm or (existing.get("display_name") if existing else None) or "Group"
+        entry = {
+            "jid": jid, "is_group": bool(c.get("is_group")) or jid.endswith("@g.us"),
+            "phone": c.get("phone") or jid.split("@")[0], "name": c.get("display_name"),
+            "last_at": last_at or datetime.now(timezone.utc),
+        }
+        # The same chat can be listed twice (a phone number and its hidden id); merge so two writes never race for one chat.
+        prev = seen_contacts.get(jid)
+        if prev:
+            prev["name"] = entry["name"] or prev["name"]
+            prev["last_at"] = max(prev["last_at"], entry["last_at"])
+            continue
+        seen_contacts[jid] = entry
+        parsed.append(entry)
+
+    # Names already saved, for every jid in this push, in a few queries instead of one per contact.
+    names: Dict[str, Optional[str]] = {}
+    contact_jids = list({p["jid"] for p in parsed})
+    for part in chunks(contact_jids, 500):
+        for d in await db["whatsapp_hub_contacts"].find({"jid": {"$in": part}}, {"_id": 0, "jid": 1, "display_name": 1}).to_list(len(part) + 5):
+            names[d["jid"]] = d.get("display_name")
+
+    contact_ops = []
+    for p in parsed:
+        existing_name = names.get(p["jid"])
+        if p["is_group"]:
+            display_name = p["name"] or existing_name or "Group"
         else:
-            display_name = _better_name(candidate_nm, existing.get("display_name") if existing else None, phone)
-        # Use $set (not $setOnInsert) for display_name so contacts get their real name
-        # on every sync — previously $setOnInsert meant names only wrote on first insert
-        # and re-syncs always left contacts showing only their phone number. The merge
-        # above ensures this $set can only ever upgrade the name, never clobber a real
-        # one with a worse value.
-        await db["whatsapp_hub_contacts"].update_one(
-            {"jid": jid},
-            {"$set":         {"jid": jid, "phone": phone, "is_group": is_group,
+            display_name = _better_name(p["name"], existing_name, p["phone"])
+        names[p["jid"]] = display_name
+        # $set (not $setOnInsert) for display_name so contacts get their real name on every sync; the merge above makes
+        # sure this can only ever upgrade a name, never replace a real one with a worse value.
+        contact_ops.append(db["whatsapp_hub_contacts"].update_one(
+            {"jid": p["jid"]},
+            {"$set":         {"jid": p["jid"], "phone": p["phone"], "is_group": p["is_group"],
                               "display_name": display_name, "session_id": session_id},
              "$setOnInsert": {"unread_count": 0},
-             "$max":         {"last_message_at": last_at}},
-            upsert=True,
-        )
-        contacts_upserted += 1
+             "$max":         {"last_message_at": p["last_at"]}},
+            upsert=True))
+    contacts_upserted = len(contact_ops)
+    await gather_limited(contact_ops, 24, "chat saves")
 
-    # One real-name lookup per unique jid (not per message) — avoids the old
-    # bug where the LAST message processed in a batch (whose `contact_name`
-    # is often empty/unreliable for historical sync data) silently overwrote
-    # a perfectly good name set earlier by the contacts loop above.
-    _name_cache: Dict[str, Optional[str]] = {}
+    # ── messages ──
+    msgs = [m for m in raw.get("messages", []) if (m.get("jid") or "").strip() and m.get("body", "")]
+    ids = list({m.get("message_id") for m in msgs if m.get("message_id")})
+    have = set()
+    for part in chunks(ids, 500):
+        for d in await db["whatsapp_hub_messages"].find({"message_id": {"$in": part}}, {"_id": 0, "message_id": 1, "session_id": 1}).to_list(len(part) * 3 + 5):
+            have.add((d.get("message_id"), d.get("session_id")))
 
-    for m in raw.get("messages", []):
-        jid  = (m.get("jid") or "").strip()
-        body = m.get("body", "")
-        if not jid or not body:
-            continue
+    new_docs: List[Dict[str, Any]] = []
+    latest: Dict[str, Dict[str, Any]] = {}
+    for m in msgs:
+        jid       = m["jid"].strip()
+        body      = m.get("body", "")
         msg_id    = m.get("message_id", "")
         m_session = m.get("session_id", session_id)
         direction = m.get("direction", "in")
         is_group  = bool(m.get("is_group")) or jid.endswith("@g.us")
         ts_raw    = m.get("timestamp")
         ts        = datetime.fromtimestamp(ts_raw, tz=timezone.utc) if ts_raw else datetime.now(timezone.utc)
-
-        if msg_id and await db["whatsapp_hub_messages"].find_one({"message_id": msg_id, "session_id": m_session}):
-            continue
-
+        if msg_id:
+            if (msg_id, m_session) in have:
+                continue
+            have.add((msg_id, m_session))
         phone      = jid.split("@")[0]
         contact_nm = m.get("contact_name")
         media_type = m.get("media_type")
-        await db["whatsapp_hub_messages"].insert_one({
+        new_docs.append({
             "jid":           jid,
             "message_id":    msg_id,
             "session_id":    m_session,
@@ -653,39 +681,38 @@ async def hub_bulk_sync(request: Request):
             "read":          direction == "out",
             "assigned_to":   None,
         })
-        messages_stored += 1
-
-        # Cache latest_message inline on the contact doc so the inbox GET
-        # doesn't need a separate per-contact DB query (eliminates N+1).
-        # $max on last_message_at ensures we only update forward in time.
-        latest_msg_cache = {
-            "body":         body,
-            "direction":    direction,
-            "timestamp":    ts,
-            "sender_phone": m.get("sender_phone"),
-            "media_type":   media_type,
-        }
-        if jid not in _name_cache:
-            existing = await db["whatsapp_hub_contacts"].find_one({"jid": jid}, {"display_name": 1})
-            _name_cache[jid] = existing.get("display_name") if existing else None
+        # The chat row shows the newest message of that chat; the name is upgraded as better ones appear.
+        cur = latest.setdefault(jid, {"ts": ts, "m_session": m_session, "is_group": is_group, "phone": phone, "cache": None, "max_ts": ts})
         if is_group:
-            _name_cache[jid] = contact_nm or _name_cache[jid] or "Group"
+            names[jid] = contact_nm or names.get(jid) or "Group"
         else:
-            _name_cache[jid] = _better_name(contact_nm, _name_cache[jid], phone)
+            names[jid] = _better_name(contact_nm, names.get(jid), phone)
+        if cur["cache"] is None or ts >= cur["ts"]:
+            cur.update(ts=ts, m_session=m_session,
+                       cache={"body": body, "direction": direction, "timestamp": ts, "sender_phone": m.get("sender_phone"), "media_type": media_type})
+        cur["max_ts"] = max(cur["max_ts"], ts)
 
-        await db["whatsapp_hub_contacts"].update_one(
+    for part in chunks(new_docs, 400):
+        await db["whatsapp_hub_messages"].insert_many(part, ordered=False)
+    messages_stored = len(new_docs)
+
+    # Chats that only appear through messages: look up the names we did not already have, once.
+    missing = [j for j in latest if j not in names]
+    for part in chunks(missing, 500):
+        for d in await db["whatsapp_hub_contacts"].find({"jid": {"$in": part}}, {"_id": 0, "jid": 1, "display_name": 1}).to_list(len(part) + 5):
+            names.setdefault(d["jid"], d.get("display_name"))
+
+    await gather_limited([
+        db["whatsapp_hub_contacts"].update_one(
             {"jid": jid},
-            {"$set":         {"jid": jid, "phone": phone, "session_id": m_session,
-                              "is_group": is_group,
-                              "display_name": _name_cache[jid],
-                              "latest_message": latest_msg_cache},
-             "$max":         {"last_message_at": ts},
+            {"$set":         {"jid": jid, "phone": v["phone"], "session_id": v["m_session"], "is_group": v["is_group"],
+                              "display_name": names.get(jid) or ("Group" if v["is_group"] else v["phone"]), "latest_message": v["cache"]},
+             "$max":         {"last_message_at": v["max_ts"]},
              "$setOnInsert": {"unread_count": 0}},
-            upsert=True,
-        )
+            upsert=True)
+        for jid, v in latest.items()], 24, "chat previews")
 
-    logger.info("WA Hub bulk-sync: session=%s contacts=%d messages=%d",
-                session_id, contacts_upserted, messages_stored)
+    logger.info("WA Hub bulk-sync: session=%s contacts=%d messages=%d", session_id, contacts_upserted, messages_stored)
     _push_sse("sync", {"session_id": session_id, "contacts": contacts_upserted, "messages": messages_stored})
     return {"ok": True, "contacts_upserted": contacts_upserted, "messages_stored": messages_stored}
 
@@ -702,12 +729,16 @@ async def hub_groups_sync(request: Request):
     session_id = raw.get("session_id", "unknown")
     await _scope_webhook_to_session_company(session_id)
     db = _db()
+    now = datetime.now(timezone.utc)
+    ops = []
     stored = 0
+    seen_groups = set()
     for g in raw.get("groups", []) or []:
         jid = (g.get("jid") or "").strip()
-        if not jid.endswith("@g.us"):
+        if not jid.endswith("@g.us") or jid in seen_groups:
             continue
-        await db["whatsapp_hub_groups"].update_one(
+        seen_groups.add(jid)
+        ops.append(db["whatsapp_hub_groups"].update_one(
             {"jid": jid},
             {"$set": {
                 "jid":          jid,
@@ -717,19 +748,19 @@ async def hub_groups_sync(request: Request):
                 "participants": g.get("participants", []),
                 "created_at":   g.get("created_at"),
                 "session_id":   session_id,
-                "updated_at":   datetime.now(timezone.utc),
+                "updated_at":   now,
             }},
-            upsert=True,
-        )
-        await db["whatsapp_hub_contacts"].update_one(
+            upsert=True))
+        ops.append(db["whatsapp_hub_contacts"].update_one(
             {"jid": jid},
             {"$set":         {"jid": jid, "phone": jid.split("@")[0],
                               "display_name": g.get("subject") or "Group",
                               "is_group": True, "session_id": session_id},
-             "$setOnInsert": {"unread_count": 0, "last_message_at": datetime.now(timezone.utc)}},
-            upsert=True,
-        )
+             "$setOnInsert": {"unread_count": 0, "last_message_at": now}},
+            upsert=True))
         stored += 1
+    # Two writes per group, a couple of dozen at a time (they used to run one after another and timed out).
+    await gather_limited(ops, 24, "group saves")
     return {"ok": True, "groups_stored": stored}
 
 

@@ -1,0 +1,149 @@
+"""WhatsApp Hub: the chats and groups the bridge pushes after a number connects.
+
+The database is far from the app server, so the old row-by-row saving took minutes for a few hundred chats, the bridge
+gave up after 15 seconds and the Hub stayed empty ("0 chats - 0 groups"). These tests pin the results and the speed."""
+import asyncio
+import time
+from datetime import datetime, timezone
+
+import pytest
+
+pytest.importorskip("mongomock_motor")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from backend.tenant_runtime import TenantAwareCollection  # noqa: E402
+from backend.tests.e2e_env import headers, run, seed_company, swapped_database  # noqa: E402
+
+CO, CO2 = "hbx", "hby"
+S1, S2 = "wa_hub_1", "wa_hub_2"
+URL = "/api/whatsapp/hub/webhook/"
+
+
+@pytest.fixture(scope="module")
+def env():
+    with swapped_database("hub_bulk") as e:
+        raw = e[1]
+        for co, name in ((CO, "Hub Co"), (CO2, "Other Firm")):
+            seed_company(raw, co, name)
+            mods = ["finix", "records", "taskosphere"]
+            run(raw.commercial_licenses.update_one({"customer_id": co}, {"$set": {"modules": mods, "licensed_modules": mods, "selected_features": {"records": ["can_view_documents"]}}}))
+        run(raw.whatsapp_sessions.insert_many([{"session_id": S1, "company_id": CO}, {"session_id": S2, "company_id": CO2}]))
+        yield e
+
+
+@pytest.fixture(scope="module")
+def api(env):
+    return TestClient(env[0], raise_server_exceptions=False)
+
+
+def jid(n):
+    return f"91982501{n:04d}@s.whatsapp.net"
+
+
+def count(env, coll, **q):
+    return run(getattr(env[1], coll).count_documents(q))
+
+
+def test_chats_and_messages_are_saved_for_the_right_firm_and_are_idempotent(api, env):
+    run(env[1].whatsapp_hub_contacts.insert_one({"company_id": CO, "jid": jid(1), "display_name": "Ramesh Sharma", "phone": "9825010001", "unread_count": 5, "session_id": S1}))
+    body = {"session_id": S1, "session_label": "Office",
+            "contacts": [{"jid": jid(1), "phone": "9825010001", "display_name": "9825010001", "last_message_at": "2026-12-17T05:00:00Z"},   # worse name must not replace the real one
+                         {"jid": jid(2), "phone": "9825010002", "display_name": "Anita Patel", "last_message_at": "2026-12-17T06:00:00Z"},
+                         {"jid": "120363000000000001@g.us", "display_name": "Sharma Traders - Accounts", "is_group": True}],
+            "messages": [{"jid": jid(2), "message_id": "m1", "body": "old", "timestamp": 1765950000, "direction": "in", "contact_name": "Anita Patel"},
+                         {"jid": jid(2), "message_id": "m2", "body": "newest", "timestamp": 1765960000, "direction": "in"},
+                         {"jid": jid(2), "message_id": "m1", "body": "old again (duplicate id)", "timestamp": 1765950000},
+                         {"jid": jid(3), "message_id": "m3", "body": "from a chat not in the contact list", "timestamp": 1765955000, "contact_name": "Neha Shah"}]}
+    r = api.post(URL + "bulk-sync", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "contacts_upserted": 3, "messages_stored": 3}
+    assert count(env, "whatsapp_hub_contacts", company_id=CO) == 4 and count(env, "whatsapp_hub_contacts", company_id=CO2) == 0
+    c1 = run(env[1].whatsapp_hub_contacts.find_one({"company_id": CO, "jid": jid(1)}))
+    assert c1["display_name"] == "Ramesh Sharma" and c1["unread_count"] == 5
+    c2 = run(env[1].whatsapp_hub_contacts.find_one({"company_id": CO, "jid": jid(2)}))
+    assert c2["display_name"] == "Anita Patel" and c2["latest_message"]["body"] == "newest" and c2["unread_count"] == 0
+    assert run(env[1].whatsapp_hub_contacts.find_one({"company_id": CO, "jid": jid(3)}))["display_name"] == "Neha Shah"
+    assert run(env[1].whatsapp_hub_contacts.find_one({"company_id": CO, "jid": "120363000000000001@g.us"}))["is_group"] is True
+    assert count(env, "whatsapp_hub_messages", company_id=CO) == 3
+    # the very same push again changes nothing and stores no message twice
+    again = api.post(URL + "bulk-sync", json=body).json()
+    assert again["messages_stored"] == 0 and count(env, "whatsapp_hub_messages", company_id=CO) == 3 and count(env, "whatsapp_hub_contacts", company_id=CO) == 4
+
+
+def test_groups_push_saves_groups_and_chats_for_the_right_firm(api, env):
+    groups = [{"jid": f"1203630000000{n:05d}@g.us", "subject": f"Client group {n}", "owner": "x", "participants": [{"jid": jid(n), "phone": f"98250{n:05d}"}]} for n in range(1, 41)]
+    groups.append({"jid": "not-a-group@s.whatsapp.net", "subject": "ignored"})
+    r = api.post(URL + "groups", json={"session_id": S2, "groups": groups})
+    assert r.status_code == 200 and r.json()["groups_stored"] == 40
+    assert count(env, "whatsapp_hub_groups", company_id=CO2) == 40 and count(env, "whatsapp_hub_groups", company_id=CO) == 0
+    assert count(env, "whatsapp_hub_contacts", company_id=CO2, is_group=True) == 40
+    api.post(URL + "groups", json={"session_id": S2, "groups": groups})            # again: still 40, nothing doubled
+    assert count(env, "whatsapp_hub_groups", company_id=CO2) == 40 and count(env, "whatsapp_hub_contacts", company_id=CO2) == 40
+
+
+def test_the_hub_inbox_lists_what_was_pushed(api, env):
+    h = headers(env[2], f"{CO}-admin")
+    inbox = api.get("/api/whatsapp/hub/inbox?limit=50", headers=h).json()
+    assert {jid(1), jid(2), jid(3), "120363000000000001@g.us"} <= {c["jid"] for c in inbox["contacts"]} and inbox["total"] >= 4
+    only_groups = api.get("/api/whatsapp/hub/inbox?groups_only=true", headers=h).json()
+    assert [c["display_name"] for c in only_groups["contacts"]] == ["Sharma Traders - Accounts"]
+
+
+def test_the_same_chat_listed_twice_in_one_push_is_saved_once(api, env):
+    both = [{"jid": jid(77), "display_name": "9825010077", "last_message_at": "2026-12-17T01:00:00Z"},
+            {"jid": jid(77), "display_name": "Mehul Shah", "last_message_at": "2026-12-17T02:00:00Z"}]
+    r = api.post(URL + "bulk-sync", json={"session_id": S1, "contacts": both, "messages": []})
+    assert r.status_code == 200 and r.json()["contacts_upserted"] == 1
+    assert run(env[1].whatsapp_hub_contacts.find_one({"company_id": CO, "jid": jid(77)}))["display_name"] == "Mehul Shah"
+    g = {"jid": "120363000000007777@g.us", "subject": "Twice"}
+    assert api.post(URL + "groups", json={"session_id": S1, "groups": [g, g]}).json()["groups_stored"] == 1
+
+
+@pytest.fixture()
+def slow_database(monkeypatch):
+    """Every write waits 40 ms, like a database far away. One after another, 300 chats would take 12+ seconds."""
+    real = TenantAwareCollection.update_one
+
+    async def slow(self, *a, **k):
+        await asyncio.sleep(0.04)
+        return await real(self, *a, **k)
+    monkeypatch.setattr(TenantAwareCollection, "update_one", slow)
+
+
+def test_a_few_hundred_chats_finish_well_inside_the_bridge_timeout_on_a_slow_database(api, env, slow_database):
+    contacts = [{"jid": jid(1000 + n), "phone": f"98250{n:05d}", "display_name": f"Client {n}", "last_message_at": "2026-12-17T05:00:00Z"} for n in range(389)]
+    t = time.perf_counter()
+    r = api.post(URL + "bulk-sync", json={"session_id": S1, "session_label": "Office", "contacts": contacts, "messages": []})
+    took = time.perf_counter() - t
+    assert r.status_code == 200 and r.json()["contacts_upserted"] == 389
+    assert took < 5, f"389 chats took {took:.1f}s; one after another it would take over 15s"
+    assert count(env, "whatsapp_hub_contacts", company_id=CO) >= 389
+
+
+def test_a_big_groups_push_is_fast_on_a_slow_database(api, env, slow_database):
+    groups = [{"jid": f"1203631{n:08d}@g.us", "subject": f"Group {n}", "participants": [{"jid": jid(n), "phone": "x"}] * 30} for n in range(150)]
+    t = time.perf_counter()
+    r = api.post(URL + "groups", json={"session_id": S1, "groups": groups})
+    took = time.perf_counter() - t
+    assert r.status_code == 200 and r.json()["groups_stored"] == 150
+    assert took < 5, f"150 groups took {took:.1f}s; one after another it would take over 12s"
+
+
+def test_the_depot_group_list_is_fast_on_a_slow_database(api, env, slow_database, monkeypatch):
+    import backend.whatsapp_integration as wi
+    from backend import documents_depot as dd
+
+    async def sessions():
+        return [{"sessionId": S1, "status": "connected"}]
+
+    async def get(path, retries=3):
+        return {"groups": [{"jid": f"1203632{n:08d}@g.us", "subject": f"Live group {n}"} for n in range(120)]}
+    monkeypatch.setattr(wi, "_get_cached_sessions", sessions)
+    monkeypatch.setattr(wi, "_bridge_get", get)
+    dd._last_group_pull.clear()
+    run(env[1].whatsapp_hub_contacts.delete_many({"company_id": CO, "is_group": True}))
+    t = time.perf_counter()
+    r = api.get("/api/documents-depot/groups/options?refresh=true", headers=headers(env[2], f"{CO}-admin"))
+    took = time.perf_counter() - t
+    assert r.status_code == 200 and len([g for g in r.json()["groups"] if g["name"].startswith("Live group")]) == 120
+    assert took < 5, f"120 groups took {took:.1f}s on a slow database"

@@ -291,22 +291,32 @@ function pushSSE(event, data) {
 }
 
 // ── Resilient webhook post (retries on failure) ──────────────────────────────
-async function webhookPost(url, data, description = "webhook") {
+async function webhookPost(url, data, description = "webhook", opts = {}) {
+  // Small notices: 15 s. Big pushes (chats, groups) are given longer, because the backend's database is far away and
+  // saving hundreds of rows takes a few seconds. After a timeout the push is NOT re-sent: the backend is most likely
+  // still saving it, and sending it again only piles more work on it.
+  const timeout = opts.timeoutMs || 15000;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await axios.post(url, data, {
-        timeout: 15000,
+        timeout,
+        maxBodyLength: Infinity, maxContentLength: Infinity,
         // The backend authenticates bridge callbacks with this shared secret.
         headers: BRIDGE_SECRET ? { "X-WA-Bridge-Secret": BRIDGE_SECRET } : {},
       });
-      return;
+      return true;
     } catch (e) {
       const status = e.response?.status;
       console.warn(`[${description}] attempt ${attempt + 1} failed: ${e.message}${status ? ` (HTTP ${status})` : ""}`);
+      if (opts.noRetryOnTimeout && (e.code === "ECONNABORTED" || /timeout/i.test(e.message || ""))) {
+        console.warn(`[${description}] timed out - not sending it again; the backend may still be saving it`);
+        return false;
+      }
       if (attempt < 2) await sleep(2000 * (attempt + 1));
     }
   }
   console.error(`[${description}] All retries exhausted — data NOT delivered to backend. Check BACKEND_URL="${BACKEND_URL}"`);
+  return false;
 }
 
 // ── Media download & save ────────────────────────────────────────────────────
@@ -591,11 +601,18 @@ async function syncHubHistory(sessionId, sessionLabel, chats, messages, contacts
       return;
     }
 
-    await webhookPost(
-      `${BACKEND_URL}/api/whatsapp/hub/webhook/bulk-sync`,
-      { session_id: sessionId, session_label: sessionLabel, contacts: contactPayloads, messages: messagePayloads },
-      `${sessionId}:bulk-sync`
-    );
+    // Send in batches so each request is small and quick to save; a failed batch does not stop the others.
+    const BATCH = 250;
+    const total = Math.max(Math.ceil(contactPayloads.length / BATCH), Math.ceil(messagePayloads.length / BATCH), 1);
+    for (let i = 0; i < total; i++) {
+      await webhookPost(
+        `${BACKEND_URL}/api/whatsapp/hub/webhook/bulk-sync`,
+        { session_id: sessionId, session_label: sessionLabel,
+          contacts: contactPayloads.slice(i * BATCH, (i + 1) * BATCH), messages: messagePayloads.slice(i * BATCH, (i + 1) * BATCH) },
+        `${sessionId}:bulk-sync ${i + 1}/${total}`,
+        { timeoutMs: 90000, noRetryOnTimeout: true }
+      );
+    }
 
     console.log(`[${sessionId}] Hub sync: ${contactPayloads.length} contacts, ${messagePayloads.length} messages → backend`);
     pushSSE("sync", { session_id: sessionId, contacts: contactPayloads.length, messages: messagePayloads.length });
@@ -625,11 +642,15 @@ async function notifyHubGroups(sessionId, sessionLabel, groupsArray) {
     if (!sessions[sessionId].groupSubjects) sessions[sessionId].groupSubjects = {};
     for (const g of payload) sessions[sessionId].groupSubjects[g.jid] = g.subject;
 
-    await webhookPost(
-      `${BACKEND_URL}/api/whatsapp/hub/webhook/groups`,
-      { session_id: sessionId, session_label: sessionLabel, groups: payload },
-      `${sessionId}:groups`
-    );
+    const GBATCH = 40;
+    for (let i = 0; i < payload.length; i += GBATCH) {
+      await webhookPost(
+        `${BACKEND_URL}/api/whatsapp/hub/webhook/groups`,
+        { session_id: sessionId, session_label: sessionLabel, groups: payload.slice(i, i + GBATCH) },
+        `${sessionId}:groups ${Math.floor(i / GBATCH) + 1}/${Math.ceil(payload.length / GBATCH)}`,
+        { timeoutMs: 90000, noRetryOnTimeout: true }
+      );
+    }
   } catch (err) {
     console.warn(`[${sessionId}] notifyHubGroups failed:`, err.message);
   }
@@ -639,7 +660,19 @@ async function notifyHubGroups(sessionId, sessionLabel, groupsArray) {
 // This is the key fix: when history cache is empty (server restart),
 // we actively fetch recent messages from each chat instead of waiting
 // for messaging-history.set which only fires on first fresh login.
+const _syncState = {};
 async function fetchAndSyncLiveHistory(sessionId) {
+  // One sync per number at a time, and not again within 30 s of the last one. Connecting, the app's auto-sync and a
+  // Force Sync click used to start several at once, each sending the same big push, which overloaded the backend.
+  const st = _syncState[sessionId] || (_syncState[sessionId] = { running: false, last: 0 });
+  if (st.running) { console.log(`[${sessionId}] sync already running - skipping a duplicate request`); return false; }
+  if (Date.now() - st.last < 30000) { console.log(`[${sessionId}] synced less than 30 s ago - skipping`); return false; }
+  st.running = true;
+  try { await _fetchAndSyncLiveHistoryOnce(sessionId); return true; }
+  finally { st.running = false; st.last = Date.now(); }
+}
+
+async function _fetchAndSyncLiveHistoryOnce(sessionId) {
   const s = sessions[sessionId];
   if (!s || s.status !== "connected" || !s.socket) return;
 
@@ -983,11 +1016,11 @@ app.post("/sessions/:id/sync", async (req, res) => {
   if (!s || s.status !== "connected" || !s.socket)
     return res.status(503).json({ error: "Session not connected" });
   try {
-    // Always fetch fresh data on explicit sync request
-    await fetchAndSyncLiveHistory(id);
+    // Answer at once: saving a few hundred chats takes a few seconds and the caller should not wait for it.
+    fetchAndSyncLiveHistory(id).catch((e) => console.warn(`[${id}] background sync failed:`, e.message));
     res.json({
       ok: true,
-      message: "Sync triggered — fetching live data from WhatsApp",
+      message: "Sync started — fetching live data from WhatsApp",
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
