@@ -46,6 +46,29 @@ const {
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 
+// ── Crash guard ──────────────────────────────────────────────────────────────
+// Baileys runs some WhatsApp calls in the background, for example asking again for a message it could not decrypt.
+// When WhatsApp answers such a call with an error that nothing is waiting for, Node 20 counts it as an unhandled
+// rejection and ends the whole process. The host restarts it, the number reconnects, the same error comes a few
+// seconds later, and after a handful of restarts the host gives up: every number still looks "connected" in the app
+// but the bridge is down, so no groups, chats or sends work. Those errors do not make the bridge unusable, so log
+// them and carry on. If something really does keep failing (more than 50 faults in a minute) the process still
+// ends so the host restarts it cleanly.
+const _recentFaults = [];
+function _noteFault(kind, err) {
+  const now = Date.now();
+  _recentFaults.push(now);
+  while (_recentFaults.length && now - _recentFaults[0] > 60000) _recentFaults.shift();
+  const text = String((err && (err.stack || err.message)) || err);
+  console.error(`[guard] ${kind} - kept running: ${text.split("\n").slice(0, 3).join(" | ")}`);
+  if (_recentFaults.length > 50) {
+    console.error("[guard] more than 50 faults in a minute - restarting so the host can start clean");
+    process.exit(1);
+  }
+}
+process.on("unhandledRejection", (reason) => _noteFault("unhandledRejection", reason));
+process.on("uncaughtException", (err) => _noteFault("uncaughtException", err));
+
 const FALLBACK_WA_VERSION = [2, 3000, 1023125093];
 
 async function getWAVersion() {

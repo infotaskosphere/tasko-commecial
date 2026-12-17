@@ -262,7 +262,7 @@ function guessClient(groupName, clients) {
   return best?.c || null;
 }
 
-function LinkDialog({ open, onClose, options, editing, preset, onSaved, canUnlink }) {
+function LinkDialog({ open, onClose, options, fetching, editing, preset, onSaved, canUnlink }) {
   const [jid, setJid] = useState('');
   const [clientId, setClientId] = useState('');
   const [picked, setPicked] = useState({});          // phone -> {name, on}
@@ -338,7 +338,7 @@ function LinkDialog({ open, onClose, options, editing, preset, onSaved, canUnlin
             <option value="">Choose a group…</option>
             {choices.map((g) => <option key={g.jid} value={g.jid}>{g.name}</option>)}
           </select>
-          {options && choices.length === 0 && <span className="mt-1 block text-xs text-slate-500">No WhatsApp groups yet. Groups appear after your connected number receives a message in them.</span>}
+          {choices.length === 0 && (fetching || options) && <span className="mt-1 block text-xs text-slate-500">{fetching ? 'Getting the groups of your WhatsApp number…' : (options?.groups_problem || 'No WhatsApp groups found for your number.')}</span>}
         </Field>
         <Field label="Client">
           <select className={inputCls} value={clientId} onChange={(e) => { setClientId(e.target.value); if (!editing) setPicked({}); }}>
@@ -403,6 +403,7 @@ function FolderDialog({ target, onClose, onSaved }) {
 function GroupsPage({ onCount }) {
   const [data, setData] = useState(null);
   const [options, setOptions] = useState(null);
+  const [fetching, setFetching] = useState(false);
   const [folders, setFolders] = useState({});
   const [err, setErr] = useState('');
   const [dlg, setDlg] = useState({ open: false, editing: null, preset: null });
@@ -422,6 +423,14 @@ function GroupsPage({ onCount }) {
   useEffect(() => { load(); }, [load]);
 
   const can = !!data?.can_manage;
+  // Opening the link box asks WhatsApp for the number's current groups, so a group made today is there without waiting for a message.
+  useEffect(() => {
+    if (!dlg.open || !can) return undefined;
+    let live = true;
+    setFetching(true);
+    get('/groups/options?refresh=true').then((o) => { if (live) setOptions(o); }).catch(() => {}).finally(() => { if (live) setFetching(false); });
+    return () => { live = false; };
+  }, [dlg.open, can]);
   const watch = async (g, v) => {
     try { await send('patch', `/groups/${g.id}/watching`, { watching: v }); setData((d) => ({ ...d, items: d.items.map((x) => (x.id === g.id ? { ...x, watching: v } : x)) })); }
     catch (e) { toast.error(errText(e)); }
@@ -479,12 +488,12 @@ function GroupsPage({ onCount }) {
           })}
           {data.items.length === 0 && unlinked.length === 0 && (
             <p className="px-4 py-6 text-sm text-slate-600 dark:text-slate-300">
-              {can ? 'No groups yet. When your connected WhatsApp number receives a message in a client group, the group appears here to be linked.' : 'No groups are linked yet. An Admin or Manager can link them.'}
+              {can ? (options?.groups_problem || 'No groups yet. Your connected WhatsApp number is not in any group.') : 'No groups are linked yet. An Admin or Manager can link them.'}
             </p>
           )}
         </Card>
       )}
-      <LinkDialog open={dlg.open} onClose={() => setDlg((d) => ({ ...d, open: false }))} options={options} editing={dlg.editing} preset={dlg.preset} onSaved={load} canUnlink={can} />
+      <LinkDialog open={dlg.open} onClose={() => setDlg((d) => ({ ...d, open: false }))} options={options} fetching={fetching} editing={dlg.editing} preset={dlg.preset} onSaved={load} canUnlink={can} />
       <FolderDialog target={folderFor} onClose={() => setFolderFor(null)} onSaved={load} />
     </div>
   );

@@ -671,14 +671,105 @@ async def list_groups(current_user: User = Depends(get_current_user)):
     return {"items": [_group_out(r, clients.get(r["client_id"]), is_admin(current_user)) for r in rows], "can_manage": can_manage(current_user)}
 
 
+GROUP_PULL_GAP = 15.0                                  # seconds between live group requests to WhatsApp, per firm and number
+_last_group_pull: Dict[str, float] = {}
+
+
+async def _own_whatsapp_sessions(current_user: User) -> Tuple[List[dict], List[dict]]:
+    """(numbers that belong to this firm and are known to the bridge, those of them that are connected right now)."""
+    from backend import whatsapp_integration as wi
+
+    if is_platform_owner(current_user):
+        company_id = str(getattr(current_user, "company_id", "") or "").strip()
+        scope: dict = {"$or": [{"company_id": company_id}, {"company_id": {"$in": [None, ""]}, "added_by": current_user.id}]} if company_id \
+            else {"company_id": {"$in": [None, ""]}}
+    else:
+        scope = await wi._whatsapp_session_scope_query(current_user)
+    own = {r.get("session_id") for r in await wi._db()["whatsapp_sessions"].find(scope).to_list(100) if r.get("session_id")}
+    bridge = [s for s in await wi._get_cached_sessions() if s.get("sessionId") in own]
+    return bridge, [s for s in bridge if s.get("status") == "connected"]
+
+
+async def _pull_live_groups(current_user: User, honour_gap: bool = True) -> dict:
+    """Ask each connected WhatsApp number of this firm which groups it is in, and save them for this firm.
+
+    The Hub only learns about a group when the bridge pushes it (a message arrives, or a sync runs). If that push never
+    reaches us, or lands without the firm's name on it, the Depot sees no groups even though the number is connected.
+    This asks the bridge directly, so the list never depends on that push. It never raises: the result says what happened.
+    """
+    from backend import whatsapp_integration as wi
+
+    out = {"fetched": 0, "numbers": 0, "problem": None}
+    try:
+        known, connected = await _own_whatsapp_sessions(current_user)
+    except Exception as exc:                          # bridge down, bad config...
+        logger.warning("Depot could not read the WhatsApp numbers: %s", exc)
+        out["problem"] = "WhatsApp could not be reached right now. Try again in a minute."
+        return out
+    if not known:
+        out["problem"] = "No WhatsApp number is set up for your firm yet. Connect one in WhatsApp Hub first."
+        return out
+    if not connected:
+        out["problem"] = "Your WhatsApp number is not connected right now. Open WhatsApp Hub and reconnect it, then try again."
+        return out
+
+    company = str(getattr(current_user, "company_id", "") or "")
+    problems: List[str] = []
+    for sess in connected:
+        sid = str(sess.get("sessionId") or "")
+        key = f"{company}:{sid}"
+        if honour_gap and time.monotonic() - _last_group_pull.get(key, -1e9) < GROUP_PULL_GAP:
+            out["numbers"] += 1
+            continue
+        _last_group_pull[key] = time.monotonic()
+        try:
+            data = await wi._bridge_get(f"/sessions/{sid}/groups", retries=2)
+        except HTTPException as exc:
+            problems.append(str(exc.detail))
+            continue
+        except Exception as exc:
+            problems.append(str(exc))
+            continue
+        out["numbers"] += 1
+        now = datetime.now(timezone.utc)
+        for g in data.get("groups") or []:
+            jid = str(g.get("jid") or "").strip()
+            if not jid.endswith("@g.us"):
+                continue
+            name = (g.get("subject") or "").strip() or "Group"
+            created = g.get("created_at")
+            try:
+                first_seen = datetime.fromtimestamp(float(created), tz=timezone.utc) if created else now
+            except Exception:
+                first_seen = now
+            await db.whatsapp_hub_contacts.update_one(
+                {"jid": jid},
+                {"$set": {"jid": jid, "phone": jid.split("@")[0], "display_name": name, "is_group": True, "session_id": sid},
+                 "$setOnInsert": {"unread_count": 0, "last_message_at": first_seen}},
+                upsert=True)
+            await db.whatsapp_hub_groups.update_one(
+                {"jid": jid},
+                {"$set": {"jid": jid, "subject": name, "description": g.get("description"), "owner": g.get("owner"),
+                          "participants": g.get("participants") or [], "created_at": created, "session_id": sid, "updated_at": now}},
+                upsert=True)
+            out["fetched"] += 1
+    if problems and not out["fetched"]:
+        out["problem"] = "Your number is connected, but WhatsApp did not give its group list (" + problems[0][:140] + "). Try again in a minute."
+    return out
+
+
 @router.get("/groups/options")
-async def group_options(current_user: User = Depends(get_current_user)):
+async def group_options(refresh: bool = Query(False), current_user: User = Depends(get_current_user)):
     _require_manage(current_user)
+    pull: dict = {"fetched": 0, "problem": None}
+    if refresh or not await db.whatsapp_hub_contacts.count_documents({"is_group": True}):
+        pull = await _pull_live_groups(current_user)
     linked = {g["group_jid"] for g in await db.depot_groups.find({}, {"_id": 0, "group_jid": 1}).to_list(1000)}
     groups = await db.whatsapp_hub_contacts.find({"is_group": True}, {"_id": 0, "jid": 1, "display_name": 1, "session_id": 1}).to_list(1000)
     clients = await db.clients.find({}, {"_id": 0, "id": 1, "company_name": 1, "name": 1, "drive_folder_id": 1, "drive_folder_name": 1,
                                          "contact_persons": 1, "phone": 1, "mobile": 1}).to_list(5000)
     return {
+        "groups_problem": None if groups else pull.get("problem") or "This WhatsApp number is not in any group yet.",
         "groups": sorted([{"jid": g["jid"], "name": g.get("display_name") or g["jid"].split("@")[0], "session_id": g.get("session_id"), "linked": g["jid"] in linked} for g in groups],
                          key=lambda x: (x["linked"], x["name"].lower())),
         "clients": sorted([{"id": c["id"], "name": (c.get("company_name") or c.get("name") or "").strip(), "drive_folder_id": c.get("drive_folder_id"),
