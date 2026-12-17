@@ -714,6 +714,11 @@ async def _pull_live_groups(current_user: User, honour_gap: bool = True) -> dict
         out["problem"] = "Your WhatsApp number is not connected right now. Open WhatsApp Hub and reconnect it, then try again."
         return out
 
+    try:   # the firm's own database must keep one copy of each group before more are saved
+        from backend.whatsapp_hub import ensure_hub_indexes_for_request
+        await ensure_hub_indexes_for_request()
+    except Exception as exc:
+        logger.warning("Depot could not prepare the chat indexes: %s", exc)
     company = str(getattr(current_user, "company_id", "") or "")
     problems: List[str] = []
     for sess in connected:
@@ -769,7 +774,12 @@ async def group_options(refresh: bool = Query(False), current_user: User = Depen
     if refresh or not await db.whatsapp_hub_contacts.count_documents({"is_group": True}):
         pull = await _pull_live_groups(current_user)
     linked = {g["group_jid"] for g in await db.depot_groups.find({}, {"_id": 0, "group_jid": 1}).to_list(1000)}
-    groups = await db.whatsapp_hub_contacts.find({"is_group": True}, {"_id": 0, "jid": 1, "display_name": 1, "session_id": 1}).to_list(1000)
+    seen_jids: set = set()
+    groups = []
+    for g in await db.whatsapp_hub_contacts.find({"is_group": True}, {"_id": 0, "jid": 1, "display_name": 1, "session_id": 1}).to_list(5000):
+        if g.get("jid") and g["jid"] not in seen_jids:   # a group is listed once, however many copies were saved
+            seen_jids.add(g["jid"])
+            groups.append(g)
     clients = await db.clients.find({}, {"_id": 0, "id": 1, "company_name": 1, "name": 1, "drive_folder_id": 1, "drive_folder_name": 1,
                                          "contact_persons": 1, "phone": 1, "mobile": 1}).to_list(5000)
     return {

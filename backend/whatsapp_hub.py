@@ -519,12 +519,92 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
             tenant_db = await _tenant_database_for_company(_deps._raw_db, company_id, str((record or {}).get("added_by") or ""))
             if tenant_db:
                 set_authenticated_tenant_database(tenant_db)
+                client = getattr(_db(), "_mongo_client", None)
+                if client is not None:
+                    await _ensure_hub_indexes(client[tenant_db], tenant_db)
         _log_scope_once(session_id, record, company_id, tenant_db)
     except Exception as exc:  # never lose an incoming message over bookkeeping
         logger.warning("Could not scope WhatsApp webhook to a company: %s", exc)
 
 
 _CLAIM_MEMO: Dict[str, float] = {}
+
+
+_INDEXED_DBS: set = set()
+_INDEX_RETRY_AT: Dict[str, float] = {}
+_INDEX_LOCKS: Dict[str, "asyncio.Lock"] = {}
+
+
+async def _remove_duplicate_chats(coll: Any) -> int:
+    """Delete extra copies of a chat/group (same company and jid), keeping the one with a name, then the newest."""
+    rows = await coll.aggregate([
+        {"$match": {"jid": {"$ne": None}}},
+        {"$group": {"_id": {"c": "$company_id", "j": "$jid"}, "k": {"$sum": 1},
+                    "rows": {"$push": {"i": "$_id", "t": {"$ifNull": ["$last_message_at", ""]}, "n": {"$ifNull": ["$display_name", {"$ifNull": ["$subject", ""]}]}}}}},
+        {"$match": {"k": {"$gt": 1}}},
+    ], allowDiskUse=True).to_list(100000)
+    extra: List[Any] = []
+    for grp in rows:
+        keep = max(grp["rows"], key=lambda r: (bool(r.get("n")), str(r.get("t") or ""), str(r["i"])))
+        extra.extend(r["i"] for r in grp["rows"] if r["i"] != keep["i"])
+    for part in chunks(extra, 500):
+        await coll.delete_many({"_id": {"$in": part}})
+    return len(extra)
+
+
+async def _remove_duplicate_messages(coll: Any) -> int:
+    """Delete extra copies of a message (same number and message id)."""
+    rows = await coll.aggregate([
+        {"$match": {"message_id": {"$ne": None}}},
+        {"$group": {"_id": {"s": "$session_id", "m": "$message_id"}, "k": {"$sum": 1}, "ids": {"$push": "$_id"}}},
+        {"$match": {"k": {"$gt": 1}}},
+    ], allowDiskUse=True).to_list(100000)
+    extra: List[Any] = []
+    for grp in rows:
+        keep = max(grp["ids"], key=str)
+        extra.extend(i for i in grp["ids"] if i != keep)
+    for part in chunks(extra, 500):
+        await coll.delete_many({"_id": {"$in": part}})
+    return len(extra)
+
+
+async def _ensure_hub_indexes(database: Any, label: str) -> None:
+    """Give a licensee's own database the Hub indexes the shared database has, after removing the copies that built up
+    without them. A chat is unique within its company; without that rule two pushes arriving together (or a copy made
+    while a push was running) each saved the same group, and every group showed up two or three times."""
+    import time as _time
+    if label in _INDEXED_DBS or _time.monotonic() < _INDEX_RETRY_AT.get(label, 0):
+        return
+    lock = _INDEX_LOCKS.setdefault(label, asyncio.Lock())
+    async with lock:
+        if label in _INDEXED_DBS:
+            return
+        removed = 0
+        try:
+            removed += await _remove_duplicate_chats(database["whatsapp_hub_contacts"])
+            removed += await _remove_duplicate_chats(database["whatsapp_hub_groups"])
+            removed += await _remove_duplicate_messages(database["whatsapp_hub_messages"])
+            for name in ("whatsapp_hub_contacts", "whatsapp_hub_groups"):
+                await database[name].create_index([("company_id", 1), ("jid", 1)], unique=True, background=True, name="uq_company_jid")
+            await database["whatsapp_hub_contacts"].create_index("session_id", background=True)
+            await database["whatsapp_hub_contacts"].create_index([("last_message_at", -1)], background=True)
+            await database["whatsapp_hub_messages"].create_index([("message_id", 1), ("session_id", 1)], background=True, sparse=True)
+            await database["whatsapp_hub_messages"].create_index([("jid", 1), ("timestamp", -1)], background=True)
+            _INDEXED_DBS.add(label)
+        except Exception as exc:
+            _INDEX_RETRY_AT[label] = _time.monotonic() + 300
+            logger.warning("WA Hub: could not finish the chat indexes of database %s (will retry in 5 minutes): %s", label, exc)
+        if removed:
+            logger.info("WA Hub: removed %d duplicate chats/groups/messages from database %s", removed, label)
+
+
+async def ensure_hub_indexes_for_request() -> None:
+    """For the current request: make sure the licensee's own database (if it has one) has the Hub indexes."""
+    from backend.tenant_runtime import authenticated_tenant_database_name
+    name = authenticated_tenant_database_name()
+    client = getattr(_db(), "_mongo_client", None)
+    if name and client is not None:
+        await _ensure_hub_indexes(client[name], name)
 
 
 _RUN_HEAL_IN_BACKGROUND = True
@@ -543,6 +623,7 @@ async def _move_shared_chats_to_own_database(raw: Any, sids: List[str], company:
     if not tenant_name or client is None or not sids:
         return 0
     target = client[tenant_name]
+    await _ensure_hub_indexes(target, tenant_name)
     copied = 0
     for coll in ("whatsapp_hub_contacts", "whatsapp_hub_groups", "whatsapp_hub_messages"):
         while True:
@@ -550,8 +631,15 @@ async def _move_shared_chats_to_own_database(raw: Any, sids: List[str], company:
                 {"session_id": {"$in": sids}, "company_id": company, "moved_to_tenant_db": {"$exists": False}}).to_list(1000)
             if not docs:
                 break
+            to_copy = docs
+            if coll == "whatsapp_hub_messages":   # messages have no unique rule: leave out the ones already there
+                ids = [d.get("message_id") for d in docs if d.get("message_id")]
+                have = {(m.get("session_id"), m.get("message_id")) for m in await target[coll].find(
+                    {"session_id": {"$in": sids}, "message_id": {"$in": ids}}, {"_id": 0, "session_id": 1, "message_id": 1}).to_list(len(ids) + 5)} if ids else set()
+                to_copy = [d for d in docs if (d.get("session_id"), d.get("message_id")) not in have]
             try:
-                await target[coll].insert_many(docs, ordered=False)
+                if to_copy:
+                    await target[coll].insert_many(to_copy, ordered=False)
             except Exception as exc:  # a chat the licensee's database already has (same jid) is refused; the rest are still saved
                 logger.info("WA Hub: some %s were already in the company's own database: %s", coll, str(exc)[:200])
             await raw[coll].update_many({"_id": {"$in": [d["_id"] for d in docs]}}, {"$set": {"moved_to_tenant_db": tenant_name}})
@@ -1066,7 +1154,11 @@ async def hub_inbox(
     def _ts(v):
         return v.isoformat() if isinstance(v, _dt) else v
 
+    seen_chats: set = set()
     for c in contacts:
+        if (c.get("session_id"), c["jid"]) in seen_chats:
+            continue
+        seen_chats.add((c.get("session_id"), c["jid"]))
         # Use the latest_message cached inline on the contact doc (written by both the
         # incoming-message webhook and the bulk-sync handler). This avoids the previous
         # N+1 pattern (one extra DB query per contact) which caused 500ms+ inbox loads.

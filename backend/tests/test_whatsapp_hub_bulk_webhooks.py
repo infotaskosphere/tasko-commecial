@@ -333,3 +333,53 @@ def test_chats_already_saved_in_the_shared_database_are_moved_to_the_firms_own_d
     api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO3}-admin"))
     assert run(own_db.whatsapp_hub_messages.count_documents({"message_id": "old-shared"})) == 1
     assert run(own_db.whatsapp_hub_contacts.count_documents({"jid": jid(310)})) == 1
+
+
+def test_copies_of_a_group_in_a_firms_own_database_are_removed_and_cannot_come_back(api, env, own_db, monkeypatch):
+    """Each group showed two or three times: the firm's own database had no one-copy-per-chat rule."""
+    from backend import whatsapp_hub as hub
+    monkeypatch.setattr(hub, "_RUN_HEAL_IN_BACKGROUND", False)
+    hub._INDEXED_DBS.clear()
+    hub._INDEX_RETRY_AT.clear()
+    g = "120363000000099999@g.us"
+    now = datetime.now(timezone.utc)
+    for name in ("whatsapp_hub_contacts", "whatsapp_hub_groups"):   # a database as it was before the rule existed
+        try:
+            run(own_db[name].drop_index("uq_company_jid"))
+        except Exception:
+            pass
+    run(own_db.whatsapp_hub_contacts.insert_many([
+        {"jid": g, "session_id": S3, "company_id": CO3, "display_name": "Surat Textile Networking", "is_group": True, "last_message_at": now},
+        {"jid": g, "session_id": S3, "company_id": CO3, "display_name": "Surat Textile Networking", "is_group": True, "last_message_at": now},
+        {"jid": g, "session_id": S3, "company_id": CO3, "display_name": "Surat Textile Networking", "is_group": True},
+    ]))
+    run(own_db.whatsapp_hub_messages.insert_many([
+        {"jid": g, "session_id": S3, "company_id": CO3, "message_id": "dup-m", "body": "same message", "timestamp": now},
+        {"jid": g, "session_id": S3, "company_id": CO3, "message_id": "dup-m", "body": "same message", "timestamp": now},
+    ]))
+    assert run(own_db.whatsapp_hub_contacts.count_documents({"jid": g})) == 3
+    # a push for the number prepares the database: copies go, the rule is in place
+    assert api.post(URL + "bulk-sync", json={"session_id": S3, "contacts": [{"jid": jid(901), "display_name": "Someone"}]}).status_code == 200
+    assert run(own_db.whatsapp_hub_contacts.count_documents({"jid": g})) == 1
+    assert run(own_db.whatsapp_hub_messages.count_documents({"message_id": "dup-m"})) == 1
+    from pymongo.errors import DuplicateKeyError
+    with pytest.raises(DuplicateKeyError):
+        run(own_db.whatsapp_hub_contacts.insert_one({"jid": g, "session_id": S3, "company_id": CO3, "display_name": "again"}))
+    # the group appears once in the Hub and in the Depot list
+    got = api.get("/api/whatsapp/hub/inbox?groups_only=true", headers=headers(env[2], f"{CO3}-admin")).json()["contacts"]
+    assert [c["jid"] for c in got].count(g) == 1
+
+
+def test_the_depot_group_list_shows_each_group_once_even_if_copies_were_saved(env):
+    from fastapi.testclient import TestClient
+    from backend import documents_depot as dd
+    raw = env[1]
+    g = "120363000000088888@g.us"
+    run(raw.whatsapp_hub_contacts.insert_many([
+        {"jid": g, "session_id": S1, "company_id": CO, "display_name": "Twice saved", "is_group": True},
+        {"jid": g, "session_id": S1, "company_id": CO, "display_name": "Twice saved", "is_group": True},
+    ]))
+    api = TestClient(env[0], raise_server_exceptions=False)
+    r = api.get("/api/documents-depot/groups/options", headers=headers(env[2], f"{CO}-admin"))
+    assert r.status_code == 200, r.text
+    assert [x["jid"] for x in r.json()["groups"]].count(g) == 1
