@@ -512,48 +512,113 @@ const VisitDetailModal = memo(function VisitDetailModal({ visit, onClose, naviga
   );
 });
 
-const TodoDetailModal = memo(function TodoDetailModal({ todo, onClose, onToggle, onDelete, isDark }) {
+const TodoDetailModal = memo(function TodoDetailModal({ todo, onClose, onToggle, onDelete, onSave, isDark }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle]     = useState('');
+  const [due, setDue]         = useState('');
+  const [saving, setSaving]   = useState(false);
   if (!todo) return null;
   const isCompleted = todo.completed || todo.is_completed === true || todo.status === 'completed';
   const isOD        = todo.due_date && new Date(todo.due_date) < new Date() && !isCompleted;
   const safeDate = (d) => { try { return format(new Date(d), 'EEEE, MMMM d, yyyy'); } catch { return '—'; } };
   const headerGradient = 'linear-gradient(135deg, #0D3B66, #1F6FB2)';
+  const todoId = todo._id || todo.id;
+
+  const startEdit = () => {
+    let current = '';
+    try { current = todo.due_date ? format(new Date(todo.due_date), 'yyyy-MM-dd') : ''; } catch { current = ''; }
+    setTitle(todo.title || ''); setDue(current); setEditing(true);
+  };
+  const quickDate = (days) => { const d = new Date(); d.setDate(d.getDate() + days); setDue(format(d, 'yyyy-MM-dd')); };
+  const save = async () => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) { toast.error('Type what the todo is.'); return; }
+    setSaving(true);
+    try {
+      await onSave(todoId, { title: cleanTitle, due_date: due ? `${due}T00:00:00.000Z` : null });
+      setEditing(false);
+    } catch {
+      toast.error('Could not save the todo. Try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const fieldCls = `w-full h-10 border px-3 text-sm outline-none transition-all focus:border-blue-400 focus:ring-2 focus:ring-blue-100 ${
+    isDark ? 'bg-slate-800 border-slate-600 text-slate-100 focus:ring-blue-900/40' : 'bg-white border-slate-300 text-slate-800'}`;
+  const labelCls = 'block text-[10px] font-bold uppercase tracking-widest mb-1.5 text-slate-400';
+  const chipBtn = (label, onClick, danger) => (
+    <button key={label} type="button" onClick={onClick}
+      className="px-2.5 py-1 text-xs font-semibold border transition-all active:scale-95"
+      style={{ background: isDark ? 'rgba(255,255,255,0.05)' : '#fff', color: danger ? (isDark ? '#F87171' : '#B91C1C') : (isDark ? '#cbd5e1' : '#475569'), borderColor: danger ? (isDark ? '#7F1D1D' : '#FCA5A5') : (isDark ? '#334155' : '#CBD5E1') }}>
+      {label}
+    </button>
+  );
 
   return (
     <DetailModal isDark={isDark} onClose={onClose}
       headerGradient={headerGradient}
-      headerIcon={<CheckSquare className="w-5 h-5 text-white" />}
-      headerEyebrow={isCompleted ? 'Completed Todo' : isOD ? 'Overdue Todo' : 'Todo Details'}
-      headerTitle={todo.title || 'Untitled'}
+      headerIcon={editing ? <Pencil className="w-5 h-5 text-white" /> : <CheckSquare className="w-5 h-5 text-white" />}
+      headerEyebrow={editing ? 'Edit Todo' : isCompleted ? 'Completed Todo' : isOD ? 'Overdue Todo' : 'Todo Details'}
+      headerTitle={(editing ? title : todo.title) || 'Untitled'}
       footer={
-        <>
-          <FooterBtn isDark={isDark}
-            color={isCompleted ? COLORS.amber : COLORS.emeraldGreen}
-            icon={CheckCircle2}
-            label={isCompleted ? 'Mark Pending' : 'Mark Done'}
-            onClick={() => { onToggle(todo._id || todo.id); onClose(); }} />
-          <FooterBtn isDark={isDark} muted icon={X} label="Delete"
-            onClick={() => { onDelete(todo._id || todo.id); onClose(); }} />
-        </>
+        editing ? (
+          <>
+            <FooterBtn isDark={isDark} color={COLORS.emeraldGreen} icon={CheckCircle2} label={saving ? 'Saving…' : 'Save'} onClick={() => { if (!saving) save(); }} />
+            <FooterBtn isDark={isDark} muted icon={X} label="Cancel" onClick={() => setEditing(false)} />
+          </>
+        ) : (
+          <>
+            <FooterBtn isDark={isDark}
+              color={isCompleted ? COLORS.amber : COLORS.emeraldGreen}
+              icon={CheckCircle2}
+              label={isCompleted ? 'Mark Pending' : 'Mark Done'}
+              onClick={() => { onToggle(todoId); onClose(); }} />
+            {onSave && <FooterBtn isDark={isDark} color={COLORS.amber} icon={Pencil} label="Edit" onClick={startEdit} />}
+            <FooterBtn isDark={isDark} muted icon={X} label="Delete"
+              onClick={() => { onDelete(todoId); onClose(); }} />
+          </>
+        )
       }>
-      <div className="flex flex-wrap gap-2">
-        <Chip label={isCompleted ? 'Done' : isOD ? 'Overdue' : 'Pending'}
-          color={isCompleted ? COLORS.emeraldGreen : isOD ? COLORS.coral : '#94A3B8'} />
-        {todo.due_date && <Chip label={isOD ? 'Overdue' : `Due ${safeDate(todo.due_date)}`} color={isOD ? COLORS.coral : COLORS.amber} />}
-      </div>
-      <div className="space-y-3">
-        {todo.due_date && (
-          <MetaRow isDark={isDark} icon={CalendarIcon}
-            iconBg={isOD ? `${COLORS.coral}18` : isDark ? 'rgba(245,158,11,0.2)' : `${COLORS.amber}12`}
-            iconColor={isOD ? COLORS.coral : COLORS.amber}
-            label="Due Date" value={safeDate(todo.due_date)} valueColor={isOD ? COLORS.coral : undefined} />
-        )}
-        {todo.created_at && (
-          <MetaRow isDark={isDark} icon={Clock}
-            iconBg={isDark ? 'rgba(100,116,139,0.2)' : '#f1f5f9'} iconColor="#64748b"
-            label="Created" value={(() => { try { return format(new Date(todo.created_at), 'MMM d, yyyy · h:mm a'); } catch { return '—'; } })()} />
-        )}
-      </div>
+      {editing ? (
+        <div className="space-y-4">
+          <div>
+            <label className={labelCls} htmlFor="todo-edit-title">Todo</label>
+            <input id="todo-edit-title" autoFocus maxLength={200} value={title} onChange={e => setTitle(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter' && !saving) { e.preventDefault(); save(); } }} className={fieldCls} />
+          </div>
+          <div>
+            <label className={labelCls} htmlFor="todo-edit-due">Due date</label>
+            <input id="todo-edit-due" type="date" value={due} onChange={e => setDue(e.target.value)} className={fieldCls} />
+            <div className="flex flex-wrap gap-2 mt-2">
+              {chipBtn('Today', () => quickDate(0))}
+              {chipBtn('Tomorrow', () => quickDate(1))}
+              {chipBtn('In 1 week', () => quickDate(7))}
+              {due && chipBtn('✕ Remove date', () => setDue(''), true)}
+            </div>
+            <p className="text-xs mt-1.5 text-slate-400">Leave it empty if this todo has no due date.</p>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-2">
+            <Chip label={isCompleted ? 'Done' : isOD ? 'Overdue' : 'Pending'}
+              color={isCompleted ? COLORS.emeraldGreen : isOD ? COLORS.coral : '#94A3B8'} />
+            {todo.due_date && <Chip label={isOD ? 'Overdue' : `Due ${safeDate(todo.due_date)}`} color={isOD ? COLORS.coral : COLORS.amber} />}
+          </div>
+          <div className="space-y-3">
+            <MetaRow isDark={isDark} icon={CalendarIcon}
+              iconBg={isOD ? `${COLORS.coral}18` : isDark ? 'rgba(245,158,11,0.2)' : `${COLORS.amber}12`}
+              iconColor={isOD ? COLORS.coral : COLORS.amber}
+              label="Due Date" value={todo.due_date ? safeDate(todo.due_date) : 'Not set'}
+              valueColor={isOD ? COLORS.coral : (todo.due_date ? undefined : '#94A3B8')} />
+            {todo.created_at && (
+              <MetaRow isDark={isDark} icon={Clock}
+                iconBg={isDark ? 'rgba(100,116,139,0.2)' : '#f1f5f9'} iconColor="#64748b"
+                label="Created" value={(() => { try { return format(new Date(todo.created_at), 'MMM d, yyyy · h:mm a'); } catch { return '—'; } })()} />
+            )}
+          </div>
+        </>
+      )}
     </DetailModal>
   );
 });
@@ -1476,7 +1541,7 @@ export default function Dashboard() {
           title: newTodo.trim(),
           status: 'pending',
           due_date: selectedDueDate
-            ? selectedDueDate.toISOString().split('T')[0]
+            ? format(selectedDueDate, 'yyyy-MM-dd')
             : null,
         }),
       });
@@ -1525,6 +1590,18 @@ export default function Dashboard() {
       );
     }
   }, [todosRaw, API_BASE, getAuthHeader]);
+
+  const handleSaveTodo = useCallback(async (id, updates) => {
+    const res = await fetch(`${API_BASE}/todos/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify(updates),
+    });
+    if (!res.ok) throw new Error('save failed');
+    setTodosRaw(prev => prev.map(t => ((t._id || t.id) === id ? { ...t, ...updates } : t)));
+    setSelectedTodo(prev => (prev && (prev._id || prev.id) === id ? { ...prev, ...updates } : prev));
+    toast.success('Todo updated');
+  }, [API_BASE, getAuthHeader]);
 
   const handleDeleteTodo = useCallback(async (id) => {
     setTodosRaw(prev => prev.filter(t => (t._id || t.id) !== id));
@@ -1863,7 +1940,7 @@ export default function Dashboard() {
         {selectedTodo && (
           <TodoDetailModal isDark={isDark} todo={selectedTodo}
             onClose={() => setSelectedTodo(null)}
-            onToggle={handleToggleTodo} onDelete={handleDeleteTodo} />
+            onToggle={handleToggleTodo} onDelete={handleDeleteTodo} onSave={handleSaveTodo} />
         )}
       </AnimatePresence>
       <AnimatePresence>
