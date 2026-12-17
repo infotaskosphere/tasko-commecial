@@ -9,6 +9,8 @@ import ClientPortalHeader from '@/components/layout/ClientPortalHeader.jsx';
 import ClientPortalManager from '@/components/ClientPortalManager.jsx';
 import DocumentUploadCenter from '@/components/DocumentUploadCenter.jsx';
 import BulkPasswordResetTab from '@/components/clientportal/BulkPasswordResetTab.jsx';
+import AutoConnectPanel from '@/components/clientportal/AutoConnectPanel.jsx';
+import { Seg } from '@/components/databridge/ui';
 import {
   Building2, Users, Shield, FileText, ExternalLink,
   Search, Globe, Lock, CreditCard, ClipboardList,
@@ -1374,7 +1376,20 @@ function DocumentsTab({ isDark, isAdmin }) {
      3) Connect it — no new folder is created, the existing one is linked —
         then manage which items inside it are visible/hidden to the client
    ════════════════════════════════════════════════════════════════════════════ */
-function SmartConnectTab({ portalUsers, loading, isDark, isAdmin }) {
+function SmartConnectTab(props) {
+  const [mode, setMode] = useState('auto');
+  return (
+    <div className="space-y-5">
+      <Seg label="Smart Connect mode" value={mode} onChange={setMode} options={[
+        { value: 'auto', label: 'Auto-connect all clients' },
+        { value: 'one', label: 'One client at a time' },
+      ]} />
+      {mode === 'auto' ? <AutoConnectPanel isAdmin={props.isAdmin} /> : <SmartConnectOne {...props} />}
+    </div>
+  );
+}
+
+function SmartConnectOne({ portalUsers, loading, isDark, isAdmin }) {
   /* ── Step state ─────────────────────────────────────────────────── */
   const [step, setStep] = useState(1);          // 1=select client, 2=find folder, 3=manage visibility
 
