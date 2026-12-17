@@ -437,6 +437,22 @@ async def _company_for_unowned_session(raw_db: Any, record: Dict[str, Any]) -> s
     return str(getattr(user, "company_id", "") or "").strip()
 
 
+_SCOPE_LOGGED: Dict[str, float] = {}
+
+
+def _log_scope_once(session_id: str, record: Optional[Dict[str, Any]], company_id: str) -> None:
+    """Say, at most once every five minutes per number, which company the bridge's pushes are saved under."""
+    import time as _time
+    now = _time.monotonic()
+    if now - _SCOPE_LOGGED.get(session_id, -1e9) < 300:
+        return
+    _SCOPE_LOGGED[session_id] = now
+    if record is None:
+        logger.warning("WA Hub webhook: number %s has no record in this app, so its chats cannot be given a company", session_id)
+    else:
+        logger.info("WA Hub webhook: number %s is saved under company %r (added by %r)", session_id, company_id, record.get("added_by"))
+
+
 async def _scope_webhook_to_session_company(session_id: str) -> None:
     """Run this bridge callback inside the company that owns the WhatsApp number.
 
@@ -456,6 +472,7 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
             {"session_id": session_id}, {"_id": 0, "company_id": 1, "added_by": 1}
         )
         company_id = str((record or {}).get("company_id") or "").strip()
+        _log_scope_once(session_id, record, company_id)
         if not company_id and record:
             company_id = await _company_for_unowned_session(_deps._raw_db, record)
             if company_id:
@@ -471,6 +488,59 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
 
 
 _CLAIM_MEMO: Dict[str, float] = {}
+
+
+async def _check_and_repair_hub_rows(raw: Any, current_user: User, company: str, owner: bool) -> int:
+    """Log where this user's numbers and their saved chats sit, and bring chats saved under another company back.
+
+    A chat that belongs to one of the user's own numbers but was saved under a different company is invisible to the
+    user's Hub. Those rows are moved to the user's company (a chat that already exists there is left alone). Never done
+    for the Platform Owner, whose reach is every company.
+    """
+    from backend.whatsapp_integration import _whatsapp_session_scope_query
+
+    scope = await _whatsapp_session_scope_query(current_user)
+    numbers = await raw["whatsapp_sessions"].find(scope, {"_id": 0, "session_id": 1, "company_id": 1, "added_by": 1}).to_list(50)
+    sids = [n["session_id"] for n in numbers if n.get("session_id")]
+    by_company: Dict[str, int] = {}
+    if sids:
+        for row in await raw["whatsapp_hub_contacts"].aggregate(
+                [{"$match": {"session_id": {"$in": sids}}}, {"$group": {"_id": "$company_id", "n": {"$sum": 1}}}]).to_list(50):
+            by_company[str(row.get("_id"))] = int(row.get("n") or 0)
+    logger.info("WA Hub inbox check: user=%s reads_as=%r owner=%s numbers=%s chats_by_company=%s",
+                current_user.id, company, owner,
+                [(n.get("session_id"), n.get("company_id"), n.get("added_by")) for n in numbers], by_company)
+    if owner or not sids or not company:
+        return 0
+
+    moved = 0
+    for coll in ("whatsapp_hub_contacts", "whatsapp_hub_groups"):
+        try:
+            wrong = await raw[coll].find({"session_id": {"$in": sids}, "company_id": {"$ne": company}}, {"_id": 1, "jid": 1}).to_list(5000)
+            if not wrong:
+                continue
+            taken = {d.get("jid") for d in await raw[coll].find(
+                {"company_id": company, "jid": {"$in": [w.get("jid") for w in wrong]}}, {"_id": 0, "jid": 1}).to_list(len(wrong) + 5)}
+            movable = []
+            for w in wrong:
+                if w.get("jid") in taken:
+                    continue
+                taken.add(w.get("jid"))
+                movable.append(w["_id"])
+            for part in chunks(movable, 500):
+                res = await raw[coll].update_many({"_id": {"$in": part}}, {"$set": {"company_id": company}})
+                moved += int(getattr(res, "modified_count", 0) or 0)
+        except Exception as exc:
+            logger.warning("Could not bring %s of the user's numbers back into company %s: %s", coll, company, exc)
+    try:
+        res = await raw["whatsapp_hub_messages"].update_many(
+            {"session_id": {"$in": sids}, "company_id": {"$ne": company}}, {"$set": {"company_id": company}})
+        moved += int(getattr(res, "modified_count", 0) or 0)
+    except Exception as exc:
+        logger.warning("Could not bring messages of the user's numbers back into company %s: %s", company, exc)
+    if moved:
+        logger.info("WA Hub: %d saved chats/messages of the user's numbers were under another company; moved to %s", moved, company)
+    return moved
 
 
 async def _claim_unowned_numbers(current_user: User) -> int:
@@ -519,6 +589,10 @@ async def _claim_unowned_numbers(current_user: User) -> int:
                 except Exception as exc:  # e.g. a chat that already exists in the company: leave the duplicate alone
                     logger.warning("Could not move %s of number %s into company %s: %s", coll, sid, company, exc)
             logger.info("WhatsApp number %s had no company; it and its chats now belong to %s", sid, company)
+        try:
+            claimed += await _check_and_repair_hub_rows(raw, current_user, company, owner)
+        except Exception as exc:  # the check must never undo what was claimed above
+            logger.warning("WA Hub inbox check failed: %s", exc)
         return claimed
     except Exception as exc:
         logger.warning("Could not claim company-less WhatsApp numbers for %s: %s", key, exc)
@@ -798,7 +872,14 @@ async def hub_bulk_sync(request: Request):
             upsert=True)
         for jid, v in latest.items()], 24, "chat previews")
 
-    logger.info("WA Hub bulk-sync: session=%s contacts=%d messages=%d", session_id, contacts_upserted, messages_stored)
+    visible_now = -1
+    if contacts_upserted:
+        try:  # read back inside the same company: proves the chats just saved can be found by that company
+            visible_now = await db["whatsapp_hub_contacts"].count_documents({"session_id": session_id})
+        except Exception as exc:
+            logger.warning("WA Hub bulk-sync read-back failed: %s", exc)
+    logger.info("WA Hub bulk-sync: session=%s contacts=%d messages=%d (found again by the number's company: %d)",
+                session_id, contacts_upserted, messages_stored, visible_now)
     _push_sse("sync", {"session_id": session_id, "contacts": contacts_upserted, "messages": messages_stored})
     return {"ok": True, "contacts_upserted": contacts_upserted, "messages_stored": messages_stored}
 

@@ -177,6 +177,31 @@ def test_a_second_number_is_claimed_even_when_the_hub_already_shows_chats_of_the
     assert run(env[1].whatsapp_sessions.find_one({"session_id": "wa_late_number"}))["company_id"] == CO2
 
 
+def test_chats_of_my_number_saved_under_another_company_are_brought_back_and_other_firms_are_left_alone(api, env):
+    from backend import whatsapp_hub as hub
+    hub._CLAIM_MEMO.clear()
+    run(env[1].whatsapp_sessions.insert_many([
+        {"session_id": "wa_misstamped", "company_id": CO2, "added_by": f"{CO2}-admin"},
+        {"session_id": "wa_other_firm", "company_id": CO, "added_by": f"{CO}-admin"},
+    ]))
+    now = datetime.now(timezone.utc)
+    run(env[1].whatsapp_hub_contacts.insert_many([
+        {"jid": jid(980), "session_id": "wa_misstamped", "company_id": "some-other-company", "display_name": "Wrong company", "is_group": False, "last_message_at": now},
+        {"jid": jid(981), "session_id": "wa_misstamped", "company_id": CO2, "display_name": "Right already", "is_group": False, "last_message_at": now},
+        {"jid": jid(981), "session_id": "wa_misstamped", "company_id": "some-other-company", "display_name": "Duplicate of a right one", "is_group": False, "last_message_at": now},
+        {"jid": jid(982), "session_id": "wa_other_firm", "company_id": CO, "display_name": "Other firm chat", "is_group": False, "last_message_at": now},
+    ]))
+    run(env[1].whatsapp_hub_messages.insert_one({"jid": jid(980), "session_id": "wa_misstamped", "company_id": "some-other-company", "body": "hello", "timestamp": now}))
+    names = {c["display_name"] for c in api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO2}-admin")).json()["contacts"]}
+    names = {c["display_name"] for c in api.get("/api/whatsapp/hub/inbox", headers=headers(env[2], f"{CO2}-admin")).json()["contacts"]}
+    assert "Wrong company" in names and "Right already" in names
+    assert "Other firm chat" not in names
+    # the duplicate of a chat the company already has stays where it was; the other firm's chat is untouched
+    assert run(env[1].whatsapp_hub_contacts.find_one({"display_name": "Duplicate of a right one"}))["company_id"] == "some-other-company"
+    assert run(env[1].whatsapp_hub_contacts.find_one({"display_name": "Other firm chat"}))["company_id"] == CO
+    assert run(env[1].whatsapp_hub_messages.find_one({"jid": jid(980)}))["company_id"] == CO2
+
+
 def test_the_platform_owner_claims_numbers_he_added_or_nobody_added_in_his_own_workspace(env, monkeypatch):
     from types import SimpleNamespace
     from backend import tenant_runtime as tr, whatsapp_hub as hub
