@@ -73,6 +73,7 @@ _MODULE_PAGES = {
     "records": (
         "can_view_all_dsc",
         "can_view_documents",
+        "can_view_documents_depot",
         "can_view_passwords",
         "can_edit_passwords",
         "can_view_all_clients",
@@ -218,6 +219,12 @@ def apply_license_cap(d: Dict[str, Any]) -> Dict[str, Any]:
     role_value = normalized.get("role")
     role_value = getattr(role_value, "value", role_value)
     is_admin = str(role_value or "").strip().lower() == "admin"
+
+    # A page split out of another page follows the old page until an admin saves the Permission Matrix.
+    from backend.modules.people_matrix.permissions.catalog import INHERITED_PERMISSION_FLAGS
+    for new_flag, old_flag in INHERITED_PERMISSION_FLAGS.items():
+        if existing.get(new_flag) is None:
+            existing[new_flag] = bool(existing.get(old_flag))
 
     def cap(flag: str, licensed: bool, strict: bool = False) -> None:
         """License = ceiling, never a grant.

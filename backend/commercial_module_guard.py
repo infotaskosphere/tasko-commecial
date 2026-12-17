@@ -21,7 +21,7 @@ from backend.commercial_licensee_admin import (
     effective_license_module_names,
     TASKOSPHERE_INCLUDED_PAGES,
 )
-from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY
+from backend.modules.people_matrix.permissions.catalog import INHERITED_PERMISSION_FLAGS, MODULE_HIERARCHY
 from backend.commercial_shared_master_data import (
     admin_master_data_kind,
     shared_master_data_kind,
@@ -382,7 +382,8 @@ FEATURE_PREFIXES = {
     "records": {
         "can_view_records_dashboard": ("/records-dashboard",),
         "can_view_all_dsc": ("/dsc",),
-        "can_view_documents": ("/documents", "/documents-depot"),
+        "can_view_documents": ("/documents",),
+        "can_view_documents_depot": ("/documents-depot",),
         "can_view_passwords": ("/passwords",),
         "can_edit_passwords": ("/passwords/manage",),
         "can_view_clients_page": ("/clients",),
@@ -1015,6 +1016,10 @@ def _permission_flag(
 
         if flag in permissions and permissions.get(flag) is not None:
             return bool(permissions.get(flag))
+
+        inherited_from = INHERITED_PERMISSION_FLAGS.get(flag)
+        if inherited_from:
+            return bool(permissions.get(inherited_from))
 
         dashboard_flags = {
             "taskosphere": "can_view_dashboard",

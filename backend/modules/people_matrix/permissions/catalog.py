@@ -80,6 +80,7 @@ MODULE_HIERARCHY = {
             {"flag": "can_view_records_dashboard", "label": "ClientSync Dashboard", "actions": ["view"]},
             {"flag": "can_view_all_dsc", "label": "DSC Register", "actions": ["view", "export"]},
             {"flag": "can_view_documents", "label": "Document Register", "actions": ["view", "export"]},
+            {"flag": "can_view_documents_depot", "label": "Documents Depot", "actions": ["view"]},
             {"flag": "can_view_clients_page", "label": "Clients", "actions": ["view", "create", "edit", "delete", "export"]},
             {"flag": "can_view_passwords", "label": "Password Vault", "actions": ["view", "create", "edit", "delete"]},
             {"flag": "can_view_client_approvals", "label": "Client Approvals", "actions": ["view", "approve", "reject"]},
@@ -156,6 +157,14 @@ LEGACY_PAGE_SELECTION_ALIASES = {
     "proposals": {"can_view_all_leads": ["can_view_proposals_dashboard"], "can_create_quotations": ["can_view_quotations"], "can_manage_client_discussion": ["can_view_client_discussion"]},
     "people_matrix": {"can_view_people_matrix": ["can_view_people_matrix_dashboard"], "can_view_user_page": ["can_view_people_matrix_dashboard"], "can_manage_leave": ["can_view_leave"], "can_manage_payroll": ["can_view_payroll"], "can_manage_hr": ["can_view_hr"], "can_manage_recruitment": ["can_view_recruitment"], "can_view_performance": ["can_view_people_matrix_dashboard"], "can_manage_performance": ["can_view_people_matrix_dashboard"]},
 }
+
+# Pages that used to share another page's permission and are now listed on their own.
+# Until an admin saves the Permission Matrix for a user, the new flag follows the old one (value never set = inherit).
+INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents"}
+# Licences saved before such a page existed keep it when they had the page it came from.
+# A licence saved after (marked with SPLIT_PAGE_MARKER) chooses the page explicitly.
+SPLIT_OUT_LICENSE_PAGES = {"records": {"can_view_documents_depot": "can_view_documents"}}
+SPLIT_PAGE_MARKER = "documents_depot_explicit"
 
 # Pages that come with a licensed module instead of being picked on the licence (e.g. Taskosphere's Activity Tracker).
 # Any module that has at least one licensed page also gets these; each user still needs their admin to tick them.

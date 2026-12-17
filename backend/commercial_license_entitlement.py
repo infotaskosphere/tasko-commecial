@@ -193,7 +193,7 @@ async def _hydrate(user: Any):
     if not license_doc:
         return user
 
-    from backend.commercial_licensee_admin import resolve_license_modules
+    from backend.commercial_licensee_admin import add_split_out_pages, resolve_license_modules
     from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY
 
     modules = list(license_doc.get("modules") or license_doc.get("licensed_modules") or [])
@@ -202,7 +202,7 @@ async def _hydrate(user: Any):
     data["license_id"] = license_doc.get("id")
     data["license_key"] = license_doc.get("license_key")
     data["licensed_modules"] = modules
-    data["selected_features"] = license_doc.get("selected_features") or {}
+    data["selected_features"] = add_split_out_pages(license_doc, license_doc.get("selected_features") or {})
 
     if _is_admin_role(user):
         data["permissions"] = get_all_admin_permissions(license_doc)

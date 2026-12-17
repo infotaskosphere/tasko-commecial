@@ -108,7 +108,7 @@ const ROUTE_PAGE_PREFIXES = {
     ['can_view_records_dashboard', '/records-dashboard'],
     ['can_view_all_dsc', '/dsc'],
     ['can_view_documents', '/documents'],
-    ['can_view_documents', '/documents-depot'],
+    ['can_view_documents_depot', '/documents-depot'],
     ['can_view_clients_page', '/clients'],
     ['can_view_client_approvals', '/client-approvals'],
     ['can_view_passwords', '/passwords'],

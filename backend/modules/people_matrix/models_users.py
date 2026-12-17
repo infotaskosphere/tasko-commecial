@@ -39,6 +39,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_all_clients": True,
           "can_view_all_dsc": True,
           "can_view_documents": True,
+          "can_view_documents_depot": True,
           "can_view_all_duedates": True,
           "can_view_reports": True,
           "can_view_attendance": True,
@@ -170,6 +171,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_all_clients": False,  # Department scope by default; admin-granted override
           "can_view_all_dsc": True,          # Manager can view DSCs
           "can_view_documents": True,        # Records → VIEW (Own + Team)
+          "can_view_documents_depot": True,  # Records → VIEW (Own + Team)
           "can_view_all_duedates": True,     # Compliance Calendar → VIEW (Own + Team)
           "can_view_reports": True,          # Reports → VIEW (Own + Team)
           "can_view_attendance": True,       # Attendance → VIEW (Own + Team)
@@ -276,6 +278,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_all_clients": False,     # ADMIN_GRANTED_ONLY
           "can_view_all_dsc": False,         # ADMIN_GRANTED_ONLY
           "can_view_documents": False,       # ADMIN_GRANTED_ONLY
+          "can_view_documents_depot": False, # ADMIN_GRANTED_ONLY
           "can_view_all_duedates": True,     # Compliance Calendar → VIEW (Own)
           "can_view_reports": True,          # Reports → VIEW (Own)
           "can_view_attendance": True,       # Attendance → VIEW (Own)
@@ -404,6 +407,8 @@ class UserPermissions(BaseModel):
     can_view_all_clients: bool = False
     can_view_all_dsc: bool = False
     can_view_documents: bool = False
+    # None = never set by an admin: the user inherits Document Register (can_view_documents) until the Permission Matrix is saved.
+    can_view_documents_depot: Optional[bool] = None
     can_view_all_duedates: bool = False
     can_view_reports: bool = False
     can_view_attendance: bool = False

@@ -70,7 +70,7 @@ export const PAGE_MATRIX = Object.freeze([
   ["finix", "can_view_accounting_reports", "/reports/ledger-by-code"],
   ["finix", "can_view_accounting_reports", "/reports/finix-dashboard"], ["finix", "can_view_accounting_reports", "/accounting-reports"], ["finix", "can_view_zero_touch_entries", "/zero-touch-entry"], ["finix", "can_view_gst_portal_sync", "/gst-portal-sync"], ["finix", "can_view_accounting_integrity", "/accounting-integrity"], ["finix", "can_view_accounting_reports", "/tax-rules"], ["finix", "can_view_extended_accounts_reports", "/accounting-books"], ["finix", "can_view_extended_accounts_reports", "/day-book"], ["finix", "can_view_extended_accounts_reports", "/cash-bank-book"], ["finix", "can_view_extended_accounts_reports", "/cash-flow"], ["finix", "can_view_extended_accounts_reports", "/outstanding-report"],  ["finix", "can_view_extended_accounts_reports", "/depreciation"], ["finix", "can_view_extended_accounts_reports", "/tds-tcs"], ["finix", "can_view_extended_accounts_reports", "/financial-ratios"], ["finix", "can_view_extended_accounts_reports", "/comparative-report"], ["finix", "can_view_extended_accounts_reports", "/yearly-report"], ["finix", "can_view_extended_accounts_reports", "/opening-balances"], ["finix", "can_view_extended_accounts_reports", "/accounting-audit-trail"], ["finix", "can_view_sale", "/bulk-import"], ["finix", "can_view_extended_accounts_reports", "/due-dates"], ["finix", "can_view_sale", "/import-invoices"], ["finix", "can_view_sale", "/invoicing"], ["finix", "can_view_purchase", "/purchase"], ["finix", "can_view_bank", "/bank-accounts"], ["finix", "can_view_chart_of_accounts", "/chart-of-accounts"], ["finix", "can_manage_chart_of_accounts", "/chart-of-accounts/manage"], ["finix", "can_view_journal_entries", "/journal-entries"], ["finix", "can_post_journal_entries", "/journal-entries/post"], ["finix", "can_view_bank", "/bank-reconciliation"],
   ["compliance", "can_view_compliance_dashboard", "/compliance-dashboard"], ["compliance", "can_view_compliance", "/compliance"], ["compliance", "can_manage_compliance", "/compliance/manage"], ["compliance", "can_view_gst_reconciliation", "/gst-reconciliation"], ["compliance", "can_view_gst_reconciliation", "/gst-sphere"], ["compliance", "can_view_trademark_sphere", "/trademark-sphere"], ["compliance", "can_view_mis_report", "/mis-report"], ["compliance", "can_manage_mis_report", "/mis-report/manage"], ["compliance", "can_view_salary_slips", "/salary-slips"], ["compliance", "can_manage_salary_slips", "/salary-slips/manage"], ["compliance", "can_view_roc_sphere", "/roc-sphere"], ["compliance", "can_view_compliance", "/databridge"], ["compliance", "can_manage_roc_sphere", "/roc-sphere/manage"],
-  ["records", "can_view_records_dashboard", "/records-dashboard"], ["records", "can_view_all_dsc", "/dsc"], ["records", "can_view_documents", "/documents"], ["records", "can_view_documents", "/documents-depot"], ["records", "can_view_passwords", "/passwords"], ["records", "can_edit_passwords", "/passwords/manage"], ["records", "can_view_clients_page", "/clients"], ["records", "can_view_client_approvals", "/client-approvals"], ["records", "can_edit_clients", "/clients/manage"], ["records", "can_approve_clients", "/clients/approve"], ["records", "can_approve_whatsapp_wishes", "/automation/whatsapp"], ["records", "can_approve_email_wishes", "/automation/email"], ["records", "can_access_whatsapp_hub", "/whatsapp-hub"], ["records", "can_view_automation_approvals", "/automation/approvals"],
+  ["records", "can_view_records_dashboard", "/records-dashboard"], ["records", "can_view_all_dsc", "/dsc"], ["records", "can_view_documents", "/documents"], ["records", "can_view_documents_depot", "/documents-depot"], ["records", "can_view_passwords", "/passwords"], ["records", "can_edit_passwords", "/passwords/manage"], ["records", "can_view_clients_page", "/clients"], ["records", "can_view_client_approvals", "/client-approvals"], ["records", "can_edit_clients", "/clients/manage"], ["records", "can_approve_clients", "/clients/approve"], ["records", "can_approve_whatsapp_wishes", "/automation/whatsapp"], ["records", "can_approve_email_wishes", "/automation/email"], ["records", "can_access_whatsapp_hub", "/whatsapp-hub"], ["records", "can_view_automation_approvals", "/automation/approvals"],
   ["proposals", "can_view_proposals_dashboard", "/client-proposals-dashboard"], ["proposals", "can_view_all_leads", "/leads"], ["proposals", "can_view_quotations", "/quotations"], ["proposals", "can_view_client_discussion", "/client-discussion"], ["proposals", "can_manage_client_discussion", "/client-discussion/manage"],
   ["aiweave", "can_view_aiweave", "/aiweave"],
   ["engagex", "can_view_engagex_dashboard", "/engagex"], ["engagex", "can_view_engagex_whatsapp", "/engagex/whatsapp"], ["engagex", "can_view_engagex_mailmaster", "/engagex/mailmaster"],
@@ -123,13 +123,15 @@ export function normalizeModules(user) {
   return result;
 }
 
+export const INHERITED_PERMISSION_FLAGS = Object.freeze({ can_view_documents_depot: "can_view_documents" });
+
 const DASHBOARD_FLAG_BY_MODULE = Object.freeze({ core: "can_access_admin", taskosphere: "can_view_dashboard", finix: "can_view_finix_dashboard", compliance: "can_view_compliance_dashboard", records: "can_view_records_dashboard", proposals: "can_view_proposals_dashboard", people_matrix: "can_view_people_matrix_dashboard", engagex: "can_view_engagex_dashboard", meetrix: "can_view_meetrix" });
 const ALL_PAGE_FLAGS_BY_MODULE = Object.freeze({
   core: ["can_view_user_page", "can_manage_settings", "can_view_security_sessions", "can_view_master_data", "can_view_roles", "can_manage_permissions", "can_manage_master_data", "can_manage_roles"],
   taskosphere: ["can_view_dashboard","can_view_tasks","can_view_todo_dashboard","can_view_attendance","can_view_reminders","can_view_action_center","can_view_client_visits","can_view_client_portal"],
   finix: ["can_view_finix_dashboard","can_view_sale","can_view_purchase","can_view_bank","can_view_journal_entries","can_view_zero_touch_entries","can_view_accounting_reports","can_view_extended_accounts_reports","can_view_gst_portal_sync","can_view_accounting_integrity","can_view_chart_of_accounts"],
   compliance: ["can_view_compliance_dashboard","can_view_compliance","can_view_gst_reconciliation","can_view_trademark_sphere","can_view_roc_sphere","can_view_mis_report","can_view_salary_slips"],
-  records: ["can_view_records_dashboard","can_view_all_dsc","can_view_documents","can_view_clients_page","can_view_passwords","can_view_client_approvals"],
+  records: ["can_view_records_dashboard","can_view_all_dsc","can_view_documents","can_view_documents_depot","can_view_clients_page","can_view_passwords","can_view_client_approvals"],
   proposals: ["can_view_proposals_dashboard","can_view_all_leads","can_view_quotations","can_view_client_discussion"],
   people_matrix: ["can_view_people_matrix_dashboard","can_view_leave","can_view_payroll","can_view_hr","can_view_recruitment"],
   aiweave: ["can_view_aiweave"],
@@ -334,7 +336,12 @@ export function hasEffectivePermission(user, permission) {
   if (permission === "can_view_aiweave") {
     return hasPageLicense(user, "can_view_aiweave", "aiweave");
   }
-  if (!isCommercialTenant(user)) return typeof user.permissions?.[permission] === "boolean" ? user.permissions[permission] : isAdminRole(user);
+  if (!isCommercialTenant(user)) {
+    if (typeof user.permissions?.[permission] === "boolean") return user.permissions[permission];
+    const inheritedFrom = INHERITED_PERMISSION_FLAGS[permission];
+    if (inheritedFrom && typeof user.permissions?.[inheritedFrom] === "boolean") return user.permissions[inheritedFrom];
+    return isAdminRole(user);
+  }
   const moduleEntry = Object.entries(MODULES).find(([, def]) => def.flag === permission);
   if (moduleEntry) return hasModuleAccess(user, moduleEntry[0]);
   const pageEntry = PAGE_MATRIX.find(([, flag]) => flag === permission);
@@ -358,6 +365,12 @@ export function hasEffectivePermission(user, permission) {
     const modDef = MODULES[moduleId];
     if (modDef?.flag && user.permissions?.[modDef.flag] === false) return false;
     if (!hasModuleAccess(user, moduleId)) return false;
+
+    // A page split out of another page (Documents Depot out of Document Register) follows the old page until an admin saves it.
+    const inheritedFrom = INHERITED_PERMISSION_FLAGS[permission];
+    if (inheritedFrom && (user.permissions?.[permission] === undefined || user.permissions?.[permission] === null)) {
+      return user.permissions?.[inheritedFrom] === true;
+    }
 
     // Explicit setting by licensee admin takes precedence
     if (user.permissions?.[permission] !== undefined) {

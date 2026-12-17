@@ -22,8 +22,11 @@ from backend.identity_hierarchy import ensure_licensee_uid, ensure_license_uid, 
 from backend.models import DEFAULT_ROLE_PERMISSIONS, User
 from backend.modules.people_matrix.permissions.catalog import (
     INCLUDED_PAGE_FLAGS,
+    INHERITED_PERMISSION_FLAGS,
     LEGACY_HIDDEN_LICENSE_FLAGS,
     LEGACY_PAGE_SELECTION_ALIASES,
+    SPLIT_OUT_LICENSE_PAGES,
+    SPLIT_PAGE_MARKER,
     MODULE_HIERARCHY,
 )
 
@@ -166,6 +169,24 @@ def resolve_license_modules(license_doc: Dict[str, Any]) -> set[str]:
     return _explicit_license_modules(license_doc) | implied_license_modules(license_doc)
 
 
+def add_split_out_pages(license_doc: Optional[Dict[str, Any]], selected_features: Any) -> Any:
+    """Add pages that were split out of another page (Documents Depot out of Document Register).
+
+    Licences saved before the split keep the new page when they had the old one; a licence saved after it carries
+    SPLIT_PAGE_MARKER and chooses the page itself. Works on the raw per-module page lists that licences store."""
+    if not isinstance(selected_features, dict) or (license_doc or {}).get(SPLIT_PAGE_MARKER):
+        return selected_features
+    out = {key: list(value) if isinstance(value, (list, tuple, set)) else value for key, value in selected_features.items()}
+    for module_id, pages in SPLIT_OUT_LICENSE_PAGES.items():
+        values = out.get(module_id)
+        if not isinstance(values, list):
+            continue
+        for new_flag, old_flag in pages.items():
+            if old_flag in values and new_flag not in values:
+                values.append(new_flag)
+    return out
+
+
 def normalize_license_selected_features(
     license_doc: Optional[Dict[str, Any]],
 ) -> Dict[str, list[str]]:
@@ -302,6 +323,13 @@ def normalize_license_selected_features(
             for canonical_flag in aliases_for_module.get(flag, []):
                 if canonical_flag in all_flags and canonical_flag not in selected:
                     selected.append(canonical_flag)
+
+        # A page that was split out of another page (Documents Depot out of Document Register) stays on for
+        # licences saved before it existed; licences saved after it carry the marker and choose it themselves.
+        if not license_doc.get(SPLIT_PAGE_MARKER):
+            for new_flag, old_flag in SPLIT_OUT_LICENSE_PAGES.get(module_id, {}).items():
+                if old_flag in selected and new_flag in all_flags and new_flag not in selected:
+                    selected.append(new_flag)
 
         normalized[module_id] = selected
 
@@ -519,7 +547,10 @@ def get_tenant_user_permissions(
                 continue
             admin_page_on = bool(admin_perms.get(flag, False))
             # A new user starts without "default_off" pages (Activity Tracker, TM agent codes) until ticked.
-            user_page_on = bool(current.get(flag, False)) if has_existing else (admin_page_on and not page.get("default_off"))
+            user_value = current.get(flag)
+            if user_value is None and flag in INHERITED_PERMISSION_FLAGS:
+                user_value = current.get(INHERITED_PERMISSION_FLAGS[flag])  # never set: follows the page it was split from
+            user_page_on = bool(user_value) if has_existing else (admin_page_on and not page.get("default_off"))
             base[flag] = bool(effective_module_on and admin_page_on and (user_page_on if has_existing else True))
 
             key = f"{module_id}.{flag}"

@@ -54,6 +54,7 @@ export const PAGE_GUIDANCE = {
   // ── Records ──
   can_view_all_dsc: 'Digital Signature Certificate register — holder, expiry and custody.',
   can_view_documents: 'Physical/scanned document register.',
+  can_view_documents_depot: 'Documents Depot: see client requests from linked WhatsApp groups and send the files the rules allow. Admin-only documents still need an Admin.',
   can_view_passwords: 'Read entries in the Password Vault. Highest-risk view right in the app — grant sparingly and review often.',
   can_edit_passwords: 'Add, change and delete vault credentials. Restrict to the vault owner(s).',
   can_view_all_clients: 'See clients belonging to other users, not just their own assignments.',

@@ -43,7 +43,7 @@ import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/Activit
 import { DEFAULT_ROLE_PERMISSIONS, EMPTY_PERMISSIONS } from '@/lib/permissionTemplates';
 import { fetchRoleTemplates } from '@/lib/roleTemplates';
 import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, permTabs, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
-import { isCommercialTenant, isPlatformOwner as checkIsPlatformOwner } from '@/lib/commercialPermissionMatrix';
+import { INHERITED_PERMISSION_FLAGS, isCommercialTenant, isPlatformOwner as checkIsPlatformOwner } from '@/lib/commercialPermissionMatrix';
 
 // ── Brand Colors ─────────────────────────────────────────────────────────────
 const COLORS = {
@@ -306,7 +306,9 @@ const PermissionMatrixSummary = ({ permissions }) => {
 
 const PermToggleRow = ({ permKey, label, desc, icon, permissions, setPermissions }) => {
   const Icon = typeof icon === 'string' ? (PERMISSION_ICON_MAP[icon] || FileText) : icon;
-  const isOn = !!permissions[permKey];
+  // A page split out of another page shows (and starts from) the old page's value until the admin sets it.
+  const inheritedFrom = INHERITED_PERMISSION_FLAGS[permKey];
+  const isOn = permissions[permKey] == null && inheritedFrom ? !!permissions[inheritedFrom] : !!permissions[permKey];
   return (
     <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 sm:px-4 py-3.5 rounded-xl border transition-all min-w-0 overflow-hidden ${
       isOn
@@ -466,6 +468,7 @@ const MODULE_TREE = [
     pages: [
       { permKey: 'can_view_all_dsc',   label: 'DSC Register',      desc: 'View all Digital Signature Certificates',       icon: Fingerprint },
       { permKey: 'can_view_documents', label: 'Document Register', desc: 'Access the physical document register',        icon: FileText },
+      { permKey: 'can_view_documents_depot', label: 'Documents Depot', desc: 'Clients ask for documents in their WhatsApp group and the file is sent from their Drive folder', icon: FileText },
       {
         permKey: 'can_view_all_clients',
         label: 'Clients — Visibility of All Clients',

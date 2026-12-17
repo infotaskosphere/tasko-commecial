@@ -5,6 +5,7 @@ export const GLOBAL_PERMS = [
   { key: 'can_view_all_clients', label: 'Master Client List', desc: 'View all company legal entities', icon: 'Briefcase' },
   { key: 'can_view_all_dsc', label: 'DSC Vault Access', desc: 'View all Digital Signature Certificates', icon: 'Fingerprint' },
   { key: 'can_view_documents', label: 'Document Library', desc: 'Access physical document register', icon: 'FileText' },
+  { key: 'can_view_documents_depot', label: 'Documents Depot', desc: 'Clients ask for documents in WhatsApp groups; files come from their Drive folder', icon: 'FileText' },
   { key: 'can_view_all_duedates', label: 'Compliance Calendar', desc: 'View compliance due dates (embedded in Compliance Tracker)', icon: 'Calendar' },
   { key: 'can_view_reports', label: 'Reports', desc: 'Taskosphere → Activity Tracker → Reports: performance, attendance and task analytics', icon: 'BarChart2' },
   { key: 'can_view_staff_activity', label: 'Team Activity', desc: 'Taskosphere → Activity Tracker → Team Activity: login and desktop activity — their own, plus the people ticked under Cross Visibility → Activity', icon: 'Activity' },
