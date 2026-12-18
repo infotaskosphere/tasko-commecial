@@ -383,3 +383,20 @@ def test_the_depot_group_list_shows_each_group_once_even_if_copies_were_saved(en
     r = api.get("/api/documents-depot/groups/options", headers=headers(env[2], f"{CO}-admin"))
     assert r.status_code == 200, r.text
     assert [x["jid"] for x in r.json()["groups"]].count(g) == 1
+
+
+def test_a_groups_push_tells_open_pages_so_the_group_list_updates_by_itself(api, env):
+    import asyncio as _a
+    from backend import whatsapp_hub as hub
+
+    q: _a.Queue = _a.Queue()
+    hub._sse_queues.append(q)
+    try:
+        r = api.post(URL + "groups", json={"session_id": S1, "groups": [{"jid": "120363000000000077@g.us", "subject": "New client group", "participants": []}]})
+        assert r.status_code == 200 and r.json()["groups_stored"] == 1
+        ev = q.get_nowait()
+        assert ev == {"event": "groups", "data": {"session_id": S1, "groups": 1}}          # nothing about the group or its members is sent
+        api.post(URL + "groups", json={"session_id": S1, "groups": []})
+        assert q.empty()                                                                    # nothing stored, nothing announced
+    finally:
+        hub._sse_queues.remove(q)

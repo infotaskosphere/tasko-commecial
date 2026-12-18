@@ -739,6 +739,7 @@ async def _pull_live_groups(current_user: User, honour_gap: bool = True) -> dict
         out["numbers"] += 1
         now = datetime.now(timezone.utc)
         ops = []
+        live_jids: List[str] = []
         for g in data.get("groups") or []:
             jid = str(g.get("jid") or "").strip()
             if not jid.endswith("@g.us"):
@@ -749,9 +750,10 @@ async def _pull_live_groups(current_user: User, honour_gap: bool = True) -> dict
                 first_seen = datetime.fromtimestamp(float(created), tz=timezone.utc) if created else now
             except Exception:
                 first_seen = now
+            live_jids.append(jid)
             ops.append(db.whatsapp_hub_contacts.update_one(
                 {"jid": jid},
-                {"$set": {"jid": jid, "phone": jid.split("@")[0], "display_name": name, "is_group": True, "session_id": sid},
+                {"$set": {"jid": jid, "phone": jid.split("@")[0], "display_name": name, "is_group": True, "session_id": sid, "left_group": False},
                  "$setOnInsert": {"unread_count": 0, "last_message_at": first_seen}},
                 upsert=True))
             ops.append(db.whatsapp_hub_groups.update_one(
@@ -762,9 +764,17 @@ async def _pull_live_groups(current_user: User, honour_gap: bool = True) -> dict
             out["fetched"] += 1
         # The database is far away: write a couple of dozen rows at a time, not one after another.
         await gather_limited(ops, 24, "group saves")
+        if live_jids:   # a group this number is no longer in is marked, not deleted: its chat stays in the Hub
+            await db.whatsapp_hub_contacts.update_many({"is_group": True, "session_id": sid, "jid": {"$nin": live_jids}}, {"$set": {"left_group": True}})
     if problems and not out["fetched"]:
         out["problem"] = "Your number is connected, but WhatsApp did not give its group list (" + problems[0][:140] + "). Try again in a minute."
     return out
+
+
+def _iso(v: Any) -> Optional[str]:
+    if isinstance(v, datetime):
+        return (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).isoformat()
+    return str(v) if v else None
 
 
 @router.get("/groups/options")
@@ -774,22 +784,52 @@ async def group_options(refresh: bool = Query(False), current_user: User = Depen
     if refresh or not await db.whatsapp_hub_contacts.count_documents({"is_group": True}):
         pull = await _pull_live_groups(current_user)
     linked = {g["group_jid"] for g in await db.depot_groups.find({}, {"_id": 0, "group_jid": 1}).to_list(1000)}
+    hidden = {h["jid"] for h in await db.depot_hidden_groups.find({}, {"_id": 0, "jid": 1}).to_list(5000) if h.get("jid")}
+    members: Dict[str, int] = {}
+    try:   # only the head-count crosses the wire, not every member of every group
+        for r in await db.whatsapp_hub_groups.aggregate([{"$project": {"_id": 0, "jid": 1, "n": {"$cond": [{"$isArray": "$participants"}, {"$size": "$participants"}, 0]}}}]).to_list(5000):
+            members[r["jid"]] = int(r.get("n") or 0)
+    except Exception as exc:                          # the counts are a nicety; the list must still load
+        logger.warning("Depot could not count group members: %s", exc)
     seen_jids: set = set()
     groups = []
-    for g in await db.whatsapp_hub_contacts.find({"is_group": True}, {"_id": 0, "jid": 1, "display_name": 1, "session_id": 1}).to_list(5000):
+    for g in await db.whatsapp_hub_contacts.find({"is_group": True}, {"_id": 0, "jid": 1, "display_name": 1, "session_id": 1, "left_group": 1, "latest_message.timestamp": 1}).to_list(5000):
         if g.get("jid") and g["jid"] not in seen_jids:   # a group is listed once, however many copies were saved
             seen_jids.add(g["jid"])
+            if g.get("left_group") and g["jid"] not in linked:   # the number is no longer in it
+                continue
             groups.append(g)
     clients = await db.clients.find({}, {"_id": 0, "id": 1, "company_name": 1, "name": 1, "drive_folder_id": 1, "drive_folder_name": 1,
                                          "contact_persons": 1, "phone": 1, "mobile": 1}).to_list(5000)
     return {
         "groups_problem": None if groups else pull.get("problem") or "This WhatsApp number is not in any group yet.",
-        "groups": sorted([{"jid": g["jid"], "name": g.get("display_name") or g["jid"].split("@")[0], "session_id": g.get("session_id"), "linked": g["jid"] in linked} for g in groups],
+        "groups": sorted([{"jid": g["jid"], "name": g.get("display_name") or g["jid"].split("@")[0], "session_id": g.get("session_id"), "linked": g["jid"] in linked,
+                           "hidden": g["jid"] in hidden and g["jid"] not in linked, "members": members.get(g["jid"]),
+                           "last_message_at": _iso((g.get("latest_message") or {}).get("timestamp"))} for g in groups],
                          key=lambda x: (x["linked"], x["name"].lower())),
         "clients": sorted([{"id": c["id"], "name": (c.get("company_name") or c.get("name") or "").strip(), "drive_folder_id": c.get("drive_folder_id"),
                             "drive_folder_name": c.get("drive_folder_name"), "people": await _client_people(c)} for c in clients if c.get("id")],
                           key=lambda x: x["name"].lower()),
     }
+
+
+class HideIn(BaseModel):
+    jid: str
+    hidden: bool = True
+
+
+@router.put("/hidden-groups")
+async def set_group_hidden(body: HideIn, current_user: User = Depends(get_current_user)):
+    """Put a group that is not a client group out of the way (or bring it back). Hidden groups are still not watched."""
+    _require_manage(current_user)
+    jid = (body.jid or "").strip()
+    if not jid.endswith("@g.us"):
+        raise HTTPException(400, "That is not a WhatsApp group.")
+    if body.hidden:
+        await db.depot_hidden_groups.update_one({"jid": jid}, {"$set": {"jid": jid, "hidden_by": current_user.id, "hidden_at": now_iso()}}, upsert=True)
+    else:
+        await db.depot_hidden_groups.delete_many({"jid": jid})
+    return {"ok": True, "jid": jid, "hidden": bool(body.hidden)}
 
 
 async def _build_group(body: GroupIn, existing: Optional[dict] = None) -> dict:
@@ -824,6 +864,7 @@ async def link_group(body: GroupIn, current_user: User = Depends(get_current_use
     doc = {"id": str(uuid.uuid4()), **data, "watching": True if body.watching is None else bool(body.watching),
            "created_by": current_user.id, "created_at": now_iso(), "updated_at": now_iso()}
     await db.depot_groups.insert_one(dict(doc))
+    await db.depot_hidden_groups.delete_many({"jid": doc["group_jid"]})
     await audit("group_linked", {"group_jid": doc["group_jid"], "client_id": doc["client_id"]}, current_user)
     return {k: v for k, v in doc.items() if k != "_id"}
 

@@ -4,9 +4,9 @@
 // (the client's saved Drive folder and the hidden-file list); it does not use any Client Portal page.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Check, FileSearch, FolderOpen, Lock, Plus, RefreshCcw, Search } from 'lucide-react';
+import { Check, EyeOff, FileSearch, FolderOpen, Lock, Plus, RefreshCcw, RotateCcw, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
-import api from '@/lib/api';
+import api, { BASE_URL } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext.jsx';
 import { PageHeader } from '@/components/layout/PageHeader';
 import Modal from '@/components/databridge/Modal';
@@ -400,6 +400,50 @@ function FolderDialog({ target, onClose, onSaved }) {
   );
 }
 
+const PAGE_STEP = 50;
+const SORTS = [
+  { value: 'recent', label: 'Recent activity' },
+  { value: 'name', label: 'Name A to Z' },
+  { value: 'members', label: 'Most members' },
+];
+
+function ago(iso) {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '';
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 2) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h ago`;
+  const d = Math.round(h / 24);
+  if (d === 1) return 'yesterday';
+  if (d < 14) return `${d} days ago`;
+  if (d < 60) return `${Math.round(d / 7)} weeks ago`;
+  return `${Math.round(d / 30)} months ago`;
+}
+
+function clock(d) {
+  return d ? d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }) : '';
+}
+
+// The part of a name that matches the search is marked, so it is clear why the group is listed.
+function Hi({ text, q }) {
+  const t = String(text || '');
+  const n = String(q || '').trim().toLowerCase();
+  if (!n) return t;
+  const parts = [];
+  const low = t.toLowerCase();
+  let i = 0;
+  for (let at = low.indexOf(n); at !== -1; at = low.indexOf(n, i)) {
+    if (at > i) parts.push(t.slice(i, at));
+    parts.push(<mark key={at} className="bg-amber-200 px-0.5 text-slate-900">{t.slice(at, at + n.length)}</mark>);
+    i = at + n.length;
+  }
+  parts.push(t.slice(i));
+  return <>{parts}</>;
+}
+
 function GroupsPage({ onCount }) {
   const [data, setData] = useState(null);
   const [options, setOptions] = useState(null);
@@ -408,93 +452,322 @@ function GroupsPage({ onCount }) {
   const [err, setErr] = useState('');
   const [dlg, setDlg] = useState({ open: false, editing: null, preset: null });
   const [folderFor, setFolderFor] = useState(null);
+  const [q, setQ] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [sort, setSort] = useState('recent');
+  const [limit, setLimit] = useState(PAGE_STEP);
+  const [refreshing, setRefreshing] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState(null);
+  const [live, setLive] = useState(false);           // true while the live connection is open; otherwise the list checks every 30 seconds
+  const optionsRef = useRef(null);
+  const foldersRef = useRef({});
+  const busyRef = useRef(false);
+  const lastRef = useRef(0);
+  optionsRef.current = options;
+  foldersRef.current = folders;
 
-  const load = useCallback(async () => {
+  // Shows the groups, and tells the person when new ones turned up (never on the very first load).
+  const takeOptions = useCallback((o, announce) => {
+    const before = optionsRef.current;
+    setOptions(o);
+    setUpdatedAt(new Date());
+    lastRef.current = Date.now();
+    let added = 0;
+    if (before?.groups?.length) {
+      const had = new Set(before.groups.map((g) => g.jid));
+      added = o.groups.filter((g) => !had.has(g.jid)).length;
+      if (announce && added) toast.success(`${added} new ${added === 1 ? 'group' : 'groups'} found`);
+    }
+    return added;
+  }, []);
+
+  const loadFolders = useCallback((items, all) => {
+    items.forEach((g) => {
+      if (!all && foldersRef.current[g.id]) return;
+      if (!g.drive_folder_id) { setFolders((f) => ({ ...f, [g.id]: { status: 'missing' } })); return; }
+      get(`/groups/${g.id}/folder`).then((x) => setFolders((f) => ({ ...f, [g.id]: x }))).catch(() => setFolders((f) => ({ ...f, [g.id]: { status: 'error' } })));
+    });
+  }, []);
+
+  // quiet = a live update: no error banner, folder checks only for groups not seen before.
+  const load = useCallback(async (quiet) => {
+    if (quiet && busyRef.current) return null;      // a live update never piles on top of a load in progress
+    busyRef.current = true;
     try {
       const d = await get('/groups'); setData(d); setErr('');
       if (onCount) onCount(d.items.length);
-      if (d.can_manage) get('/groups/options').then(setOptions).catch(() => setOptions({ groups: [], clients: [] }));
-      d.items.forEach((g) => {
-        if (!g.drive_folder_id) { setFolders((f) => ({ ...f, [g.id]: { status: 'missing' } })); return; }
-        get(`/groups/${g.id}/folder`).then((x) => setFolders((f) => ({ ...f, [g.id]: x }))).catch(() => setFolders((f) => ({ ...f, [g.id]: { status: 'error' } })));
-      });
-    } catch (e) { setErr(errText(e)); }
-  }, [onCount]);
-  useEffect(() => { load(); }, [load]);
+      if (d.can_manage) {
+        try { takeOptions(await get('/groups/options'), quiet); }
+        catch (_) { if (!quiet) setOptions({ groups: [], clients: [] }); }
+      }
+      loadFolders(d.items, !quiet);
+      return d;
+    } catch (e) { if (!quiet) setErr(errText(e)); return null; }
+    finally { busyRef.current = false; }
+  }, [onCount, takeOptions, loadFolders]);
+
+  // Asks WhatsApp itself for the number's current groups (a new group, a renamed one, one the number has left).
+  const refresh = useCallback(async (quiet) => {
+    setRefreshing(true);
+    try {
+      const o = await get('/groups/options', { refresh: true });
+      const added = takeOptions(o, true);          // says "N new groups found" itself
+      if (!quiet && !added) {
+        if (o.groups_problem && !o.groups.length) toast.error(o.groups_problem);
+        else toast.success('Groups are up to date');
+      }
+    } catch (e) { if (!quiet) toast.error(errText(e)); }
+    finally { setRefreshing(false); }
+  }, [takeOptions]);
+
+  useEffect(() => {
+    let on = true;
+    load(false).then((d) => { if (on && d?.can_manage) refresh(true); });   // one quiet check with WhatsApp when the tab opens
+    return () => { on = false; };
+  }, [load, refresh]);
 
   const can = !!data?.can_manage;
   // Opening the link box asks WhatsApp for the number's current groups, so a group made today is there without waiting for a message.
   useEffect(() => {
     if (!dlg.open || !can) return undefined;
-    let live = true;
+    let on = true;
     setFetching(true);
-    get('/groups/options?refresh=true').then((o) => { if (live) setOptions(o); }).catch(() => {}).finally(() => { if (live) setFetching(false); });
-    return () => { live = false; };
+    get('/groups/options?refresh=true').then((o) => { if (on) setOptions(o); }).catch(() => {}).finally(() => { if (on) setFetching(false); });
+    return () => { on = false; };
   }, [dlg.open, can]);
+
+  // Live: the same stream the Hub uses tells this page when a group appears, is renamed or gets a message.
+  // If the stream is not available (or drops), the list checks again every 30 seconds while this tab is open.
+  useEffect(() => {
+    if (!can) return undefined;
+    let es = null; let stopped = false; let retry = null; let poll = null; let soon = null; let wait = 8000;
+    const mine = () => new Set((optionsRef.current?.groups || []).map((g) => g.session_id).filter(Boolean));
+    const later = (ms) => { clearTimeout(soon); soon = setTimeout(() => { if (!document.hidden) load(true); else lastRef.current = 0; }, ms); };
+    const stopPoll = () => { clearInterval(poll); poll = null; };
+    const startPoll = () => { setLive(false); if (!poll) poll = setInterval(() => { if (!document.hidden) load(true); }, 30000); };
+    const connect = async () => {
+      try {
+        const t = await api.post('/whatsapp/hub/events-token', null, { _silent: true, _skipReadyGate: true });
+        const token = t?.data?.stream_token;
+        if (!token) throw new Error('no stream credential');
+        if (stopped) return;
+        es = new EventSource(`${BASE_URL}/whatsapp/hub/events?token=${encodeURIComponent(token)}`, { withCredentials: true });
+        es.addEventListener('connected', () => { wait = 8000; stopPoll(); setLive(true); });
+        const changed = (e) => {                      // a group list or a sync from one of THIS firm's numbers
+          let sid = '';
+          try { sid = JSON.parse(e.data || '{}').session_id || ''; } catch (_) { /* ignore */ }
+          const own = mine();
+          if (!own.size || !sid || own.has(sid)) later(e.type === 'sync' ? 5000 : 1500);
+        };
+        es.addEventListener('groups', changed);
+        es.addEventListener('sync', changed);
+        es.addEventListener('message', (e) => {
+          let m = {};
+          try { m = JSON.parse(e.data || '{}'); } catch (_) { return; }
+          if (!String(m.jid || '').endsWith('@g.us')) return;
+          const own = mine();
+          if (!own.has(m.session_id)) return;       // another firm's number, or nothing to compare with yet
+          if (optionsRef.current?.groups?.some((g) => g.jid === m.jid)) {
+            setOptions((o) => (o ? { ...o, groups: o.groups.map((g) => (g.jid === m.jid ? { ...g, last_message_at: m.timestamp || new Date().toISOString() } : g)) } : o));
+          } else later(3000);                       // a group this page has not seen: fetch it
+        });
+        es.onerror = () => {
+          try { es.close(); } catch (_) { /* ignore */ }
+          es = null; startPoll();
+          if (!stopped) { retry = setTimeout(connect, wait); wait = Math.min(wait * 2, 120000); }
+        };
+      } catch (_) {
+        startPoll();
+        if (!stopped) { retry = setTimeout(connect, wait); wait = Math.min(wait * 2, 120000); }
+      }
+    };
+    startPoll();                                    // until the live stream says it is open, the list is checked every 30 seconds
+    connect();
+    const onShow = () => { if (!document.hidden && Date.now() - lastRef.current > 20000) load(true); };
+    document.addEventListener('visibilitychange', onShow);
+    window.addEventListener('focus', onShow);
+    return () => {
+      stopped = true; clearTimeout(retry); clearTimeout(soon); stopPoll();
+      try { es?.close(); } catch (_) { /* ignore */ }
+      document.removeEventListener('visibilitychange', onShow);
+      window.removeEventListener('focus', onShow);
+    };
+  }, [can, load]);
+
   const watch = async (g, v) => {
     try { await send('patch', `/groups/${g.id}/watching`, { watching: v }); setData((d) => ({ ...d, items: d.items.map((x) => (x.id === g.id ? { ...x, watching: v } : x)) })); }
     catch (e) { toast.error(errText(e)); }
   };
-  const unlinked = (options?.groups || []).filter((g) => !g.linked).slice(0, 20);
-  const cols = 'grid-cols-1 lg:grid-cols-[2.2fr_1.9fr_1fr_1.3fr_1.6fr_auto]';
+  const hide = async (jid, hidden) => {
+    try {
+      await send('put', '/hidden-groups', { jid, hidden });
+      setOptions((o) => (o ? { ...o, groups: o.groups.map((g) => (g.jid === jid ? { ...g, hidden } : g)) } : o));
+      toast.success(hidden ? 'Hidden. You can bring it back under Hidden.' : 'Shown again.');
+    } catch (e) { toast.error(errText(e)); }
+  };
+
+  // Every row of the list, with the words people search on.
+  const rows = useMemo(() => {
+    const byJid = new Map((options?.groups || []).map((g) => [g.jid, g]));
+    const linked = (data?.items || []).map((g) => {
+      const i = byJid.get(g.group_jid);
+      return { kind: 'linked', key: g.id, g, name: g.group_name || g.group_jid, members: i?.members, last: i?.last_message_at, words: [g.group_name, g.client_name, g.drive_folder_name] };
+    });
+    const unlinked = (options?.groups || []).filter((g) => !g.linked).map((u) => {
+      const c = guessClient(u.name, options.clients);
+      return { kind: 'unlinked', key: u.jid, u, c, name: u.name, members: u.members, last: u.last_message_at, hidden: !!u.hidden, words: [u.name, c?.name] };
+    });
+    return { linked, unlinked };
+  }, [options, data]);
+  const counts = { linked: rows.linked.length, unlinked: rows.unlinked.filter((r) => !r.hidden).length, hidden: rows.unlinked.filter((r) => r.hidden).length };
+  counts.all = counts.linked + counts.unlinked;
+
+  const needle = q.trim().toLowerCase();
+  const matches = (r) => !needle || r.words.some((w) => String(w || '').toLowerCase().includes(needle));
+  const order = (a, b) => {
+    if (sort === 'name') return a.name.localeCompare(b.name);
+    if (sort === 'members') return (b.members || 0) - (a.members || 0) || a.name.localeCompare(b.name);
+    const x = a.last ? new Date(a.last).getTime() : 0; const y = b.last ? new Date(b.last).getTime() : 0;
+    return y - x || a.name.localeCompare(b.name);
+  };
+  const shownRows = useMemo(() => {
+    const linkedRows = filter === 'unlinked' || filter === 'hidden' ? [] : [...rows.linked].filter(matches).sort(order);
+    const pool = filter === 'linked' ? [] : rows.unlinked.filter((r) => (filter === 'hidden' ? r.hidden : !r.hidden));
+    return [...linkedRows, ...pool.filter(matches).sort(order)];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, filter, needle, sort]);
+  useEffect(() => { setLimit(PAGE_STEP); }, [filter, needle, sort]);
+  const visible = shownRows.slice(0, limit);
+  const left = shownRows.length - visible.length;
+
+  const cols = 'grid-cols-1 lg:grid-cols-[2.2fr_1.9fr_1fr_1.3fr_1.6fr_150px]';
+  const sub = (r) => [r.members > 0 ? `${r.members} ${r.members === 1 ? 'member' : 'members'}` : '', r.last ? `last message ${ago(r.last)}` : ''].filter(Boolean).join(' · ');
+  const nothing = !data ? null
+    : needle ? `No group matches “${q.trim()}”. Try fewer letters${can ? ', or press Refresh if the group is new' : ''}.`
+      : filter === 'hidden' ? 'No hidden groups.'
+        : filter === 'linked' ? 'No group is linked yet.'
+          : filter === 'unlinked' ? (counts.all ? 'Every group is linked.' : (options?.groups_problem || 'No groups yet. Your connected WhatsApp number is not in any group.'))
+            : can ? (options?.groups_problem || 'No groups yet. Your connected WhatsApp number is not in any group.') : 'No groups are linked yet. An Admin or Manager can link them.';
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-xs text-slate-500">Only linked groups are watched. Every other group is left alone.</span>
-        {can && <Btn kind="navy" icon={Plus} onClick={() => setDlg({ open: true, editing: null, preset: null })}>Link a group</Btn>}
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full sm:w-[360px]">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text" inputMode="search" aria-label="Search groups" data-testid="groups-search"
+            className={cx(inputCls, 'pr-8')} style={{ paddingLeft: 30 }}
+            placeholder={can ? 'Search groups, clients or Drive folders…' : 'Search linked groups…'}
+            value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQ(''); }}
+          />
+          {q && <button type="button" data-no-save="1" aria-label="Clear search" onClick={() => setQ('')} className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center text-slate-500 hover:text-slate-900"><X className="h-3.5 w-3.5" /></button>}
+        </div>
+        {can && (
+          <Seg label="Show" value={filter} onChange={setFilter} options={[
+            { value: 'all', label: 'All', count: counts.all },
+            { value: 'linked', label: 'Linked', count: counts.linked },
+            { value: 'unlinked', label: 'Not linked', count: counts.unlinked },
+            { value: 'hidden', label: 'Hidden', count: counts.hidden },
+          ]} />
+        )}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {can && <Btn icon={RefreshCcw} busy={refreshing} onClick={() => refresh(false)}>Refresh</Btn>}
+          {can && <Btn kind="navy" icon={Plus} onClick={() => setDlg({ open: true, editing: null, preset: null })}>Link a group</Btn>}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span>
+          {needle ? `${shownRows.length} of ${filter === 'all' ? counts.all : filter === 'linked' ? counts.linked : filter === 'unlinked' ? counts.unlinked : counts.hidden} groups match “${q.trim()}”`
+            : filter === 'hidden' ? 'Hidden groups are not watched and are left out of the other lists.'
+              : 'Only linked groups are watched. Every other group is left alone.'}
+        </span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {can && updatedAt && (
+          <span className="flex items-center gap-1.5 whitespace-nowrap text-slate-600 dark:text-slate-300" data-testid="groups-live">
+            <span aria-hidden="true" className={cx('inline-block h-2 w-2', live ? 'bg-green-600' : 'bg-amber-500')} />
+            {live ? 'Live' : 'Checks every 30 seconds'} · updated {clock(updatedAt)}
+          </span>
+        )}
+        <label className="flex items-center gap-2">
+          <span>Sort</span>
+          <select aria-label="Sort groups" value={sort} onChange={(e) => setSort(e.target.value)} className="h-7 border border-slate-300 bg-white px-2 text-xs text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">
+            {SORTS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
+        </div>
       </div>
       {err && <Note tone="red">{err}</Note>}
       {data && (
         <Card padded={false}>
           <div className={cx('hidden items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:border-slate-700 dark:bg-slate-900 lg:grid', cols)}>
-            <div>WhatsApp group</div><div>Client</div><div>Who can ask</div><div>Watching</div><div>Drive folder</div><div className="w-[84px]" />
+            <div>WhatsApp group</div><div>Client</div><div>Who can ask</div><div>Watching</div><div>Drive folder</div><div className="w-[150px]" />
           </div>
-          {data.items.map((g, i) => {
-            const f = folders[g.id];
-            const n = g.anyone ? 'Anyone' : `${g.requesters.length} ${g.requesters.length === 1 ? 'person' : 'people'}`;
-            return (
-              <div key={g.id} className={cx('grid items-center gap-3 px-4 py-3 text-[13px]', cols, i > 0 && 'border-t border-slate-100 dark:border-slate-700')}>
-                <div className="min-w-0 break-words font-bold text-slate-900 dark:text-slate-100">{g.group_name || g.group_jid}</div>
-                <div className="min-w-0 break-words text-slate-800 dark:text-slate-200">{g.client_name}</div>
-                <div className="text-slate-600 dark:text-slate-300">{n}</div>
-                <div><SquareSwitch on={g.watching} disabled={!can} onChange={(v) => watch(g, v)} label={g.watching ? 'Watching' : 'Not watching'} /></div>
-                <div>
-                  {!f ? <span className="text-xs text-slate-400">Checking…</span>
-                    : f.status === 'found' ? <Chip tone="green"><Check className="h-3 w-3" /> Found · {f.files}{f.capped ? '+' : ''} files</Chip>
-                      : f.status === 'error' ? <Chip tone="amber">Could not read Drive</Chip>
-                        : <Chip tone="amber">Folder not set</Chip>}
-                </div>
-                <div className="flex justify-start lg:w-[84px] lg:justify-end">
-                  {can && (f?.status === 'missing'
-                    ? <Btn small kind="navy" onClick={() => setFolderFor(g)}>Set folder</Btn>
-                    : <Btn small onClick={() => setDlg({ open: true, editing: g, preset: null })}>Edit</Btn>)}
-                </div>
+          {visible.map((r, i) => {
+            const line = cx('grid items-center gap-3 px-4 py-3 text-[13px]', cols, i > 0 && 'border-t border-slate-100 dark:border-slate-700');
+            const name = (
+              <div className="min-w-0">
+                <div className="break-words font-bold text-slate-900 dark:text-slate-100"><Hi text={r.name} q={q} /></div>
+                {sub(r) && <div className="mt-0.5 text-[11.5px] font-normal text-slate-500 dark:text-slate-400">{sub(r)}</div>}
               </div>
             );
-          })}
-          {can && unlinked.map((u) => {
-            const c = options ? guessClient(u.name, options.clients) : null;
+            if (r.kind === 'linked') {
+              const g = r.g; const f = folders[g.id];
+              const n = g.anyone ? 'Anyone' : `${g.requesters.length} ${g.requesters.length === 1 ? 'person' : 'people'}`;
+              return (
+                <div key={r.key} className={line}>
+                  {name}
+                  <div className="min-w-0 break-words text-slate-800 dark:text-slate-200"><Hi text={g.client_name} q={q} /></div>
+                  <div className="text-slate-600 dark:text-slate-300">{n}</div>
+                  <div><SquareSwitch on={g.watching} disabled={!can} onChange={(v) => watch(g, v)} label={g.watching ? 'Watching' : 'Not watching'} /></div>
+                  <div>
+                    {!f ? <span className="text-xs text-slate-400">Checking…</span>
+                      : f.status === 'found' ? <Chip tone="green"><Check className="h-3 w-3" /> Found · {f.files}{f.capped ? '+' : ''} files</Chip>
+                        : f.status === 'error' ? <Chip tone="amber">Could not read Drive</Chip>
+                          : <Chip tone="amber">Folder not set</Chip>}
+                  </div>
+                  <div className="flex justify-start lg:w-[150px] lg:justify-end">
+                    {can && (f?.status === 'missing'
+                      ? <Btn small kind="navy" onClick={() => setFolderFor(g)}>Set folder</Btn>
+                      : <Btn small onClick={() => setDlg({ open: true, editing: g, preset: null })}>Edit</Btn>)}
+                  </div>
+                </div>
+              );
+            }
             return (
-              <div key={u.jid} className={cx('grid items-center gap-3 border-t border-slate-100 px-4 py-3 text-[13px] dark:border-slate-700', cols)}>
-                <div className="min-w-0 break-words font-bold text-slate-900 dark:text-slate-100">{u.name}</div>
+              <div key={r.key} className={line}>
+                {name}
                 <div className="flex flex-wrap items-center gap-2 text-slate-500 lg:col-span-3">
-                  {c && <Chip tone="blue">Looks like {c.name}</Chip>}
-                  <span className="text-xs">Not linked yet, so requests here are ignored.</span>
+                  {r.hidden ? <span className="text-xs">Hidden. Requests here are ignored.</span> : (
+                    <>
+                      {r.c && <Chip tone="blue">Looks like <Hi text={r.c.name} q={q} /></Chip>}
+                      <span className="text-xs">Not linked yet, so requests here are ignored.</span>
+                    </>
+                  )}
                 </div>
                 <div />
-                <div className="flex justify-start lg:w-[84px] lg:justify-end"><Btn small kind="green" icon={Check} onClick={() => setDlg({ open: true, editing: null, preset: { jid: u.jid, clientId: c?.id || '' } })}>Link</Btn></div>
+                <div className="flex flex-wrap justify-start gap-1.5 lg:w-[150px] lg:justify-end">
+                  {r.hidden
+                    ? <Btn small icon={RotateCcw} onClick={() => hide(r.u.jid, false)}>Show again</Btn>
+                    : (
+                      <>
+                        <Btn small kind="green" icon={Check} onClick={() => setDlg({ open: true, editing: null, preset: { jid: r.u.jid, clientId: r.c?.id || '' } })}>Link</Btn>
+                        <Btn small icon={EyeOff} aria-label={`Hide ${r.name}`} title="Hide this group" onClick={() => hide(r.u.jid, true)}>Hide</Btn>
+                      </>
+                    )}
+                </div>
               </div>
             );
           })}
-          {data.items.length === 0 && unlinked.length === 0 && (
-            <p className="px-4 py-6 text-sm text-slate-600 dark:text-slate-300">
-              {can ? (options?.groups_problem || 'No groups yet. Your connected WhatsApp number is not in any group.') : 'No groups are linked yet. An Admin or Manager can link them.'}
-            </p>
+          {left > 0 && (
+            <div className="border-t border-slate-200 px-4 py-3 text-center dark:border-slate-700">
+              <Btn onClick={() => setLimit((n) => n + PAGE_STEP)}>Show {Math.min(PAGE_STEP, left)} more <span className="font-medium text-slate-400">({left} left)</span></Btn>
+            </div>
           )}
+          {shownRows.length === 0 && <p className="px-4 py-6 text-sm text-slate-600 dark:text-slate-300">{nothing}</p>}
         </Card>
       )}
-      <LinkDialog open={dlg.open} onClose={() => setDlg((d) => ({ ...d, open: false }))} options={options} fetching={fetching} editing={dlg.editing} preset={dlg.preset} onSaved={load} canUnlink={can} />
-      <FolderDialog target={folderFor} onClose={() => setFolderFor(null)} onSaved={load} />
+      <LinkDialog open={dlg.open} onClose={() => setDlg((d) => ({ ...d, open: false }))} options={options} fetching={fetching} editing={dlg.editing} preset={dlg.preset} onSaved={() => load(false)} canUnlink={can} />
+      <FolderDialog target={folderFor} onClose={() => setFolderFor(null)} onSaved={() => load(false)} />
     </div>
   );
 }

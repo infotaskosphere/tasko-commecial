@@ -882,6 +882,7 @@ async def hub_incoming_message(request: Request):
             "is_group": is_group,
             "last_message_at": ts,
             "session_id": session_id,
+            **({"left_group": False} if is_group else {}),   # a message arrived, so the number is in this group
             # Cache latest message inline — eliminates the N+1 per-contact query in GET /inbox
             "latest_message": {
                 "body":         body,
@@ -1109,12 +1110,14 @@ async def hub_groups_sync(request: Request):
             {"jid": jid},
             {"$set":         {"jid": jid, "phone": jid.split("@")[0],
                               "display_name": g.get("subject") or "Group",
-                              "is_group": True, "session_id": session_id},
+                              "is_group": True, "session_id": session_id, "left_group": False},
              "$setOnInsert": {"unread_count": 0, "last_message_at": now}},
             upsert=True))
         stored += 1
     # Two writes per group, a couple of dozen at a time (they used to run one after another and timed out).
     await gather_limited(ops, 24, "group saves")
+    if stored:
+        _push_sse("groups", {"session_id": session_id, "groups": stored})   # pages showing the group list update by themselves
     return {"ok": True, "groups_stored": stored}
 
 
