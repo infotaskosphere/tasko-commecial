@@ -268,6 +268,11 @@ def _safe(doc: dict) -> dict:
     return out
 
 
+def _is_favorite(contact: Optional[dict], user: User) -> bool:
+    """True when this person has starred the chat. Favourites are personal, so the list of people is never sent out."""
+    return bool(contact and user.id in (contact.get("favorited_by") or []))
+
+
 def _db():
     from backend.server import db
     return db
@@ -1449,6 +1454,7 @@ async def hub_inbox(
     include_groups: bool = True,
     groups_only: bool = False,
     archived: bool = False,
+    favorites_only: bool = False,
     limit: int = 200,
     skip: int = 0,
     current_user: User = Depends(get_current_user),
@@ -1459,6 +1465,8 @@ async def hub_inbox(
     filt: Dict[str, Any] = {}
     if session_id:  filt["session_id"]   = session_id
     if unread_only: filt["unread_count"] = {"$gt": 0}
+    # Favourites are personal: this matches only the chats the person asking has starred.
+    if favorites_only: filt["favorited_by"] = current_user.id
     filt["archived"] = True if archived else {"$ne": True}
     if groups_only:
         filt["is_group"] = True
@@ -1503,6 +1511,7 @@ async def hub_inbox(
             "profile_pic_url": c.get("profile_pic_url"),
             "archived":        bool(c.get("archived")),
             "starred":         bool(c.get("starred")),
+            "favorite":        _is_favorite(c, current_user),
             "latest_message": {
                 "body":         cached_latest.get("body", "") if cached_latest else "",
                 "direction":    cached_latest.get("direction", "in") if cached_latest else "in",
@@ -1659,8 +1668,13 @@ async def hub_conversation(
 
     logger.info("WA Hub conversation: jid=%s messages_found=%d%s", contact_jid, len(msgs), " (newer only)" if newer_only else "")
 
+    shown = _safe(contact) if contact else None
+    if shown is not None:
+        shown.pop("favorited_by", None)               # other people's favourites are private
+        shown["favorite"] = _is_favorite(contact, current_user)
+
     return {
-        "contact":  _safe(contact) if contact else None,
+        "contact":  shown,
         "is_group": bool(contact and contact.get("is_group")),
         "messages": [_format_message(m) for m in msgs],
     }
@@ -1854,6 +1868,32 @@ async def hub_archive_conversation(
     db = _db()
     await db["whatsapp_hub_contacts"].update_one({"jid": contact_jid}, {"$set": {"archived": archived}})
     return {"ok": True, "archived": archived}
+
+
+# ── Favourite ────────────────────────────────────────────────────────────────
+
+@router.patch("/conversations/{contact_jid:path}/favorite")
+async def hub_favorite_conversation(
+    contact_jid: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Star or un-star a chat for the person asking. Each person keeps their own favourites."""
+    if not await _has_hub_access(current_user):
+        raise HTTPException(403, "No access")
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    favorite = bool(data.get("favorite", True))
+    # A chat is one record per company (whichever number it arrived on), so the chat id alone finds it.
+    change = {"$addToSet": {"favorited_by": current_user.id}} if favorite else {"$pull": {"favorited_by": current_user.id}}
+    done = await _db()["whatsapp_hub_contacts"].update_many({"jid": contact_jid}, change)
+    if not done.matched_count:
+        raise HTTPException(404, "Chat not found")
+    return {"ok": True, "favorite": favorite}
 
 
 # ── Star message ─────────────────────────────────────────────────────────────

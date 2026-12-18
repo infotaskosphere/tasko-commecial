@@ -70,6 +70,8 @@ const WA = {
   dInputBg:      '#2a3942',
 };
 
+const FAV = '#f59e0b';   // favourite star
+
 const SESSION_COLORS = [
   '#00a884','#3b82f6','#8b5cf6','#f59e0b',
   '#ef4444','#06b6d4','#ec4899','#84cc16',
@@ -314,9 +316,9 @@ function AttachPreview({ att, caption, onCaptionChange, onRemove, isDark }) {
 function DateSep({ ts, isDark }) {
   return (
     <div style={{ display:'flex', justifyContent:'center', margin:'12px 0 6px' }}>
-      <span style={{ background:isDark?'#182229':'rgba(11,20,26,0.6)', color:isDark?'#e9edef':'#54656f',
+      <span style={{ background:isDark?'#182229':'#ffffff', color:isDark?'#e9edef':'#54656f',
         fontSize:12, fontWeight:500, padding:'4px 10px', borderRadius:8,
-        boxShadow:'0 1px 2px rgba(11,20,26,0.08)', backdropFilter:'blur(4px)' }}>
+        boxShadow:isDark?'0 1px 2px rgba(11,20,26,0.08)':'0 1px 2px rgba(11,20,26,0.18)', backdropFilter:'blur(4px)' }}>
         {fmtDateSep(ts)}
       </span>
     </div>
@@ -793,7 +795,7 @@ function Bubble({ msg, prev, next, isDark, sessionColorMap, isGrp, multiSession,
 }
 
 // ── Chat list item ────────────────────────────────────────────────────────────
-function ChatItem({ contact, active, onClick, onArchiveToggle, sessionColorMap, contactNameByPhone, sessions, isDark }) {
+function ChatItem({ contact, active, onClick, onArchiveToggle, onFavoriteToggle, sessionColorMap, contactNameByPhone, sessions, isDark }) {
   const [hover, setHover] = useState(false);
   const name    = getDisplayName(contact);
   const preview = contact.latest_message?.body || '';
@@ -814,7 +816,7 @@ function ChatItem({ contact, active, onClick, onArchiveToggle, sessionColorMap, 
       <button onClick={onClick} style={{ flex:1, display:'flex', alignItems:'center', gap:0, padding:'0', textAlign:'left', background:'none', border:'none', cursor:'pointer', minWidth:0 }}>
         {/* Active indicator */}
         <div style={{ width:3, alignSelf:'stretch', background:active?WA.green:'transparent', flexShrink:0, borderRadius:'0 2px 2px 0' }}/>
-        <div style={{ flex:1, minWidth:0, display:'flex', alignItems:'center', gap:12, padding:'12px 14px 12px 12px' }}>
+        <div style={{ flex:1, minWidth:0, display:'flex', alignItems:'center', gap:12, padding:`12px ${hover && onFavoriteToggle ? 54 : 14}px 12px 12px` }}>
           <div style={{ position:'relative', flexShrink:0 }}>
             <Avatar jid={contact.jid} name={name} size={49} isGrp={isGrp} url={contact.profile_pic_url}/>
             {/* Session colour ring */}
@@ -827,7 +829,8 @@ function ChatItem({ contact, active, onClick, onArchiveToggle, sessionColorMap, 
                 {isGrp && <span style={{ fontSize:10, background:'rgba(0,168,132,0.18)', color:WA.green, borderRadius:3, padding:'1px 5px', marginRight:6, fontWeight:700 }}>GROUP</span>}
                 {name}
               </span>
-              <span style={{ fontSize:12, color:contact.unread_count>0?WA.green:muted, flexShrink:0, fontWeight:contact.unread_count>0?600:400 }}>
+              <span style={{ fontSize:12, color:contact.unread_count>0?WA.green:muted, flexShrink:0, fontWeight:contact.unread_count>0?600:400, display:'flex', alignItems:'center', gap:5 }}>
+                {contact.favorite && <Star size={12} fill={FAV} color={FAV} aria-label='Favourite'/>}
                 {fmtChatTime(contact.last_message_at)}
               </span>
             </div>
@@ -862,6 +865,18 @@ function ChatItem({ contact, active, onClick, onArchiveToggle, sessionColorMap, 
           </div>
         </div>
       </button>
+      {/* Hover-revealed favourite star (groups) */}
+      {hover && onFavoriteToggle && (
+        <button
+          onClick={(e)=>{ e.stopPropagation(); onFavoriteToggle(contact); }}
+          title={contact.favorite ? 'Remove from favourites' : 'Add to favourites'}
+          style={{ position:'absolute', right:10, top:'50%', transform:'translateY(-50%)',
+            width:32, height:32, borderRadius:'50%', border:'none', cursor:'pointer',
+            background:isDark?'#2a3942':'#fff', color:muted, display:'flex', alignItems:'center', justifyContent:'center',
+            boxShadow:'0 1px 4px rgba(0,0,0,0.18)' }}>
+          <Star size={17} fill={contact.favorite?FAV:'none'} color={contact.favorite?FAV:muted}/>
+        </button>
+      )}
       {/* Hover-revealed archive toggle */}
       {hover && onArchiveToggle && (
         <button
@@ -1181,7 +1196,9 @@ export default function WhatsAppHub() {
   const [groups,     setGroups]     = useState([]);
   const [archived,   setArchived]   = useState([]);
   const [loadingC,   setLoadingC]   = useState(false);
-  const [filterMode, setFilterMode] = useState('all');   // all | unread | groups | archived
+  const [filterMode, setFilterMode] = useState('all');   // all | unread | groups | favourites | archived
+  const [favourites, setFavourites] = useState([]);
+  const [allGroups,  setAllGroups]  = useState([]);   // every group, for the Groups tab (the chat list holds only the newest chats)
 
   // FIX: phone → saved name lookup, used to resolve group-participant senders
   // to their real contact name (mirrors how WhatsApp Web shows the saved
@@ -1256,6 +1273,32 @@ export default function WhatsAppHub() {
     } catch { /* silently */ }
   }, []);
 
+  // Favourite groups come from their own request: the chat list above holds only the newest chats, so a quiet favourite
+  // group may not be in it.
+  const loadFavourites = useCallback(async () => {
+    const asked = numberRef.current;
+    try {
+      const params = asked ? `&session_id=${encodeURIComponent(asked)}` : '';
+      const { data } = await api.get(`/whatsapp/hub/inbox?limit=500&favorites_only=true${params}`);
+      if (numberRef.current !== asked) return;
+      const next = data.contacts || [];
+      setFavourites(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    } catch { /* the tab keeps what it has */ }
+  }, []);
+
+  // The Groups tab asks for every group itself, for the same reason: with thousands of chats a quiet group is not among
+  // the newest few hundred, and it could never be found (or starred) otherwise.
+  const loadAllGroups = useCallback(async () => {
+    const asked = numberRef.current;
+    try {
+      const params = asked ? `&session_id=${encodeURIComponent(asked)}` : '';
+      const { data } = await api.get(`/whatsapp/hub/inbox?limit=500&groups_only=true${params}`);
+      if (numberRef.current !== asked) return;
+      const next = splitContactsAndGroups(data.contacts || []).dedupedGroups;
+      setAllGroups(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    } catch { /* the tab keeps what it has */ }
+  }, []);
+
   const sseLiveRef = useRef(false);   // true while the live stream is connected
   useEffect(() => {
     loadContacts();
@@ -1272,6 +1315,8 @@ export default function WhatsAppHub() {
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
   }, [loadContacts]);
   useEffect(() => { if (filterMode==='archived') loadArchived(); }, [filterMode, loadArchived]);
+  useEffect(() => { if (filterMode==='favourites') loadFavourites(); }, [filterMode, selectedNumber, loadFavourites]);
+  useEffect(() => { if (filterMode==='groups') loadAllGroups(); }, [filterMode, selectedNumber, loadAllGroups]);
 
 
     // ── SSE: real-time updates ────────────────────────────────────────────────
@@ -1534,11 +1579,48 @@ export default function WhatsAppHub() {
     } catch { toast.error('Failed to update archive status'); }
   }, [loadContacts, loadArchived]);
 
+  // Star or un-star a group for the person using the page. Shown at once; put back if the server refuses.
+  const toggleFavorite = useCallback(async (c) => {
+    if (!c?.jid) return;
+    const next = !c.favorite;
+    const mark = (value) => (list) => list.map(x => x.jid === c.jid ? { ...x, favorite: value } : x);
+    setGroups(mark(next)); setContacts(mark(next)); setAllGroups(mark(next));
+    setContact(cur => (cur && cur.jid === c.jid ? { ...cur, favorite: next } : cur));
+    setFavourites(list => next
+      ? (list.some(x => x.jid === c.jid) ? mark(true)(list) : [{ ...c, favorite: true }, ...list])
+      : list.filter(x => x.jid !== c.jid));
+    try {
+      await api.patch(`/whatsapp/hub/conversations/${encodeURIComponent(c.jid)}/favorite`, { favorite: next });
+      toast.success(next ? 'Added to favourites' : 'Removed from favourites');
+    } catch {
+      setGroups(mark(!next)); setContacts(mark(!next)); setAllGroups(mark(!next));
+      setContact(cur => (cur && cur.jid === c.jid ? { ...cur, favorite: !next } : cur));
+      loadFavourites();
+      toast.error('Could not update favourites');
+    }
+  }, [loadFavourites]);
+
+  // A group that is also on the live chat list takes its newest message and unread count from there, so these two
+  // tabs stay as live as the rest of the page.
+  const newestFirst = (a, b) => new Date(b.last_message_at || 0) - new Date(a.last_message_at || 0);
+  const favouriteRows = useMemo(() => {
+    const live = new Map(groups.map(g => [g.jid, g]));
+    return favourites
+      .map(f => (live.has(f.jid) ? { ...f, ...live.get(f.jid), favorite: true } : f))
+      .sort(newestFirst);
+  }, [favourites, groups]);
+  const groupRows = useMemo(() => {
+    const live = new Map(groups.map(g => [g.jid, g]));
+    const rows = allGroups.map(g => (live.has(g.jid) ? { ...g, ...live.get(g.jid) } : g));
+    for (const g of groups) if (!rows.some(r => r.jid === g.jid)) rows.push(g);   // a group the full list has not reached yet
+    return rows.sort(newestFirst);
+  }, [allGroups, groups]);
+
   // ── Search ─────────────────────────────────────────────────────────────────
   const [search, setSearch] = useState('');
 
   const filteredList = useMemo(() => {
-    let list = filterMode==='groups' ? groups : filterMode==='archived' ? archived : contacts;
+    let list = filterMode==='groups' ? groupRows : filterMode==='favourites' ? favouriteRows : filterMode==='archived' ? archived : contacts;
     if (filterMode==='unread') list = list.filter(c=>c.unread_count>0);
     if (!search) return list;
     const q = search.toLowerCase();
@@ -1546,7 +1628,7 @@ export default function WhatsAppHub() {
       (getDisplayName(c)||'').toLowerCase().includes(q) ||
       (c.phone||'').includes(q)
     );
-  }, [contacts, groups, archived, filterMode, search]);
+  }, [contacts, groupRows, favouriteRows, archived, filterMode, search]);
 
   const loadMoreMessages = useCallback(async () => {
       if (!activeJid || loadingMore || !hasMore) return;
@@ -1804,12 +1886,14 @@ export default function WhatsAppHub() {
           {[
             { id:'all',    label:'All' },
             { id:'unread', label:'Unread' },
+            { id:'favourites', label:'Favourites', star:true },
             { id:'groups', label:'Groups' },
           ].map(f => (
             <button key={f.id} onClick={()=>setFilterMode(f.id)}
               style={{ flexShrink:0, padding:'4px 14px', borderRadius:20, border:'none', cursor:'pointer', fontSize:12, fontWeight:600,
                 background:filterMode===f.id?WA.green:(isDark?'#202c33':'#e9edef'),
-                color:filterMode===f.id?'#fff':muted, transition:'all 0.15s' }}>
+                color:filterMode===f.id?'#fff':muted, transition:'all 0.15s', display:'flex', alignItems:'center', gap:5 }}>
+              {f.star && <Star size={12} fill={FAV} color={FAV}/>}
               {f.label}
             </button>
           ))}
@@ -1843,15 +1927,21 @@ export default function WhatsAppHub() {
 
           {/* Chat items — only show when at least one session exists */}
           {sessions.length > 0 && filteredList.map(c => (
-            <ChatItem key={c.jid} contact={c} active={activeJid===c.jid} sessionColorMap={sessionColorMap} contactNameByPhone={contactNameByPhone} sessions={sessions} isDark={isDark} onClick={()=>openChat(c)}/>
+            <ChatItem key={c.jid} contact={c} active={activeJid===c.jid} sessionColorMap={sessionColorMap} contactNameByPhone={contactNameByPhone} sessions={sessions} isDark={isDark} onClick={()=>openChat(c)}
+              onFavoriteToggle={(filterMode==='groups' || filterMode==='favourites') ? toggleFavorite : undefined}/>
           ))}
 
           {/* Empty state for list */}
           {sessions.length>0 && filteredList.length===0 && !loadingC && (
             <div style={{ padding:24, textAlign:'center', color:muted }}>
-              <MessageCircle size={36} style={{ margin:'0 auto 8px', display:'block', opacity:0.2 }}/>
-              <p style={{ fontSize:13 }}>{search?'No matches found':'No conversations yet'}</p>
-              {!search && connected>0 && <p style={{ fontSize:12, marginTop:4 }}>Chat history syncs when a session connects.</p>}
+              {filterMode==='favourites' && !search
+                ? <Star size={36} style={{ margin:'0 auto 8px', display:'block', opacity:0.25 }}/>
+                : <MessageCircle size={36} style={{ margin:'0 auto 8px', display:'block', opacity:0.2 }}/>}
+              <p style={{ fontSize:13, fontWeight:filterMode==='favourites' && !search ? 600 : 400 }}>
+                {search ? 'No matches found' : filterMode==='favourites' ? 'No favourite groups yet' : 'No conversations yet'}
+              </p>
+              {!search && filterMode==='favourites' && <p style={{ fontSize:12, marginTop:4 }}>Open a group and tap the star in its header.</p>}
+              {!search && filterMode!=='favourites' && connected>0 && <p style={{ fontSize:12, marginTop:4 }}>Chat history syncs when a session connects.</p>}
             </div>
           )}
           {loadingC && contacts.length===0 && (
@@ -1917,6 +2007,14 @@ export default function WhatsAppHub() {
                 )}
               </div>
               <div style={{ display:'flex', gap:4 }}>
+                {contact && activeJid && (isGroup(activeJid) || contact.is_group) && (
+                  <button title={contact.favorite ? 'Remove from favourites' : 'Add to favourites'} onClick={()=>toggleFavorite(contact)}
+                    style={{ ...iconBtn }}
+                    onMouseEnter={e=>e.currentTarget.style.background=isDark?'rgba(255,255,255,0.1)':'rgba(0,0,0,0.06)'}
+                    onMouseLeave={e=>e.currentTarget.style.background='transparent'}>
+                    <Star size={19} fill={contact.favorite?FAV:'none'} color={contact.favorite?FAV:muted}/>
+                  </button>
+                )}
                 {isAdmin && activeJid && (
                   <button title='Delete conversation' onClick={()=>{
                     if(window.confirm('Delete this entire conversation from the Hub?')) {
