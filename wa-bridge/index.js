@@ -857,9 +857,14 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
         }, `${sessionId}:connected-webhook`);
       }
     }
+    if (connection === "connecting") {
+      console.log(`[${sessionId}] connecting to WhatsApp…`);
+    }
     if (connection === "close") {
       const code   = lastDisconnect?.error?.output?.statusCode;
       const should = code !== DisconnectReason.loggedOut;
+      // Say why the connection ended: without this a number that never connects leaves no trace in the logs.
+      console.log(`[${sessionId}] connection closed: code=${code} (${DisconnectReason[code] || "unknown"}) ${String(lastDisconnect?.error?.message || "").slice(0, 200)} - ${should ? `will retry (attempt ${sessions[sessionId].retryCount + 1} of 5)` : "will not retry"}`);
       sessions[sessionId].status = should ? "reconnecting" : "disconnected";
       sessions[sessionId].socket = null;
       pushSSE("disconnected", { session_id: sessionId });
@@ -1047,7 +1052,12 @@ app.delete("/sessions/:id", async (req, res) => {
   if (!s) return res.status(404).json({ error: "Session not found" });
   const sock = s.socket;
   s.socket = null; // its close event is now ignored
-  try { if (sock) await sock.logout(); } catch (_) {}
+  // Logging out needs an open connection. A number that is not connected would make this wait for WhatsApp's answer
+  // for a minute or more, so give it a few seconds and carry on with removing the number.
+  try {
+    if (sock) await Promise.race([sock.logout(), new Promise((resolve) => setTimeout(resolve, 8000))]);
+  } catch (_) {}
+  try { if (sock) sock.end(undefined); } catch (_) {}
   try { fs.rmSync(path.join(SESSIONS_DIR, req.params.id), { recursive: true, force: true }); } catch (_) {}
   delete sessions[req.params.id];
   delete historyCache[req.params.id];
