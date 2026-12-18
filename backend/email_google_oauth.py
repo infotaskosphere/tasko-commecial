@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
@@ -100,6 +100,22 @@ def _frontend_origin(request: Request) -> str:
     return (os.getenv("FRONTEND_URL") or request.headers.get("origin") or "").strip().rstrip("/")
 
 
+def _app_origin() -> str:
+    return (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+
+
+def _absolute_return_url(url: Optional[str]) -> Optional[str]:
+    """A page in the app the browser can open. The callback is served by the API host, where a relative address such
+    as /settings/email is a "Not Found" page; it must lead to the app's own address (FRONTEND_URL)."""
+    url = (url or "").strip()
+    if url.startswith(("http://", "https://")):
+        return url
+    origin = _app_origin()
+    if origin and url.startswith("/") and not url.startswith("//"):
+        return f"{origin}{url}"
+    return None
+
+
 def _safe_return_url(raw: Optional[str], request: Request) -> str:
     origin = _frontend_origin(request)
     if not origin:
@@ -172,7 +188,26 @@ async def start_google_gmail_oauth(request: Request, linked_page: str = Query("a
     return {"auth_url": authorization_url, "redirect_uri": redirect_uri}
 
 
+def _result_page(result: str, reason: Optional[str]) -> HTMLResponse:
+    """Shown only when the app's address is not known, so there is nowhere to send the browser back to."""
+    import html
+
+    ok = result == "connected"
+    headline = "Gmail connected." if ok else "Gmail could not be connected."
+    detail = "You can close this tab and return to the app." if ok else (
+        f"{html.escape(str(reason or 'Please try again'))}. Close this tab, open Settings, Email Accounts in the app and connect again.")
+    return HTMLResponse(
+        f"<!doctype html><meta charset=utf-8><title>Gmail</title>"
+        f"<body style=\"font-family:Arial,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem\">"
+        f"<h2>{headline}</h2><p>{detail}</p></body>",
+        status_code=200 if ok else 400,
+    )
+
+
 async def _redirect_result(return_url: str, result: str, reason: Optional[str] = None):
+    return_url = _absolute_return_url(return_url)
+    if not return_url:
+        return _result_page(result, reason)
     separator = "&" if "?" in return_url else "?"
     params = {"gmail_oauth": result}
     if reason:

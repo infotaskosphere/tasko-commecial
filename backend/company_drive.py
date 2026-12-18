@@ -106,13 +106,36 @@ def _google_client() -> tuple[str, str]:
     return client_id, client_secret
 
 
-def _redirect_uri() -> str:
+DRIVE_CALLBACK_PATH = "/auth/google/callback"
+_WARNED_REDIRECTS: set = set()
+
+
+def _redirect_uri(request: Optional[Request] = None) -> str:
+    """The address Google sends the user back to after signing in.
+
+    It must be this server's own callback, and character for character one of the "Authorized redirect URIs" of the
+    Google OAuth client. It used to come only from GOOGLE_REDIRECT_URI, or else from BACKEND_URL, which falls back to
+    the old Render address: a Railway server then sent Google to a host that is not running. It is now taken from the
+    request (like the Gmail connection); a GOOGLE_REDIRECT_URI that says something else is logged, not obeyed.
+    """
     from backend.google_auth import REDIRECT_URI
 
-    return REDIRECT_URI
+    if request is None:
+        return REDIRECT_URI
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if not host:
+        return REDIRECT_URI
+    scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    derived = f"{scheme}://{host}{DRIVE_CALLBACK_PATH}"
+    explicit = (os.getenv("GOOGLE_REDIRECT_URI") or "").strip().rstrip("/")
+    if explicit and explicit != derived and (explicit, derived) not in _WARNED_REDIRECTS:
+        _WARNED_REDIRECTS.add((explicit, derived))
+        logger.warning("Google Drive: GOOGLE_REDIRECT_URI is %s but this server's callback is %s; using %s. "
+                       "Add it to the Google OAuth client's Authorized redirect URIs.", explicit, derived, derived)
+    return derived
 
 
-def _flow(state: Optional[str] = None):
+def _flow(state: Optional[str] = None, request: Optional[Request] = None):
     from google_auth_oauthlib.flow import Flow
 
     client_id, client_secret = _google_client()
@@ -126,7 +149,7 @@ def _flow(state: Optional[str] = None):
             }
         },
         scopes=COMPANY_DRIVE_SCOPES,
-        redirect_uri=_redirect_uri(),
+        redirect_uri=_redirect_uri(request),
         state=state,
     )
 
@@ -336,7 +359,7 @@ async def drive_connect(
     company_id = _company_id(current_user)
     state = STATE_PREFIX + secrets.token_urlsafe(32)
     return_url = _safe_return_url((payload or {}).get("return_url"))
-    flow = _flow(state=state)
+    flow = _flow(state=state, request=request)
     auth_url, _ = flow.authorization_url(
         access_type="offline",
         prompt="consent select_account",
@@ -355,7 +378,7 @@ async def drive_connect(
         "created_at": now,
         "expires_at": now + STATE_TTL,
     })
-    return {"auth_url": auth_url}
+    return {"auth_url": auth_url, "redirect_uri": flow.redirect_uri}
 
 
 @router.post("/disconnect")
@@ -460,7 +483,7 @@ async def handle_oauth_callback(request: Request) -> RedirectResponse:
 
     company_token = set_authenticated_company(company_id)
     try:
-        flow = _flow(state=state)
+        flow = _flow(state=state, request=request)
         if state_doc.get("code_verifier"):
             flow.code_verifier = state_doc["code_verifier"]
         await asyncio.to_thread(flow.fetch_token, code=code)

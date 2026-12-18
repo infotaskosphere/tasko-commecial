@@ -299,10 +299,11 @@ def rank_files(files: List[dict], types: List[dict], toks: List[str], period: di
 
 def _list_tree_sync(root_id: str) -> dict:
     """Every file inside the client's folder (a few levels down). Read-only."""
-    from backend.google_drive_service import _drive_configured, get_drive_service_for_folder
+    from backend.google_drive_service import DRIVE_NOT_CONNECTED_DETAIL, _drive_configured, _drive_scope, get_drive_service_for_folder
 
     if not _drive_configured():
-        raise HTTPException(503, "Google Drive is not configured.")
+        # A firm that has not connected its own Drive is told to connect it, not that the server is misconfigured.
+        raise HTTPException(503, DRIVE_NOT_CONNECTED_DETAIL if _drive_scope()[0] == "unconnected" else "Google Drive is not configured.")
     service = get_drive_service_for_folder(root_id)
     files: List[dict] = []
     queue: List[Tuple[str, List[str], int]] = [(root_id, [], 0)]
