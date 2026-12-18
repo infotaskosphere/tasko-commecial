@@ -385,18 +385,66 @@ def test_the_depot_group_list_shows_each_group_once_even_if_copies_were_saved(en
     assert [x["jid"] for x in r.json()["groups"]].count(g) == 1
 
 
+def _page(co):
+    from types import SimpleNamespace
+    from backend import whatsapp_hub as hub
+    return hub._subscribe_sse(SimpleNamespace(company_id=co, id=f"{co}-admin", role="admin"))
+
+
+def _drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
 def test_a_groups_push_tells_open_pages_so_the_group_list_updates_by_itself(api, env):
-    import asyncio as _a
     from backend import whatsapp_hub as hub
 
-    q: _a.Queue = _a.Queue()
-    hub._sse_queues.append(q)
+    q = _page(CO)
     try:
         r = api.post(URL + "groups", json={"session_id": S1, "groups": [{"jid": "120363000000000077@g.us", "subject": "New client group", "participants": []}]})
         assert r.status_code == 200 and r.json()["groups_stored"] == 1
-        ev = q.get_nowait()
-        assert ev == {"event": "groups", "data": {"session_id": S1, "groups": 1}}          # nothing about the group or its members is sent
+        assert _drain(q) == [{"event": "groups", "data": {"session_id": S1, "groups": 1}}]     # nothing about the group or its members is sent
         api.post(URL + "groups", json={"session_id": S1, "groups": []})
-        assert q.empty()                                                                    # nothing stored, nothing announced
+        assert q.empty()                                                                         # nothing stored, nothing announced
     finally:
         hub._sse_queues.remove(q)
+
+
+def test_live_events_reach_only_the_company_that_owns_the_number(api, env):
+    """Another firm's page must never receive a message preview, a sync or a group change from this firm's number."""
+    from backend import whatsapp_hub as hub
+
+    mine, other = _page(CO), _page(CO2)
+    try:
+        r = api.post(URL + "message", json={"session_id": S1, "jid": jid(5), "message_id": "live-1", "body": "Please send the GST challan", "timestamp": 1765950000})
+        assert r.status_code == 200, r.text
+        api.post(URL + "bulk-sync", json={"session_id": S1, "contacts": [{"jid": jid(6), "display_name": "Someone"}], "messages": []})
+        api.post(URL + "groups", json={"session_id": S1, "groups": [{"jid": "120363000000000078@g.us", "subject": "Private client group", "participants": []}]})
+        got = [e["event"] for e in _drain(mine)]
+        assert got == ["message", "sync", "groups"]
+        assert _drain(other) == []                                                              # the other firm sees nothing at all
+        api.post(URL + "message", json={"session_id": S2, "jid": jid(7), "message_id": "live-2", "body": "Hello from firm two", "timestamp": 1765950001})
+        assert [e["event"] for e in _drain(other)] == ["message"] and _drain(mine) == []
+    finally:
+        hub._sse_queues.remove(mine)
+        hub._sse_queues.remove(other)
+
+
+def test_events_nobody_can_place_and_users_without_a_company_get_nothing_but_the_platform_owner_sees_all(api, env, monkeypatch):
+    from types import SimpleNamespace
+    from backend import whatsapp_hub as hub
+
+    firm, nobody = _page(CO), _page("")
+    monkeypatch.setattr(hub, "_is_platform_owner", lambda u: getattr(u, "role", "") == "platform_owner")
+    owner = hub._subscribe_sse(SimpleNamespace(company_id="owner-ws", id="o1", role="platform_owner"))
+    try:
+        hub._push_sse("message", {"jid": "x"}, "")                        # the number's company could not be found
+        assert _drain(firm) == [] and _drain(nobody) == []
+        assert [e["event"] for e in _drain(owner)] == ["message"]
+        hub._push_sse("message", {"jid": "x"}, CO)
+        assert len(_drain(firm)) == 1 and _drain(nobody) == [] and len(_drain(owner)) == 1
+    finally:
+        for q in (firm, nobody, owner):
+            hub._sse_queues.remove(q)

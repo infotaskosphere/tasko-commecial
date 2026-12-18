@@ -195,13 +195,40 @@ async def _process_whatsapp_lead_in_background(
 _sse_queues: List[asyncio.Queue] = []
 
 
-def _push_sse(event: str, data: dict) -> None:
-    """Push an event to all connected SSE clients (non-blocking)."""
+def _sse_company(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _subscribe_sse(current_user) -> "asyncio.Queue":
+    """A queue for one open Hub page. A company's page only ever receives that company's events.
+
+    The Platform Owner operates across companies by design and keeps seeing every event; a user with no company sees none.
+    """
+    queue: asyncio.Queue = asyncio.Queue()
+    if _is_platform_owner(current_user):
+        queue.sees_all = True                                                          # type: ignore[attr-defined]
+    else:
+        queue.company_id = _sse_company(getattr(current_user, "company_id", "")) or None   # type: ignore[attr-defined]
+    _sse_queues.append(queue)
+    return queue
+
+
+def _push_sse(event: str, data: dict, company_id: Any = None) -> None:
+    """Push an event to the open Hub pages of ONE company (non-blocking).
+
+    company_id is the company that owns the WhatsApp number the event came from. A page never receives another
+    company's events, and an event whose company is not known is not shown to any company's page.
+    """
     if not _sse_queues:
         return
+    owner = _sse_company(company_id)
     payload = {"event": event, "data": data}
     dead = []
     for q in list(_sse_queues):
+        if not getattr(q, "sees_all", False):
+            mine = getattr(q, "company_id", None)
+            if not mine or not owner or _sse_company(mine) != owner:
+                continue
         try:
             q.put_nowait(payload)
         except Exception:
@@ -483,7 +510,7 @@ def _log_scope_once(session_id: str, record: Optional[Dict[str, Any]], company_i
                     session_id, company_id, tenant_db or "shared", record.get("added_by"))
 
 
-async def _scope_webhook_to_session_company(session_id: str) -> None:
+async def _scope_webhook_to_session_company(session_id: str) -> str:
     """Run this bridge callback inside the company that owns the WhatsApp number.
 
     Bridge callbacks carry no user login, so their writes used to reach the
@@ -523,8 +550,10 @@ async def _scope_webhook_to_session_company(session_id: str) -> None:
                 if client is not None:
                     await _ensure_hub_indexes(client[tenant_db], tenant_db)
         _log_scope_once(session_id, record, company_id, tenant_db)
+        return company_id
     except Exception as exc:  # never lose an incoming message over bookkeeping
         logger.warning("Could not scope WhatsApp webhook to a company: %s", exc)
+        return ""
 
 
 _CLAIM_MEMO: Dict[str, float] = {}
@@ -807,7 +836,7 @@ async def hub_incoming_message(request: Request):
     if not jid or not body:
         return {"ok": True}
 
-    await _scope_webhook_to_session_company(session_id)
+    company_id = await _scope_webhook_to_session_company(session_id)
 
     ts_raw = payload.get("timestamp")
     ts     = datetime.fromtimestamp(ts_raw, tz=timezone.utc) if ts_raw else datetime.now(timezone.utc)
@@ -902,7 +931,7 @@ async def hub_incoming_message(request: Request):
         "session_id": session_id,
         "body":       body[:80],
         "timestamp":  ts.isoformat(),
-    })
+    }, company_id)
     return {"ok": True}
 
 
@@ -924,7 +953,7 @@ async def hub_bulk_sync(request: Request):
 
     session_id    = raw.get("session_id", "unknown")
     session_label = raw.get("session_label", session_id)
-    await _scope_webhook_to_session_company(session_id)
+    company_id = await _scope_webhook_to_session_company(session_id)
     db = _db()
 
     # ── contacts ──
@@ -1068,7 +1097,7 @@ async def hub_bulk_sync(request: Request):
             logger.warning("WA Hub bulk-sync read-back failed: %s", exc)
     logger.info("WA Hub bulk-sync: session=%s contacts=%d messages=%d (found again by the number's company: %d)",
                 session_id, contacts_upserted, messages_stored, visible_now)
-    _push_sse("sync", {"session_id": session_id, "contacts": contacts_upserted, "messages": messages_stored})
+    _push_sse("sync", {"session_id": session_id, "contacts": contacts_upserted, "messages": messages_stored}, company_id)
     return {"ok": True, "contacts_upserted": contacts_upserted, "messages_stored": messages_stored}
 
 
@@ -1082,7 +1111,7 @@ async def hub_groups_sync(request: Request):
         raise HTTPException(400, "Invalid JSON")
 
     session_id = raw.get("session_id", "unknown")
-    await _scope_webhook_to_session_company(session_id)
+    company_id = await _scope_webhook_to_session_company(session_id)
     db = _db()
     now = datetime.now(timezone.utc)
     ops = []
@@ -1117,7 +1146,7 @@ async def hub_groups_sync(request: Request):
     # Two writes per group, a couple of dozen at a time (they used to run one after another and timed out).
     await gather_limited(ops, 24, "group saves")
     if stored:
-        _push_sse("groups", {"session_id": session_id, "groups": stored})   # pages showing the group list update by themselves
+        _push_sse("groups", {"session_id": session_id, "groups": stored}, company_id)   # pages showing the group list update by themselves
     return {"ok": True, "groups_stored": stored}
 
 
@@ -1656,8 +1685,7 @@ async def hub_events(request: Request, token: Optional[str] = None):
     if not await _has_hub_access(current_user):
         raise HTTPException(403, "No WhatsApp Hub access")
 
-    queue: asyncio.Queue = asyncio.Queue()
-    _sse_queues.append(queue)
+    queue = _subscribe_sse(current_user)
 
     async def generator():
         try:
