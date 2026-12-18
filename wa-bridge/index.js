@@ -38,6 +38,13 @@ const crypto      = require("crypto");
 const multer     = require("multer");
 const pino = require("pino");
 const { lidPairFromContact, lidPairsFromMappings, memberJid } = require("./lid_helpers");
+const { createQueue } = require("./push_queue");
+
+// Big pushes to the backend (chat history, groups, contact names) go through this queue, one at a time with a short
+// pause. When a number is linked WhatsApp sends its whole history in a dozen or more pieces at once; pushing all of
+// them to the backend together swamped it and slowed every page of the app. Live messages and connect/disconnect
+// notices do not use the queue.
+const bulkQueue = createQueue({ concurrency: 1, gapMs: 150, maxQueued: 300 });
 
 // The WhatsApp library (Baileys 7.x) is an ES module, which a plain require() cannot be relied on to load on every
 // Node 20 build, so it is loaded with import(). Nothing talks to WhatsApp before this has finished: the server starts
@@ -134,6 +141,7 @@ const upload = multer({ storage, limits: { fileSize: 16 * 1024 * 1024 } });
 const sessions    = {};
 const lidMaps     = {};
 const historyCache = {};
+const _delivered   = {}; // { [sessionId]: { msgs: Set<message id>, contacts: Map<jid, signature> } } - already sent to the backend
 
 // FIX: real contact-name cache, fed by Baileys' address-book sync events
 // (messaging-history.set's `contacts` array on first login, plus the live
@@ -203,11 +211,16 @@ function queueContactNameSync(sessionId, sessionLabel, changedList) {
     pending.clear();
     delete _nameSyncTimers[sessionId];
     if (batch.length === 0) return;
-    await webhookPost(
-      `${BACKEND_URL}/api/whatsapp/hub/webhook/bulk-sync`,
-      { session_id: sessionId, session_label: sessionLabel, contacts: batch, messages: [] },
-      `${sessionId}:contact-name-sync`
-    );
+    // Thousands of names can arrive at once on a first link: send them in pieces of 250, through the queue.
+    const NBATCH = 250;
+    for (let i = 0; i < batch.length; i += NBATCH) {
+      await webhookPost(
+        `${BACKEND_URL}/api/whatsapp/hub/webhook/bulk-sync`,
+        { session_id: sessionId, session_label: sessionLabel, contacts: batch.slice(i, i + NBATCH), messages: [] },
+        `${sessionId}:contact-name-sync ${Math.floor(i / NBATCH) + 1}/${Math.ceil(batch.length / NBATCH)}`,
+        { timeoutMs: 60000, noRetryOnTimeout: true, queue: true }
+      );
+    }
   }, 4000);
 }
 
@@ -326,6 +339,16 @@ function pushSSE(event, data) {
 
 // ── Resilient webhook post (retries on failure) ──────────────────────────────
 async function webhookPost(url, data, description = "webhook", opts = {}) {
+  if (!opts.queue) return _webhookPostNow(url, data, description, opts);
+  try {
+    return await bulkQueue.run(() => _webhookPostNow(url, data, description, opts));
+  } catch (e) {
+    console.warn(`[${description}] not sent: ${e.message}`);
+    return false;
+  }
+}
+
+async function _webhookPostNow(url, data, description = "webhook", opts = {}) {
   // Small notices: 15 s. Big pushes (chats, groups) are given longer, because the backend's database is far away and
   // saving hundreds of rows takes a few seconds. After a timeout the push is NOT re-sent: the backend is most likely
   // still saving it, and sending it again only piles more work on it.
@@ -576,6 +599,12 @@ async function syncHubHistory(sessionId, sessionLabel, chats, messages, contacts
   try {
     const MAX_C = 2000, MAX_M = 3000;
     const contactPayloads = [];
+    // Look contacts up by phone id once, instead of scanning the whole list for every chat.
+    const contactByJid = new Map();
+    for (const ct of (contacts || [])) {
+      const k = resolveJid(sessionId, memberJid(ct, (id) => resolveJid(sessionId, id)) || ct.id);
+      if (k && !contactByJid.has(k)) contactByJid.set(k, ct);
+    }
     for (const c of (chats || []).slice(0, MAX_C)) {
       const isGrp = (c.id || "").endsWith("@g.us");
       const cjid  = isGrp ? c.id : resolveJid(sessionId, c.id);
@@ -583,7 +612,7 @@ async function syncHubHistory(sessionId, sessionLabel, chats, messages, contacts
       const phone  = cjid.split("@")[0];
       const ts     = c.lastMsgTimestamp;
       const lastAt = ts ? new Date((typeof ts === "object" ? ts.low : ts) * 1000).toISOString() : null;
-      const info   = (contacts || []).find(ct => resolveJid(sessionId, ct.id) === cjid);
+      const info   = contactByJid.get(cjid);
       contactPayloads.push({
         jid: cjid, phone,
         display_name:    getCachedContactName(sessionId, cjid) || info?.name || c.name || (isGrp ? c.name || "Group" : phone),
@@ -630,26 +659,42 @@ async function syncHubHistory(sessionId, sessionLabel, chats, messages, contacts
       });
     }
 
-    if (contactPayloads.length === 0 && messagePayloads.length === 0) {
-      console.log(`[${sessionId}] Hub sync: nothing to push (0 contacts, 0 messages)`);
+    // Skip what has already been sent or is waiting in the queue (the same history is also pushed again from the cache
+    // when the Hub syncs). Items are marked here, before they are queued; a batch that fails or times out is
+    // unmarked below, so it is sent again the next time.
+    const done = _delivered[sessionId] || (_delivered[sessionId] = { msgs: new Set(), contacts: new Map() });
+    const contactSig = (c) => `${c.display_name}|${c.last_message_at}|${c.is_group ? 1 : 0}`;
+    const freshContacts = contactPayloads.filter(c => done.contacts.get(c.jid) !== contactSig(c));
+    const freshMessages = messagePayloads.filter(m => !m.message_id || !done.msgs.has(m.message_id));
+
+    if (freshContacts.length === 0 && freshMessages.length === 0) {
+      console.log(`[${sessionId}] Hub sync: nothing new to push (${contactPayloads.length} contacts, ${messagePayloads.length} messages already delivered or empty)`);
       return;
     }
 
+    for (const c of freshContacts) done.contacts.set(c.jid, contactSig(c));
+    for (const m of freshMessages) if (m.message_id) done.msgs.add(m.message_id);
+
     // Send in batches so each request is small and quick to save; a failed batch does not stop the others.
     const BATCH = 250;
-    const total = Math.max(Math.ceil(contactPayloads.length / BATCH), Math.ceil(messagePayloads.length / BATCH), 1);
+    const total = Math.max(Math.ceil(freshContacts.length / BATCH), Math.ceil(freshMessages.length / BATCH), 1);
     for (let i = 0; i < total; i++) {
-      await webhookPost(
+      const cSlice = freshContacts.slice(i * BATCH, (i + 1) * BATCH);
+      const mSlice = freshMessages.slice(i * BATCH, (i + 1) * BATCH);
+      const ok = await webhookPost(
         `${BACKEND_URL}/api/whatsapp/hub/webhook/bulk-sync`,
-        { session_id: sessionId, session_label: sessionLabel,
-          contacts: contactPayloads.slice(i * BATCH, (i + 1) * BATCH), messages: messagePayloads.slice(i * BATCH, (i + 1) * BATCH) },
+        { session_id: sessionId, session_label: sessionLabel, contacts: cSlice, messages: mSlice },
         `${sessionId}:bulk-sync ${i + 1}/${total}`,
-        { timeoutMs: 90000, noRetryOnTimeout: true }
+        { timeoutMs: 90000, noRetryOnTimeout: true, queue: true }
       );
+      if (!ok) {
+        for (const c of cSlice) done.contacts.delete(c.jid);
+        for (const m of mSlice) if (m.message_id) done.msgs.delete(m.message_id);
+      }
     }
 
-    console.log(`[${sessionId}] Hub sync: ${contactPayloads.length} contacts, ${messagePayloads.length} messages → backend`);
-    pushSSE("sync", { session_id: sessionId, contacts: contactPayloads.length, messages: messagePayloads.length });
+    console.log(`[${sessionId}] Hub sync: ${freshContacts.length} contacts, ${freshMessages.length} messages → backend`);
+    pushSSE("sync", { session_id: sessionId, contacts: freshContacts.length, messages: freshMessages.length });
   } catch (err) {
     console.warn(`[${sessionId}] Hub history sync failed:`, err.message);
   }
@@ -681,7 +726,7 @@ async function notifyHubGroups(sessionId, sessionLabel, groupsArray) {
         `${BACKEND_URL}/api/whatsapp/hub/webhook/groups`,
         { session_id: sessionId, session_label: sessionLabel, groups: payload.slice(i, i + GBATCH) },
         `${sessionId}:groups ${Math.floor(i / GBATCH) + 1}/${Math.ceil(payload.length / GBATCH)}`,
-        { timeoutMs: 90000, noRetryOnTimeout: true }
+        { timeoutMs: 90000, noRetryOnTimeout: true, queue: true }
       );
     }
   } catch (err) {
@@ -1061,6 +1106,7 @@ app.delete("/sessions/:id", async (req, res) => {
   try { fs.rmSync(path.join(SESSIONS_DIR, req.params.id), { recursive: true, force: true }); } catch (_) {}
   delete sessions[req.params.id];
   delete historyCache[req.params.id];
+  delete _delivered[req.params.id];
   res.json({ message: "Session deleted" });
 });
 
@@ -1212,7 +1258,7 @@ app.get("/status", (req, res) => {
 // ── Health check ─────────────────────────────────────────────────────────────
 app.get("/health", (req, res) => res.json({ ok: true }));
 
-app.listen(PORT, async () => {
+const _server = app.listen(PORT, async () => {
   console.log(`WA Bridge v4.0 running on port ${PORT}`);
   console.log(`BACKEND_URL  : ${BACKEND_URL}`);
   console.log(`BRIDGE_PUBLIC_URL: ${BRIDGE_PUBLIC_URL}`);
@@ -1241,3 +1287,8 @@ app.listen(PORT, async () => {
 
   await bootPersistedSessions();
 });
+
+// Test hook: lets wa-bridge/push_flow.test.js drive the push code without a WhatsApp connection.
+if (process.env.WA_BRIDGE_TEST === "1") {
+  module.exports = { server: _server, syncHubHistory, queueContactNameSync, webhookPost, bulkQueue, _delivered, sessions };
+}
