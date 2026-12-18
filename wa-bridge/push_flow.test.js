@@ -26,6 +26,7 @@ const mock = http.createServer((req, res) => {
     backend.requests++;
     for (const m of j.messages || []) backend.messageIds.push(m.message_id);
     for (const c of j.contacts || []) backend.contactJids.push(c.jid);
+    for (const c of j.names || []) backend.contactJids.push(c.jid);
     res.writeHead(200, { "content-type": "application/json" });
     res.end("{}");
   });

@@ -11,15 +11,20 @@ from __future__ import annotations
 import re
 
 import asyncio
+import base64
 import hashlib
+import hmac
 import json
 import logging
+import mimetypes
+import os
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.bounded_gather import chunks, gather_limited
@@ -310,60 +315,125 @@ def _last10(phone: str) -> str:
     return digits[-10:] if len(digits) >= 10 else digits
 
 
-_NAME_CACHE_TTL_S = 120
-_crm_name_cache: Dict[str, tuple] = {}  # phone10 -> (name_or_None, fetched_at_epoch)
+_CRM_MAP_TTL_S = 300
+_crm_maps: Dict[str, tuple] = {}   # company -> ({last 10 digits: name}, fetched at)
+
+
+def _crm_scope_key() -> str:
+    """The company this request or bridge callback runs for. Names are looked up per company and never shared."""
+    try:
+        from backend import tenant_runtime as _tr
+        return str(_tr.authenticated_company_id() or "")
+    except Exception:
+        return ""
+
+
+async def _crm_phone_names(db) -> Dict[str, str]:
+    """Last 10 digits of a phone number -> the name this company already has on file for it.
+
+    WhatsApp's own address-book sync (through the unofficial library) is inconsistent: sometimes a saved contact's name
+    never arrives. For a practice-management tool the phone numbers of real contacts are usually already on file, so the
+    firm's own Clients (the firm's phone, and each contact person as "Person (Firm)") and staff are a reliable second
+    source. Both are read once and kept for a few minutes, so naming thousands of chats costs two queries, not thousands.
+    The map is kept per company: one firm's client names must never appear in another firm's Hub.
+    """
+    import time
+    scope = _crm_scope_key()
+    hit = _crm_maps.get(scope)
+    if hit and (time.monotonic() - hit[1]) < _CRM_MAP_TTL_S:
+        return hit[0]
+    found: Dict[str, str] = {}
+    try:
+        users = await db["users"].find(
+            _scope_user_query({"phone": {"$nin": [None, ""]}}),
+            {"_id": 0, "full_name": 1, "name": 1, "email": 1, "phone": 1},
+        ).to_list(5000)
+        for u in users:
+            p10 = _last10(u.get("phone") or "")
+            nm = u.get("full_name") or u.get("name") or u.get("email")
+            if len(p10) >= 7 and nm:
+                found[p10] = str(nm)
+        clients = await db["clients"].find({}, {"_id": 0, "company_name": 1, "phone": 1, "contact_persons": 1}).to_list(20000)
+        for c in clients:
+            company = str(c.get("company_name") or "").strip()
+            p10 = _last10(c.get("phone") or "")
+            if len(p10) >= 7 and company:
+                found[p10] = company
+            for cp in c.get("contact_persons") or []:
+                cp10 = _last10((cp or {}).get("phone") or "")
+                person = str((cp or {}).get("name") or "").strip()
+                if len(cp10) >= 7 and person:
+                    found[cp10] = f"{person} ({company})" if company else person
+    except Exception as exc:
+        logger.warning("WA Hub: could not read Clients/Users to name chats: %s", exc)
+        _crm_maps[scope] = ({}, time.monotonic() - _CRM_MAP_TTL_S + 60)   # try again in a minute
+        return {}
+    _crm_maps[scope] = (found, time.monotonic())
+    return found
 
 
 async def _lookup_crm_name(db, phone: str) -> Optional[str]:
-    """
-    Cross-reference a WhatsApp phone number against Taskosphere's own data —
-    Clients (company + each saved contact person) and Users (staff) — and
-    return the best human name on file, if any.
-
-    This exists because WhatsApp's own address-book sync (via the unofficial
-    Baileys library) is well known to be inconsistent — sometimes it never
-    arrives at all, even for numbers genuinely saved on the connected phone
-    (this is a widely reported upstream limitation, not something fixable
-    from the bridge side). For a CRM like Taskosphere, the phone numbers of
-    real contacts are usually already on file under Clients/Users, so that's
-    a far more reliable source of truth than waiting on WhatsApp's sync.
-    """
+    """The name on file (Clients, then staff) for this phone number, if any."""
     p10 = _last10(phone)
     if len(p10) < 7:
         return None
+    return (await _crm_phone_names(db)).get(p10)
 
+
+async def _fill_names_from_crm(db, limit: int = 500, company_id: Any = None) -> int:
+    """Name the chats that only have a phone number from the firm's own Clients and staff. Returns how many were named.
+
+    Only chats without a real name are touched: never a name WhatsApp supplied and never one set by hand. A name from
+    the phone's address book that arrives later still replaces this one.
+    """
+    crm = await _crm_phone_names(db)
+    if not crm:
+        return 0
+    rows = await db["whatsapp_hub_contacts"].find(
+        {"is_group": {"$ne": True}, "name_locked": {"$ne": True},
+         "$or": [{"display_name": {"$regex": r"^\+?[\d\s]*$"}}, {"display_name": None}]},
+        {"_id": 0, "jid": 1, "phone": 1},
+    ).sort("last_message_at", -1).limit(limit).to_list(limit)
+    ops = []
+    for r in rows:
+        jid = r.get("jid") or ""
+        if not jid.endswith("@s.whatsapp.net"):
+            continue
+        name = crm.get(_last10(r.get("phone") or jid.split("@")[0]))
+        if name:
+            ops.append(db["whatsapp_hub_contacts"].update_one(
+                {"jid": jid, "name_locked": {"$ne": True}},
+                {"$set": {"display_name": name, "name_source": "crm"}}))
+    if ops:
+        await gather_limited(ops, 24, "chat names from clients")
+        _push_sse("names", {"count": len(ops)}, company_id)
+    return len(ops)
+
+
+_CRM_FILL_AT: Dict[str, float] = {}
+_CRM_FILL_EVERY_S = 600
+
+
+def _schedule_crm_fill(db, company_id: Any = None) -> None:
+    """From a Hub page load: name number-only chats from the Clients list, at most every 10 minutes per company, in
+    the background so the page never waits for it."""
     import time
-    cached = _crm_name_cache.get(p10)
-    if cached and (time.time() - cached[1]) < _NAME_CACHE_TTL_S:
-        return cached[0]
+    scope = _crm_scope_key()
+    now = time.monotonic()
+    if now - _CRM_FILL_AT.get(scope, -1e9) < _CRM_FILL_EVERY_S:
+        return
+    _CRM_FILL_AT[scope] = now
 
-    name = None
+    async def _run():
+        try:
+            await _fill_names_from_crm(db, company_id=company_id)
+        except Exception:
+            logger.warning("WA Hub: naming chats from Clients failed", exc_info=True)
+
     try:
-        client = await db["clients"].find_one(
-            {"$or": [{"phone": {"$regex": p10 + "$"}}, {"contact_persons.phone": {"$regex": p10 + "$"}}]},
-            {"company_name": 1, "contact_persons": 1, "phone": 1},
-        )
-        if client:
-            person_match = next(
-                (cp for cp in (client.get("contact_persons") or []) if _last10(cp.get("phone") or "") == p10),
-                None,
-            )
-            if person_match and person_match.get("name"):
-                company = client.get("company_name")
-                name = f"{person_match['name']} ({company})" if company else person_match["name"]
-            elif client.get("company_name"):
-                name = client["company_name"]
-        if not name:
-            user = await db["users"].find_one(
-                {"phone": {"$regex": p10 + "$"}}, {"full_name": 1, "email": 1}
-            )
-            if user:
-                name = user.get("full_name") or user.get("email")
-    except Exception as e:
-        logger.warning("CRM name lookup failed for %s: %s", p10, e)
-
-    _crm_name_cache[p10] = (name, time.time())
-    return name
+        asyncio.get_running_loop().create_task(_run())
+    except RuntimeError:
+        pass
 
 
 async def _resolve_contact_name(
@@ -817,6 +887,124 @@ async def _claim_unowned_numbers(current_user: User) -> int:
 
 # ── Webhook: single incoming message ─────────────────────────────────────────
 
+# ── Photos, videos and files ─────────────────────────────────────────────────
+# A received photo used to be a link to the bridge's temporary disk that stopped working after 15 minutes (and when
+# the bridge restarted). The bridge now sends the file itself; it is kept in this app's own database next to the
+# message, and shown through a signed link that is made fresh every time the chat is loaded.
+
+_MEDIA_KIND = "wa_media"
+_MEDIA_WINDOW = 6 * 3600                  # one link works for between one and two windows
+_MAX_STORED_MEDIA = 16 * 1024 * 1024
+# Shown inside the page; anything else is only ever offered as a download.
+_INLINE_MEDIA = {
+    "image/jpeg", "image/png", "image/webp", "image/gif",
+    "video/mp4", "video/3gpp", "video/quicktime", "video/webm",
+    "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/opus",
+    "application/pdf",
+}
+_MEDIA_NAME = re.compile(r"[\w.\-]{1,200}")
+
+
+def _media_key() -> bytes:
+    from backend.dependencies import JWT_SECRET
+    return f"hub-media|{JWT_SECRET}".encode()
+
+
+def _media_sig(session_id: str, name: str, exp: int) -> str:
+    return hmac.new(_media_key(), f"{session_id}|{name}|{exp}".encode(), hashlib.sha256).hexdigest()
+
+
+def _media_expiry(now: Optional[float] = None) -> int:
+    """The end of the next window: the same value all through a window, so a photo's link does not change every time
+    the chat is reloaded and the browser can keep the picture instead of downloading it again."""
+    now = int(time.time() if now is None else now)
+    return (now // _MEDIA_WINDOW + 2) * _MEDIA_WINDOW
+
+
+def _signed_media_url(session_id: str, name: str) -> str:
+    # Relative to the API, like every other call the page makes.
+    from urllib.parse import quote
+    exp = _media_expiry()
+    return f"/whatsapp/hub/media/{quote(name)}?s={quote(session_id or '')}&e={exp}&sig={_media_sig(session_id or '', name, exp)}"
+
+
+def _resigned_bridge_url(url: str) -> str:
+    """An older photo is a link to the bridge's temporary disk, valid for 15 minutes. Where the file is still there,
+    this makes the link work again."""
+    secret = str(os.getenv("WA_BRIDGE_SECRET") or "").strip()
+    if not secret or "/media/" not in url:
+        return url
+    base, _, rest = url.partition("/media/")
+    filename = rest.split("?", 1)[0]
+    if not _MEDIA_NAME.fullmatch(filename):
+        return url
+    exp = _media_expiry()
+    sig = hmac.new(secret.encode(), f"{filename}.{exp}".encode(), hashlib.sha256).hexdigest()
+    return f"{base}/media/{filename}?expires={exp}&sig={sig}"
+
+
+def _fresh_media_url(m: dict) -> Optional[str]:
+    ref = m.get("media_ref")
+    if isinstance(ref, dict) and ref.get("name"):
+        return _signed_media_url(str(m.get("session_id") or ""), str(ref["name"]))
+    url = m.get("media_url")
+    if isinstance(url, str) and url.startswith(("http://", "https://")) and "/media/" in url:
+        return _resigned_bridge_url(url)
+    return url  # a small preview picture (data:) or nothing
+
+
+def _media_file_name(session_id: str, message_id: str, mime: str) -> str:
+    ext = mimetypes.guess_extension((mime or "").split(";")[0].strip()) or ".bin"
+    if ext in (".jpe", ".jpeg"):
+        ext = ".jpg"
+    stem = re.sub(r"[^\w\-]", "_", f"{session_id}__{message_id or secrets.token_hex(8)}")[:150]
+    return f"{stem}{ext}"
+
+
+async def _keep_media(data: bytes, *, session_id: str, message_id: str, mime: str, company_id: Optional[str]) -> Optional[dict]:
+    """Keep the file with the company's data. Returns what the message must remember, or None if it could not be kept."""
+    if not data or len(data) > _MAX_STORED_MEDIA:
+        return None
+    from backend import file_store
+    name = _media_file_name(session_id, message_id, mime)
+    try:
+        await file_store.put_file(
+            data, name=name, content_type=mime or "application/octet-stream",
+            company_id=company_id or None, kind=_MEDIA_KIND, session_id=session_id, message_id=message_id,
+        )
+    except Exception:
+        logger.warning("WA Hub: could not keep a received file (%s)", name, exc_info=True)
+        return None
+    return {"name": name, "mime": mime, "size": len(data)}
+
+
+@router.get("/media/{name}")
+async def hub_media(name: str, s: str, e: int, sig: str):
+    """A photo, video, voice note or document of a chat. No login (a picture tag cannot send one): the link itself is
+    signed for one number and one file and stops working after a few hours; a fresh one comes with every chat load."""
+    if not _MEDIA_NAME.fullmatch(name or "") or not s:
+        raise HTTPException(404, "Not found")
+    if e < int(time.time()) or not hmac.compare_digest(str(sig), _media_sig(s, name, e)):
+        raise HTTPException(401, "This link has expired. Open the chat again.")
+    company_id = await _scope_webhook_to_session_company(s)
+    from backend import file_store
+    found = await file_store.get_file(name, company_id=company_id or None, kind=_MEDIA_KIND)
+    if not found:
+        raise HTTPException(404, "Not found")
+    data, meta = found
+    mime = str(meta.get("content_type") or "application/octet-stream").split(";")[0].strip().lower()
+    inline = mime in _INLINE_MEDIA
+    return Response(
+        content=data,
+        media_type=mime if inline else "application/octet-stream",
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{name}"',
+        },
+    )
+
+
 @router.post("/webhook/message")
 async def hub_incoming_message(request: Request):
     try:
@@ -846,7 +1034,20 @@ async def hub_incoming_message(request: Request):
         return {"ok": True, "duplicate": True}
 
     phone = jid.split("@")[0]
-    await db["whatsapp_hub_messages"].insert_one({
+    media_ref = None
+    media_b64 = payload.get("media_b64")
+    if media_b64 and isinstance(media_b64, str):
+        try:
+            raw_media = base64.b64decode(media_b64, validate=False)
+        except Exception:
+            raw_media = b""
+        media_ref = await _keep_media(
+            raw_media, session_id=session_id, message_id=msg_id,
+            mime=str(payload.get("media_mime") or ""), company_id=company_id,
+        )
+        if media_ref and not payload.get("file_size"):
+            payload["file_size"] = media_ref["size"]
+    stored_message = {
         "jid":           jid,
         "message_id":    msg_id,
         "session_id":    session_id,
@@ -859,14 +1060,17 @@ async def hub_incoming_message(request: Request):
         "sender_phone":  sender_phone,
         "contact_name":  payload.get("contact_name"),
         "body":          body,
-        "media_url":     payload.get("media_url"),
+        "media_url":     None if media_ref else payload.get("media_url"),   # kept in the database, or only a preview
+        "media_ref":     media_ref,
         "media_type":    payload.get("media_type"),
         "filename":      payload.get("filename"),     # ★ v3.0
         "file_size":     payload.get("file_size"),    # ★ v3.0
         "timestamp":     ts,
         "read":          False,
         "assigned_to":   None,
-    })
+    }
+    inserted = await db["whatsapp_hub_messages"].insert_one(stored_message)
+    stored_message["_id"] = inserted.inserted_id
 
     # Additive WhatsApp lead automation. The existing message processing above
     # remains synchronous and unchanged; AI runs in the background so it cannot
@@ -903,6 +1107,9 @@ async def hub_incoming_message(request: Request):
     resolved_name = group_subj if is_group else _better_name(
         contact_name, existing_contact.get("display_name") if existing_contact else None, phone
     )
+    if not is_group and not _is_real_name(resolved_name, phone):
+        # Nothing from WhatsApp: use the name the firm already has on file for this number, if any.
+        resolved_name = (await _lookup_crm_name(db, phone)) or resolved_name
     await db["whatsapp_hub_contacts"].update_one(
         {"jid": jid},
         {"$set": {
@@ -925,14 +1132,97 @@ async def hub_incoming_message(request: Request):
         upsert=True,
     )
 
-    # ★ Push real-time event to all SSE subscribers
+    # ★ Push real-time event to all SSE subscribers. The event carries the message itself and the chat's new list entry,
+    # so an open page shows both at once instead of downloading the chat list and the conversation again.
     _push_sse("message", {
         "jid":        jid,
         "session_id": session_id,
         "body":       body[:80],
         "timestamp":  ts.isoformat(),
+        "message":    _format_message(stored_message),
+        "contact": {
+            "jid": jid, "phone": phone, "display_name": resolved_name, "is_group": is_group,
+            "session_id": session_id, "last_message_at": _iso_utc(ts),
+            "latest_message": {"body": body, "direction": "in", "timestamp": _iso_utc(ts),
+                               "sender_phone": sender_phone, "media_type": media_type},
+        },
     }, company_id)
     return {"ok": True}
+
+
+# ── Webhook: contact names ───────────────────────────────────────────────────
+
+@router.post("/webhook/contact-names")
+async def hub_contact_names(request: Request):
+    """Contact names learned by the bridge: names only.
+
+    Names used to travel as if they were chats, which stamped every named contact "active just now" (they jumped to the
+    top of the inbox) and created an empty chat for every contact in the phone book. This renames chats that already
+    exist and nothing else: it never creates a chat and never changes when a chat was last active.
+
+    tier 2 is a name saved in the phone's address book and replaces whatever name the chat had (unless the name was set
+    by hand). tier 1 is the name the person set for themselves and is only used while the chat has no real name.
+    """
+    try:
+        raw: Dict[str, Any] = await request.json()
+    except Exception:
+        raise HTTPException(400, "Invalid JSON")
+
+    session_id = raw.get("session_id", "unknown")
+    company_id = await _scope_webhook_to_session_company(session_id)
+    db = _db()
+
+    incoming: Dict[str, Dict[str, Any]] = {}
+    for n in raw.get("names", []) or []:
+        jid = str(n.get("jid") or "").strip()
+        name = str(n.get("display_name") or n.get("name") or "").strip()
+        if not jid.endswith("@s.whatsapp.net") or not name:
+            continue
+        phone = str(n.get("phone") or jid.split("@")[0])
+        if not _is_real_name(name, phone):
+            continue
+        try:
+            tier = 2 if int(n.get("tier") or 1) >= 2 else 1
+        except (TypeError, ValueError):
+            tier = 1
+        prev = incoming.get(jid)
+        if prev and prev["tier"] > tier:
+            continue
+        incoming[jid] = {"name": name, "tier": tier, "phone": phone}
+
+    ops = []
+    for part in chunks(list(incoming), 500):
+        for d in await db["whatsapp_hub_contacts"].find(
+            {"jid": {"$in": part}}, {"_id": 0, "jid": 1, "display_name": 1, "name_locked": 1}
+        ).to_list(len(part) + 5):
+            if d.get("name_locked"):
+                continue
+            new = incoming.get(d["jid"])
+            if not new:
+                continue
+            current = d.get("display_name")
+            has_real = _is_real_name(current, new["phone"])
+            if new["tier"] == 1 and has_real:
+                continue                      # a self-set name never replaces a real one
+            if new["tier"] == 2 and has_real and str(current).strip() == new["name"]:
+                continue                      # already shows this name
+            ops.append(db["whatsapp_hub_contacts"].update_one(
+                {"jid": d["jid"], "name_locked": {"$ne": True}},
+                {"$set": {"display_name": new["name"], "name_source": "saved" if new["tier"] == 2 else "push"}}))
+    if ops:
+        await gather_limited(ops, 24, "contact names")
+
+    named_from_clients = 0
+    try:
+        named_from_clients = await _fill_names_from_crm(db, company_id=company_id)
+    except Exception:
+        logger.warning("WA Hub: naming chats from Clients failed", exc_info=True)
+
+    if ops:
+        _push_sse("names", {"count": len(ops)}, company_id)
+    logger.info("WA Hub contact-names: session=%s received=%d renamed=%d from_clients=%d",
+                session_id, len(incoming), len(ops), named_from_clients)
+    return {"ok": True, "received": len(incoming), "renamed": len(ops), "named_from_clients": named_from_clients}
 
 
 # ── Webhook: bulk history sync ───────────────────────────────────────────────
@@ -1175,11 +1465,18 @@ async def hub_inbox(
     elif not include_groups:
         filt["is_group"] = {"$ne": True}
 
-    contacts = await db["whatsapp_hub_contacts"].find(filt) \
-        .sort("last_message_at", -1).skip(skip).limit(limit).to_list(limit)
+    async def _page():
+        # The list and the count do not depend on each other; the database is far away, so ask for both at once.
+        return await asyncio.gather(
+            db["whatsapp_hub_contacts"].find(filt).sort("last_message_at", -1).skip(skip).limit(limit).to_list(limit),
+            db["whatsapp_hub_contacts"].count_documents(filt),
+        )
+
+    contacts, total = await _page()
     if skip == 0 and await _claim_unowned_numbers(current_user):
-        contacts = await db["whatsapp_hub_contacts"].find(filt) \
-            .sort("last_message_at", -1).skip(skip).limit(limit).to_list(limit)
+        contacts, total = await _page()
+    if skip == 0:
+        _schedule_crm_fill(db)
 
     result = []
     from datetime import datetime as _dt
@@ -1214,7 +1511,6 @@ async def hub_inbox(
                 "media_type":   cached_latest.get("media_type") if cached_latest else None,
             } if cached_latest else None,
         })
-    total = await db["whatsapp_hub_contacts"].count_documents(filt)
     return {"contacts": result, "total": total}
 
 
@@ -1282,66 +1578,91 @@ async def hub_contact_profile_pic(
 
 # ── Conversation ─────────────────────────────────────────────────────────────
 
+def _iso_utc(ts: Any) -> Any:
+    """A time the way the database hands it back: UTC with no zone suffix. The page adds the "Z" itself, so a time that
+    already ends in "+00:00" (what a freshly built, zone-aware time gives) would show as an invalid date."""
+    if isinstance(ts, datetime):
+        if ts.tzinfo is not None:
+            ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
+        return ts.isoformat()
+    return ts
+
+
+def _format_message(m: dict) -> dict:
+    """One stored message as the Hub shows it (the same shape for the conversation and for the live event)."""
+    ts = _iso_utc(m.get("timestamp"))
+    media_url = _fresh_media_url(m)
+    ref = m.get("media_ref") if isinstance(m.get("media_ref"), dict) else None
+    fname = m.get("filename") or (ref.get("name") if ref else None) \
+        or (media_url.split("?", 1)[0].rsplit("/", 1)[-1] if media_url and not media_url.startswith("data:") else None)
+    return {
+        "id":            str(m["_id"]),
+        "message_id":    m.get("message_id"),
+        "session_id":    m.get("session_id"),
+        "session_label": m.get("session_label"),
+        "direction":     m.get("direction", "in"),
+        "from":          m.get("from"),
+        "is_group":      bool(m.get("is_group")),
+        "sender_jid":    m.get("sender_jid"),
+        "sender_phone":  m.get("sender_phone"),
+        "contact_name":  m.get("contact_name"),
+        "body":          m.get("body", ""),
+        "media_url":     media_url,
+        "media_type":    m.get("media_type"),
+        "filename":      fname,
+        "file_size":     m.get("file_size") or (ref.get("size") if ref else None),
+        "timestamp":     ts,
+        "read":          m.get("read", False),
+        "starred":       bool(m.get("starred")),
+        "assigned_to":   m.get("assigned_to"),
+    }
+
+
 @router.get("/conversations/{contact_jid:path}")
 async def hub_conversation(
     contact_jid: str,
     limit: int = 200,
     before: Optional[str] = None,
+    after: Optional[str] = None,
     current_user: User = Depends(get_current_user),
 ):
+    """A chat's messages, newest `limit`. `before` pages back to older ones. `after` returns only what was stored after
+    that message (oldest first), which is all an open page needs to stay current."""
     if not await _has_hub_access(current_user):
         raise HTTPException(403, "No access")
     db = _db()
 
     query: Dict[str, Any] = {"jid": contact_jid}
-    if before:
-        from bson import ObjectId as ObjId
+    from bson import ObjectId as ObjId
+    newer_only = False
+    if after:
+        try:
+            query["_id"] = {"$gt": ObjId(after)}
+            newer_only = True
+        except Exception:
+            pass
+    elif before:
         try:
             query["_id"] = {"$lt": ObjId(before)}
         except Exception:
             pass
 
-    msgs = await db["whatsapp_hub_messages"].find(query) \
-        .sort("timestamp", -1).limit(limit).to_list(limit)
-    msgs.reverse()
+    cursor = db["whatsapp_hub_messages"].find(query)
+    cursor = cursor.sort("_id", 1) if newer_only else cursor.sort("timestamp", -1)
+    # The two reads do not depend on each other; the database is far away, so ask for both at once.
+    msgs, contact = await asyncio.gather(
+        cursor.limit(limit).to_list(limit),
+        db["whatsapp_hub_contacts"].find_one({"jid": contact_jid}),
+    )
+    if not newer_only:
+        msgs.reverse()
 
-    contact = await db["whatsapp_hub_contacts"].find_one({"jid": contact_jid})
-
-    logger.info("WA Hub conversation: jid=%s messages_found=%d", contact_jid, len(msgs))
-
-    def _fmt_msg(m: dict) -> dict:
-        from datetime import datetime
-        ts = m.get("timestamp")
-        if isinstance(ts, datetime):
-            ts = ts.isoformat()
-        media_url = m.get("media_url")
-        fname = m.get("filename") or (media_url.rsplit("/", 1)[-1] if media_url else None)
-        return {
-            "id":            str(m["_id"]),
-            "message_id":    m.get("message_id"),
-            "session_id":    m.get("session_id"),
-            "session_label": m.get("session_label"),
-            "direction":     m.get("direction", "in"),
-            "from":          m.get("from"),
-            "is_group":      bool(m.get("is_group")),
-            "sender_jid":    m.get("sender_jid"),
-            "sender_phone":  m.get("sender_phone"),
-            "contact_name":  m.get("contact_name"),
-            "body":          m.get("body", ""),
-            "media_url":     media_url,
-            "media_type":    m.get("media_type"),
-            "filename":      fname,
-            "file_size":     m.get("file_size"),
-            "timestamp":     ts,
-            "read":          m.get("read", False),
-            "starred":       bool(m.get("starred")),
-            "assigned_to":   m.get("assigned_to"),
-        }
+    logger.info("WA Hub conversation: jid=%s messages_found=%d%s", contact_jid, len(msgs), " (newer only)" if newer_only else "")
 
     return {
         "contact":  _safe(contact) if contact else None,
         "is_group": bool(contact and contact.get("is_group")),
-        "messages": [_fmt_msg(m) for m in msgs],
+        "messages": [_format_message(m) for m in msgs],
     }
 
 
@@ -1431,6 +1752,18 @@ async def hub_reply_media(body: HubReplyMedia, current_user: User = Depends(get_
         else "video"    if body.mime_type.startswith("video/") \
         else "audio"    if body.mime_type.startswith("audio/") \
         else "document"
+    # Keep what was sent, so the picture shows in the chat (it used to show as an empty bubble).
+    media_ref = None
+    try:
+        sent_bytes = base64.b64decode(body.base64.split(",", 1)[-1], validate=False)
+    except Exception:
+        sent_bytes = b""
+    if sent_bytes:
+        from backend.tenant_runtime import authenticated_company_id
+        media_ref = await _keep_media(
+            sent_bytes, session_id=session_id, message_id=str(result.get("messageId") or ""),
+            mime=body.mime_type, company_id=authenticated_company_id(),
+        )
     await db["whatsapp_hub_messages"].insert_one({
         "jid": body.jid, "message_id": result.get("messageId", ""),
         "session_id": session_id,
@@ -1439,12 +1772,18 @@ async def hub_reply_media(body: HubReplyMedia, current_user: User = Depends(get_
         "to": phone,
         "is_group": body.jid.endswith("@g.us"),
         "body": body.caption or f"[{media_type}]",
-        "media_url": None, "media_type": media_type,
-        "filename": body.filename, "file_size": None,
+        "media_url": None, "media_ref": media_ref, "media_type": media_type,
+        "filename": body.filename, "file_size": len(sent_bytes) or None,
         "timestamp": ts,
         "read": True, "assigned_to": None,
     })
-    await db["whatsapp_hub_contacts"].update_one({"jid": body.jid}, {"$set": {"last_message_at": ts}}, upsert=False)
+    await db["whatsapp_hub_contacts"].update_one(
+        {"jid": body.jid},
+        {"$set": {"last_message_at": ts, "latest_message": {
+            "body": body.caption or f"[{media_type}]", "direction": "out", "timestamp": ts,
+            "sender_phone": None, "media_type": media_type}}},
+        upsert=False,
+    )
     return {"ok": True, "messageId": result.get("messageId")}
 
 

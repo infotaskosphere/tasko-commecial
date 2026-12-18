@@ -40,6 +40,8 @@ const pino = require("pino");
 const { lidPairFromContact, lidPairsFromMappings, memberJid } = require("./lid_helpers");
 const { createQueue } = require("./push_queue");
 const { listPersistedSessions } = require("./session_dirs");
+const nameStore = require("./name_store");
+const { classify } = require("./message_content");
 
 // Big pushes to the backend (chat history, groups, contact names) go through this queue, one at a time with a short
 // pause. When a number is linked WhatsApp sends its whole history in a dozen or more pieces at once; pushing all of
@@ -127,7 +129,7 @@ function mediaSignatureMatches(filename, expiresAt, signature) {
 }
 const SESSIONS_DIR      = path.join(__dirname, "sessions");
 const UPLOAD_DIR        = path.join(__dirname, "uploads");
-const logger            = pino({ level: "warn" });
+const logger            = pino({ level: process.env.WA_LOG_LEVEL || "warn" });
 
 if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 if (!fs.existsSync(UPLOAD_DIR))   fs.mkdirSync(UPLOAD_DIR,   { recursive: true });
@@ -144,48 +146,60 @@ const lidMaps     = {};
 const historyCache = {};
 const _delivered   = {}; // { [sessionId]: { msgs: Set<message id>, contacts: Map<jid, signature> } } - already sent to the backend
 
-// FIX: real contact-name cache, fed by Baileys' address-book sync events
-// (messaging-history.set's `contacts` array on first login, plus the live
-// contacts.upsert/contacts.update events on every reconnect). This is the
-// same data WhatsApp Web itself uses to resolve a saved contact's name —
-// it is NOT the same thing as `pushName` on an individual message, which
-// only reflects what the sender has set as their own WhatsApp profile name
-// and is frequently missing/unreliable on synced history. Previously the
-// bridge had no persistent store for this at all (no makeInMemoryStore was
-// ever attached to the socket, so `sock.store` was always undefined), which
-// meant contact names could only ever come from the unreliable pushName.
-const contactNames = {}; // { [sessionId]: { [jid]: name } }
+// Contact names, fed by Baileys' address-book sync events (messaging-history.set's `contacts` on first login, plus the
+// live contacts.upsert / contacts.update events) and by the `pushName` on incoming messages. This is the data WhatsApp
+// Web itself uses to show a saved contact's name. The names are kept on the volume (see name_store.js): they used to
+// live in memory only, so every restart or deploy forgot them, and WhatsApp does not send the address book again.
+const contactNames = {}; // { [sessionId]: { [jid]: { name, tier } } } - the same object as nameStores[sessionId].names
+const nameStores   = {}; // { [sessionId]: { names, lidNames, resyncedAt } }
+const _nameSaveTimers = {};
 
-function isRealName(name, phone) {
-  if (!name) return false;
-  const n = String(name).trim();
-  if (!n) return false;
-  if (/^\+?[\d\s]+$/.test(n)) return false; // just digits/phone, not a real name
-  if (phone && n === phone) return false;
-  return true;
+function sessionDirOf(sessionId) { return path.join(SESSIONS_DIR, sessionId); }
+
+function nameStoreFor(sessionId) {
+  if (!nameStores[sessionId]) {
+    nameStores[sessionId] = nameStore.loadStore(sessionDirOf(sessionId));
+    contactNames[sessionId] = nameStores[sessionId].names;
+  }
+  return nameStores[sessionId];
 }
+
+function saveNameStoreNow(sessionId) {
+  clearTimeout(_nameSaveTimers[sessionId]);
+  delete _nameSaveTimers[sessionId];
+  if (nameStores[sessionId]) nameStore.saveStore(sessionDirOf(sessionId), nameStores[sessionId]);
+}
+
+function markNamesDirty(sessionId) {
+  if (_nameSaveTimers[sessionId]) return;
+  _nameSaveTimers[sessionId] = setTimeout(() => saveNameStoreNow(sessionId), 4000);
+}
+
+const isRealName = nameStore.isRealName;
 
 function cacheContactNames(sessionId, list) {
   if (!list || list.length === 0) return [];
-  if (!contactNames[sessionId]) contactNames[sessionId] = {};
-  const store = contactNames[sessionId];
+  const store = nameStoreFor(sessionId);
   const changed = [];
   for (const c of list) {
     // Baileys 7.x may report a saved contact under its LID with the phone number beside it; use the phone id.
     const jid = String(memberJid(c, (id) => resolveJid(sessionId, id)) || "").trim();
-    if (!jid || jid.endsWith("@g.us") || jid.endsWith("@lid")) continue;
-    const phone = jid.split("@")[0];
-    // tier 2 = saved address-book contact name (highest confidence, same as
-    // what WhatsApp Web shows); tier 1 = self-set profile name / pushName
-    // fallback, only used when no saved contact exists.
+    if (!jid || jid.endsWith("@g.us") || jid.endsWith("@broadcast") || jid.endsWith("@newsletter")) continue;
+    // tier 2 = saved address-book name (highest confidence, same as what WhatsApp Web shows); tier 1 = the name the
+    // person set for themselves (pushName / business name), only used when no saved name exists.
     const tier      = c.name ? 2 : 1;
-    const candidate = c.name || c.notify || null;
-    const existing  = store[jid] || null;
-    if (!isRealName(candidate, phone)) continue;
-    if (existing && isRealName(existing.name, phone) && existing.tier >= tier) continue;
-    store[jid] = { name: candidate.trim(), tier };
-    changed.push({ jid, phone, name: store[jid].name });
+    const candidate = c.name || c.notify || c.verifiedName || null;
+    if (jid.endsWith("@lid")) {
+      // The phone number is not known yet: keep the name under the hidden id so it is not lost.
+      if (nameStore.rememberName(store.lidNames, jid, candidate, tier)) markNamesDirty(sessionId);
+      continue;
+    }
+    if (!jid.endsWith("@s.whatsapp.net")) continue;
+    if (nameStore.rememberName(store.names, jid, candidate, tier)) {
+      changed.push({ jid, phone: jid.split("@")[0], name: store.names[jid].name, tier });
+    }
   }
+  if (changed.length) markNamesDirty(sessionId);
   return changed;
 }
 
@@ -194,35 +208,62 @@ function getCachedContactName(sessionId, jid) {
   return (contactNames[sessionId] || {})[jid]?.name || null;
 }
 
-// Debounced push of newly-learned contact names to the backend, so renamed
-// or newly-synced contacts show up in the hub without needing a full
-// history resync (mirrors WhatsApp Web picking up address-book changes live).
-const _pendingNameSync = {}; // { [sessionId]: Map<jid, {jid, phone, display_name}> }
+// Newly learned names go to the backend a few seconds later, in pieces, through the push queue, so renamed or newly
+// synced contacts show up in the Hub without a full history resync. A piece that does not arrive (the backend was busy
+// or restarting) is tried again later: names used to be dropped after the first failed try.
+const _pendingNameSync = {}; // { [sessionId]: Map<jid, { jid, phone, display_name, tier }> }
 const _nameSyncTimers   = {};
-function queueContactNameSync(sessionId, sessionLabel, changedList) {
+const _nameSyncFailures = {};
+const NAME_RETRY_BASE_MS = Number(process.env.WA_NAME_RETRY_BASE_MS) || 30000;
+function queueContactNameSync(sessionId, sessionLabel, changedList, delayMs = 4000) {
   if (!changedList || changedList.length === 0) return;
   if (!_pendingNameSync[sessionId]) _pendingNameSync[sessionId] = new Map();
   const pending = _pendingNameSync[sessionId];
   for (const c of changedList) {
-    pending.set(c.jid, { jid: c.jid, phone: c.phone, display_name: c.name });
+    pending.set(c.jid, { jid: c.jid, phone: c.phone, display_name: c.name, tier: c.tier || 1 });
   }
   if (_nameSyncTimers[sessionId]) return;
-  _nameSyncTimers[sessionId] = setTimeout(async () => {
-    const batch = Array.from(pending.values());
-    pending.clear();
-    delete _nameSyncTimers[sessionId];
-    if (batch.length === 0) return;
-    // Thousands of names can arrive at once on a first link: send them in pieces of 250, through the queue.
-    const NBATCH = 250;
-    for (let i = 0; i < batch.length; i += NBATCH) {
-      await webhookPost(
-        `${BACKEND_URL}/api/whatsapp/hub/webhook/bulk-sync`,
-        { session_id: sessionId, session_label: sessionLabel, contacts: batch.slice(i, i + NBATCH), messages: [] },
-        `${sessionId}:contact-name-sync ${Math.floor(i / NBATCH) + 1}/${Math.ceil(batch.length / NBATCH)}`,
-        { timeoutMs: 60000, noRetryOnTimeout: true, queue: true }
-      );
-    }
-  }, 4000);
+  _nameSyncTimers[sessionId] = setTimeout(() => flushNameSync(sessionId, sessionLabel), delayMs);
+}
+
+async function flushNameSync(sessionId, sessionLabel) {
+  const pending = _pendingNameSync[sessionId];
+  delete _nameSyncTimers[sessionId];
+  if (!pending || pending.size === 0) return;
+  const batch = Array.from(pending.values());
+  pending.clear();
+  // Thousands of names can arrive at once on a first link: send them in pieces of 250, through the queue.
+  const NBATCH = 250;
+  const failed = [];
+  for (let i = 0; i < batch.length; i += NBATCH) {
+    const slice = batch.slice(i, i + NBATCH);
+    const ok = await webhookPost(
+      `${BACKEND_URL}/api/whatsapp/hub/webhook/contact-names`,
+      { session_id: sessionId, session_label: sessionLabel, names: slice },
+      `${sessionId}:contact-name-sync ${Math.floor(i / NBATCH) + 1}/${Math.ceil(batch.length / NBATCH)}`,
+      { timeoutMs: 60000, queue: true }
+    );
+    if (!ok) failed.push(...slice);
+  }
+  if (failed.length === 0) { _nameSyncFailures[sessionId] = 0; return; }
+  const n = (_nameSyncFailures[sessionId] = (_nameSyncFailures[sessionId] || 0) + 1);
+  if (n > 6) { console.warn(`[${sessionId}] contact names: giving up for now after ${n - 1} tries (${failed.length} names); they are sent again after the next restart`); _nameSyncFailures[sessionId] = 0; return; }
+  const wait = Math.min(NAME_RETRY_BASE_MS * 2 ** (n - 1), 600000);
+  console.warn(`[${sessionId}] contact names: ${failed.length} not delivered, trying again in ${Math.round(wait / 1000)} s`);
+  queueContactNameSync(sessionId, sessionLabel, failed.map(f => ({ jid: f.jid, phone: f.phone, name: f.display_name, tier: f.tier })), wait);
+}
+
+// Send every name kept on the volume once after a connect. The backend only ever upgrades a name, so sending the same
+// names again is harmless; this is what brings the names back after a restart.
+const _storedNamesPushed = {};
+function pushStoredNames(sessionId) {
+  if (_storedNamesPushed[sessionId]) return;
+  const store = nameStoreFor(sessionId);
+  const all = nameStore.allNames(store);
+  _storedNamesPushed[sessionId] = true;
+  if (all.length === 0) return;
+  console.log(`[${sessionId}] sending ${all.length} saved contact names to the backend`);
+  queueContactNameSync(sessionId, sessions[sessionId]?.displayName || sessionId, all, 0);
 }
 
 // Remember which phone id belongs to which LID. `pairs` is a list of [lid, phoneJid].
@@ -237,6 +278,13 @@ function addLidPairs(sessionId, pairs) {
     map[lid] = pn;
     const num = lid.split("@")[0];
     if (num && !map[num]) map[num] = pn;
+    // A name that was learned before the phone number was known can now be attached to it.
+    const store = nameStores[sessionId];
+    if (store && store.lidNames[lid]) {
+      const moved = nameStore.promoteLidName(store, lid, pn);
+      markNamesDirty(sessionId);
+      if (moved) queueContactNameSync(sessionId, sessions[sessionId]?.displayName || sessionId, [moved]);
+    }
   }
 }
 
@@ -385,43 +433,56 @@ const MIME_EXT = {
   "application/pdf": "pdf",
 };
 
-async function downloadAndSaveMedia(sessionId, msg) {
-  try {
-    const m = msg.message;
-    if (!m) return null;
-    const mediaMsg =
-      m.imageMessage    || m.videoMessage    || m.audioMessage    ||
-      m.documentMessage || m.stickerMessage  || m.ptvMessage      || null;
-    if (!mediaMsg) return null;
+// Photos, documents and voice messages are downloaded here and handed to the backend with the message, which keeps
+// them in its database. (They used to be kept on this server's disk, which is wiped on every deploy, and linked with an
+// address that stopped working after 15 minutes - so images only showed for a few minutes.) A file bigger than
+// MAX_EMBED_BYTES is kept on this server and linked as before; the backend renews that link every time a chat is opened.
+const MAX_EMBED_BYTES = 12 * 1024 * 1024;
 
-    const mimeType = mediaMsg.mimetype || "application/octet-stream";
-    const ext      = MIME_EXT[mimeType] || mimeType.split("/")[1]?.split(";")[0] || "bin";
-    const filename = `${sessionId}_${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
-    const filepath = path.join(UPLOAD_DIR, filename);
+async function downloadMedia(sessionId, msg, found) {
+  const mediaMsg = found.mediaMsg;
+  const mimeType = mediaMsg.mimetype || "application/octet-stream";
+  const label    = found.mediaType;
+  let buffer = null, lastErr = null;
+  // WhatsApp's file server sometimes needs a second try (the file is not there yet, or a connection drops).
+  for (let attempt = 0; attempt < 3 && !buffer; attempt++) {
+    try {
+      buffer = await downloadMediaMessage(
+        msg,
+        "buffer",
+        {},
+        { logger, reuploadRequest: sessions[sessionId]?.socket?.updateMediaMessage }
+      );
+      if (!buffer || buffer.length === 0) buffer = null;
+    } catch (e) {
+      lastErr = e;
+      if (/empty media key|not a media message/i.test(e.message || "")) break; // trying again cannot help
+    }
+    if (!buffer && attempt < 2) await sleep(1200 * (attempt + 1));
+  }
 
-    const buffer = await downloadMediaMessage(
-      msg,
-      "buffer",
-      {},
-      { logger, reuploadRequest: sessions[sessionId]?.socket?.updateMediaMessage }
-    );
-    if (!buffer || buffer.length === 0) return null;
-
-    fs.writeFileSync(filepath, buffer);
-    return {
-      url: (() => {
-        const expiresAt = Math.floor(Date.now() / 1000) + 900;
-        const signature = signMedia(filename, expiresAt);
-        return `${BRIDGE_PUBLIC_URL}/media/${filename}?expires=${expiresAt}&sig=${signature}`;
-      })(),
-      filename: m.documentMessage?.fileName || mediaMsg.fileName || filename,
-      mimeType,
-      size:     buffer.length,
-    };
-  } catch (e) {
-    console.warn(`[${sessionId}] Media download failed:`, e.message);
+  const fileName = found.mediaMsg.fileName || null;
+  if (!buffer) {
+    console.warn(`[${sessionId}] Media download failed (${label}):`, lastErr ? lastErr.message : "empty file");
+    // The small preview WhatsApp sends with a photo is better than nothing.
+    const thumb = mediaMsg.jpegThumbnail;
+    if (label === "image" && thumb && thumb.length > 0) {
+      return { url: `data:image/jpeg;base64,${Buffer.from(thumb).toString("base64")}`, filename: fileName, mimeType: "image/jpeg", size: null, preview: true };
+    }
     return null;
   }
+
+  const ext = MIME_EXT[mimeType] || mimeType.split("/")[1]?.split(";")[0] || "bin";
+  if (buffer.length <= MAX_EMBED_BYTES) {
+    return { b64: buffer.toString("base64"), filename: fileName, mimeType, size: buffer.length, ext };
+  }
+  const filename = `${sessionId}_${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
+  fs.writeFileSync(path.join(UPLOAD_DIR, filename), buffer);
+  const expiresAt = Math.floor(Date.now() / 1000) + 900;
+  return {
+    url: `${BRIDGE_PUBLIC_URL}/media/${filename}?expires=${expiresAt}&sig=${signMedia(filename, expiresAt)}`,
+    filename: fileName || filename, mimeType, size: buffer.length,
+  };
 }
 
 // ── Send queue ───────────────────────────────────────────────────────────────
@@ -506,24 +567,9 @@ function throttle(key, ms = 2000) {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-function extractBody(msg, mediaInfo) {
-  return msg.message?.conversation
-    || msg.message?.extendedTextMessage?.text
-    || msg.message?.imageMessage?.caption
-    || msg.message?.videoMessage?.caption
-    || msg.message?.documentMessage?.caption
-    || msg.message?.buttonsResponseMessage?.selectedDisplayText
-    || msg.message?.listResponseMessage?.title
-    || (mediaInfo ? `[${mediaInfo.mimeType.split("/")[0]}]` : "[media]");
-}
+// What a message contains: see message_content.js. extractMediaType is kept for the history sync below.
 function extractMediaType(msg) {
-  if (msg.message?.imageMessage)    return "image";
-  if (msg.message?.videoMessage)    return "video";
-  if (msg.message?.audioMessage)    return "audio";
-  if (msg.message?.ptvMessage)      return "audio";
-  if (msg.message?.documentMessage) return "document";
-  if (msg.message?.stickerMessage)  return "sticker";
-  return null;
+  return classify(msg.message).mediaType || null;
 }
 function tsOf(msg) {
   const ts = msg.messageTimestamp;
@@ -549,17 +595,23 @@ async function notifyHubIncoming(sessionId, sessionLabel, msg) {
     // Learn pushName as a fallback "notify" name when we don't have a real
     // saved contact for this sender yet — same precedence WhatsApp Web uses
     // (saved contact name first, self-set profile name only as a fallback).
-    if (msg.pushName) {
-      cacheContactNames(sessionId, [{ id: sender || jid, notify: msg.pushName }]);
+    const selfName = msg.pushName || msg.verifiedBizName || null;
+    if (selfName) {
+      cacheContactNames(sessionId, [{ id: sender || jid, notify: selfName }]);
     }
 
-    const mediaType = extractMediaType(msg);
-    let mediaInfo   = null;
-    if (mediaType) {
-      mediaInfo = await downloadAndSaveMedia(sessionId, msg);
-    }
+    // Open the envelope: a reaction, a protocol notice or a key exchange is not a message and is not stored.
+    const found = classify(msg.message);
+    if (found.skip) return;
+    if (found.unknown) console.log(`[${sessionId}] message of an unknown kind (${found.unknown.join(", ")}) stored as a plain line`);
 
-    const body = extractBody(msg, mediaInfo);
+    let mediaInfo = null;
+    if (found.mediaType) {
+      mediaInfo = await downloadMedia(sessionId, msg, found);
+    }
+    const mediaType = found.mediaType || null;
+    const body = found.text || found.label || (mediaType ? `[${mediaType}]` : "");
+    if (!body) return;
 
     const payload = {
       session_id:    sessionId,
@@ -574,10 +626,12 @@ async function notifyHubIncoming(sessionId, sessionLabel, msg) {
       // FIX: prefer the real saved contact name (synced address book) over
       // pushName — pushName is just the sender's self-set WhatsApp profile
       // name and is a poor substitute for an actual saved contact.
-      contact_name:  getCachedContactName(sessionId, sender || jid) || msg.pushName || null,
+      contact_name:  getCachedContactName(sessionId, sender || jid) || selfName || null,
       body,
       media_url:     mediaInfo?.url   || null,
-      media_type:    mediaType        || null,
+      media_b64:     mediaInfo?.b64   || null,
+      media_mime:    mediaInfo?.mimeType || null,
+      media_type:    mediaType,
       filename:      mediaInfo?.filename || null,
       file_size:     mediaInfo?.size  || null,
       timestamp:     tsOf(msg),
@@ -586,7 +640,8 @@ async function notifyHubIncoming(sessionId, sessionLabel, msg) {
     await webhookPost(
       `${BACKEND_URL}/api/whatsapp/hub/webhook/message`,
       payload,
-      `${sessionId}:incoming-message`
+      `${sessionId}:incoming-message`,
+      payload.media_b64 ? { timeoutMs: 60000 } : {}
     );
 
     pushSSE("message", { jid, session_id: sessionId, timestamp: payload.timestamp });
@@ -631,15 +686,12 @@ async function syncHubHistory(sessionId, sessionLabel, chats, messages, contacts
       const jid   = isGrp ? raw : resolveJid(sessionId, raw);
       if (!jid) continue;
 
-      const mType = extractMediaType(msg);
-      const body  = msg.message?.conversation
-        || msg.message?.extendedTextMessage?.text
-        || (msg.message?.imageMessage    ? `[image]${msg.message.imageMessage.caption ? ": " + msg.message.imageMessage.caption : ""}` : null)
-        || (msg.message?.videoMessage    ? `[video]${msg.message.videoMessage.caption ? ": " + msg.message.videoMessage.caption : ""}` : null)
-        || (msg.message?.audioMessage    ? "[voice message]" : null)
-        || (msg.message?.ptvMessage      ? "[voice note]"    : null)
-        || (msg.message?.documentMessage ? `[${msg.message.documentMessage.fileName || "document"}]` : null)
-        || null;
+      const found = classify(msg.message);
+      if (found.skip) continue;
+      const mType = found.mediaType || null;
+      const body  = mType
+        ? `${found.label || `[${mType}]`}${found.text ? ": " + found.text : ""}`
+        : (found.text || null);
       if (!body) continue;
 
       const sender = msg.key?.participant ? resolveJid(sessionId, msg.key.participant) : null;
@@ -652,7 +704,7 @@ async function syncHubHistory(sessionId, sessionLabel, chats, messages, contacts
         sender_phone:  sender ? sender.split("@")[0] : null,
         message_id:    msg.key?.id || "",
         from:          (sender || jid).split("@")[0],
-        contact_name:  getCachedContactName(sessionId, sender || jid) || msg.pushName || null,
+        contact_name:  getCachedContactName(sessionId, sender || jid) || msg.pushName || msg.verifiedBizName || null,
         body,
         media_type:    mType || null,
         direction:     msg.key?.fromMe ? "out" : "in",
@@ -762,17 +814,6 @@ async function _fetchAndSyncLiveHistoryOnce(sessionId) {
     // Get all chats Baileys knows about
     const sock = s.socket;
 
-    // Build a contacts list from whatever real names we've learned so far
-    // (NOTE: a previous version read `sock.store?.contacts`, but no
-    // makeInMemoryStore was ever attached to the socket, so `sock.store`
-    // was always undefined and this list was always empty).
-    const storeContacts = [];
-    try {
-      for (const [jid, entry] of Object.entries(contactNames[sessionId] || {})) {
-        storeContacts.push({ id: jid, name: entry.name, lid: null });
-      }
-    } catch (_) {}
-
     // Get all groups
     let groupArr = [];
     try {
@@ -791,15 +832,10 @@ async function _fetchAndSyncLiveHistoryOnce(sessionId) {
       console.log(`[${sessionId}] Pushing from cache: ${cache.chats.length} chats, ${cache.messages.length} msgs`);
       await syncHubHistory(sessionId, label, cache.chats, cache.messages, cache.contacts);
     } else {
-      // Cache is empty — build minimal chat list from store contacts + groups
-      // so the sidebar populates even without messaging-history.set
+      // Cache is empty - push the groups so the sidebar is not empty before messaging-history.set arrives.
+      // Saved contact names are NOT turned into chats here: that would list the whole address book as if everyone
+      // had just written. Names are sent on their own (contact-names) and only ever rename chats that exist.
       const chats = [];
-
-      // Add contacts from store
-      for (const c of storeContacts.slice(0, 500)) {
-        if (!c.id || c.id.endsWith("@broadcast") || c.id.endsWith("@lid")) continue;
-        chats.push({ id: c.id, name: c.name, lastMsgTimestamp: Math.floor(Date.now() / 1000) });
-      }
 
       // Add group chats
       for (const g of groupArr) {
@@ -807,14 +843,41 @@ async function _fetchAndSyncLiveHistoryOnce(sessionId) {
       }
 
       if (chats.length > 0) {
-        console.log(`[${sessionId}] Pushing ${chats.length} contacts from store (no message history)`);
-        await syncHubHistory(sessionId, label, chats, [], storeContacts);
+        console.log(`[${sessionId}] Pushing ${chats.length} groups (no message history yet)`);
+        await syncHubHistory(sessionId, label, chats, [], []);
       } else {
         console.log(`[${sessionId}] No data available — messaging-history.set hasn't fired yet. User must wait or Force Sync.`);
       }
     }
   } catch (e) {
     console.warn(`[${sessionId}] fetchAndSyncLiveHistory failed:`, e.message);
+  }
+}
+
+// WhatsApp sends the address book (the saved contact names) only when a number is first linked. A number linked before
+// names were kept on disk, or one whose names never reached the Hub, would show phone numbers for ever. Once per number
+// the bridge asks again: it forgets which version of the contacts it holds, so WhatsApp sends the full list, and every
+// saved name arrives as a normal contacts.upsert event. Nothing else (login, keys, messages) is touched. If it fails
+// the number simply carries on, and it is not retried in a loop.
+async function refreshAddressBook(sessionId, sock, state) {
+  if (sessions[sessionId]?.socket !== sock || sessions[sessionId]?.status !== "connected") return;
+  const store = nameStoreFor(sessionId);
+  if (store.resyncedAt) return;
+  if (typeof sock.resyncAppState !== "function") return;
+  store.resyncedAt = new Date().toISOString();
+  saveNameStoreNow(sessionId);
+  const before = Object.keys(store.names).length;
+  console.log(`[${sessionId}] asking WhatsApp for the address book again (${before} names known)`);
+  try {
+    await state.keys.set({ "app-state-sync-version": { critical_unblock_low: null } });
+    await Promise.race([
+      sock.resyncAppState(["critical_unblock_low"], true),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("no answer from WhatsApp within 3 minutes")), 180000)),
+    ]);
+    const after = Object.keys(nameStoreFor(sessionId).names).length;
+    console.log(`[${sessionId}] address book received: ${after - before} new names (${after} in all)`);
+  } catch (e) {
+    console.warn(`[${sessionId}] could not re-request the address book:`, e.message);
   }
 }
 
@@ -831,6 +894,7 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
 
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
   const version = await getWAVersion();
+  nameStoreFor(sessionId); // contact names kept from earlier runs
 
   const sock = makeWASocket({
     version, auth: state, logger,
@@ -894,6 +958,10 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
         await fetchAndSyncLiveHistory(sessionId);
       }, 12000);
 
+      // Bring back the contact names kept on the volume, and (once per number) ask WhatsApp for the address book again.
+      setTimeout(() => { try { pushStoredNames(sessionId); } catch (e) { console.warn(`[${sessionId}] sending saved names failed:`, e.message); } }, 20000);
+      setTimeout(() => { refreshAddressBook(sessionId, sock, state).catch(() => {}); }, 30000);
+
       if (webhookOnConnect) {
         webhookPost(`${BACKEND_URL}/api/whatsapp/webhook/connected`, {
           sessionId,
@@ -953,7 +1021,7 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
     const label = sessions[sessionId]?.displayName || sessionId;
     updateLidMap(sessionId, contacts);
     addLidPairs(sessionId, lidPairsFromMappings(lidPnMappings));
-    cacheContactNames(sessionId, contacts);
+    queueContactNameSync(sessionId, label, cacheContactNames(sessionId, contacts));
 
     if (!historyCache[sessionId]) historyCache[sessionId] = { chats: [], messages: [], contacts: [] };
     const cache = historyCache[sessionId];
@@ -1292,5 +1360,5 @@ const _server = app.listen(PORT, async () => {
 
 // Test hook: lets wa-bridge/push_flow.test.js drive the push code without a WhatsApp connection.
 if (process.env.WA_BRIDGE_TEST === "1") {
-  module.exports = { server: _server, syncHubHistory, queueContactNameSync, webhookPost, bulkQueue, _delivered, sessions };
+  module.exports = { server: _server, baileysReady, notifyHubIncoming, syncHubHistory, queueContactNameSync, cacheContactNames, addLidPairs, nameStoreFor, saveNameStoreNow, pushStoredNames, webhookPost, bulkQueue, _delivered, sessions, SESSIONS_DIR };
 }

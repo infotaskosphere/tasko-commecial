@@ -78,9 +78,12 @@ const sc = i => SESSION_COLORS[i % SESSION_COLORS.length];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// The server sends UTC times without a zone suffix; add the "Z" only where a zone is not already there.
+const asUtc = (ts) => (typeof ts === 'string' && !/(Z|[+-]\d{2}:?\d{2})$/.test(ts) ? ts + 'Z' : ts);
+
 function fmtChatTime(ts) {
   if (!ts) return '';
-  const d = new Date(typeof ts === 'string' ? ts.endsWith('Z') ? ts : ts + 'Z' : ts), n = new Date();
+  const d = new Date(asUtc(ts)), n = new Date();
   if (isNaN(d)) return '';
   const diff = Math.floor((n - d) / 86400000);
   if (diff === 0) return d.toLocaleTimeString('en-IN', { hour:'2-digit', minute:'2-digit', hour12:true });
@@ -90,13 +93,13 @@ function fmtChatTime(ts) {
 }
 function fmtMsgTime(ts) {
   if (!ts) return '';
-  const d = new Date(typeof ts === 'string' ? ts.endsWith('Z') ? ts : ts + 'Z' : ts);
+  const d = new Date(asUtc(ts));
   if (isNaN(d)) return '';
   return d.toLocaleTimeString('en-IN', { hour:'2-digit', minute:'2-digit', hour12:true });
 }
 function fmtDateSep(ts) {
   if (!ts) return '';
-  const d = new Date(typeof ts === 'string' ? ts.endsWith('Z') ? ts : ts + 'Z' : ts), n = new Date();
+  const d = new Date(asUtc(ts)), n = new Date();
   if (isNaN(d)) return 'Unknown date';
   const diff = Math.floor((n - d) / 86400000);
   if (diff === 0) return 'Today';
@@ -356,11 +359,30 @@ function MediaLightbox({ url, type, filename, onClose }) {
   );
 }
 
+// A photo or file kept by the server comes as an address relative to the API; a small preview picture (data:) or an
+// older full address is used as it is.
+const mediaSrc = (u) => (u && u.startsWith('/') ? `${BASE_URL}${u}` : u);
+
+// Messages of a chat are kept in time order, each one once, whether they came from the first load, the live stream,
+// or a later check for new ones.
+function mergeMessages(prev, incoming) {
+  if (!incoming || !incoming.length) return prev;
+  const byId = new Map(prev.map(m => [m.id, m]));
+  let changed = false;
+  for (const m of incoming) {
+    const old = byId.get(m.id);
+    if (!old || JSON.stringify(old) !== JSON.stringify(m)) { byId.set(m.id, m); changed = true; }
+  }
+  if (!changed) return prev;
+  return [...byId.values()].sort((a, b) =>
+    (new Date(a.timestamp) - new Date(b.timestamp)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 // ── Media Renderer (inside bubble) ───────────────────────────────────────────
 function MediaRenderer({ msg, isDark }) {
   const [lightbox, setLightbox] = useState(false);
   const [imgError, setImgError] = useState(false);
-  const url      = msg.media_url;
+  const url      = mediaSrc(msg.media_url);
   const type     = msg.media_type;
   const filename = msg.filename;
   const txt      = isDark ? '#e9edef' : '#111b21';
@@ -1187,27 +1209,44 @@ export default function WhatsAppHub() {
 
   const [inboxError, setInboxError] = useState(null);
 
+  // The chat list is refreshed by the live stream (see connectSSE) and, as a safety net, by a slow timer. Each refresh
+  // is one request at a time, shows the spinner only for the very first load, and does not redraw the list when the
+  // answer is the same as the last one - this used to re-download and redraw 500 chats every 5 seconds.
+  const contactsBusyRef  = useRef(false);
+  const contactsAgainRef = useRef(false);
+  const contactsSigRef   = useRef('');
+  const contactsFirstRef = useRef(true);
+  const numberRef        = useRef(selectedNumber);
+  numberRef.current = selectedNumber;
+
   const loadContacts = useCallback(async () => {
-    setLoadingC(true);
+    if (contactsBusyRef.current) { contactsAgainRef.current = true; return; }
+    contactsBusyRef.current = true;
+    if (contactsFirstRef.current) setLoadingC(true);
+    const asked = numberRef.current;
     try {
-      // FIX: selectedNumber (the per-number filter row) was only ever used
-      // to highlight a button — it was never passed to the inbox fetch, so
-      // clicking a number never actually filtered anything. Now forwarded
-      // as session_id, matching how /whatsapp/hub/inbox already supports
-      // filtering by session_id server-side.
-      const params = selectedNumber ? `&session_id=${encodeURIComponent(selectedNumber)}` : '';
+      // The number filter row sends session_id so the server filters (see /whatsapp/hub/inbox).
+      const params = asked ? `&session_id=${encodeURIComponent(asked)}` : '';
       const { data } = await api.get(`/whatsapp/hub/inbox?limit=500${params}`);
-      const { plain, dedupedGroups } = splitContactsAndGroups(data.contacts || []);
-      setContacts(plain);
-      setGroups(dedupedGroups);
+      if (numberRef.current !== asked) { contactsAgainRef.current = true; return; }   // the filter changed meanwhile
+      const sig = JSON.stringify(data.contacts || []);
+      if (sig !== contactsSigRef.current) {
+        contactsSigRef.current = sig;
+        const { plain, dedupedGroups } = splitContactsAndGroups(data.contacts || []);
+        setContacts(plain);
+        setGroups(dedupedGroups);
+      }
       setInboxError(null);
     } catch (err) {
-      // Surface the failure instead of swallowing it — previously this caught
-      // every error silently, so a dead/unreachable backend or bridge left
-      // the sidebar stuck on "Loading chats…" forever with no indication of
-      // what actually went wrong.
+      // Surface the failure instead of swallowing it, so a dead backend or bridge does not leave the sidebar on
+      // "Loading chats…" with no indication of what went wrong.
       setInboxError(err?.response?.data?.detail || err.message || 'Failed to load chats');
-    } finally { setLoadingC(false); }
+    } finally {
+      contactsBusyRef.current = false;
+      contactsFirstRef.current = false;
+      setLoadingC(false);
+      if (contactsAgainRef.current) { contactsAgainRef.current = false; loadContacts(); }
+    }
   }, [selectedNumber]);
 
   const loadArchived = useCallback(async () => {
@@ -1217,13 +1256,42 @@ export default function WhatsAppHub() {
     } catch { /* silently */ }
   }, []);
 
-  useEffect(() => { loadContacts(); const t=setInterval(loadContacts,5000); return ()=>clearInterval(t); }, [loadContacts]);
+  const sseLiveRef = useRef(false);   // true while the live stream is connected
+  useEffect(() => {
+    loadContacts();
+    let tick = 0;
+    // Every 5 s without the live stream (as before); every 30 s with it, as a safety net. Nothing while the tab is hidden.
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      tick += 1;
+      if (sseLiveRef.current && tick % 6 !== 0) return;
+      loadContacts();
+    }, 5000);
+    const onVisible = () => { if (!document.hidden) loadContacts(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
+  }, [loadContacts]);
   useEffect(() => { if (filterMode==='archived') loadArchived(); }, [filterMode, loadArchived]);
 
 
     // ── SSE: real-time updates ────────────────────────────────────────────────
     const eventSourceRef = useRef(null);
     const reconnectTimerRef = useRef(null);
+    const streamWasUpRef = useRef(false);
+    const liveMessageRef = useRef(null);   // set further down, once the open chat's state exists
+    const reloadOpenRef  = useRef(null);
+    const reconcileRef   = useRef(null);
+
+    // After live events the list (and the open chat) is checked against the server at most every few seconds, so a
+    // missed event cannot leave the page wrong for long, and a burst of events costs one request, not one each.
+    const scheduleReconcile = useCallback(() => {
+      if (reconcileRef.current) return;
+      reconcileRef.current = setTimeout(() => {
+        reconcileRef.current = null;
+        loadContacts();
+        reloadOpenRef.current?.();
+      }, 3500);
+    }, [loadContacts]);
 
     const connectSSE = useCallback(async () => {
       try {
@@ -1239,10 +1307,26 @@ export default function WhatsAppHub() {
         const sseBase = `${BASE_URL}/whatsapp/hub/events`;
         const url = `${sseBase}?token=${encodeURIComponent(streamToken)}`;
         const es = new EventSource(url, { withCredentials: true });
-        es.addEventListener('message', () => { loadContacts(); });
-        es.addEventListener('sync',    () => { loadContacts(); });
-        es.addEventListener('connected', () => { clearTimeout(reconnectTimerRef.current); });
+        es.addEventListener('message', (e) => {
+          let d = null;
+          try { d = JSON.parse(e.data || '{}'); } catch(_) {}
+          if (d && liveMessageRef.current) liveMessageRef.current(d);   // shown at once, no download
+          else loadContacts();
+          scheduleReconcile();
+        });
+        es.addEventListener('sync',   () => { scheduleReconcile(); });
+        es.addEventListener('names',  () => { scheduleReconcile(); });
+        es.addEventListener('groups', () => { scheduleReconcile(); });
+        es.addEventListener('connected', () => {
+          clearTimeout(reconnectTimerRef.current);
+          sseLiveRef.current = true;
+          // After a reconnect, fetch whatever happened while the stream was down (the first connection needs nothing:
+          // the page has just loaded).
+          if (streamWasUpRef.current) { loadContacts(); reloadOpenRef.current?.(); }
+          streamWasUpRef.current = true;
+        });
         es.onerror = () => {
+          sseLiveRef.current = false;
           try { es.close(); } catch(_){}
           eventSourceRef.current = null;
           reconnectTimerRef.current = setTimeout(() => { connectSSE(); }, 8000);
@@ -1251,12 +1335,15 @@ export default function WhatsAppHub() {
       } catch(_) {
         reconnectTimerRef.current = setTimeout(() => { connectSSE(); }, 8000);
       }
-    }, [loadContacts]);
-    // Connect SSE on mount; auto-reload active thread on new message
+    }, [loadContacts, scheduleReconcile]);
+    // Connect SSE on mount
     useEffect(() => {
       connectSSE();
       return () => {
         clearTimeout(reconnectTimerRef.current);
+        clearTimeout(reconcileRef.current);
+        reconcileRef.current = null;
+        sseLiveRef.current = false;
         try { eventSourceRef.current?.close(); } catch(_){}
       };
     }, [connectSSE]);
@@ -1274,57 +1361,119 @@ export default function WhatsAppHub() {
   const [hasMore,    setHasMore]    = useState(false);
   const [loadingMore,setLoadingMore] = useState(false);
   const threadEndRef = useRef(null);
+  const activeJidRef  = useRef(null);
+  const threadRef     = useRef([]);          // the open chat's messages, for the code that must not wait for a re-render
+  const threadCacheRef = useRef(new Map());  // chats already downloaded: opening one again shows it at once
 
-  const loadThread = useCallback(async (jid) => {
+  // 'full' = the latest 200 messages (when a chat is opened); 'new' = only what arrived since the last message we have.
+  // Both merge into what is on screen, show the spinner only while the chat has nothing to show, and do not move the
+  // chat when nothing changed.
+  const loadThread = useCallback(async (jid, mode = 'full') => {
     if (!jid) return;
-    setLoadingT(true);
+    const lastId = mode === 'new' && activeJidRef.current === jid && threadRef.current.length
+      ? threadRef.current.reduce((a, m) => (m.id > a ? m.id : a), '') : '';
+    const empty = threadRef.current.length === 0;
+    if (!lastId && empty) setLoadingT(true);
     try {
-      const { data } = await api.get(`/whatsapp/hub/conversations/${encodeURIComponent(jid)}?limit=200`);
-      setThread(data.messages || []);
-      setHasMore((data.messages || []).length >= 200);
-      // Only override contact if we got one back (avoids wiping display on reload)
-      if (data.contact) setContact(data.contact);
+      const url = `/whatsapp/hub/conversations/${encodeURIComponent(jid)}?limit=200${lastId ? `&after=${lastId}` : ''}`;
+      const { data } = await api.get(url);
+      if (activeJidRef.current !== jid) return;         // another chat was opened while this one was loading
+      const got = data.messages || [];
+      if (got.length) setThread(prev => mergeMessages(prev, got));
+      if (!lastId && empty) setHasMore(got.length >= 200);
+      // Only replace the header details when they changed, so the page does not redraw for nothing.
+      if (data.contact) setContact(prev => (JSON.stringify(prev) === JSON.stringify(data.contact) ? prev : data.contact));
     } catch (err) {
-      console.error('[WA Hub] loadThread failed for jid:', jid, err?.response?.data || err.message);
-      toast.error('Could not load messages: ' + (err?.response?.data?.detail || err.message));
+      if (!lastId) {   // a failed quiet check is not worth a pop-up; opening a chat that fails is
+        console.error('[WA Hub] loadThread failed for jid:', jid, err?.response?.data || err.message);
+        if (mode === 'full' && empty) toast.error('Could not load messages: ' + (err?.response?.data?.detail || err.message));
+      }
     } finally {
       setLoadingT(false);
     }
   }, []);
 
+  // Keep a copy of each opened chat (the last 25) for the next time it is opened.
+  useEffect(() => {
+    threadRef.current = thread;
+    if (!activeJid) return;
+    const cache = threadCacheRef.current;
+    cache.delete(activeJid);
+    cache.set(activeJid, { messages: thread, hasMore });
+    while (cache.size > 25) cache.delete(cache.keys().next().value);
+  }, [thread, hasMore, activeJid]);
+
   useEffect(() => {
     if (!activeJid) return;
-    loadThread(activeJid);
+    loadThread(activeJid, 'full');
     api.patch(`/whatsapp/hub/conversations/${encodeURIComponent(activeJid)}/read`).catch(()=>{});
-    const t = setInterval(()=>loadThread(activeJid), 5000);
-    return () => clearInterval(t);
+    let tick = 0;
+    // New messages arrive through the live stream; this is only the safety net (every 5 s without the stream, every
+    // 30 s with it), and it asks only for what is new. Nothing while the tab is hidden; a full check when it returns.
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      tick += 1;
+      if (sseLiveRef.current && tick % 6 !== 0) return;
+      loadThread(activeJid, 'new');
+    }, 5000);
+    const onVisible = () => { if (!document.hidden) loadThread(activeJid, 'full'); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
   }, [activeJid, loadThread]);
 
-  useEffect(() => { threadEndRef.current?.scrollIntoView({ behavior:'smooth' }); }, [thread]);
+  reloadOpenRef.current = () => { if (activeJidRef.current) loadThread(activeJidRef.current, 'new'); };
 
-  const activeJidRef  = useRef(null);
+  // Scroll to the newest message when a chat is opened (at once) and when a new message arrives (smoothly) - not when
+  // the same messages are fetched again, and not when older ones are added above.
+  const newestId = thread.length ? thread[thread.length - 1].id : null;
+  const scrolledJidRef = useRef(null);
+  useEffect(() => {
+    if (!newestId) return;
+    const opened = scrolledJidRef.current !== activeJid;
+    scrolledJidRef.current = activeJid;
+    threadEndRef.current?.scrollIntoView({ behavior: opened ? 'auto' : 'smooth' });
+  }, [activeJid, newestId]);
+
   const closeChatRef  = useRef(null);
 
-  const openChat = (c) => { setActiveJid(c.jid); activeJidRef.current = c.jid; setContact(c); setThread([]); setReplyTo(null); clearAttachment(); clearCompose(); };
-  const closeChat = () => { setActiveJid(null); activeJidRef.current = null; setThread([]); setContact(null); setReplyTo(null); };
+  const openChat = (c) => {
+    const seen = threadCacheRef.current.get(c.jid);          // shown at once; the newest are fetched behind it
+    const seeded = seen ? seen.messages : [];
+    threadRef.current = seeded;
+    setActiveJid(c.jid); activeJidRef.current = c.jid; setContact(c);
+    setThread(seeded); setHasMore(seen ? seen.hasMore : false);
+    setReplyTo(null); clearAttachment(); clearCompose();
+  };
+  const closeChat = () => { setActiveJid(null); activeJidRef.current = null; threadRef.current = []; setThread([]); setContact(null); setReplyTo(null); };
 
   // keep closeChatRef in sync so toggleArchive can call it
   useEffect(() => { closeChatRef.current = closeChat; });
 
-    // Reload active thread faster on SSE message event
-    const activeJidForSSE = activeJid;
-    useEffect(() => {
-      const es = eventSourceRef.current;
-      if (!es || !activeJidForSSE) return;
-      const handler = (e) => {
-        try {
-          const d = JSON.parse(e.data || '{}');
-          if (d.jid === activeJidForSSE) loadThread(activeJidForSSE);
-        } catch(_) {}
+    // A message arrives through the live stream: it goes straight into the open chat and onto the chat's row in the
+    // list, without downloading either again. (The page checks against the server a few seconds later.)
+    liveMessageRef.current = (d) => {
+      const jid = d.jid;
+      const open = activeJidRef.current === jid;
+      if (open && d.message) {
+        setThread(prev => mergeMessages(prev, [d.message]));
+        api.patch(`/whatsapp/hub/conversations/${encodeURIComponent(jid)}/read`).catch(()=>{});
+      }
+      const c = d.contact;
+      const known = contacts.some(x => x.jid === jid) || groups.some(x => x.jid === jid);
+      if (!c || !known) { loadContacts(); return; }                           // a chat not on the list yet: fetch the list
+      if (numberRef.current && c.session_id && c.session_id !== numberRef.current) return;   // another number is selected
+      const bump = (list) => {
+        const i = list.findIndex(x => x.jid === jid);
+        if (i < 0) return list;
+        const prev = list[i];
+        const next = { ...prev, last_message_at: c.last_message_at, latest_message: c.latest_message,
+          display_name: c.display_name || prev.display_name,
+          unread_count: open ? 0 : (prev.unread_count || 0) + 1 };
+        return [next, ...list.filter((_, k) => k !== i)];
       };
-      es.addEventListener('message', handler);
-      return () => { try { es.removeEventListener('message', handler); } catch(_){} };
-    }, [activeJidForSSE, loadThread]);
+      setContacts(bump);
+      setGroups(bump);
+    };
 
   
     const [syncing, setSyncing] = useState(false);
@@ -1407,7 +1556,7 @@ export default function WhatsAppHub() {
         const before = oldest?.id || '';
         const { data } = await api.get(`/whatsapp/hub/conversations/${encodeURIComponent(activeJid)}?limit=200&before=${before}`);
         const more = data.messages || [];
-        setThread(prev => [...more, ...prev]);
+        setThread(prev => mergeMessages(prev, more));
         setHasMore(more.length >= 200);
       } catch (err) {
         toast.error('Could not load more messages');
@@ -1475,7 +1624,7 @@ export default function WhatsAppHub() {
         setReply('');
       }
       setReplyTo(null);
-      await loadThread(activeJid);
+      await loadThread(activeJid, 'new');
       await loadContacts();
     } catch(e) {
       toast.error(e?.response?.data?.detail || 'Failed to send');
@@ -1772,7 +1921,7 @@ export default function WhatsAppHub() {
                   <button title='Delete conversation' onClick={()=>{
                     if(window.confirm('Delete this entire conversation from the Hub?')) {
                       api.delete(`/whatsapp/hub/conversations/${encodeURIComponent(activeJid)}`)
-                        .then(()=>{ closeChat(); loadContacts(); toast.success('Conversation deleted'); })
+                        .then(()=>{ threadCacheRef.current.delete(activeJid); closeChat(); loadContacts(); toast.success('Conversation deleted'); })
                         .catch(()=>toast.error('Failed to delete'));
                     }
                   }} style={{ ...iconBtn }}
