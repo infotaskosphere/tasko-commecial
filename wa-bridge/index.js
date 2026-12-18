@@ -36,15 +36,22 @@ const path       = require("path");
 const fs         = require("fs");
 const crypto      = require("crypto");
 const multer     = require("multer");
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  downloadMediaMessage,
-  fetchLatestWaWebVersion,
-} = require("@whiskeysockets/baileys");
 const pino = require("pino");
+const { lidPairFromContact, lidPairsFromMappings, memberJid } = require("./lid_helpers");
+
+// The WhatsApp library (Baileys 7.x) is an ES module, which a plain require() cannot be relied on to load on every
+// Node 20 build, so it is loaded with import(). Nothing talks to WhatsApp before this has finished: the server starts
+// listening straight away, but the first thing startSession() does is wait for baileysReady.
+let makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage;
+const baileysReady = import("@whiskeysockets/baileys").then((mod) => {
+  makeWASocket              = mod.default || mod.makeWASocket;
+  useMultiFileAuthState     = mod.useMultiFileAuthState;
+  DisconnectReason          = mod.DisconnectReason;
+  fetchLatestBaileysVersion = mod.fetchLatestBaileysVersion;
+  downloadMediaMessage      = mod.downloadMediaMessage;
+  if (typeof makeWASocket !== "function") throw new Error("WhatsApp library loaded but makeWASocket is missing");
+});
+baileysReady.catch((e) => console.error("[FATAL] Could not load the WhatsApp library:", e && e.message ? e.message : e));
 
 // ── Crash guard ──────────────────────────────────────────────────────────────
 // Baileys runs some WhatsApp calls in the background, for example asking again for a message it could not decrypt.
@@ -155,7 +162,8 @@ function cacheContactNames(sessionId, list) {
   const store = contactNames[sessionId];
   const changed = [];
   for (const c of list) {
-    const jid = (c.id || "").trim();
+    // Baileys 7.x may report a saved contact under its LID with the phone number beside it; use the phone id.
+    const jid = String(memberJid(c, (id) => resolveJid(sessionId, id)) || "").trim();
     if (!jid || jid.endsWith("@g.us") || jid.endsWith("@lid")) continue;
     const phone = jid.split("@")[0];
     // tier 2 = saved address-book contact name (highest confidence, same as
@@ -203,6 +211,21 @@ function queueContactNameSync(sessionId, sessionLabel, changedList) {
   }, 4000);
 }
 
+// Remember which phone id belongs to which LID. `pairs` is a list of [lid, phoneJid].
+function addLidPairs(sessionId, pairs) {
+  if (!pairs || pairs.length === 0) return;
+  if (!lidMaps[sessionId]) lidMaps[sessionId] = {};
+  const map = lidMaps[sessionId];
+  for (const pair of pairs) {
+    if (!pair) continue;
+    const [lid, pn] = pair;
+    if (!lid || !pn) continue;
+    map[lid] = pn;
+    const num = lid.split("@")[0];
+    if (num && !map[num]) map[num] = pn;
+  }
+}
+
 function updateLidMap(sessionId, contacts) {
   if (!contacts || contacts.length === 0) return;
   if (!lidMaps[sessionId]) lidMaps[sessionId] = {};
@@ -216,6 +239,8 @@ function updateLidMap(sessionId, contacts) {
       if (lidNum && !map[lidNum]) map[lidNum] = cid;
     }
   }
+  // Baileys 7.x also reports a contact under its LID with the phone number beside it.
+  addLidPairs(sessionId, contacts.map(lidPairFromContact));
 }
 
 function captureLidFromMessage(sessionId, msg) {
@@ -267,6 +292,15 @@ async function resolveJidStrict(sessionId, jid) {
   if (cached !== jid) return cached;
   const sock = sessions[sessionId]?.socket;
   if (!sock) return null;
+  // Baileys 7.x keeps its own LID -> phone list; ask it before giving up.
+  try {
+    const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(jid);
+    if (pn && String(pn).endsWith("@s.whatsapp.net")) {
+      const clean = memberJid({ id: jid, phoneNumber: pn });
+      addLidPairs(sessionId, [[jid, clean]]);
+      return clean;
+    }
+  } catch (_) {}
   try {
     const store = (await sock.store?.contacts) || {};
     for (const [pnJid, contact] of Object.entries(store)) {
@@ -629,13 +663,12 @@ async function notifyHubGroups(sessionId, sessionLabel, groupsArray) {
       jid:          g.id,
       subject:      g.subject || "Group",
       description:  g.desc    || null,
-      owner:        g.owner   || null,
+      owner:        g.ownerPn || g.owner || null,
       // FIX: resolve each participant JID to real phone
-      participants: (g.participants || []).map(p => ({
-        jid:   resolveJid(sessionId, p.id),
-        phone: resolveJid(sessionId, p.id).split("@")[0],
-        admin: p.admin || null,
-      })),
+      participants: (g.participants || []).map(p => {
+        const pj = memberJid(p, (id) => resolveJid(sessionId, id));
+        return { jid: pj, phone: pj.split("@")[0], admin: p.admin || null };
+      }),
       created_at:   g.creation || null,
     }));
     if (!sessions[sessionId]) sessions[sessionId] = {};
@@ -741,6 +774,7 @@ async function _fetchAndSyncLiveHistoryOnce(sessionId) {
 
 // ── Start a session ──────────────────────────────────────────────────────────
 async function startSession(sessionId, webhookOnConnect = true, pairingPhone = null) {
+  await baileysReady; // the WhatsApp library is loaded asynchronously (see the top of this file)
   const sessionDir = path.join(SESSIONS_DIR, sessionId);
   if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
 
@@ -759,6 +793,12 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
     generateHighQualityLinkPreview: false,
     retryRequestDelayMs: 2000,
     syncFullHistory: true,
+    // Baileys 7.x asks for a message again by id when the other side cannot read ours (retries) and when it needs a
+    // quoted message. Answer from what this bridge has already seen; undefined means "not known".
+    getMessage: async (key) => {
+      const hit = (historyCache[sessionId]?.messages || []).find(m => m.key?.id === key?.id);
+      return hit?.message || undefined;
+    },
   });
   sessions[sessionId].socket = sock;
 
@@ -853,9 +893,15 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
     queueContactNameSync(sessionId, sessions[sessionId]?.displayName || sessionId, changed);
   });
 
-  sock.ev.on("messaging-history.set", async ({ chats, messages, contacts, isLatest }) => {
+  // Baileys 7.x tells us LID <-> phone pairs on their own, sometimes before any message or contact mentions them.
+  sock.ev.on("lid-mapping.update", (m) => {
+    try { addLidPairs(sessionId, lidPairsFromMappings([m])); } catch (_) {}
+  });
+
+  sock.ev.on("messaging-history.set", async ({ chats, messages, contacts, isLatest, lidPnMappings }) => {
     const label = sessions[sessionId]?.displayName || sessionId;
     updateLidMap(sessionId, contacts);
+    addLidPairs(sessionId, lidPairsFromMappings(lidPnMappings));
     cacheContactNames(sessionId, contacts);
 
     if (!historyCache[sessionId]) historyCache[sessionId] = { chats: [], messages: [], contacts: [] };
@@ -1060,9 +1106,9 @@ app.get("/sessions/:id/groups", async (req, res) => {
   try {
     const groups = await s.socket.groupFetchAllParticipating();
     const out = Object.values(groups || {}).map(g => ({
-      jid: g.id, subject: g.subject, description: g.desc || null, owner: g.owner || null,
+      jid: g.id, subject: g.subject, description: g.desc || null, owner: g.ownerPn || g.owner || null,
       size: g.size || (g.participants?.length || 0),
-      participants: (g.participants || []).map(p => ({ jid: resolveJid(req.params.id, p.id), admin: p.admin || null })),
+      participants: (g.participants || []).map(p => ({ jid: memberJid(p, (id) => resolveJid(req.params.id, id)), admin: p.admin || null })),
       created_at: g.creation || null,
     }));
     res.json({ groups: out });
@@ -1080,11 +1126,10 @@ app.get("/sessions/:id/groups/:gjid/participants", async (req, res) => {
     const meta = await s.socket.groupMetadata(gjid);
     res.json({
       jid: meta.id, subject: meta.subject,
-      participants: (meta.participants || []).map(p => ({
-        jid:   resolveJid(req.params.id, p.id),
-        phone: resolveJid(req.params.id, p.id).split("@")[0],
-        admin: p.admin || null,
-      })),
+      participants: (meta.participants || []).map(p => {
+        const pj = memberJid(p, (id) => resolveJid(req.params.id, id));
+        return { jid: pj, phone: pj.split("@")[0], admin: p.admin || null };
+      }),
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
