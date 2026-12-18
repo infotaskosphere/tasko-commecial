@@ -39,6 +39,7 @@ const multer     = require("multer");
 const pino = require("pino");
 const { lidPairFromContact, lidPairsFromMappings, memberJid } = require("./lid_helpers");
 const { createQueue } = require("./push_queue");
+const { listPersistedSessions } = require("./session_dirs");
 
 // Big pushes to the backend (chat history, groups, contact names) go through this queue, one at a time with a short
 // pause. When a number is linked WhatsApp sends its whole history in a dozen or more pieces at once; pushing all of
@@ -1007,9 +1008,10 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
 // ── Boot persisted sessions ──────────────────────────────────────────────────
 async function bootPersistedSessions() {
   if (!fs.existsSync(SESSIONS_DIR)) return;
-  const dirs = fs.readdirSync(SESSIONS_DIR).filter(d =>
-    fs.statSync(path.join(SESSIONS_DIR, d)).isDirectory()
-  );
+  // Only folders that hold a saved login are numbers. The volume also contains "lost+found" and similar folders,
+  // which used to be started as numbers and kept trying to connect to WhatsApp.
+  const { sessions: dirs, skipped } = listPersistedSessions(SESSIONS_DIR);
+  if (skipped.length) console.log(`Ignoring ${skipped.length} folder(s) in the sessions volume that are not saved logins: ${skipped.join(", ")}`);
   console.log(`Booting ${dirs.length} persisted session(s)…`);
   for (const sid of dirs) await startSession(sid, false);
 }
