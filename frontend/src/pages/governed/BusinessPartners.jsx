@@ -4,12 +4,14 @@
 // Renaming a partner here renames it on every client, lead and invoice that carries the name.
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  BadgeCheck, Briefcase, Building2, Handshake, Loader2, Mail, Pencil, Phone, Plus, Search, Trash2, UserCheck, Users, X,
+  AlertTriangle, ArrowUpDown, BadgeCheck, Building2, Download, EyeOff, Eye, Handshake, Loader2, Mail, MapPin, Pencil,
+  Phone, Plus, Search, Trash2, UserCheck, Users, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { invalidatePartners } from '@/lib/businessPartners';
-import { PageShell, PageBanner, StatRow, GuidanceNote, EmptyState } from '@/components/ui/PageKit';
+import { PageShell, PageBanner, EmptyState } from '@/components/ui/PageKit';
+import { StatCard } from '@/components/SectionHub.jsx';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -17,29 +19,79 @@ import { useAuth } from '@/contexts/AuthContext.jsx';
 import useDark from '@/hooks/useDark';
 
 const ROLE_META = {
-  referrer: { label: 'Referrer', color: '#7C3AED', bg: '#F5F3FF' },
-  auditor: { label: 'Auditor', color: '#0F766E', bg: '#F0FDFA' },
+  referrer: { label: 'Referrer', color: '#7C3AED', bg: '#F5F3FF', darkBg: 'rgba(124,58,237,0.16)' },
+  auditor: { label: 'Auditor', color: '#0F766E', bg: '#F0FDFA', darkBg: 'rgba(15,118,110,0.18)' },
 };
 const EMPTY = {
   name: '', roles: ['referrer'], firm_name: '', contact_person: '', phone: '', email: '', address: '', city: '', state: '',
   pincode: '', pan: '', membership_no: '', firm_reg_no: '', commission_type: '', commission_value: '', notes: '', active: true,
 };
+const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const SORTS = { name: 'Name A–Z', clients: 'Most clients', recent: 'Recently added' };
 
 const errText = (err, fallback) => {
   const d = err?.response?.data?.detail;
   return typeof d === 'string' ? d : fallback;
 };
+const initials = (name) => String(name || '?').replace(/^(ca|cs|cma|adv|dr|mr|mrs|ms)\.?\s+/i, '')
+  .split(/[^A-Za-z0-9]+/).filter((w) => w && !/^(and|co|the|of)$/i.test(w)).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+// Referrer before Auditor, whatever order they were stored in
+const rolesOf = (p) => Object.keys(ROLE_META).filter((r) => (p?.roles || []).includes(r));
+const totalUse = (p) => (p.usage?.clients_referred || 0) + (p.usage?.clients_audited || 0) + (p.usage?.leads_referred || 0);
+// imported names arrive with no details: flag those with no way to reach them, and auditors with no credentials
+const needsDetails = (p) => (!p.phone && !p.email) || ((p.roles || []).includes('auditor') && !p.membership_no && !p.firm_reg_no);
+const commissionText = (p) => {
+  if (p.commission_value === null || p.commission_value === undefined || p.commission_value === '' || !p.commission_type) return '';
+  return p.commission_type === 'percent' ? `${p.commission_value}% of fees` : `₹${Number(p.commission_value).toLocaleString('en-IN')} / client`;
+};
 
-function RoleChip({ role, small }) {
+function RoleChip({ role, isDark }) {
   const m = ROLE_META[role];
   if (!m) return null;
-  return <span className={`inline-flex items-center rounded-md border font-bold ${small ? 'px-1.5 py-px text-[10px]' : 'px-2 py-0.5 text-[11px]'}`}
-    style={{ background: m.bg, color: m.color, borderColor: `${m.color}35` }}>{m.label}</span>;
+  return (
+    <span className="inline-flex items-center rounded-md border px-1.5 py-px text-[10px] font-bold"
+      style={{ background: isDark ? m.darkBg : m.bg, color: m.color, borderColor: `${m.color}35` }}>{m.label}</span>
+  );
 }
 
-function commissionText(p) {
-  if (p.commission_value === null || p.commission_value === undefined || p.commission_value === '') return '';
-  return p.commission_type === 'percent' ? `${p.commission_value}% commission` : `₹${Number(p.commission_value).toLocaleString('en-IN')} per client`;
+function Avatar({ p, size = 36 }) {
+  const roles = p.roles || [];
+  const a = ROLE_META[roles.includes('referrer') ? 'referrer' : 'auditor'];
+  const b = roles.length > 1 ? ROLE_META.auditor : a;
+  return (
+    <div className="shrink-0 rounded-full flex items-center justify-center text-white font-bold"
+      style={{ width: size, height: size, fontSize: size * 0.36, background: `linear-gradient(135deg, ${a.color}, ${b.color})` }}>
+      {initials(p.name)}
+    </div>
+  );
+}
+
+function UsePill({ n, label, color, onClick }) {
+  return (
+    <button type="button" onClick={onClick} disabled={!n} title={label}
+      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold transition enabled:hover:brightness-95 disabled:opacity-40"
+      style={{ background: `${color}14`, color }}>
+      <b>{n}</b><span className="font-medium">{label}</span>
+    </button>
+  );
+}
+
+function downloadCsv(rows) {
+  const cols = [['Name', 'name'], ['Roles', (p) => (p.roles || []).join(' + ')], ['Firm', 'firm_name'], ['Contact person', 'contact_person'],
+    ['Phone', 'phone'], ['Email', 'email'], ['Address', 'address'], ['City', 'city'], ['State', 'state'], ['PIN', 'pincode'],
+    ['PAN', 'pan'], ['Membership no.', 'membership_no'], ['FRN', 'firm_reg_no'], ['Commission', commissionText],
+    ['Clients referred', (p) => p.usage?.clients_referred || 0], ['Clients audited', (p) => p.usage?.clients_audited || 0],
+    ['Leads referred', (p) => p.usage?.leads_referred || 0], ['Active', (p) => (p.active === false ? 'No' : 'Yes')], ['Notes', 'notes']];
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [cols.map(([h]) => cell(h)).join(','),
+    ...rows.map((p) => cols.map(([, k]) => cell(typeof k === 'function' ? k(p) : p[k])).join(','))];
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `Business Partners ${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
 export default function BusinessPartners() {
@@ -49,10 +101,12 @@ export default function BusinessPartners() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState('all');
+  const [filter, setFilter] = useState('all');
+  const [sort, setSort] = useState('name');
   const [form, setForm] = useState(null); // EMPTY-shaped draft, with id when editing
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [detailTab, setDetailTab] = useState('clients_referred');
 
   const load = async () => {
     setLoading(true);
@@ -67,32 +121,63 @@ export default function BusinessPartners() {
   };
   useEffect(() => { load(); }, []);
 
+  const counts = useMemo(() => {
+    const live = rows.filter((p) => p.active !== false);
+    return {
+      all: live.length,
+      referrer: live.filter((p) => (p.roles || []).includes('referrer')).length,
+      auditor: live.filter((p) => (p.roles || []).includes('auditor')).length,
+      details: live.filter(needsDetails).length,
+      inactive: rows.length - live.length,
+      referred: rows.reduce((s, p) => s + (p.usage?.clients_referred || 0), 0),
+      audited: rows.reduce((s, p) => s + (p.usage?.clients_audited || 0), 0),
+      leads: rows.reduce((s, p) => s + (p.usage?.leads_referred || 0), 0),
+    };
+  }, [rows]);
+
   const shown = useMemo(() => {
     const t = search.trim().toLowerCase();
-    return rows.filter((p) => (roleFilter === 'all' || (roleFilter === 'inactive' ? p.active === false : (p.roles || []).includes(roleFilter)))
-      && (!t || [p.name, p.firm_name, p.contact_person, p.phone, p.email, p.city, p.membership_no, p.firm_reg_no]
-        .some((x) => String(x || '').toLowerCase().includes(t))));
-  }, [rows, search, roleFilter]);
+    const keep = (p) => {
+      if (filter === 'inactive') return p.active === false;
+      if (p.active === false) return false;
+      if (filter === 'details') return needsDetails(p);
+      return filter === 'all' || (p.roles || []).includes(filter);
+    };
+    const out = rows.filter((p) => keep(p) && (!t || [p.name, p.firm_name, p.contact_person, p.phone, p.email, p.city,
+      p.membership_no, p.firm_reg_no, p.pan].some((x) => String(x || '').toLowerCase().includes(t))));
+    const by = {
+      name: (a, b) => a.name.localeCompare(b.name),
+      clients: (a, b) => totalUse(b) - totalUse(a) || a.name.localeCompare(b.name),
+      recent: (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')),
+    }[sort];
+    return out.sort(by);
+  }, [rows, search, filter, sort]);
 
-  const stats = useMemo(() => ({
-    referrers: rows.filter((p) => (p.roles || []).includes('referrer')).length,
-    auditors: rows.filter((p) => (p.roles || []).includes('auditor')).length,
-    referred: rows.reduce((s, p) => s + (p.usage?.clients_referred || 0), 0),
-    leads: rows.reduce((s, p) => s + (p.usage?.leads_referred || 0), 0),
-  }), [rows]);
-
-  const openNew = () => setForm({ ...EMPTY });
+  // ── add / edit ──
+  const openNew = () => setForm({ ...EMPTY, roles: filter === 'auditor' ? ['auditor'] : ['referrer'] });
   const openEdit = (p) => setForm({ ...EMPTY, ...p, commission_value: p.commission_value ?? '', roles: p.roles?.length ? p.roles : ['referrer'] });
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const toggleRole = (r) => setForm((f) => {
-    const has = f.roles.includes(r);
-    const roles = has ? f.roles.filter((x) => x !== r) : [...f.roles, r];
+    const roles = f.roles.includes(r) ? f.roles.filter((x) => x !== r) : [...f.roles, r];
     return { ...f, roles: roles.length ? roles : f.roles };
   });
+  const problems = useMemo(() => {
+    if (!form) return {};
+    const out = {};
+    const n = form.name.trim().toLowerCase();
+    const clash = n && rows.find((p) => p.name.toLowerCase() === n && p.id !== form.id);
+    if (clash) out.name = form.id ? `“${clash.name}” already exists.` : `“${clash.name}” already exists — saving adds these details and roles to it.`;
+    if (form.pan && !PAN_RE.test(form.pan)) out.pan = 'PAN is 5 letters, 4 digits, 1 letter (ABCDE1234F).';
+    if (form.email && !EMAIL_RE.test(form.email)) out.email = 'Not a valid email address.';
+    if (form.commission_type === 'percent' && Number(form.commission_value) > 100) out.commission_value = 'Cannot exceed 100%.';
+    return out;
+  }, [form, rows]);
+  const blocking = form && (problems.pan || problems.email || problems.commission_value || (form.id && problems.name));
 
   const save = async (e) => {
     e?.preventDefault();
     if (!form.name.trim()) { toast.error('Give the partner a name.'); return; }
+    if (blocking) { toast.error('Fix the highlighted fields first.'); return; }
     setSaving(true);
     const body = { ...form, name: form.name.trim(), commission_value: form.commission_value === '' ? null : Number(form.commission_value) };
     try {
@@ -103,12 +188,13 @@ export default function BusinessPartners() {
       } else {
         const { data } = await api.post('/business-partners', body);
         // a name that already existed comes back as that partner: save the details onto it
-        if (data?.id && isAdmin) await api.put(`/business-partners/${data.id}`, { ...body, name: data.name });
-        toast.success(`${data?.name || body.name} added — it now appears in every ${form.roles.map((r) => ROLE_META[r].label).join(' / ')} list.`);
+        if (data?.id && isAdmin) await api.put(`/business-partners/${data.id}`, { ...body, name: data.name, roles: data.roles });
+        toast.success(`${data?.name || body.name} added to the ${rolesOf(form).map((r) => ROLE_META[r].label).join(' and ')} list${form.roles.length > 1 ? 's' : ''}.`);
       }
       setForm(null);
       invalidatePartners();
       await load();
+      if (detail?.id && form.id === detail.id) openDetail({ id: detail.id, name: body.name });
     } catch (err) {
       toast.error(errText(err, 'Could not save the partner.'));
     } finally {
@@ -117,15 +203,16 @@ export default function BusinessPartners() {
   };
 
   const remove = async (p) => {
-    const used = (p.usage?.clients_referred || 0) + (p.usage?.clients_audited || 0) + (p.usage?.leads_referred || 0);
+    const used = totalUse(p);
     if (used) {
-      toast.error(`${p.name} is used on ${used} record(s). Change those first, or mark the partner inactive to hide it from the dropdowns.`);
+      toast.error(`${p.name} is on ${used} record(s). Change those first, or hide the partner to take it off the dropdowns.`);
       return;
     }
     if (!window.confirm(`Delete ${p.name} from Business Partners? This cannot be undone.`)) return;
     try {
       await api.delete(`/business-partners/${p.id}`);
       toast.success(`${p.name} deleted.`);
+      setDetail(null);
       invalidatePartners();
       load();
     } catch (err) {
@@ -136,7 +223,7 @@ export default function BusinessPartners() {
   const setActive = async (p, active) => {
     try {
       await api.put(`/business-partners/${p.id}`, { active });
-      toast.success(active ? `${p.name} is back in the dropdowns.` : `${p.name} hidden from the dropdowns; records keep the name.`);
+      toast.success(active ? `${p.name} is back in the dropdowns.` : `${p.name} hidden from the dropdowns. Existing records keep the name.`);
       invalidatePartners();
       load();
     } catch (err) {
@@ -144,8 +231,10 @@ export default function BusinessPartners() {
     }
   };
 
-  const openDetail = async (p) => {
+  const openDetail = async (p, tab) => {
     setDetail({ ...p, loading: true });
+    const roles = p.roles || [];
+    setDetailTab(tab || (roles.includes('referrer') ? 'clients_referred' : 'clients_audited'));
     try {
       const { data } = await api.get(`/business-partners/${p.id}`);
       setDetail(data);
@@ -155,10 +244,22 @@ export default function BusinessPartners() {
     }
   };
 
+  // ── styles ──
   const card = isDark ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white';
   const muted = isDark ? 'text-slate-400' : 'text-slate-500';
   const strong = isDark ? 'text-slate-100' : 'text-slate-800';
   const lbl = `text-[10px] font-bold uppercase tracking-wider ${muted}`;
+  const errCls = 'text-[11px] text-red-600 font-medium';
+  const warnCls = 'text-[11px] text-amber-700 font-medium';
+  const chip = (active) => `h-8 px-3 rounded-full text-xs font-semibold border transition inline-flex items-center gap-1.5 ${active
+    ? 'bg-blue-600 text-white border-blue-600' : `${card} ${muted} hover:border-blue-300`}`;
+
+  const STATS = [
+    { key: 'referrer', icon: Handshake, label: 'Referrers', value: counts.referrer, color: '#7C3AED' },
+    { key: 'auditor', icon: BadgeCheck, label: 'Auditors', value: counts.auditor, color: '#0F766E' },
+    { key: 'clients', icon: Building2, label: 'Clients referred / audited', value: `${counts.referred} / ${counts.audited}`, color: '#1F6FB2' },
+    { key: 'leads', icon: Users, label: 'Leads referred', value: counts.leads, color: '#B45309' },
+  ];
 
   return (
     <PageShell>
@@ -166,80 +267,129 @@ export default function BusinessPartners() {
         icon={Handshake}
         eyebrow="Admin"
         title="Business Partners"
-        subtitle="The referrers who bring you clients and the auditors of your clients. This list feeds every Referred By and Auditor field across the app."
+        subtitle="Referrers who bring you clients and auditors of your clients. This list feeds every Referred By and Auditor field in the app."
       />
 
-      <StatRow columns={4} items={[
-        { icon: Handshake, label: 'Referrers', value: stats.referrers, color: '#7C3AED' },
-        { icon: BadgeCheck, label: 'Auditors', value: stats.auditors, color: '#0F766E' },
-        { icon: Building2, label: 'Clients referred', value: stats.referred, color: '#1F6FB2' },
-        { icon: Users, label: 'Leads referred', value: stats.leads, color: '#B45309' },
-      ]} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {STATS.map((s) => {
+          const clickable = s.key === 'referrer' || s.key === 'auditor';
+          const sorts = s.key === 'clients' || s.key === 'leads';
+          return (
+            <button key={s.key} type="button" className={`text-left rounded-xl transition ${filter === s.key ? 'ring-2 ring-blue-500' : ''} hover:-translate-y-px`}
+              onClick={() => { if (clickable) setFilter(filter === s.key ? 'all' : s.key); else if (sorts) { setFilter('all'); setSort('clients'); } }}
+              title={clickable ? `Show ${s.label.toLowerCase()}` : 'Sort by most clients'}>
+              <StatCard isDark={isDark} {...s} loading={loading} />
+            </button>
+          );
+        })}
+      </div>
 
       <div className={`rounded-2xl border ${isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-white border-slate-200 shadow-sm'}`}>
-        <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b ${isDark ? 'border-slate-700/80' : 'border-slate-100'}`}>
+        {/* toolbar */}
+        <div className={`flex flex-col gap-3 px-5 py-4 border-b ${isDark ? 'border-slate-700/80' : 'border-slate-100'}`}>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
               <Search className={`absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 ${muted}`} />
-              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, firm, phone, membership no…" className="h-9 pl-9 w-72" />
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, firm, phone, email, M.No., FRN…" className="h-9 pl-9 pr-8" />
+              {search && <button type="button" onClick={() => setSearch('')} className={`absolute right-2.5 top-1/2 -translate-y-1/2 ${muted}`} aria-label="Clear search"><X className="h-4 w-4" /></button>}
             </div>
-            {[['all', 'All'], ['referrer', 'Referrers'], ['auditor', 'Auditors'], ['inactive', 'Inactive']].map(([k, l]) => (
-              <button key={k} type="button" onClick={() => setRoleFilter(k)}
-                className={`h-9 px-3 rounded-lg text-xs font-semibold border transition ${roleFilter === k ? 'bg-blue-600 text-white border-blue-600' : `${card} ${muted}`}`}>{l}</button>
-            ))}
+            <label className={`h-9 inline-flex items-center gap-1.5 rounded-lg border px-2.5 text-xs ${card} ${muted}`}>
+              <ArrowUpDown className="h-3.5 w-3.5" />
+              <select value={sort} onChange={(e) => setSort(e.target.value)} className="bg-transparent outline-none font-semibold" aria-label="Sort">
+                {Object.entries(SORTS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              </select>
+            </label>
+            <div className="flex-1" />
+            <Button variant="outline" className="h-9" disabled={!shown.length} onClick={() => downloadCsv(shown)}><Download className="h-4 w-4 mr-1.5" />Export</Button>
+            {isAdmin && <Button onClick={openNew} className="h-9"><Plus className="h-4 w-4 mr-1.5" />Add partner</Button>}
           </div>
-          {isAdmin && <Button onClick={openNew} className="h-9"><Plus className="h-4 w-4 mr-1.5" />Add partner</Button>}
+          <div className="flex flex-wrap items-center gap-2">
+            {[['all', 'All', counts.all], ['referrer', 'Referrers', counts.referrer], ['auditor', 'Auditors', counts.auditor],
+              ['details', 'Needs details', counts.details], ['inactive', 'Hidden', counts.inactive]]
+              .filter(([k, , n]) => k === 'all' || n || filter === k)
+              .map(([k, l, n]) => (
+                <button key={k} type="button" onClick={() => setFilter(k)} className={chip(filter === k)}>
+                  {k === 'details' && <AlertTriangle className={`h-3 w-3 ${filter === k ? '' : 'text-amber-500'}`} />}
+                  {l}<span className={`rounded-full px-1.5 text-[10px] ${filter === k ? 'bg-white/25' : isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>{n}</span>
+                </button>
+              ))}
+          </div>
         </div>
-        <div className="p-5">
+
+        {/* list */}
+        <div className="p-3 sm:p-5">
           {loading ? (
-            <div className="py-10 flex justify-center"><Loader2 className={`h-5 w-5 animate-spin ${muted}`} /></div>
+            <div className="py-12 flex justify-center"><Loader2 className={`h-5 w-5 animate-spin ${muted}`} /></div>
           ) : !shown.length ? (
             <EmptyState icon={Handshake} title={rows.length ? 'No partner matches' : 'No business partners yet'}
-              hint={rows.length ? 'Clear the search or the filter.' : 'Add a referrer or auditor, or pick one in a client or lead form — names typed there are added here.'} />
+              hint={rows.length ? 'Clear the search or pick another filter.' : 'Add a referrer or auditor. Names typed in a client or lead form are added here too.'} />
           ) : (
-            <div className="space-y-2">
-              {shown.map((p) => (
-                <div key={p.id} className={`flex flex-wrap items-center gap-3 border rounded-xl px-4 py-3 transition hover:shadow-sm ${card} ${p.active === false ? 'opacity-60' : ''}`}>
-                  <button type="button" onClick={() => openDetail(p)} className="min-w-0 flex-1 text-left">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`text-sm font-semibold ${strong}`}>{p.name}</span>
-                      {(p.roles || []).map((r) => <RoleChip key={r} role={r} small />)}
-                      {p.active === false && <span className="text-[10px] font-bold px-1.5 py-px rounded bg-slate-100 text-slate-500">Inactive</span>}
-                    </div>
-                    <div className={`text-[11px] mt-0.5 flex flex-wrap gap-x-3 ${muted}`}>
-                      {p.firm_name && <span><Briefcase className="inline h-3 w-3 mr-0.5" />{p.firm_name}</span>}
-                      {p.phone && <span><Phone className="inline h-3 w-3 mr-0.5" />{p.phone}</span>}
-                      {p.email && <span><Mail className="inline h-3 w-3 mr-0.5" />{p.email}</span>}
-                      {p.membership_no && <span>M.No. {p.membership_no}</span>}
-                      {p.firm_reg_no && <span>FRN {p.firm_reg_no}</span>}
-                      {commissionText(p) && <span>{commissionText(p)}</span>}
+            <div className={`rounded-xl border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+              <div className={`hidden lg:grid grid-cols-[minmax(0,2.2fr)_minmax(0,1.6fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_auto] gap-3 px-4 py-2 text-[10px] font-bold uppercase tracking-wider ${muted} ${isDark ? 'bg-slate-900/40' : 'bg-slate-50'}`}>
+                <span>Partner</span><span>Contact</span><span>Credentials · commission</span><span>Clients · leads</span><span className="w-[108px] text-right">{isAdmin ? 'Actions' : ''}</span>
+              </div>
+              {shown.map((p, i) => (
+                <div key={p.id}
+                  className={`grid grid-cols-1 lg:grid-cols-[minmax(0,2.2fr)_minmax(0,1.6fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_auto] gap-x-3 gap-y-1.5 items-center px-4 py-3 transition
+                    ${i ? `border-t ${isDark ? 'border-slate-700/70' : 'border-slate-100'}` : ''} ${isDark ? 'hover:bg-slate-700/30' : 'hover:bg-blue-50/40'} ${p.active === false ? 'opacity-60' : ''}`}>
+                  <button type="button" onClick={() => openDetail(p)} className="flex items-center gap-3 min-w-0 text-left">
+                    <Avatar p={p} />
+                    <div className="min-w-0">
+                      <div className={`text-sm font-semibold truncate ${strong}`}>{p.name}</div>
+                      <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                        {rolesOf(p).map((r) => <RoleChip key={r} role={r} isDark={isDark} />)}
+                        {p.active === false && <span className="text-[10px] font-bold px-1.5 py-px rounded bg-slate-200 text-slate-600">Hidden</span>}
+                        {p.active !== false && needsDetails(p) && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-px rounded bg-amber-50 text-amber-700 border border-amber-200">
+                            <AlertTriangle className="h-2.5 w-2.5" />Needs details
+                          </span>
+                        )}
+                        {p.firm_name && <span className={`text-[11px] truncate ${muted}`}>· {p.firm_name}</span>}
+                      </div>
                     </div>
                   </button>
-                  <div className={`flex items-center gap-3 text-[11px] ${muted}`}>
-                    {(p.roles || []).includes('referrer') && <span title="Clients referred"><b className={strong}>{p.usage?.clients_referred || 0}</b> clients · <b className={strong}>{p.usage?.leads_referred || 0}</b> leads</span>}
-                    {(p.roles || []).includes('auditor') && <span title="Clients audited"><b className={strong}>{p.usage?.clients_audited || 0}</b> audited</span>}
+                  <div className={`text-[12px] min-w-0 space-y-0.5 ${muted}`}>
+                    {p.phone && <a href={`tel:${p.phone}`} className="flex items-center gap-1.5 hover:text-blue-600 truncate"><Phone className="h-3 w-3 shrink-0" />{p.phone}</a>}
+                    {p.email && <a href={`mailto:${p.email}`} className="flex items-center gap-1.5 hover:text-blue-600 truncate"><Mail className="h-3 w-3 shrink-0" />{p.email}</a>}
+                    {p.city && <div className="flex items-center gap-1.5 truncate"><MapPin className="h-3 w-3 shrink-0" />{p.city}</div>}
+                    {!p.phone && !p.email && !p.city && <span className="italic opacity-70">No contact details</span>}
                   </div>
-                  {isAdmin && (
-                    <div className="flex items-center gap-1">
-                      <Button size="sm" variant="ghost" className="h-8" onClick={() => openEdit(p)}><Pencil className="h-3.5 w-3.5 mr-1" />Edit</Button>
-                      <Button size="sm" variant="ghost" className="h-8 text-amber-700 hover:bg-amber-50" onClick={() => setActive(p, p.active === false)}>
-                        {p.active === false ? 'Activate' : 'Hide'}
-                      </Button>
-                      <Button size="sm" variant="ghost" className="h-8 text-red-600 hover:bg-red-50" onClick={() => remove(p)} title="Delete (only when no record uses it)"><Trash2 className="h-3.5 w-3.5" /></Button>
-                    </div>
-                  )}
+                  <div className={`text-[12px] min-w-0 space-y-0.5 ${muted}`}>
+                    {p.membership_no && <div className="truncate">M.No. <b className={strong}>{p.membership_no}</b></div>}
+                    {p.firm_reg_no && <div className="truncate">FRN <b className={strong}>{p.firm_reg_no}</b></div>}
+                    {commissionText(p) && <div className="truncate text-violet-600 font-semibold">{commissionText(p)}</div>}
+                    {!p.membership_no && !p.firm_reg_no && !commissionText(p) && <span className="opacity-50">—</span>}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(p.roles || []).includes('referrer') && <UsePill n={p.usage?.clients_referred || 0} label="clients" color="#1F6FB2" onClick={() => openDetail(p, 'clients_referred')} />}
+                    {(p.roles || []).includes('referrer') && <UsePill n={p.usage?.leads_referred || 0} label="leads" color="#B45309" onClick={() => openDetail(p, 'leads_referred')} />}
+                    {(p.roles || []).includes('auditor') && <UsePill n={p.usage?.clients_audited || 0} label="audited" color="#0F766E" onClick={() => openDetail(p, 'clients_audited')} />}
+                  </div>
+                  <div className="flex items-center justify-end gap-0.5 w-full lg:w-[108px]">
+                    {isAdmin && (
+                      <>
+                        <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => openEdit(p)} title="Edit"><Pencil className="h-3.5 w-3.5" /></Button>
+                        <Button size="icon" variant="ghost" className="h-8 w-8 text-amber-700 hover:bg-amber-50" onClick={() => setActive(p, p.active === false)}
+                          title={p.active === false ? 'Show in the dropdowns again' : 'Hide from the dropdowns'}>
+                          {p.active === false ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                        </Button>
+                        <Button size="icon" variant="ghost" className="h-8 w-8 text-red-600 hover:bg-red-50 disabled:opacity-30" onClick={() => remove(p)}
+                          disabled={!!totalUse(p)} title={totalUse(p) ? 'In use on clients or leads — hide it instead' : 'Delete'}><Trash2 className="h-3.5 w-3.5" /></Button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           )}
+          {!loading && rows.length > 0 && (
+            <p className={`text-[11px] mt-3 ${muted}`}>
+              Showing {shown.length} of {rows.length}. Renaming a partner renames it on every client, lead and invoice; hiding it takes it off the
+              dropdowns without touching existing records.
+            </p>
+          )}
         </div>
       </div>
-
-      <GuidanceNote icon={Handshake}>
-        Names already used on clients and leads were brought in automatically. Anyone can add a new name from a client or
-        lead form; an administrator fills in the details here. Renaming a partner renames it on every client, lead and invoice.
-        Hide a partner to take it off the dropdowns without touching existing records.
-      </GuidanceNote>
 
       {/* Add / edit */}
       <Dialog open={!!form} onOpenChange={(o) => !o && setForm(null)}>
@@ -248,59 +398,69 @@ export default function BusinessPartners() {
             <form onSubmit={save} className="space-y-4">
               <DialogHeader>
                 <DialogTitle>{form.id ? `Edit ${form.name}` : 'Add business partner'}</DialogTitle>
-                <DialogDescription>Shown in the Referred By and / or Auditor dropdowns across the app.</DialogDescription>
+                <DialogDescription>Shown in the {rolesOf(form).map((r) => ROLE_META[r].label).join(' and ')} dropdown{form.roles.length > 1 ? 's' : ''} across the app.</DialogDescription>
               </DialogHeader>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1 sm:col-span-2"><span className={lbl}>Name *</span>
-                  <Input autoFocus value={form.name} maxLength={200} onChange={(e) => set('name', e.target.value)} placeholder="e.g. CA Suresh Shah" /></label>
-                <div className="space-y-1 sm:col-span-2"><span className={lbl}>Role</span>
+              <div className="grid gap-3 sm:grid-cols-[1fr_auto] items-start">
+                <label className="space-y-1"><span className={lbl}>Name *</span>
+                  <Input autoFocus value={form.name} maxLength={200} onChange={(e) => set('name', e.target.value)} placeholder="e.g. CA Suresh Shah" />
+                  {problems.name && <span className={form.id ? errCls : warnCls}>{problems.name}</span>}
+                  {form.id && form.name.trim() && rows.find((x) => x.id === form.id)?.name !== form.name.trim() && !problems.name && (
+                    <span className={warnCls}>Will rename it on {totalUse(rows.find((x) => x.id === form.id) || {})} client / lead record(s).</span>
+                  )}
+                </label>
+                <div className="space-y-1"><span className={lbl}>Role</span>
                   <div className="flex gap-2">
                     {Object.keys(ROLE_META).map((r) => (
                       <button key={r} type="button" onClick={() => toggleRole(r)}
-                        className={`h-9 px-3 rounded-lg text-xs font-semibold border transition ${form.roles.includes(r) ? 'text-white' : `${card} ${muted}`}`}
+                        className={`h-10 px-3 rounded-lg text-xs font-semibold border transition ${form.roles.includes(r) ? 'text-white' : `${card} ${muted}`}`}
                         style={form.roles.includes(r) ? { background: ROLE_META[r].color, borderColor: ROLE_META[r].color } : {}}>
                         {form.roles.includes(r) ? '✓ ' : ''}{ROLE_META[r].label}
                       </button>
                     ))}
                   </div>
                 </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
                 <label className="space-y-1"><span className={lbl}>Firm name</span><Input value={form.firm_name} onChange={(e) => set('firm_name', e.target.value)} /></label>
                 <label className="space-y-1"><span className={lbl}>Contact person</span><Input value={form.contact_person} onChange={(e) => set('contact_person', e.target.value)} /></label>
-                <label className="space-y-1"><span className={lbl}>Phone</span><Input value={form.phone} onChange={(e) => set('phone', e.target.value)} /></label>
-                <label className="space-y-1"><span className={lbl}>Email</span><Input type="email" value={form.email} onChange={(e) => set('email', e.target.value)} /></label>
+                <label className="space-y-1"><span className={lbl}>Phone</span><Input type="tel" value={form.phone} onChange={(e) => set('phone', e.target.value)} /></label>
+                <label className="space-y-1"><span className={lbl}>Email</span><Input type="email" value={form.email} onChange={(e) => set('email', e.target.value.trim())} />
+                  {problems.email && <span className={errCls}>{problems.email}</span>}</label>
                 <label className="space-y-1 sm:col-span-2"><span className={lbl}>Address</span><Input value={form.address} onChange={(e) => set('address', e.target.value)} /></label>
                 <label className="space-y-1"><span className={lbl}>City</span><Input value={form.city} onChange={(e) => set('city', e.target.value)} /></label>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="space-y-1"><span className={lbl}>State</span><Input value={form.state} onChange={(e) => set('state', e.target.value)} /></label>
-                  <label className="space-y-1"><span className={lbl}>PIN code</span><Input value={form.pincode} maxLength={6} onChange={(e) => set('pincode', e.target.value.replace(/\D/g, ''))} /></label>
+                  <label className="space-y-1"><span className={lbl}>PIN code</span><Input inputMode="numeric" value={form.pincode} maxLength={6} onChange={(e) => set('pincode', e.target.value.replace(/\D/g, ''))} /></label>
                 </div>
               </div>
 
               {form.roles.includes('auditor') && (
                 <div className={`border rounded-xl p-3 space-y-3 ${isDark ? 'border-teal-900 bg-teal-950/20' : 'border-teal-200 bg-teal-50/40'}`}>
-                  <div className="text-xs font-bold text-teal-700">Auditor credentials (filled into ROC Sphere)</div>
+                  <div className="text-xs font-bold text-teal-700">Auditor credentials <span className="font-medium opacity-80">— filled into ROC Sphere when this auditor is picked</span></div>
                   <div className="grid gap-3 sm:grid-cols-3">
-                    <label className="space-y-1"><span className={lbl}>ICAI membership no.</span><Input value={form.membership_no} onChange={(e) => set('membership_no', e.target.value)} /></label>
-                    <label className="space-y-1"><span className={lbl}>Firm reg. no. (FRN)</span><Input value={form.firm_reg_no} onChange={(e) => set('firm_reg_no', e.target.value.toUpperCase())} /></label>
-                    <label className="space-y-1"><span className={lbl}>PAN</span><Input value={form.pan} maxLength={10} onChange={(e) => set('pan', e.target.value.toUpperCase())} /></label>
+                    <label className="space-y-1"><span className={lbl}>ICAI membership no.</span><Input inputMode="numeric" value={form.membership_no} onChange={(e) => set('membership_no', e.target.value.trim())} /></label>
+                    <label className="space-y-1"><span className={lbl}>Firm reg. no. (FRN)</span><Input value={form.firm_reg_no} onChange={(e) => set('firm_reg_no', e.target.value.toUpperCase().trim())} /></label>
+                    <label className="space-y-1"><span className={lbl}>PAN</span><Input value={form.pan} maxLength={10} onChange={(e) => set('pan', e.target.value.toUpperCase().trim())} />
+                      {problems.pan && <span className={errCls}>{problems.pan}</span>}</label>
                   </div>
                 </div>
               )}
               {form.roles.includes('referrer') && (
                 <div className={`border rounded-xl p-3 space-y-3 ${isDark ? 'border-violet-900 bg-violet-950/20' : 'border-violet-200 bg-violet-50/40'}`}>
                   <div className="text-xs font-bold text-violet-700">Referral commission</div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="space-y-1"><span className={lbl}>Type</span>
-                      <select value={form.commission_type} onChange={(e) => set('commission_type', e.target.value)}
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
-                        <option value="">No commission</option>
-                        <option value="percent">Percentage of fees</option>
-                        <option value="fixed">Fixed amount per client</option>
-                      </select></label>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div className="flex gap-1.5">
+                      {[['', 'None'], ['percent', '% of fees'], ['fixed', '₹ per client']].map(([k, l]) => (
+                        <button key={k || 'none'} type="button" onClick={() => set('commission_type', k)}
+                          className={`h-10 px-3 rounded-lg text-xs font-semibold border transition ${form.commission_type === k ? 'bg-violet-600 text-white border-violet-600' : `${card} ${muted}`}`}>{l}</button>
+                      ))}
+                    </div>
                     {form.commission_type && (
-                      <label className="space-y-1"><span className={lbl}>{form.commission_type === 'percent' ? 'Percent (%)' : 'Amount (₹)'}</span>
+                      <label className="space-y-1 w-40"><span className={lbl}>{form.commission_type === 'percent' ? 'Percent (%)' : 'Amount (₹)'}</span>
                         <Input type="number" min="0" step="0.01" max={form.commission_type === 'percent' ? 100 : undefined}
-                          value={form.commission_value} onChange={(e) => set('commission_value', e.target.value)} /></label>
+                          value={form.commission_value} onChange={(e) => set('commission_value', e.target.value)} />
+                        {problems.commission_value && <span className={errCls}>{problems.commission_value}</span>}</label>
                     )}
                   </div>
                 </div>
@@ -309,47 +469,90 @@ export default function BusinessPartners() {
                 <textarea value={form.notes} onChange={(e) => set('notes', e.target.value)} rows={2}
                   className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm" /></label>
               <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setForm(null)}><X className="h-4 w-4 mr-1" />Cancel</Button>
-                <Button type="submit" disabled={saving}>{saving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <UserCheck className="h-4 w-4 mr-1" />}Save</Button>
+                <Button type="button" variant="outline" onClick={() => setForm(null)}>Cancel</Button>
+                <Button type="submit" disabled={saving || !!blocking}>{saving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <UserCheck className="h-4 w-4 mr-1" />}Save</Button>
               </DialogFooter>
             </form>
           )}
         </DialogContent>
       </Dialog>
 
-      {/* Clients and leads of a partner */}
+      {/* Partner detail */}
       <Dialog open={!!detail} onOpenChange={(o) => !o && setDetail(null)}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-          {detail && (
-            <div className="space-y-4">
-              <DialogHeader>
-                <DialogTitle className="flex flex-wrap items-center gap-2">{detail.name}{(detail.roles || []).map((r) => <RoleChip key={r} role={r} />)}</DialogTitle>
-                <DialogDescription>{[detail.firm_name, detail.phone, detail.email, detail.city].filter(Boolean).join(' · ') || 'No contact details yet'}</DialogDescription>
-              </DialogHeader>
-              {detail.loading ? (
-                <div className="py-8 flex justify-center"><Loader2 className={`h-5 w-5 animate-spin ${muted}`} /></div>
-              ) : (
-                [['Clients referred', detail.clients_referred, 'company_name'], ['Clients audited', detail.clients_audited, 'company_name'],
-                  ['Leads referred', detail.leads_referred, 'company_name']]
-                  .filter(([, list], i) => (i === 1 ? (detail.roles || []).includes('auditor') : (detail.roles || []).includes('referrer')) || (list || []).length)
-                  .map(([title, list]) => (
-                    <div key={title}>
-                      <div className={`text-xs font-bold mb-2 ${strong}`}>{title} <span className={muted}>({(list || []).length})</span></div>
-                      {(list || []).length ? (
-                        <div className={`border rounded-xl divide-y ${card} ${isDark ? 'divide-slate-700' : 'divide-slate-100'}`}>
-                          {list.map((c) => (
-                            <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-                              <span className={`font-medium ${strong}`}>{c.company_name || c.contact_name || '—'}</span>
-                              <span className={`text-[11px] ${muted}`}>{[c.contact_name, c.city, c.phone, c.status].filter(Boolean).join(' · ')}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : <div className={`text-xs ${muted}`}>None yet.</div>}
+          {detail && (() => {
+            const roles = detail.roles || [];
+            const tabs = [['clients_referred', 'Clients referred', roles.includes('referrer')], ['leads_referred', 'Leads referred', roles.includes('referrer')],
+              ['clients_audited', 'Clients audited', roles.includes('auditor')]].filter(([k, , on]) => on || (detail[k] || []).length);
+            const list = detail[detailTab] || [];
+            const facts = [['Firm', detail.firm_name], ['Contact person', detail.contact_person], ['Phone', detail.phone], ['Email', detail.email],
+              ['Address', [detail.address, detail.city, detail.state, detail.pincode].filter(Boolean).join(', ')],
+              ['ICAI M.No.', detail.membership_no], ['FRN', detail.firm_reg_no], ['PAN', detail.pan], ['Commission', commissionText(detail)], ['Notes', detail.notes]]
+              .filter(([, v]) => v);
+            return (
+              <div className="space-y-4">
+                <DialogHeader>
+                  <div className="flex items-center gap-3">
+                    <Avatar p={detail} size={44} />
+                    <div className="min-w-0">
+                      <DialogTitle className="truncate">{detail.name}</DialogTitle>
+                      <DialogDescription className="sr-only">Details, clients and leads of {detail.name}</DialogDescription>
+                      <div className="flex flex-wrap items-center gap-1 mt-1">
+                        {rolesOf(detail).map((r) => <RoleChip key={r} role={r} isDark={isDark} />)}
+                        {detail.active === false && <span className="text-[10px] font-bold px-1.5 py-px rounded bg-slate-200 text-slate-600">Hidden</span>}
+                      </div>
                     </div>
-                  ))
-              )}
-            </div>
-          )}
+                    {isAdmin && !detail.loading && (
+                      <Button size="sm" variant="outline" className="ml-auto mr-6" onClick={() => openEdit(detail)}><Pencil className="h-3.5 w-3.5 mr-1" />Edit</Button>
+                    )}
+                  </div>
+                </DialogHeader>
+
+                {facts.length ? (
+                  <div className={`grid sm:grid-cols-2 gap-x-6 gap-y-2 rounded-xl border p-3 ${card}`}>
+                    {facts.map(([k, v]) => (
+                      <div key={k} className={k === 'Address' || k === 'Notes' ? 'sm:col-span-2' : ''}>
+                        <div className={lbl}>{k}</div>
+                        <div className={`text-sm break-words ${strong}`}>
+                          {k === 'Phone' ? <a className="hover:text-blue-600" href={`tel:${v}`}>{v}</a>
+                            : k === 'Email' ? <a className="hover:text-blue-600" href={`mailto:${v}`}>{v}</a> : v}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <AlertTriangle className="h-3.5 w-3.5" />No details yet.{isAdmin ? ' Use Edit to add contact details and credentials.' : ''}
+                  </div>
+                )}
+
+                {detail.loading ? (
+                  <div className="py-8 flex justify-center"><Loader2 className={`h-5 w-5 animate-spin ${muted}`} /></div>
+                ) : (
+                  <div>
+                    <div className={`flex gap-1 border-b mb-3 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                      {tabs.map(([k, l]) => (
+                        <button key={k} type="button" onClick={() => setDetailTab(k)}
+                          className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px transition ${detailTab === k ? 'border-blue-600 text-blue-600' : `border-transparent ${muted}`}`}>
+                          {l} <span className="opacity-70">({(detail[k] || []).length})</span>
+                        </button>
+                      ))}
+                    </div>
+                    {list.length ? (
+                      <div className={`border rounded-xl divide-y max-h-[45vh] overflow-y-auto ${card} ${isDark ? 'divide-slate-700' : 'divide-slate-100'}`}>
+                        {list.map((c) => (
+                          <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                            <span className={`font-medium ${strong}`}>{c.company_name || c.contact_name || '—'}</span>
+                            <span className={`text-[11px] ${muted}`}>{[c.contact_name !== c.company_name && c.contact_name, c.city, c.phone, c.status].filter(Boolean).join(' · ')}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : <div className={`text-xs py-4 text-center ${muted}`}>None yet.</div>}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </PageShell>
