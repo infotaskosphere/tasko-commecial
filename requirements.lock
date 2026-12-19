@@ -75,7 +75,7 @@ distro==1.9.0
     # via
     #   groq
     #   openai
-dnspython==2.9.0
+dnspython==2.9.2
     # via
     #   -r requirements.txt
     #   email-validator
@@ -280,7 +280,7 @@ pyparsing==3.1.2
     # via
     #   -r requirements.txt
     #   httplib2
-pypdf==6.21.2
+pypdf==6.21.4
     # via -r requirements.txt
 pypdfium2==5.14.0
     # via pdfplumber

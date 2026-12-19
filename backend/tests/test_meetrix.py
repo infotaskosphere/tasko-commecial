@@ -166,7 +166,7 @@ def test_gemini_client_moves_to_the_next_model_when_a_name_is_404(monkeypatch):
             return Resp(404 if model in ("gemini-2.5-flash", "gemini-flash-latest") else 200)
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
-    text = asyncio.get_event_loop().run_until_complete(ai.transcribe_audio(b"abc", "audio/webm", "mixed"))
+    text = asyncio.run(ai.transcribe_audio(b"abc", "audio/webm", "mixed"))  # own loop: earlier tests may have closed the shared one
     assert text == "namaste team"
     assert tried == ["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.8-flash"]
     assert ai._working_model == "gemini-3.8-flash"

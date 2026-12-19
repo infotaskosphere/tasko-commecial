@@ -78,7 +78,7 @@ from backend.email_integration import router as email_router
 from backend.trademark_sphere import router as trademark_sphere_router
 from backend.trademark_portals_router import router as trademark_portals_router
 
-# Gemini AI instance (already configured in email_integration module)
+# Gemini AI instance (configured in the email_integration module)
 try:
     from backend.email_integration import _gemini as _gemini_ai
 except ImportError:
@@ -217,27 +217,27 @@ india_tz = ZoneInfo("Asia/Kolkata")
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
-# ── MCA Portal API config ─────────────────────────────────────────────────────
+# ── MCA Portal API config ──
 MCA_API_KEY = os.getenv("MCA_API_KEY", "")
 MCA_API_BASE_URL = os.getenv("MCA_API_BASE_URL", "https://api.mca.gov.in/MCA21/api/v1")
 
-# ── Main event loop reference (set at startup, used by APScheduler sync jobs) ─
+# ── Main event loop (set at startup, used by APScheduler sync jobs) ──
 app_event_loop = None
 
-# ── Attendance proof upload directory ─────────────────────────────────────────
+# ── Attendance proof upload directory ──
 PROOF_UPLOAD_DIR = ROOT_DIR / "uploads" / "attendance_proof"
 PROOF_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-# ====================== SECURITY CONFIG ===========================
+# ── SECURITY CONFIG ──
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# ====================== SCHEDULER ======================
+# ── SCHEDULER ──
 scheduler = BackgroundScheduler(timezone=pytz.timezone("Asia/Kolkata"))
 
-# IN-MEMORY CACHE for daily reminder (avoids DB query on every request)
+# In-memory cache for the daily reminder (no DB query per request)
 _last_reminder_date_cache: Optional[str] = None
 
-# ====================== APP ======================
+# ── APP ──
 from backend.server_modules.lifecycle import register_shutdown_handler
 from backend.server_modules.holiday_jobs import fetch_indian_holidays_task, configure_event_loop as configure_holiday_event_loop
 from backend.server_modules.attendance_jobs import _mark_absent_for_date, mark_absent_users_task, _force_punch_out_at_7pm, force_punch_out_11pm_task, configure_event_loop as configure_attendance_event_loop
@@ -317,7 +317,7 @@ app.include_router(roc_forms_dump_router, prefix="/api/roc-sphere")
 for _hr_router in ALL_HR_CORE_ROUTERS:
     app.include_router(_hr_router, prefix="/api")
 
-# EngageX (Dashboard, WhatsApp Hub, MailMaster) + its background delivery worker.
+# EngageX (Dashboard, WhatsApp Hub, MailMaster) + its delivery worker.
 from backend.engagex import install as _install_engagex
 _install_engagex(app)
 from backend.meetrix import install as _install_meetrix

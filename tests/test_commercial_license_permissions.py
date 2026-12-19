@@ -157,17 +157,14 @@ def test_permission_catalog_includes_operational_pages_and_admin_controls():
     records = {page["flag"] for page in MODULE_HIERARCHY["records"]["pages"]}
     people = {page["flag"] for page in MODULE_HIERARCHY["people_matrix"]["pages"]}
     admin = {page["flag"] for page in MODULE_HIERARCHY["admin"]["pages"]}
+    taskosphere = {page["flag"] for page in MODULE_HIERARCHY["taskosphere"]["pages"]}
 
     assert "can_access_whatsapp_hub" in records
     assert "can_view_automation_approvals" in records
     assert "can_view_performance" in people
-    assert {
-        "can_view_reports",
-        "can_download_reports",
-        "can_view_staff_activity",
-        "can_view_audit_logs",
-        "can_manage_permissions",
-    }.issubset(admin)
+    assert {"can_view_audit_logs", "can_manage_permissions"}.issubset(admin)
+    # Reports and Team Activity moved under Activity Tracker (Taskosphere) in 2c048e6.
+    assert {"can_view_reports", "can_download_reports", "can_view_staff_activity"}.issubset(taskosphere)
 
 
 def test_permission_matrix_enforces_admin_catalog_actions_on_core_routes():
@@ -204,6 +201,7 @@ def test_admin_control_plane_toggle_does_not_erase_explicit_core_page_grants():
 
     permissions = _enforce_module_hierarchy({
         "can_access_admin": False,
+        "can_access_taskosphere": True,  # Reports / Team Activity now sit under Activity Tracker
         "can_view_reports": True,
         "can_view_staff_activity": True,
     })

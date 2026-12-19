@@ -243,7 +243,7 @@ def test_attendance_export_hides_password_material():
     import inspect
     import backend.attendance_excel as ax
     src = inspect.getsource(ax)
-    assert src.count('"password_hash": 0, "password_salt": 0') == 2
+    assert src.count('"password": 0, "password_hash": 0, "password_salt": 0') == 2
 
 
 def test_uploaded_xml_is_parsed_safely():

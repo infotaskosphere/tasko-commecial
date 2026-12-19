@@ -114,7 +114,7 @@ _last_reminder_date_cache = None  # in-process cache for the daily reminder midd
 
 # Early legacy compatibility mount for quotation-owned /api/quotations
 # and /api/companies routes. This must run before runtime safety checks.
-from backend.quotations import router as quotation_router
+# (quotation_router is imported with the other routers at the top.)
 app.include_router(quotation_router, prefix='/api', include_in_schema=False)
 
 # WhatsApp bridge callbacks carry no user login, so they are authenticated with

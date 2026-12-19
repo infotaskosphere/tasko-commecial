@@ -937,7 +937,7 @@ async def export_attendance_excel(req: ExportRequest, current_user: User = Depen
     ids = await _viewable_ids(current_user, req.user_ids, req.everyone)
     if not ids:
         raise HTTPException(status_code=404, detail="No employees to export")
-    user_docs = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "password": 0, "hashed_password": 0, "password_hash": 0, "password_salt": 0}).to_list(5000)
+    user_docs = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0, "hashed_password": 0}).to_list(5000)
     people = {u["id"]: u for u in user_docs if u.get("id")}
     records = await db.attendance.find(
         {"user_id": {"$in": list(people)}, "date": {"$gte": start.isoformat(), "$lte": end.isoformat()}},
@@ -982,7 +982,7 @@ async def import_attendance_excel(
         parsed = read_file(file.filename or "attendance.xlsx", content)
     except ImportFileError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    users = await db.users.find({}, {"_id": 0, "password": 0, "hashed_password": 0, "password_hash": 0, "password_salt": 0}).to_list(5000)
+    users = await db.users.find({}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0, "hashed_password": 0}).to_list(5000)
     uids = {u["id"] for u in users if u.get("id")}
     # Fetch only the dates present in the file for the employees it mentions.
     wanted_dates = sorted({d for d in (_date(r.get("date")) for _n, r in parsed["rows"]) if d})

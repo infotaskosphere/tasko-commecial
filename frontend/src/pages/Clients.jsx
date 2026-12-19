@@ -6709,7 +6709,6 @@ export default function Clients() {
                                     notes:             parsed.notes || '',
                                     contact_persons:   contacts,
                                     gst_treatment:     'regular',
-                                    date_of_incorporation: parsed.date_of_incorporation || '',
                                     mca_registration_number: parsed.registration_number || '',
                                     mca_roc_name: parsed.roc || '',
                                     mca_rd_name: parsed.rd_name || '',
