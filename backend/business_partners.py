@@ -472,21 +472,34 @@ async def update_partner(pid: str, body: Dict[str, Any], current_user: User = De
 
 
 @router.delete("/{pid}")
-async def delete_partner(pid: str, current_user: User = Depends(get_current_user)):
+async def delete_partner(pid: str, clear_records: bool = Query(False), current_user: User = Depends(get_current_user)):
+    """Delete a partner permanently. A partner still named on clients or leads is deleted only with
+    ``clear_records=true``, which first removes its name from those clients' Referred By / Auditor and those leads'
+    Referred By (invoices already issued keep the name they were issued with). To keep the records pointing at
+    someone, merge the partner into another one instead."""
     _require_admin(current_user)
     p = await _get(pid)
     used = await _usage(p["name"])
+    cleared: Dict[str, int] = {}
     if any(used.values()):
-        raise HTTPException(409, f'"{p["name"]}" is still used on {used["clients_referred"]} client(s) as referrer, '
-                                 f'{used["clients_audited"]} client(s) as auditor and {used["leads_referred"]} lead(s). '
-                                 "Change those records first, or mark the partner inactive to hide it from the dropdowns.")
+        if not clear_records:
+            raise HTTPException(409, f'"{p["name"]}" is still used on {used["clients_referred"]} client(s) as referrer, '
+                                     f'{used["clients_audited"]} client(s) as auditor and {used["leads_referred"]} lead(s). '
+                                     "Merge it into another partner, or delete it and remove the name from those records.")
+        q = {"$regex": f"^{re.escape(p['name'])}$", "$options": "i"}
+        for coll, field in (("clients", "referred_by"), ("clients", "auditor"), ("leads", "referred_by")):
+            try:
+                res = await db[coll].update_many({field: q}, {"$set": {field: ""}})
+                cleared[f"{coll}.{field}"] = int(getattr(res, "modified_count", 0) or 0)
+            except Exception:
+                pass
     await db.business_partners.delete_one({"id": pid})
     for coll in ("referrers", "auditors"):  # keep the old lists from bringing it back on the next import
         try:
             await db[coll].delete_many(_name_q(p["name"]))
         except Exception:
             pass
-    return {"ok": True}
+    return {"ok": True, "cleared": cleared}
 
 
 # ── legacy /referrers and /auditors (client form, invoicing) ────────────────────────────────────────

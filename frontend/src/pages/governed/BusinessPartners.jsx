@@ -118,6 +118,8 @@ export default function BusinessPartners() {
   const [dupsLoading, setDupsLoading] = useState(true);
   const [merge, setMerge] = useState(null); // { ids: [...], keepId, mergeIds: Set, add: '' }
   const [merging, setMerging] = useState(false);
+  const [toDelete, setToDelete] = useState(null); // partner awaiting the delete dialog
+  const [deleting, setDeleting] = useState(false);
 
   const loadDups = async () => {
     setDupsLoading(true);
@@ -228,21 +230,24 @@ export default function BusinessPartners() {
     }
   };
 
-  const remove = async (p) => {
-    const used = totalUse(p);
-    if (used) {
-      toast.error(`${p.name} is on ${used} record(s). Change those first, or hide the partner to take it off the dropdowns.`);
-      return;
-    }
-    if (!window.confirm(`Delete ${p.name} from Business Partners? This cannot be undone.`)) return;
+  // opens the in-app delete dialog (the browser's own confirm box is blocked in some windows, e.g. the desktop app)
+  const remove = (p) => setToDelete(rows.find((x) => x.id === p.id) || p);
+  const doDelete = async (clearRecords) => {
+    const p = toDelete;
+    if (!p) return;
+    setDeleting(true);
     try {
-      await api.delete(`/business-partners/${p.id}`);
-      toast.success(`${p.name} deleted.`);
+      const { data } = await api.delete(`/business-partners/${p.id}`, { params: clearRecords ? { clear_records: true } : {} });
+      const cleared = Object.values(data?.cleared || {}).reduce((s, n) => s + n, 0);
+      toast.success(cleared ? `${p.name} deleted and removed from ${cleared} record(s).` : `${p.name} deleted.`);
+      setToDelete(null);
       setDetail(null);
       invalidatePartners();
       load();
     } catch (err) {
       toast.error(errText(err, 'Could not delete the partner.'));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -459,8 +464,7 @@ export default function BusinessPartners() {
                           title={p.active === false ? 'Show in the dropdowns again' : 'Hide from the dropdowns'}>
                           {p.active === false ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                         </Button>
-                        <Button size="icon" variant="ghost" className="h-8 w-8 text-red-600 hover:bg-red-50 disabled:opacity-30" onClick={() => remove(p)}
-                          disabled={!!totalUse(p)} title={totalUse(p) ? 'In use on clients or leads — hide it instead' : 'Delete'}><Trash2 className="h-3.5 w-3.5" /></Button>
+                        <Button size="icon" variant="ghost" className="h-8 w-8 text-red-600 hover:bg-red-50" onClick={() => remove(p)} title="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>
                       </>
                     )}
                   </div>
@@ -621,6 +625,58 @@ export default function BusinessPartners() {
         </DialogContent>
       </Dialog>
 
+      {/* Delete */}
+      <Dialog open={!!toDelete} onOpenChange={(o) => !o && !deleting && setToDelete(null)}>
+        <DialogContent className="max-w-lg">
+          {toDelete && (() => {
+            const p = toDelete;
+            const u = p.usage || {};
+            const used = totalUse(p);
+            const parts = [[u.clients_referred, 'client(s) as Referred By'], [u.clients_audited, 'client(s) as Auditor'], [u.leads_referred, 'lead(s) as Referred By']]
+              .filter(([n]) => n).map(([n, l]) => `${n} ${l}`);
+            return (
+              <div className="space-y-4">
+                <DialogHeader>
+                  <DialogTitle>Delete {p.name}?</DialogTitle>
+                  <DialogDescription>{used ? 'This partner is still used on your records.' : 'It is not used on any client or lead.'}</DialogDescription>
+                </DialogHeader>
+                {used ? (
+                  <div className="space-y-3">
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900">
+                      <b>{p.name}</b> is named on {parts.join(', ')}.
+                    </div>
+                    <button type="button" onClick={() => { setToDelete(null); openMerge([p]); }}
+                      className={`w-full text-left rounded-xl border px-3 py-2.5 transition hover:border-indigo-400 ${card}`}>
+                      <div className={`text-sm font-semibold flex items-center gap-1.5 ${strong}`}><GitMerge className="h-4 w-4 text-indigo-600" />Merge into another partner (recommended)</div>
+                      <div className={`text-[12px] mt-0.5 ${muted}`}>Those records move to the partner you pick; then {p.name} is deleted.</div>
+                    </button>
+                    <button type="button" onClick={() => doDelete(true)} disabled={deleting}
+                      className="w-full text-left rounded-xl border border-red-200 px-3 py-2.5 transition hover:border-red-400 hover:bg-red-50/60 disabled:opacity-60">
+                      <div className="text-sm font-semibold flex items-center gap-1.5 text-red-700">
+                        {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}Delete and remove the name from those records
+                      </div>
+                      <div className={`text-[12px] mt-0.5 ${muted}`}>Their Referred By / Auditor becomes blank. Invoices already issued keep the name. This cannot be undone.</div>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[12px] text-red-800">
+                    {p.name} will be removed from Business Partners and from every Referred By / Auditor dropdown. This cannot be undone.
+                  </div>
+                )}
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setToDelete(null)} disabled={deleting}>Cancel</Button>
+                  {!used && (
+                    <Button type="button" onClick={() => doDelete(false)} disabled={deleting} className="bg-red-600 hover:bg-red-700 text-white">
+                      {deleting ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Trash2 className="h-4 w-4 mr-1" />}Delete permanently
+                    </Button>
+                  )}
+                </DialogFooter>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
       {/* Merge */}
       <Dialog open={!!merge} onOpenChange={(o) => !o && !merging && setMerge(null)}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -725,6 +781,7 @@ export default function BusinessPartners() {
                       <div className="ml-auto mr-6 flex gap-1.5">
                         <Button size="sm" variant="outline" onClick={() => { const d = detail; setDetail(null); openMerge([rows.find((x) => x.id === d.id) || d]); }}><GitMerge className="h-3.5 w-3.5 mr-1" />Merge</Button>
                         <Button size="sm" variant="outline" onClick={() => openEdit(detail)}><Pencil className="h-3.5 w-3.5 mr-1" />Edit</Button>
+                        <Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" onClick={() => { const d = detail; setDetail(null); remove(d); }}><Trash2 className="h-3.5 w-3.5 mr-1" />Delete</Button>
                       </div>
                     )}
                   </div>

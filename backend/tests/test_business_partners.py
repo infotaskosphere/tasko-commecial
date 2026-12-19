@@ -161,3 +161,21 @@ def test_duplicates_shortlist_not_duplicates_and_merge(env):
     cl.post("/api/business-partners/merge", json={"keep_id": pat["Ramesh Patel"]["id"], "merge_ids": [pat["Ramesh Patil"]["id"]]}, headers=h)
     assert run(raw.leads.find_one({"id": "l3"}))["referred_by"] == "Ramesh Patel"
     assert cl.post("/api/business-partners/merge", json={"keep_id": pat["Ramesh Patel"]["id"], "merge_ids": []}, headers=h).status_code == 400
+
+
+def test_delete_in_use_partner_clears_the_name_and_stays_deleted(env):
+    cl, raw, dep = env
+    h = headers(dep, "bp-a-admin")
+    p = _by_name(cl.get("/api/business-partners", headers=h).json())["Suresh Shah"]
+    assert cl.delete(f"/api/business-partners/{p['id']}", headers=h).status_code == 409  # in use: needs the explicit choice
+    assert cl.delete(f"/api/business-partners/{p['id']}", params={"clear_records": True}, headers=headers(dep, "bp-a-viewer")).status_code == 403
+    res = cl.delete(f"/api/business-partners/{p['id']}", params={"clear_records": True}, headers=h)
+    assert res.status_code == 200, res.text
+    assert res.json()["cleared"] == {"clients.referred_by": 1, "clients.auditor": 1, "leads.referred_by": 1}
+    assert run(raw.clients.find_one({"id": "c1"}))["referred_by"] == "" and run(raw.clients.find_one({"id": "c2"}))["auditor"] == ""
+    assert run(raw.leads.find_one({"id": "l1"}))["referred_by"] == ""
+    assert run(raw.clients.find_one({"id": "c9"}))["referred_by"] == "Suresh Shah"  # the other company is untouched
+    # it does not come back from the old lists or from the records on the next load
+    names = {r["name"] for r in cl.get("/api/business-partners", headers=h).json()}
+    assert "Suresh Shah" not in names
+    assert "Suresh Shah" not in {r["name"] for r in cl.get("/api/referrers", headers=h).json()}
