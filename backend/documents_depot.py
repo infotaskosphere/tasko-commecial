@@ -27,8 +27,9 @@ import os
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -183,6 +184,145 @@ async def load_rules() -> dict:
         return default_rules()
     base = default_rules()
     return {"lists": {k: doc["lists"].get(k, []) for k in TIERS}, "safety": {**base["safety"], **(doc.get("safety") or {})}}
+
+
+# ── group guide message and office hours ───────────────────────────────────
+
+IST = ZoneInfo("Asia/Kolkata")
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+DEFAULT_GUIDE_TEXT = (
+    "*How to get your documents here*\n\n"
+    "Hello {client} team,\n"
+    "You can ask for your company documents in this group. Just type what you need, for example:\n"
+    "{examples}\n\n"
+    "Requests during office hours ({office_hours}) are answered the same day. Requests after office hours are shared on the next working day.\n\n"
+    "Bank statements, notices and signatures are shared only after our team checks.\n"
+    "Tip: mention the year for returns and the brand name for trademarks.\n"
+    "- {firm}"
+)
+DEFAULT_AFTER_HOURS_TEXT = ("Thank you, we have noted your request. Our office is closed now ({office_hours}). "
+                            "We will share it on the next working day.")
+DEFAULT_GUIDE = {
+    "text": DEFAULT_GUIDE_TEXT,
+    "examples": ["Please share MOA", "AOA and COI", "GST certificate", "Company PAN", "AOC 4 2023-24", "GST 3B Jun 2024",
+                 "ITR acknowledgement AY 2024-25", "Trademark certificate (brand name)"],
+    "firm": "MD Associates",
+    "days": [0, 1, 2, 3, 4, 5],          # Mon=0 ... Sun=6
+    "start": "10:00",
+    "end": "19:00",
+    "after_hours": True,                 # outside office hours: reply once, hold the request until the next opening
+    "after_hours_text": DEFAULT_AFTER_HOURS_TEXT,
+    "auto_post_new": True,               # post the guide when a new group is linked
+}
+AFTER_HOURS_REPLY_GAP = 3 * 3600         # at most one "office closed" reply per group every 3 hours
+GUIDE_SEND_GAP = 2.0                     # seconds between groups when posting to many (gentle on WhatsApp)
+
+
+def _hhmm(v: str, default: str) -> str:
+    m = re.fullmatch(r"\s*([01]?\d|2[0-3]):([0-5]\d)\s*", str(v or ""))
+    return f"{int(m.group(1)):02d}:{m.group(2)}" if m else default
+
+
+def clean_guide(body: dict) -> dict:
+    b = body or {}
+    g = dict(DEFAULT_GUIDE)
+    text = str(b.get("text") or "").replace("\r\n", "\n").strip()
+    g["text"] = text[:3000] if text else DEFAULT_GUIDE_TEXT
+    ex = [re.sub(r"\s+", " ", str(e)).strip()[:80] for e in (b.get("examples") or []) if str(e).strip()]
+    g["examples"] = ex[:20] if "examples" in b else list(DEFAULT_GUIDE["examples"])
+    g["firm"] = re.sub(r"\s+", " ", str(b.get("firm", g["firm"]) or "")).strip()[:80]
+    days = sorted({int(d) for d in (b.get("days") or []) if str(d).isdigit() and 0 <= int(d) <= 6}) if "days" in b else g["days"]
+    if not days:
+        raise HTTPException(400, "Choose at least one working day.")
+    g["days"] = days
+    g["start"] = _hhmm(b.get("start"), g["start"])
+    g["end"] = _hhmm(b.get("end"), g["end"])
+    if g["end"] <= g["start"]:
+        raise HTTPException(400, "Office hours must end after they start.")
+    for k in ("after_hours", "auto_post_new"):
+        if k in b:
+            g[k] = bool(b[k])
+    aht = str(b.get("after_hours_text") or "").strip()
+    g["after_hours_text"] = aht[:1000] if aht else DEFAULT_AFTER_HOURS_TEXT
+    return g
+
+
+async def load_guide() -> dict:
+    doc = await db.depot_settings.find_one({"id": "guide"}, {"_id": 0}) or {}
+    return {**DEFAULT_GUIDE, **{k: doc[k] for k in DEFAULT_GUIDE if k in doc}}
+
+
+def _clock12(hhmm: str) -> str:
+    h, m = (int(x) for x in hhmm.split(":"))
+    suffix = "AM" if h < 12 else "PM"
+    h12 = h % 12 or 12
+    return f"{h12} {suffix}" if m == 0 else f"{h12}:{m:02d} {suffix}"
+
+
+def office_hours_text(g: dict) -> str:
+    days = sorted(g.get("days") or [])
+    if not days:
+        span = ""
+    elif len(days) == 7:
+        span = "All days"
+    elif days == list(range(days[0], days[-1] + 1)) and len(days) > 2:
+        span = f"{DAY_NAMES[days[0]]} to {DAY_NAMES[days[-1]]}"
+    else:
+        span = ", ".join(DAY_NAMES[d] for d in days)
+    return f"{span}, {_clock12(g['start'])} to {_clock12(g['end'])}"
+
+
+def render_guide(g: dict, client_name: str) -> str:
+    examples = "\n".join(f"- {e}" for e in g.get("examples") or [])
+    out = (g.get("text") or DEFAULT_GUIDE_TEXT)
+    for k, v in (("{client}", client_name or "your"), ("{office_hours}", office_hours_text(g)), ("{firm}", g.get("firm") or ""),
+                 ("{examples}", examples)):
+        out = out.replace(k, v)
+    out = re.sub(r"\n-\s*$", "", out.rstrip())            # a signature line left empty when no firm name is set
+    return out.strip()
+
+
+def in_office(g: dict, now: Optional[datetime] = None) -> bool:
+    t = (now or datetime.now(timezone.utc)).astimezone(IST)
+    return t.weekday() in (g.get("days") or []) and g["start"] <= t.strftime("%H:%M") < g["end"]
+
+
+def next_opening(g: dict, now: Optional[datetime] = None) -> datetime:
+    t = (now or datetime.now(timezone.utc)).astimezone(IST)
+    h, m = (int(x) for x in g["start"].split(":"))
+    for add in range(0, 8):
+        day = (t + timedelta(days=add)).replace(hour=h, minute=m, second=0, microsecond=0)
+        if day.weekday() in (g.get("days") or []) and day > t:
+            return day.astimezone(timezone.utc)
+    return (t + timedelta(days=1)).astimezone(timezone.utc)
+
+
+async def release_held_requests() -> int:
+    """Requests held outside office hours: once the office opens, send the ones that would have gone automatically;
+    the rest simply stay in the Requests list for staff. Called whenever the Depot is used, so nothing needs a timer."""
+    now = now_iso()
+    rows = await db.depot_requests.find({"status": "pending", "after_hours": True, "hold_until": {"$lte": now}}, {"_id": 0}).to_list(200)
+    released = 0
+    for r in rows:
+        claimed = await db.depot_requests.update_one({"id": r["id"], "after_hours": True}, {"$set": {"after_hours": False, "released_at": now}})
+        if not getattr(claimed, "modified_count", 0):
+            continue                                       # another call released it first
+        released += 1
+        if r.get("auto_ok") and r.get("suggested_file_id"):
+            try:
+                await _send_file(r, r["suggested_file_id"], user=None, allow_tiers=("auto",))
+            except Exception as exc:
+                detail = getattr(exc, "detail", None) or str(exc)
+                await db.depot_requests.update_one({"id": r["id"]}, {"$set": {"note": "auto_failed", "auto_error": str(detail)[:200]}})
+                await audit("auto_send_failed", r, error=str(detail)[:200])
+    return released
+
+
+async def _safe_release() -> None:
+    try:
+        await release_held_requests()
+    except Exception:
+        logger.warning("documents depot: could not release requests held after hours", exc_info=True)
 
 
 # ── understanding a message ────────────────────────────────────────────────
@@ -483,6 +623,7 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
             return None
     if message_id and await db.depot_requests.find_one({"message_id": message_id, "session_id": session_id}, {"_id": 0, "id": 1}):
         return None
+    await _safe_release()
     rules = await load_rules()
     if not looks_like_request(text, rules):
         return None
@@ -523,7 +664,31 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
     }
 
     one_clear = len(cands) == 1 and len(types) == 1
-    if (one_clear and note is None and cands[0]["tier"] == "auto" and req_tier == "auto" and not admin_only):
+    auto_ok = bool(one_clear and note is None and cands[0]["tier"] == "auto" and req_tier == "auto" and not admin_only)
+
+    guide = await load_guide()
+    if guide.get("after_hours") and not in_office(guide):
+        # Outside office hours: keep the request for the next working day and tell the group once.
+        req.update({"after_hours": True, "auto_ok": auto_ok, "hold_until": next_opening(guide).isoformat()})
+        await db.depot_requests.insert_one(dict(req))
+        await audit("request_held_after_hours", req, text=text[:200], tier=req["tier"], candidates=len(cands))
+        last = link.get("after_hours_reply_at")
+        recent = False
+        if last:
+            try:
+                recent = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() < AFTER_HOURS_REPLY_GAP
+            except Exception:
+                recent = False
+        if not recent:
+            try:
+                await _send_text(session_id, jid, (guide.get("after_hours_text") or DEFAULT_AFTER_HOURS_TEXT).replace("{office_hours}", office_hours_text(guide)))
+                await db.depot_groups.update_one({"id": link["id"]}, {"$set": {"after_hours_reply_at": now_iso()}})
+                await db.depot_requests.update_one({"id": req["id"]}, {"$set": {"after_hours_reply_sent": True}})
+            except Exception:
+                logger.warning("documents depot: could not send the after-hours reply", exc_info=True)
+        return req
+
+    if auto_ok:
         await db.depot_requests.insert_one(dict(req))
         try:
             await _send_file(req, cands[0]["file_id"], user=None, allow_tiers=("auto",), root_id=folder_id, rules=rules)
@@ -604,7 +769,7 @@ def view_request(r: dict, admin: bool) -> dict:
     """What a person is allowed to see. Admin-only file names are hidden from everyone else."""
     out = {k: r.get(k) for k in ("id", "group_id", "group_name", "client_id", "client_name", "sender_name", "text", "created_at", "status", "tier",
                                  "admin_only", "tags", "suggested_file_id", "note", "needs_admin", "portal_link_sent", "handled_at", "handled_by_name",
-                                 "replied_at")}
+                                 "replied_at", "after_hours", "hold_until", "after_hours_reply_sent")}
     cands = []
     for c in r.get("candidates") or []:
         if c.get("tier") == "admin" and not admin:
@@ -662,7 +827,7 @@ def _group_out(g: dict, client: Optional[dict], admin: bool) -> dict:
             "client_id": g["client_id"], "client_name": (client or {}).get("company_name") or (client or {}).get("name") or g.get("client_name") or "",
             "requesters": g.get("requesters") or [], "anyone": bool(g.get("anyone")), "watching": bool(g.get("watching")),
             "drive_folder_id": (client or {}).get("drive_folder_id"), "drive_folder_name": (client or {}).get("drive_folder_name"),
-            "created_at": g.get("created_at")}
+            "created_at": g.get("created_at"), "guide_posted_at": g.get("guide_posted_at")}
 
 
 @router.get("/groups")
@@ -867,6 +1032,9 @@ async def link_group(body: GroupIn, current_user: User = Depends(get_current_use
     await db.depot_groups.insert_one(dict(doc))
     await db.depot_hidden_groups.delete_many({"jid": doc["group_jid"]})
     await audit("group_linked", {"group_jid": doc["group_jid"], "client_id": doc["client_id"]}, current_user)
+    guide = await load_guide()
+    if guide.get("auto_post_new") and doc.get("watching"):
+        asyncio.create_task(_post_guide_to([doc], guide, current_user))
     return {k: v for k, v in doc.items() if k != "_id"}
 
 
@@ -981,11 +1149,84 @@ async def save_rules(body: dict, current_user: User = Depends(get_current_user))
     return {**clean, "can_edit": True, "tier_names": TIER_NAME}
 
 
+# ── API: group guide message ───────────────────────────────────────────────
+
+class GuidePostIn(BaseModel):
+    group_ids: List[str] = Field(default_factory=list, max_length=500)
+    all: bool = False
+
+
+async def _post_guide_to(groups: List[dict], guide: dict, user) -> dict:
+    """Post the guide to each group, one after another with a short gap. Never raises; records what happened per group."""
+    sent, failed = 0, 0
+    from backend.whatsapp_integration import resolve_sendable_session
+
+    for i, g in enumerate(groups):
+        if i:
+            await asyncio.sleep(GUIDE_SEND_GAP)
+        try:
+            session_id = g.get("session_id")
+            if user is not None and not is_platform_owner(user):
+                session_id = await resolve_sendable_session(user, session_id)
+            if not session_id:
+                raise HTTPException(503, "No connected WhatsApp number for this group.")
+            client = await db.clients.find_one({"id": g["client_id"]}, {"_id": 0, "company_name": 1, "name": 1}) or {}
+            name = client.get("company_name") or client.get("name") or g.get("client_name") or ""
+            await _send_text(session_id, g["group_jid"], render_guide(guide, name))
+            await db.depot_groups.update_one({"id": g["id"]}, {"$set": {"guide_posted_at": now_iso(), "guide_error": None}})
+            await audit("guide_posted", {"group_jid": g["group_jid"], "client_id": g["client_id"]}, user)
+            sent += 1
+        except Exception as exc:
+            failed += 1
+            detail = getattr(exc, "detail", None) or str(exc)
+            await db.depot_groups.update_one({"id": g["id"]}, {"$set": {"guide_error": str(detail)[:200], "guide_error_at": now_iso()}})
+            logger.warning("documents depot: could not post the guide to %s: %s", g.get("group_jid"), detail)
+    return {"sent": sent, "failed": failed}
+
+
+@router.get("/guide")
+async def get_guide(current_user: User = Depends(get_current_user)):
+    g = await load_guide()
+    total = await db.depot_groups.count_documents({})
+    posted = await db.depot_groups.count_documents({"guide_posted_at": {"$nin": [None, ""]}})
+    return {**g, "office_hours_text": office_hours_text(g), "open_now": in_office(g), "can_edit": is_admin(current_user),
+            "groups_total": total, "groups_posted": posted, "defaults": {"text": DEFAULT_GUIDE_TEXT, "after_hours_text": DEFAULT_AFTER_HOURS_TEXT,
+                                                                          "examples": DEFAULT_GUIDE["examples"]}}
+
+
+@router.put("/guide")
+async def save_guide(body: dict, current_user: User = Depends(get_current_user)):
+    if not is_admin(current_user):
+        raise HTTPException(403, "Only an Admin or Super Admin can change the group message.")
+    g = clean_guide(body)
+    await db.depot_settings.update_one({"id": "guide"}, {"$set": {"id": "guide", **g, "updated_by": current_user.id, "updated_at": now_iso()}}, upsert=True)
+    await audit("guide_saved", None, current_user)
+    return {**g, "office_hours_text": office_hours_text(g), "open_now": in_office(g), "can_edit": True}
+
+
+@router.post("/guide/post")
+async def post_guide(body: GuidePostIn, current_user: User = Depends(get_current_user)):
+    """Send the saved guide message to the chosen linked groups (or all). Runs in the background, a short gap between groups."""
+    if not is_admin(current_user):
+        raise HTTPException(403, "Only an Admin or Super Admin can post the group message.")
+    q: Dict[str, Any] = {} if body.all else {"id": {"$in": body.group_ids}}
+    if not body.all and not body.group_ids:
+        raise HTTPException(400, "Choose at least one group.")
+    groups = await db.depot_groups.find(q, {"_id": 0}).to_list(500)
+    if not groups:
+        raise HTTPException(404, "No linked groups to post to.")
+    guide = await load_guide()
+    asyncio.create_task(_post_guide_to(groups, guide, current_user))
+    await audit("guide_post_started", None, current_user, groups=len(groups))
+    return {"queued": len(groups), "seconds": int(len(groups) * GUIDE_SEND_GAP)}
+
+
 # ── API: requests ──────────────────────────────────────────────────────────
 
 @router.get("/requests")
 async def list_requests(status: str = Query("pending", pattern="^(pending|done|all)$"), limit: int = Query(100, ge=1, le=300),
                         current_user: User = Depends(get_current_user)):
+    await _safe_release()
     admin = is_admin(current_user)
     q: Dict[str, Any] = {}
     if status == "pending":

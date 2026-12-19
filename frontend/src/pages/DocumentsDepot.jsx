@@ -39,6 +39,7 @@ function Tabs({ value, onChange, pending, groups }) {
       { value: 'requests', label: 'Requests', count: pending },
       { value: 'groups', label: 'Linked groups', count: groups },
       { value: 'rules', label: 'Document rules' },
+      { value: 'guide', label: 'Group message' },
     ]} />
   );
 }
@@ -87,6 +88,7 @@ function ReqCard({ r, isAdmin, onDone, onFind }) {
     <Card padded={false}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-200 px-4 py-2.5 text-[13px] dark:border-slate-700">
         {r.admin_only ? <Chip tone="red"><Lock className="h-3 w-3" /> Admin only</Chip> : <Chip tone="amber">Waiting for you</Chip>}
+        {r.after_hours && <Chip tone="grey" title="Asked outside office hours. The group was told it will be shared on the next working day.">After hours · until {when(r.hold_until)}</Chip>}
         <span className="font-bold text-slate-900 dark:text-slate-100">{r.group_name || r.client_name}</span>
         <span className="text-slate-500">{r.sender_name} · client</span>
         {r.needs_admin && <Chip tone="blue">Admin told</Chip>}
@@ -893,11 +895,229 @@ function RulesPage() {
   );
 }
 
+/* ───────────────────────────── Group message ───────────────────────────── */
+
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const HOLDERS = [['{client}', 'Client name'], ['{office_hours}', 'Office hours'], ['{firm}', 'Firm name'], ['{examples}', 'Examples']];
+
+function clock12(hhmm) {
+  const [h, m] = String(hhmm || '0:0').split(':').map(Number);
+  const s = h < 12 ? 'AM' : 'PM';
+  const h12 = h % 12 || 12;
+  return m ? `${h12}:${String(m).padStart(2, '0')} ${s}` : `${h12} ${s}`;
+}
+
+function hoursText(g) {
+  const d = [...(g.days || [])].sort((a, b) => a - b);
+  let span = '';
+  if (d.length === 7) span = 'All days';
+  else if (d.length > 2 && d.every((x, i) => i === 0 || x === d[i - 1] + 1)) span = `${DAYS[d[0]]} to ${DAYS[d[d.length - 1]]}`;
+  else span = d.map((x) => DAYS[x]).join(', ');
+  return `${span}, ${clock12(g.start)} to ${clock12(g.end)}`;
+}
+
+function renderGuide(g, client) {
+  const ex = (g.examples || []).map((e) => `- ${e}`).join('\n');
+  return String(g.text || '')
+    .split('{client}').join(client || 'your')
+    .split('{office_hours}').join(hoursText(g))
+    .split('{firm}').join(g.firm || '')
+    .split('{examples}').join(ex)
+    .replace(/\n-\s*$/, '')
+    .trim();
+}
+
+// WhatsApp formatting in the preview: *bold* and _italic_
+function WaText({ text }) {
+  const parts = String(text).split(/(\*[^*\n]+\*|_[^_\n]+_)/g);
+  return (
+    <div className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-800 dark:text-slate-100">
+      {parts.map((p, i) => (/^\*[^*]+\*$/.test(p) ? <b key={i}>{p.slice(1, -1)}</b> : /^_[^_]+_$/.test(p) ? <i key={i}>{p.slice(1, -1)}</i> : <React.Fragment key={i}>{p}</React.Fragment>))}
+    </div>
+  );
+}
+
+function GuidePage() {
+  const [g, setG] = useState(null);
+  const [orig, setOrig] = useState('');
+  const [groups, setGroups] = useState([]);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const [target, setTarget] = useState('all');
+  const [chosen, setChosen] = useState({});
+  const [previewId, setPreviewId] = useState('');
+  const [newEx, setNewEx] = useState('');
+  const box = useRef(null);
+  const pick = (d) => ({ text: d.text, examples: d.examples, firm: d.firm, days: d.days, start: d.start, end: d.end, after_hours: d.after_hours, after_hours_text: d.after_hours_text, auto_post_new: d.auto_post_new });
+  const load = useCallback(async () => {
+    try {
+      const [d, gr] = await Promise.all([get('/guide'), get('/groups').catch(() => ({ items: [] }))]);
+      setG(d); setOrig(JSON.stringify(pick(d))); setGroups(gr.items || []); setErr('');
+    } catch (e) { setErr(errText(e)); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  if (err) return <Note tone="red">{err}</Note>;
+  if (!g) return <p className="px-1 text-sm text-slate-500">Loading…</p>;
+  const can = !!g.can_edit;
+  const dirty = JSON.stringify(pick(g)) !== orig;
+  const set = (patch) => setG((x) => ({ ...x, ...patch }));
+  const insert = (tok) => {
+    const el = box.current;
+    if (!el) return set({ text: `${g.text}${tok}` });
+    const a = el.selectionStart ?? g.text.length;
+    const b = el.selectionEnd ?? a;
+    set({ text: g.text.slice(0, a) + tok + g.text.slice(b) });
+    requestAnimationFrame(() => { el.focus(); el.selectionStart = el.selectionEnd = a + tok.length; });
+  };
+  const save = async () => {
+    setBusy(true);
+    try { const d = await send('put', '/guide', pick(g)); setG((x) => ({ ...x, ...d })); setOrig(JSON.stringify(pick(d))); toast.success('Group message saved.'); }
+    catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
+  };
+  const ids = Object.keys(chosen).filter((k) => chosen[k]);
+  const post = async () => {
+    if (dirty) { toast.error('Save the message first, then post it.'); return; }
+    if (target === 'some' && !ids.length) { toast.error('Choose at least one group.'); return; }
+    setPosting(true);
+    try {
+      const d = await send('post', '/guide/post', target === 'all' ? { all: true } : { group_ids: ids });
+      toast.success(`Posting to ${d.queued} group${d.queued === 1 ? '' : 's'}. This takes about ${Math.max(1, Math.ceil(d.seconds / 60))} minute${d.seconds > 60 ? 's' : ''}.`);
+      setTimeout(load, Math.min(60000, (d.seconds + 5) * 1000));
+    } catch (e) { toast.error(errText(e)); } finally { setPosting(false); }
+  };
+  const previewGroup = groups.find((x) => x.id === previewId) || groups[0];
+  const previewName = previewGroup?.client_name || 'ABC Private Limited';
+  const posted = groups.filter((x) => x.guide_posted_at).length;
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="flex items-center gap-2 text-xs text-slate-500">
+          {can ? 'Only Admin and Super Admin can change or post this message.' : 'You can see this message. Only an Admin or Super Admin can change or post it.'}
+          <Chip tone={g.open_now ? 'green' : 'grey'}>{g.open_now ? 'Office open now' : 'Office closed now'}</Chip>
+        </span>
+        {can && (
+          <span className="flex gap-2">
+            <Btn icon={RotateCcw} disabled={!can} onClick={() => set({ text: g.defaults.text, examples: g.defaults.examples, after_hours_text: g.defaults.after_hours_text })}>Reset to default</Btn>
+            <Btn kind="green" icon={Check} busy={busy} disabled={!dirty} onClick={save}>Save message</Btn>
+          </span>
+        )}
+      </div>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        <div className="space-y-4">
+          <Card title="Guide message">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-slate-500">Insert:</span>
+                {HOLDERS.map(([tok, lbl]) => <Btn key={tok} small icon={Plus} disabled={!can} onClick={() => insert(tok)}>{lbl}</Btn>)}
+              </div>
+              <textarea ref={box} value={g.text} disabled={!can} onChange={(e) => set({ text: e.target.value })} rows={14} aria-label="Guide message"
+                className="w-full border border-slate-300 bg-white p-3 font-mono text-[12.5px] leading-relaxed text-slate-900 outline-none focus:border-[#1F6FB2] disabled:bg-slate-50 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+              <p className="text-xs text-slate-500">Use *stars* for bold and _underscores_ for italics, as in WhatsApp. The words in curly brackets are filled in for each group.</p>
+              <Field label="Firm name (signs the message)">
+                <input className={inputCls} value={g.firm} disabled={!can} onChange={(e) => set({ firm: e.target.value })} />
+              </Field>
+              <div>
+                <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">Examples shown in the message</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(g.examples || []).map((e, i) => (
+                    <span key={`${e}-${i}`} className="inline-flex items-center gap-1 border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      {e}
+                      {can && <button type="button" data-no-save="1" aria-label={`Remove ${e}`} onClick={() => set({ examples: g.examples.filter((_, j) => j !== i) })}><X className="h-3 w-3" /></button>}
+                    </span>
+                  ))}
+                </div>
+                {can && (
+                  <div className="mt-2 flex gap-2">
+                    <input className={inputCls} placeholder="Add an example, e.g. MGT 7 2024-25" value={newEx} onChange={(e) => setNewEx(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && newEx.trim()) { set({ examples: [...(g.examples || []), newEx.trim()] }); setNewEx(''); } }} />
+                    <Btn icon={Plus} disabled={!newEx.trim()} onClick={() => { set({ examples: [...(g.examples || []), newEx.trim()] }); setNewEx(''); }}>Add</Btn>
+                  </div>
+                )}
+              </div>
+            </div>
+          </Card>
+          <Card title="Office hours">
+            <div className="space-y-3.5 text-[13px]">
+              <div className="flex flex-wrap gap-1.5">
+                {DAYS.map((d, i) => {
+                  const on = (g.days || []).includes(i);
+                  return (
+                    <button key={d} type="button" data-no-save="1" disabled={!can} aria-pressed={on}
+                      onClick={() => set({ days: on ? g.days.filter((x) => x !== i) : [...g.days, i].sort((a, b) => a - b) })}
+                      className={cx('h-8 w-12 border text-xs font-bold', on ? 'border-[#0D3B66] bg-[#0D3B66] text-white' : 'border-slate-300 bg-white text-slate-600 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-300')}>{d}</button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input type="time" className={cx(inputCls, 'w-32')} value={g.start} disabled={!can} onChange={(e) => set({ start: e.target.value })} aria-label="Opens at" />
+                <span className="text-slate-500">to</span>
+                <input type="time" className={cx(inputCls, 'w-32')} value={g.end} disabled={!can} onChange={(e) => set({ end: e.target.value })} aria-label="Closes at" />
+                <span className="text-xs text-slate-500">India time · shown to clients as “{hoursText(g)}”</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 dark:border-slate-700">
+                <div><div className="font-bold text-slate-900 dark:text-slate-100">Requests outside office hours</div><div className="text-xs text-slate-500">Held until the office opens. Documents on the automatic list are then sent on their own; the rest wait in Requests.</div></div>
+                <SquareSwitch on={!!g.after_hours} disabled={!can} onChange={(v) => set({ after_hours: v })} label="Hold after hours" />
+              </div>
+              {g.after_hours && (
+                <Field label="Reply sent to the group after hours (once every 3 hours at most)">
+                  <textarea value={g.after_hours_text} disabled={!can} onChange={(e) => set({ after_hours_text: e.target.value })} rows={3}
+                    className="w-full border border-slate-300 bg-white p-2 text-[13px] text-slate-900 outline-none focus:border-[#1F6FB2] disabled:bg-slate-50 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+                </Field>
+              )}
+            </div>
+          </Card>
+        </div>
+        <div className="space-y-4">
+          <Card title="Preview" right={groups.length > 0 && (
+            <select className={cx(inputCls, 'h-8 w-56')} value={previewGroup?.id || ''} onChange={(e) => setPreviewId(e.target.value)} aria-label="Preview for group">
+              {groups.map((x) => <option key={x.id} value={x.id}>{x.client_name || x.group_name}</option>)}
+            </select>
+          )}>
+            <div className="bg-[#efeae2] p-3 dark:bg-slate-800">
+              <div className="max-w-[95%] border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900">
+                <WaText text={renderGuide(g, previewName)} />
+              </div>
+            </div>
+          </Card>
+          <Card title="Post to WhatsApp groups" right={<span>Posted to {posted} of {groups.length}</span>}>
+            <div className="space-y-3 text-[13px]">
+              <label className="flex items-center gap-2"><input type="radio" className="accent-[#0D3B66]" checked={target === 'all'} disabled={!can} onChange={() => setTarget('all')} /> All linked groups ({groups.length})</label>
+              <label className="flex items-center gap-2"><input type="radio" className="accent-[#0D3B66]" checked={target === 'some'} disabled={!can} onChange={() => setTarget('some')} /> Choose groups</label>
+              {target === 'some' && (
+                <div className="max-h-64 space-y-1 overflow-y-auto border border-slate-200 p-2 dark:border-slate-700">
+                  <div className="flex gap-3 pb-1 text-xs">
+                    <button type="button" data-no-save="1" className="text-[#1F6FB2]" onClick={() => setChosen(Object.fromEntries(groups.map((x) => [x.id, true])))}>All</button>
+                    <button type="button" data-no-save="1" className="text-[#1F6FB2]" onClick={() => setChosen(Object.fromEntries(groups.filter((x) => !x.guide_posted_at).map((x) => [x.id, true])))}>Not posted yet</button>
+                    <button type="button" data-no-save="1" className="text-[#1F6FB2]" onClick={() => setChosen({})}>None</button>
+                  </div>
+                  {groups.map((x) => (
+                    <label key={x.id} className="flex items-center gap-2 py-0.5">
+                      <Tick checked={!!chosen[x.id]} onChange={(v) => setChosen((c) => ({ ...c, [x.id]: v }))} label={x.client_name} />
+                      <span className="min-w-0 flex-1 truncate">{x.client_name || x.group_name}</span>
+                      <span className="text-xs text-slate-400">{x.guide_posted_at ? `posted ${when(x.guide_posted_at)}` : 'not posted'}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-700">
+                <span className="flex items-center gap-2"><SquareSwitch on={!!g.auto_post_new} disabled={!can} onChange={(v) => set({ auto_post_new: v })} label="Post when a group is linked" /> Post automatically when a new group is linked</span>
+                {can && <Btn kind="navy" busy={posting} onClick={post}>Post now</Btn>}
+              </div>
+              <p className="text-xs text-slate-500">Groups are sent one at a time, a couple of seconds apart, so WhatsApp does not treat it as bulk messaging.</p>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ───────────────────────────── Page ───────────────────────────── */
 
 export default function DocumentsDepot() {
   const [sp, setSp] = useSearchParams();
-  const tab = ['requests', 'groups', 'rules'].includes(sp.get('tab')) ? sp.get('tab') : 'requests';
+  const tab = ['requests', 'groups', 'rules', 'guide'].includes(sp.get('tab')) ? sp.get('tab') : 'requests';
   const { user } = useAuth() || {};
   const [counts, setCounts] = useState({ pending: undefined, groups: undefined });
   const setPending = useCallback((n) => setCounts((c) => (c.pending === n ? c : { ...c, pending: n })), []);
@@ -922,6 +1142,7 @@ export default function DocumentsDepot() {
       {tab === 'requests' && <RequestsPage isAdminHint={hint} onCount={setPending} />}
       {tab === 'groups' && <GroupsPage onCount={setGroups} />}
       {tab === 'rules' && <RulesPage />}
+      {tab === 'guide' && <GuidePage />}
     </div>
   );
 }

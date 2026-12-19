@@ -39,6 +39,14 @@ class Bridge:
         dd._last_group_pull.clear()
 
 
+@pytest.fixture(autouse=True)
+def _office_open_and_no_guide_post(monkeypatch):
+    """These tests are about answering requests: keep the office open and do not post the group guide on linking.
+    Office hours and the guide message have their own tests in test_documents_depot_guide.py."""
+    monkeypatch.setattr(dd, "in_office", lambda g, now=None: True)
+    monkeypatch.setitem(dd.DEFAULT_GUIDE, "auto_post_new", False)
+
+
 @pytest.fixture(scope="module")
 def env():
     with swapped_database("documents_depot_groups") as e:
