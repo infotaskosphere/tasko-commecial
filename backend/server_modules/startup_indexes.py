@@ -135,6 +135,8 @@ async def initialize_startup_indexes(
         await db.tasks.create_index([("assigned_to", 1), ("status", 1)])
         await db.tasks.create_index("created_at")
         await db.referrers.create_index("name")
+        await db.business_partners.create_index([("company_id", 1), ("name", 1)])
+        await db.business_partners.create_index("id")
         await db.clients.create_index("assigned_to")
         # Performance: faster paginated list + merge search
         await db.clients.create_index("company_name")

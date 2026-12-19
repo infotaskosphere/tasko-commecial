@@ -87,6 +87,7 @@ _ADDITIONAL_TENANT_COLLECTIONS = {
     "client_groups",
     "referrers",
     "auditors",
+    "business_partners",
     "email_connections",
     "email_accounts",
     "email_extracted_events",

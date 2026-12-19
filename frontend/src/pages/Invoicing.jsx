@@ -48,6 +48,8 @@ import PartyLedger from './PartyLedger';
 import WhatsAppSendDialog from '@/components/ui/WhatsAppSendDialog';
 import { buildInvoiceMessage, getWASettings } from '@/hooks/useWhatsApp';
 import ReferralSummaryDialog from '@/components/ReferralSummaryDialog';
+import PartnerPicker from '@/components/PartnerPicker';
+import { addPartner } from '@/lib/businessPartners';
 
 // ─── Brand Colors ─────────────────────────────────────────────────────────────
 const COLORS = {
@@ -3924,6 +3926,7 @@ const QuickAddClientDialog = ({ open, onClose, onCreated, isDark }) => {
         status: 'active',
       };
       const res = await api.post('/clients', payload);
+      if (payload.referred_by) addPartner(payload.referred_by, 'referrer');
       let created = res?.data;
       if (!created || !created.id) {
         try {
@@ -4151,7 +4154,7 @@ const QuickAddClientDialog = ({ open, onClose, onCreated, isDark }) => {
             </div>
             <div>
               <label className={labelCls}>Referred By</label>
-              <Input className={inputCls} value={data.referred_by} onChange={e => setField('referred_by', e.target.value)} placeholder="Optional" />
+              <PartnerPicker role="referrer" allowOurClient className={inputCls} value={data.referred_by} onChange={v => setField('referred_by', v)} placeholder="Optional — choose or type referrer" />
             </div>
             <div className="md:col-span-2">
               <label className={labelCls}>Services</label>

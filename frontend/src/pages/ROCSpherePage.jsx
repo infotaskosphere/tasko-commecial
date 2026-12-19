@@ -18,6 +18,7 @@ import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
 import ROCAnnualTab from '@/components/roc/ROCAnnualTab.jsx';
+import PartnerPicker from '@/components/PartnerPicker';
 import '@/roc-sphere-upload-tabs.css';
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
@@ -1114,7 +1115,14 @@ function MasterTab({ company, isDark, onSave, input, text, muted }) {
       <div className={`rounded-lg border p-3 ${isDark ? 'border-slate-700 bg-slate-900/40' : 'border-slate-200 bg-slate-50'}`}>
         <p className={`text-xs font-semibold ${muted} mb-2`}>Statutory Auditor</p>
         <div className="grid sm:grid-cols-2 gap-3">
-          {['name', 'firm_reg_no', 'membership_no'].map((k) => (
+          <div>
+            <label className={`text-xs font-medium ${muted} mb-1 block`}>Name</label>
+            {/* from Admin → Business Partners (auditors): picking one fills the FRN and membership no. */}
+            <PartnerPicker role="auditor" className={input} value={form.auditor?.name || ''}
+              onChange={(name, p) => setForm({ ...form, auditor: { ...(form.auditor || {}), name,
+                ...(p ? { firm_reg_no: p.firm_reg_no || form.auditor?.firm_reg_no || '', membership_no: p.membership_no || form.auditor?.membership_no || '' } : {}) } })} />
+          </div>
+          {['firm_reg_no', 'membership_no'].map((k) => (
             <div key={k}>
               <label className={`text-xs font-medium ${muted} mb-1 block capitalize`}>{k.replace(/_/g, ' ')}</label>
               <input className={input} value={form.auditor?.[k] || ''}

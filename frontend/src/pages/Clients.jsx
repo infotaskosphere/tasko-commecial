@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import api from '@/lib/api';
+import { invalidatePartners } from '@/lib/businessPartners';
 import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import SendFromSelect from '@/components/SendFromSelect';
 import { lookupPincode } from '@/lib/pincode';
@@ -5232,7 +5233,7 @@ export default function Clients() {
     if (existing) return existing;
     const updated = [...savedReferrers, t];
     setSavedReferrers(updated);
-    try { await api.post('/referrers', { name: t }); }
+    try { await api.post('/referrers', { name: t }); invalidatePartners(); }
     catch { localStorage.setItem('taskosphere_referrers', JSON.stringify(updated)); }
     return t;
   }, [savedReferrers]);
@@ -5244,7 +5245,7 @@ export default function Clients() {
     if (existing) return existing;
     const updated = [...savedAuditors, t];
     setSavedAuditors(updated);
-    try { await api.post('/auditors', { name: t }); }
+    try { await api.post('/auditors', { name: t }); invalidatePartners(); }
     catch { localStorage.setItem('taskosphere_auditors', JSON.stringify(updated)); }
     return t;
   }, [savedAuditors]);
@@ -5894,6 +5895,7 @@ export default function Clients() {
   const updateReferrer = useCallback(async (oldName, newName) => {
     try {
       await api.put('/referrers', { old_name: oldName, new_name: newName });
+      invalidatePartners();
       setSavedReferrers(prev => prev.map(r => r === oldName ? newName : r));
       setClients(prev => prev.map(c => c.referred_by === oldName ? { ...c, referred_by: newName } : c));
       if (referrerSelectValue === oldName) {
@@ -5909,6 +5911,7 @@ export default function Clients() {
   const deleteReferrer = useCallback(async (name) => {
     try {
       await api.delete('/referrers', { params: { name } });
+      invalidatePartners();
       setSavedReferrers(prev => prev.filter(r => r !== name));
       toast.success(`"${name}" removed`);
     } catch (e) {
@@ -5920,6 +5923,7 @@ export default function Clients() {
   const updateAuditor = useCallback(async (oldName, newName) => {
     try {
       await api.put('/auditors', { old_name: oldName, new_name: newName });
+      invalidatePartners();
       setSavedAuditors(prev => prev.map(a => a === oldName ? newName : a));
       setClients(prev => prev.map(c => c.auditor === oldName ? { ...c, auditor: newName } : c));
       if (auditorSelectValue === oldName) {
@@ -5935,6 +5939,7 @@ export default function Clients() {
   const deleteAuditor = useCallback(async (name) => {
     try {
       await api.delete('/auditors', { params: { name } });
+      invalidatePartners();
       setSavedAuditors(prev => prev.filter(a => a !== name));
       toast.success(`"${name}" removed`);
     } catch (e) {

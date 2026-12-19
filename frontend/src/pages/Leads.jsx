@@ -27,6 +27,8 @@ import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import PartnerPicker from '@/components/PartnerPicker';
+import { addPartner } from '@/lib/businessPartners';
 
 /* ─── styles ──────────────────────────────────────────────────────────────── */
 const INTERACTION_STYLES = `
@@ -725,8 +727,8 @@ function ClientConversionDialog({
                 </div>
                 <div>
                   <label className={labelCls}>Referred By</label>
-                  <Input value={clientForm.referred_by} onChange={e => setField('referred_by', e.target.value)}
-                    placeholder="Referral source" className={inputCls} />
+                  <PartnerPicker role="referrer" allowOurClient value={clientForm.referred_by} onChange={v => setField('referred_by', v)}
+                    placeholder="Choose or type referrer" className={inputCls} />
                 </div>
               </div>
             </div>
@@ -1101,7 +1103,7 @@ export default function LeadsPage() {
       quotation_amount:    form.quotation_amount !== '' ? Number(form.quotation_amount) : null,
       services:            form.services,
       source:              form.source || 'direct',
-      referred_by:         form.referred_by || null,
+      referred_by:         form.referred_by?.trim() || null,
       notes:               form.notes || null,
       assigned_to:         form.assigned_to && form.assigned_to !== 'unassigned' ? form.assigned_to : null,
       status:              form.status || 'new',
@@ -1114,9 +1116,11 @@ export default function LeadsPage() {
     try {
       if (editingLead) {
         await api.patch(`/leads/${editingLead.id}`, payload);
+        if (payload.referred_by) addPartner(payload.referred_by, 'referrer');
         toast.success('Lead updated!');
       } else {
         await api.post('/leads', payload);
+        if (payload.referred_by) addPartner(payload.referred_by, 'referrer');
         try { localStorage.removeItem(LEADS_DRAFT_KEY); } catch {}
         toast.success('Lead created!');
       }
@@ -1209,6 +1213,7 @@ export default function LeadsPage() {
       };
 
       const clientRes = await api.post('/clients', clientPayload);
+      if (clientPayload.referred_by) addPartner(clientPayload.referred_by, 'referrer');
       const clientId = clientRes.data?.id;
       if (!clientId) throw new Error('Client creation failed — no ID returned');
 
@@ -1944,7 +1949,8 @@ export default function LeadsPage() {
             </div>
             <div className="space-y-1.5">
               <Label>Referred By</Label>
-              <Input value={form.referred_by} onChange={e => handleChange('referred_by', e.target.value)} placeholder="Name of referrer" className="h-10 rounded-2xl" />
+              <PartnerPicker role="referrer" value={form.referred_by} onChange={v => handleChange('referred_by', v)} placeholder="Choose or type referrer"
+                className="flex h-10 w-full rounded-2xl border border-input bg-background px-3 py-2 text-sm" />
             </div>
             <div className="space-y-1.5">
               <Label className="flex items-center gap-1.5"><UserCheck className="h-3.5 w-3.5 text-slate-400" />Assign To</Label>

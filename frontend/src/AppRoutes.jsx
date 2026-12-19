@@ -81,6 +81,7 @@ const AdminDashboard = lazy(() => import('./pages/AdminDashboard.jsx'));
 const PermissionMatrix = lazy(() => import('./pages/PermissionMatrix.jsx'));
 const ContactDetails = lazy(() => import('./pages/ContactDetails.jsx'));
 const Departments = lazy(() => import('./pages/governed/Departments.jsx'));
+const BusinessPartners = lazy(() => import('./pages/governed/BusinessPartners.jsx'));
 const GeneralSettings = lazy(() => import('./pages/GeneralSettings.jsx'));
 const DesktopAgentSettings = lazy(() => import('./pages/DesktopAgentSettings.jsx'));
 const DataTransferPage = lazy(() => import('./pages/DataTransferPage.jsx'));
@@ -395,6 +396,7 @@ export default function AppRoutes() {
           <Route path="/roles" element={<AdminOnly><PageGuard module="admin" page="can_view_roles"><Roles /></PageGuard></AdminOnly>} />
           <Route path="/contact-details" element={<AdminOnly><ContactDetails /></AdminOnly>} />
           <Route path="/departments" element={<AdminOnly><Departments /></AdminOnly>} />
+          <Route path="/admin/business-partners" element={<AdminOnly><BusinessPartners /></AdminOnly>} />
           <Route path="/master-console" element={<PlatformOwnerOnly><MasterConsole /></PlatformOwnerOnly>} />
           <Route path="/master-console/website" element={<PlatformOwnerOnly><WebsiteBuilder /></PlatformOwnerOnly>} />
           <Route path="/website-studio" element={<PlatformOwnerOnly><WebsiteBuilder /></PlatformOwnerOnly>} />
