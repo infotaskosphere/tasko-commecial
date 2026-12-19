@@ -565,16 +565,33 @@ def build_gstr9c(ds: dict, g9: Form, cls: dict, overrides: Dict[str, float]) -> 
     # Table 9 — rate-wise liability
     sales = [r for r in ds["sales"] if fy.in_fy(_d(r["date"])) and r["cat"] not in ("NIL", "EXEMPT", "NONGST", "EXPWOP", "SEZWOP")]
     by_rate: Dict[tuple, Dict[str, float]] = defaultdict(zero)
+    split_count = 0
     for r in sales:
         rate = r.get("rate")
-        if rate is None and float(r.get("txval") or 0):
-            rate = round(100 * tax_of(r) / float(r["txval"]), 2)
-        add_to(by_rate[(float(rate or 0), bool(r.get("rcm")) or r["cat"] == "RCM")], r, -1 if r["doc"] == "CN" else 1)
+        sign = -1 if r["doc"] == "CN" else 1
+        rc = bool(r.get("rcm")) or r["cat"] == "RCM"
+        txv = float(r.get("txval") or 0)
+        if rate is None and txv:
+            parts = split_by_slab(r)
+            if len(parts) > 1:
+                split_count += 1
+            for rt, share in parts:
+                add_to(by_rate[(rt, rc)], share, sign)
+            continue
+        add_to(by_rate[(float(rate or 0), rc)], r, sign)
+    # tax on inward supplies under reverse charge is part of the liability paid in Table 9 (GSTR-9 4G)
+    for r in ds["purchases"]:
+        if r.get("rcm") and fy.in_fy(_d(r["date"])):
+            sign = -1 if r["doc"] == "CN" else 1
+            for rt, share in (split_by_slab(r) if r.get("rate") is None else [(float(r["rate"]), r)]):
+                add_to(by_rate[(rt, True)], share, sign)
     rate_rows = []
     for (rate, rc), v in sorted(by_rate.items()):
         rid = f"9-{rate:g}{'RC' if rc else ''}"
         rate_rows.append(rid)
-        F.row(rid, "9", f"{rate:g}%{' (reverse charge)' if rc else ''}", C5, None, rounded(v), prefer="books", drill=D9(rate, rc))
+        F.row(rid, "9", f"{rate:g}%{' (reverse charge)' if rc else ''}", C5, None, rounded(v), prefer="books", drill=D9(rate, rc),
+              note=(f"{split_count} sales invoice(s) carry more than one GST rate in a single tax ledger; their value was split between "
+                    "the two GST rates that give the tax charged. Check against HSN-wise sales." if split_count and not rc else ""))
     # Interest, late fee, penalty and others are reported in the tax columns (Central, State/UT, Integrated,
     # Cess) of Table 9, rows L to O of the form, never in the taxable value column. The head split comes from
     # GSTR-3B; where it is not known, late fee is shared equally between CGST and SGST (it is levied under
@@ -643,6 +660,39 @@ def build_gstr9c(ds: dict, g9: Form, cls: dict, overrides: Dict[str, float]) -> 
     return F
 
 
+GST_SLABS = (0.0, 0.1, 0.25, 1.0, 1.5, 3.0, 5.0, 12.0, 18.0, 28.0, 40.0)
+MAIN_SLABS = (0.0, 5.0, 12.0, 18.0, 28.0, 40.0)
+
+
+def split_by_slab(r: dict) -> List[tuple]:
+    """[(rate, part-record)] for a voucher with no rate: on a GST slab when its tax gives one, otherwise split between
+    the two main slabs around its effective rate so that both value and tax are kept exactly (Tally invoices with 5%
+    and 12% items posted to one Sales and one CGST ledger)."""
+    txv = float(r.get("txval") or 0)
+    tax = tax_of(r)
+    if not txv:
+        return [(0.0, r)]
+    eff = 100 * tax / txv
+    near = min(GST_SLABS, key=lambda s: abs(s - eff))
+    if abs(near - eff) <= max(0.05, 0.02 * near):
+        return [(near, r)]
+    lo = max((s for s in MAIN_SLABS if s <= eff), default=0.0)
+    hi = min((s for s in MAIN_SLABS if s >= eff), default=MAIN_SLABS[-1])
+    if hi == lo:
+        return [(lo, r)]
+    w_hi = (eff - lo) / (hi - lo)  # share of value at the higher rate
+    parts = []
+    for rate, w in ((lo, 1 - w_hi), (hi, w_hi)):
+        part = {k: float(r.get(k) or 0) * w for k in AMT}
+        part["txval"] = txv * w
+        # each head's tax follows the rate of its part (lo part carries lo% tax, hi part hi%)
+        scale = (rate * txv * w / 100) / tax if tax else 0
+        for k in TAX:
+            part[k] = float(r.get(k) or 0) * scale
+        parts.append((rate, part))
+    return parts
+
+
 def D9(rate: float, rc: bool) -> dict:
     return {"set": "sales_rate", "rate": rate, "rc": rc}
 
@@ -650,54 +700,194 @@ def D9(rate: float, rc: bool) -> dict:
 # ── auto-bridge (suggested causes for each 9C difference) ────────────────────
 
 
-def bridge(ds: dict, g9: Form, g9c: Form, rec_out: dict) -> Dict[str, List[dict]]:
+def _tax(d: Optional[dict]) -> float:
+    return sum(float((d or {}).get(k) or 0) for k in TAX)
+
+
+def _g9tax(g9: Form, rid: str) -> float:
+    return sum(g9.f(rid, k) for k in TAX)
+
+
+def _finish(items: List[dict], target: float, label: str) -> List[dict]:
+    """Keep the items that matter and close the list exactly on *target*: the reasons in a 9C table must add up to
+    the un-reconciled amount they explain, or the portal (and any reviewer) rejects them."""
+    out = [dict(i, amount=r2(i["amount"])) for i in items if abs(float(i.get("amount") or 0)) >= 1]
+    rest = r2(target - sum(i["amount"] for i in out))
+    if abs(rest) >= 1:
+        out.append({"reason": f"Other differences in {label} not identified from the uploaded files (Rs. {abs(rest):,.2f}); "
+                              "to be explained by the reviewer with a supporting working.", "amount": rest, "source_ref": "residual"})
+    elif out and rest:
+        out[-1]["amount"] = r2(out[-1]["amount"] + rest)  # paise of rounding go to the last item
+    return out
+
+
+def _month_gaps(rec_out: dict, n: int = 4) -> str:
+    gaps = [(m["period"], float((m.get("gstr1") or {}).get("txval") or 0) - float((m.get("books") or {}).get("txval") or 0))
+            for m in rec_out.get("months") or []]
+    gaps = sorted((g for g in gaps if abs(g[1]) >= 1), key=lambda g: -abs(g[1]))[:n]
+    return ", ".join(f"{p[:2]}/{p[2:]} Rs. {v:,.2f}" for p, v in gaps)
+
+
+def bridge(ds: dict, g9: Form, g9c: Form, rec_out: dict, rec_in: Optional[dict] = None,
+           cls: Optional[dict] = None) -> Dict[str, List[dict]]:
+    """Suggested causes for each GSTR-9C difference, built from named components of the figures so that the
+    reasons of each table add up exactly to its un-reconciled amount (R = annual return − financial statements).
+    Components the uploaded files cannot explain are shown as one clearly labelled "other differences" line,
+    never spread over invented causes."""
     out: Dict[str, List[dict]] = {"6": [], "8": [], "10": [], "13": [], "15": []}
-    q = g9c.f("5R", "amount")
     fy: FY = ds["fy"]
-    if abs(q) >= 1 or abs(g9c.f("7G", "amount")) >= 1:
-        # each amount is signed the way it moves R = Q (annual return) − P (financial statements)
-        groups = {"books_only": [], "portal_only": [], "mismatch": []}
-        for r in rec_out["rows"]:
-            if r["status"] not in groups:
-                continue
-            b, p = r.get("books") or {}, r.get("portal") or {}
-            in_year = (b and fy.in_fy(_d(b.get("date")))) or (p and (fy.period_in_fy(p.get("period") or "") or r.get("spillover")))
-            if in_year:
-                groups[r["status"]].append(-float((r.get("diff") or {}).get("txval") or 0))
-        text = {"books_only": "Invoices recorded in the books but not reported in GSTR-1 (Outward matrix, books-only) — {n} document(s).",
-                "portal_only": "Invoices reported in GSTR-1 but not found in the books (Outward matrix, portal-only) — {n} document(s).",
-                "mismatch": "Value differences between the books and GSTR-1 on the same invoices — {n} document(s)."}
-        for k, vals in groups.items():
-            if abs(sum(vals)) >= 1:
-                out["6"].append({"reason": text[k].format(n=len(vals)), "amount": r2(sum(vals)), "source_ref": f"outward:{k}"})
-        b2c = rec_out.get("b2c") or {}
-        gap = float((b2c.get("gstr1") or {}).get("txval") or 0) - float((b2c.get("books") or {}).get("txval") or 0)
-        if abs(gap) >= 1:
-            out["6"].append({"reason": "Difference in B2C (unregistered) sales between the books and the state/rate-wise GSTR-1 summary.",
-                             "amount": r2(gap), "source_ref": "outward:b2c"})
-        untaxed_adv = g9c.f("5C", "amount") - g9.f("4F", "txval")
-        if untaxed_adv >= 1:
-            out["6"].append({"reason": "Advances received at year end (9C Table 5C) on which GST was not declared in GSTR-9 Table 4F "
-                                       "(time of supply for services under section 13).", "amount": r2(-untaxed_adv), "source_ref": "9c:5C"})
-        if abs(g9c.f("7G", "amount")) >= 1:
-            out["8"] = [dict(i) for i in out["6"]]
-    r = sum(g9c.f("9R", c) for c in TAX)
-    if abs(r) >= 1:
-        short = rec_out["months"]
-        gap = sum(m["g1_vs_3b_tax"] for m in short if m["has_3b"])
-        if gap:
-            out["10"].append({"reason": "Tax on supplies in GSTR-1 not discharged in GSTR-3B of the same month.", "amount": -gap})
-    f = g9c.f("12F", "amount")
-    if abs(f) >= 1:
-        if g9.f("7E", "iamt") + g9.f("7E", "camt") + g9.f("7E", "samt"):
-            out["13"].append({"reason": "Blocked credit under section 17(5) recorded as expense in books but reversed in GSTR-9 Table 7E.",
-                              "amount": -(g9.f("7E", "iamt") + g9.f("7E", "camt") + g9.f("7E", "samt"))})
-        r37 = g9.f("7A", "iamt") + g9.f("7A", "camt") + g9.f("7A", "samt")
-        if r37:
-            out["13"].append({"reason": "ITC reversed under rule 37 for suppliers unpaid beyond 180 days.", "amount": -r37})
-    t = g9c.f("14T", "amount")
-    if abs(t) >= 1:
-        out["15"] = [dict(i) for i in out["13"]]
+    sales = [r for r in ds["sales"] if fy.in_fy(_d(r["date"])) or not r["date"]]
+    has_sales = bool(sales)
+    NONTAX = ("NIL", "EXEMPT", "NONGST", "EXPWOP", "SEZWOP")
+    sm = lambda rs, doc, pred=lambda r: True: sum(float(r.get("txval") or 0) for r in rs if r["doc"] == doc and pred(r))  # noqa: E731
+    reg_gross, reg_cn, reg_dn = sm(sales, "INV"), sm(sales, "CN"), sm(sales, "DN")
+    reg_net = reg_gross - reg_cn + reg_dn
+    taxable = lambda r: r["cat"] not in NONTAX and r["cat"] != "RCM"  # noqa: E731
+    rt_gross, rt_cn, rt_dn = sm(sales, "INV", taxable), sm(sales, "CN", taxable), sm(sales, "DN", taxable)
+    reg_tax_net = rt_gross - rt_cn + rt_dn
+    t10 = g9.f("10", "txval") - g9.f("11", "txval")
+    p5 = g9c.f("5P", "amount")
+    months_txt = _month_gaps(rec_out)
+
+    # ── Table 6: 5R = 5Q (GSTR-9) − 5P (financial statements) ──
+    q = g9c.f("5Q", "amount")
+    target6 = g9c.f("5R", "amount")
+    if abs(target6) >= 1:
+        if has_sales:
+            cn9 = g9.f("4I", "txval") + g9.f("5H", "txval")
+            dn9 = g9.f("4J", "txval") + g9.f("5I", "txval")
+            am9 = g9.f("4K", "txval") - g9.f("4L", "txval") + g9.f("5J", "txval") - g9.f("5K", "txval")
+            gross9 = q + cn9 - dn9 - am9 - t10
+            out["6"] = _finish([
+                {"reason": "Supplies (invoices) reported in GSTR-1 / GSTR-9 Tables 4 and 5 differ from the sales register for the year"
+                           + (f"; largest monthly gaps: {months_txt}" if months_txt else "") + ".",
+                 "amount": gross9 - reg_gross, "source_ref": "outward:gross"},
+                {"reason": f"Credit notes reported in GSTR-1 (GSTR-9 4I + 5H, Rs. {cn9:,.2f}) against credit notes in the sales register "
+                           f"(Rs. {reg_cn:,.2f}).", "amount": reg_cn - cn9, "source_ref": "outward:cn"},
+                {"reason": f"Debit notes reported in GSTR-1 (GSTR-9 4J + 5I, Rs. {dn9:,.2f}) against debit notes in the sales register "
+                           f"(Rs. {reg_dn:,.2f}).", "amount": dn9 - reg_dn, "source_ref": "outward:dn"},
+                {"reason": "Amendments to supplies of earlier periods declared in GSTR-9 Tables 4K/4L/5J/5K, not part of this year's books.",
+                 "amount": am9, "source_ref": "gstr9:4K"},
+                {"reason": "Supplies of the year declared in the next year's returns (GSTR-9 Tables 10 and 11).",
+                 "amount": t10, "source_ref": "gstr9:10"},
+                {"reason": f"Sales register for the year (net Rs. {reg_net:,.2f}) differs from the turnover per the audited financial "
+                           f"statements after adjustments (Table 5P, Rs. {p5:,.2f}): sales returns, credit notes, discounts or other "
+                           "operating revenue booked outside the sales register.", "amount": reg_net - p5, "source_ref": "books:fs"},
+            ], target6, "turnover")
+        else:
+            out["6"] = _finish([], target6, "turnover (upload the sales register to identify the causes)")
+
+    # ── Table 8: 7G = 7F (taxable per GSTR-9) − 7E (taxable per financial statements) ──
+    target8 = g9c.f("7G", "amount")
+    if abs(target8) >= 1:
+        if has_sales:
+            f7 = g9c.f("7F", "amount")
+            cn4, dn4 = g9.f("4I", "txval"), g9.f("4J", "txval")
+            am4 = g9.f("4K", "txval") - g9.f("4L", "txval")
+            gross4 = f7 + cn4 - dn4 - am4 - t10
+            nontax9 = g9c.f("7B", "amount") + g9c.f("7C", "amount") + g9c.f("7D", "amount")
+            out["8"] = _finish([
+                {"reason": "Taxable supplies reported in GSTR-1 / GSTR-9 Table 4 differ from taxable sales in the sales register"
+                           + (f"; largest monthly gaps: {months_txt}" if months_txt else "") + ".",
+                 "amount": gross4 - rt_gross, "source_ref": "outward:gross_taxable"},
+                {"reason": f"Credit notes on taxable supplies in GSTR-9 4I (Rs. {cn4:,.2f}) against the sales register (Rs. {rt_cn:,.2f}).",
+                 "amount": rt_cn - cn4, "source_ref": "outward:cn"},
+                {"reason": f"Debit notes on taxable supplies in GSTR-9 4J (Rs. {dn4:,.2f}) against the sales register (Rs. {rt_dn:,.2f}).",
+                 "amount": dn4 - rt_dn, "source_ref": "outward:dn"},
+                {"reason": "Amendments to taxable supplies of earlier periods in GSTR-9 Tables 4K/4L.", "amount": am4, "source_ref": "gstr9:4K"},
+                {"reason": "Supplies of the year declared in the next year's returns (GSTR-9 Tables 10 and 11).", "amount": t10, "source_ref": "gstr9:10"},
+                {"reason": f"Exempt, nil-rated, non-GST, zero-rated and reverse-charge supplies: GSTR-9 Rs. {nontax9:,.2f} against "
+                           f"the sales register Rs. {reg_net - reg_tax_net:,.2f}.",
+                 "amount": nontax9 - (reg_net - reg_tax_net), "source_ref": "outward:nontaxable"},
+                {"reason": f"Sales register (net Rs. {reg_net:,.2f}) differs from the turnover per the audited financial statements "
+                           f"(Table 5P, Rs. {p5:,.2f}): returns, credit notes, discounts or other revenue booked outside the register.",
+                 "amount": reg_net - p5, "source_ref": "books:fs"},
+            ], target8, "taxable turnover")
+        else:
+            out["8"] = _finish([], target8, "taxable turnover (upload the sales register to identify the causes)")
+
+    # ── Table 10: 9R = 9Q (paid per GSTR-9) − 9P (payable per books, rate-wise) ──
+    target10 = sum(g9c.f("9R", c) for c in TAX)
+    if abs(target10) >= 1:
+        payable9 = sum(float(((g9.rows.get(f"9-{k}") or {}).get("final") or {}).get("payable") or 0) for k in TAX)
+        paid9 = sum(g9c.f("9Q", c) for c in TAX) - sum(g9c.f(r, c) for r in ("9-interest", "9-latefee", "9-penalty", "9-other") for c in TAX)
+        out_tax9 = _g9tax(g9, "4N") - _g9tax(g9, "4G") - _g9tax(g9, "4G1") + _g9tax(g9, "10") - _g9tax(g9, "11")
+        books_out = sum(_tax(r) * (-1 if r["doc"] == "CN" else 1) for r in sales if r["cat"] not in NONTAX)
+        purch = [r for r in ds["purchases"] if fy.in_fy(_d(r["date"]))]
+        books_rcm = sum(_tax(r) * (-1 if r["doc"] == "CN" else 1) for r in purch if r.get("rcm"))
+        rcm9 = _g9tax(g9, "4G")
+        items = [{"reason": f"Tax paid as declared in GSTR-9 Table 9 (Rs. {paid9:,.2f}) against tax payable in Table 9 "
+                            f"(Rs. {payable9:,.2f}).", "amount": paid9 - payable9, "source_ref": "gstr9:9"},
+                 {"reason": f"Tax payable in GSTR-9 Table 9 against tax on supplies in Table 4 (Rs. {out_tax9 + rcm9:,.2f}).",
+                  "amount": payable9 - (out_tax9 + rcm9), "source_ref": "gstr9:9v4"}]
+        if has_sales:
+            items.append({"reason": f"Output tax in GSTR-1 / GSTR-9 Table 4 (Rs. {out_tax9:,.2f}) against output tax in the sales register "
+                                    f"(Rs. {books_out:,.2f}): credit notes, rate or classification differences.",
+                          "amount": out_tax9 - books_out, "source_ref": "outward:tax"})
+        if ds["purchases"]:
+            items.append({"reason": f"Tax on inward supplies under reverse charge: GSTR-9 4G (Rs. {rcm9:,.2f}) against RCM in the "
+                                    f"purchase register (Rs. {books_rcm:,.2f}).", "amount": rcm9 - books_rcm, "source_ref": "inward:rcm"})
+        out["10"] = _finish(items, target10, "tax paid")
+
+    # ── Tables 13 and 15: 12F = 12E − 12D, 14T = 14S − 14R (eligible) ──
+    rec_in = rec_in or {}
+    groups = {"portal_only": 0.0, "books_only": 0.0, "mismatch": 0.0}
+    counts = {k: 0 for k in groups}
+    rows_portal = 0.0  # GSTR-2B ITC on invoices dated in the year, whatever 2B month it came in
+    for row in rec_in.get("rows") or []:
+        st = row.get("status")
+        if st not in groups:
+            continue
+        b, p = row.get("books") or {}, row.get("portal") or {}
+        sb = -1 if b.get("doc") == "CN" else 1
+        sp = -1 if p.get("doc") == "CN" else 1
+        if p and not p.get("itc_avl", True):
+            continue
+        if b and b.get("rcm") and not p:
+            continue  # reverse-charge purchases never appear in GSTR-2B; they are explained by the RCM line below
+        groups[st] += (_tax(p) * sp if p else 0.0) - (_tax(b) * sb if b and b.get("itc_avl", True) else 0.0)
+        counts[st] += 1
+    for row in rec_in.get("rows") or []:
+        p = row.get("portal") or {}
+        if p and p.get("itc_avl", True) and not p.get("rcm"):
+            rows_portal += _tax(p) * (-1 if p.get("doc") == "CN" else 1)
+    rcm3b = sum(_tax(m.get("gstr3b_rcm_itc")) for m in rec_in.get("months") or [])
+    purch = [r for r in ds["purchases"] if fy.in_fy(_d(r["date"]))]
+    books_rcm_itc = sum(_tax(r) * (-1 if r["doc"] == "CN" else 1) for r in purch if r.get("rcm") and r.get("itc_avl", True))
+    blocked = r2(sum(tax_of(b) for b in ((cls or {}).get("blocked") or [])))
+    claimed = sum(g9.f("7J", k) for k in TAX)
+    g2b_net = sum(_tax(m.get("gstr2b")) for m in rec_in.get("months") or [])
+    itc_items = []
+    if ds["purchases"]:
+        itc_items = [
+            {"reason": f"ITC in GSTR-2B not booked in the purchase register ({counts['portal_only']} document(s); includes invoices "
+                       "booked inclusive of GST or not booked at all).", "amount": groups["portal_only"], "source_ref": "inward:portal_only"},
+            {"reason": f"ITC booked in the purchase register but not in GSTR-2B ({counts['books_only']} document(s)).",
+             "amount": groups["books_only"], "source_ref": "inward:books_only"},
+            {"reason": f"Tax differences between the purchase register and GSTR-2B on the same invoices ({counts['mismatch']} document(s)).",
+             "amount": groups["mismatch"], "source_ref": "inward:mismatch"},
+            {"reason": f"Reverse-charge ITC claimed in GSTR-3B 4A(3) (Rs. {rcm3b:,.2f}) against RCM tax in the purchase register "
+                       f"(Rs. {books_rcm_itc:,.2f}).", "amount": rcm3b - books_rcm_itc, "source_ref": "inward:rcm"},
+            {"reason": f"ITC claimed in GSTR-3B / GSTR-9 (7J, Rs. {claimed:,.2f}) against GSTR-2B (Rs. {g2b_net:,.2f}) and RCM ITC: "
+                       "reversals in GSTR-9 Table 7, prior-year credit and ITC taken in a different month.",
+             "amount": claimed - g2b_net - rcm3b, "source_ref": "gstr9:7J"},
+            {"reason": "Blocked credit under section 17(5) left out of ITC as per books (12A / 14R).", "amount": blocked,
+             "source_ref": "books:blocked"},
+            {"reason": f"GSTR-2B of the year's return periods (Rs. {g2b_net:,.2f}) against GSTR-2B entries for invoices dated in the "
+                       f"year (Rs. {rows_portal:,.2f}): previous-year invoices reported this year and this year's invoices reported "
+                       "in the next year's GSTR-2B.", "amount": g2b_net - rows_portal, "source_ref": "inward:2b_timing"},
+        ]
+    f12 = g9c.f("12F", "amount")
+    if abs(f12) >= 1:
+        b12, c12 = g9c.f("12B", "amount"), g9c.f("12C", "amount")
+        out["13"] = _finish(itc_items + [
+            {"reason": "ITC of earlier years claimed this year (12B).", "amount": -b12, "source_ref": "9c:12B"},
+            {"reason": "ITC of this year to be claimed in later years (12C).", "amount": c12, "source_ref": "9c:12C"},
+        ] if ds["purchases"] else [], f12, "input tax credit" + ("" if ds["purchases"] else " (upload the purchase register to identify the causes)"))
+    t14 = g9c.f("14T", "amount")
+    if abs(t14) >= 1:
+        out["15"] = _finish([dict(i) for i in itc_items], t14,
+                            "input tax credit on expenses" + ("" if ds["purchases"] else " (upload the purchase register to identify the causes)"))
     return out
 
 

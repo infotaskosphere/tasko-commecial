@@ -152,9 +152,17 @@ def validate(g9: Form, g9c: Optional[Form], gstin: str, hsn: Dict[str, list], re
         errors.append({"where": "GSTR-9C Table 5", "msg": "GSTR-9C starts from the turnover in the audited financial statements — "
                                                           "upload the financial statements (PDF) or trial balance, then the sales / purchase registers."})
     elif needs_9c and g9c is not None:
-        for table, rid in (("6", "5R"), ("8", "7G"), ("13", "12F")):
-            if abs(g9c.f(rid, "amount")) >= 1 and not reasons.get(table):
-                errors.append({"where": f"GSTR-9C Table {table}", "msg": f"Un-reconciled amount in {rid} ({g9c.f(rid, 'amount'):,.2f}) has no reasons."})
+        for table, rid in (("6", "5R"), ("8", "7G"), ("10", "9R"), ("13", "12F"), ("15", "14T")):
+            diff = sum(g9c.f(rid, c) for c in TAX) if rid == "9R" else g9c.f(rid, "amount")
+            given = reasons.get(table) or []
+            total = sum(float(x.get("amount") or 0) for x in given)
+            if abs(diff) >= 1 and not given and table in ("6", "8", "13"):
+                errors.append({"where": f"GSTR-9C Table {table}", "msg": f"Un-reconciled amount in {rid} ({diff:,.2f}) has no reasons."})
+            elif given and abs(total - diff) >= 1:
+                errors.append({"where": f"GSTR-9C Table {table}",
+                               "msg": f"Reasons add up to {total:,.2f} but the un-reconciled amount in {rid} is {diff:,.2f} "
+                                      f"(gap {total - diff:,.2f}). The figures changed after the reasons were written: "
+                                      "redraft them (Auto-Bridge) or correct the amounts."})
         if not g9c.f("5A", "amount"):
             warnings.append({"where": "GSTR-9C 5A", "msg": "Turnover as per audited financial statements is blank."})
     return {"errors": errors, "warnings": warnings}

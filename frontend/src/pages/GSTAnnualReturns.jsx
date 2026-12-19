@@ -508,7 +508,18 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
       if (settings.auto_reasons) {
         upd('reasons', { state: 'run' });
         data = (await api.get(`/gst-annual/returns/${rid}/compute`)).data;
-        const need = G9C_TABLES.filter((t) => t.reason && Math.abs(sumFinal(data.gstr9c, t.diffRow)) >= 1 && !(data.reasons?.[t.reason] || []).length);
+        // draft where there are no reasons yet, and redraft auto-drafted reasons that no longer add up to the difference
+        // (figures change once registers are read); reasons the reviewer wrote are kept and flagged by validation instead
+        const diffOf = (t) => (t.diffRow === '9R'
+          ? ['iamt', 'camt', 'samt', 'csamt'].reduce((s, c) => s + n2(((data.gstr9c || []).find((x) => x.id === '9R')?.final || {})[c]), 0)
+          : sumFinal(data.gstr9c, t.diffRow));
+        const stale = (t) => {
+          const given = data.reasons?.[t.reason] || [];
+          if (!given.length) return true;
+          const auto = given.every((x) => x.source === 'rule' || x.source === 'ai');
+          return auto && Math.abs(given.reduce((s, x) => s + n2(x.amount), 0) - diffOf(t)) >= 1;
+        };
+        const need = G9C_TABLES.filter((t) => t.reason && Math.abs(diffOf(t)) >= 1 && stale(t));
         for (const t of need) {
           try {
             const g = (await api.post(`/gst-annual/returns/${rid}/reasons/${t.reason}/generate`, null, { params: { use_ai: settings.auto_ai } })).data;

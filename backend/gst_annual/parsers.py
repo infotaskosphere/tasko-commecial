@@ -541,8 +541,12 @@ def _classify_sheet(sheet_name: str, rows: List[List[Any]], hi: int, cols: Dict[
     header = " ".join(_norm_h(h) for h in rows[hi]) if hi >= 0 else ""
     top = " ".join(_norm_h(c) for r in rows[:max(hi, 0)] for c in r if c)
     blob = f"{sheet_name.lower()} {top} {header}"
+    if _is_tally_ledger_report(rows, hi) and ("fixed asset" in top or "asset" in sheet_name.lower()):
+        return "FIXED_ASSET_REGISTER"  # Tally "Group: Fixed Assets" ledger-vouchers report
     if ("debit" in header and "credit" in header and "inv_no" not in cols) or "trial balance" in blob:
         return "TRIAL_BALANCE"
+    if "fixed asset" in top and "inv_no" not in cols and "txval" not in cols:
+        return "FIXED_ASSET_REGISTER"
     if "asset" in blob and ("put to use" in blob or "date of purchase" in blob or "depreciation" in blob or "block" in blob):
         return "FIXED_ASSET_REGISTER"
     if "itc availability" in header or ("gstr-2b" in blob or "gstr 2b" in blob) and "gstin of supplier" in header:
@@ -597,25 +601,101 @@ def _doc_and_cat(value: Any, rcm: bool, gstin: str, txval: float, tax: float) ->
     return doc, cat
 
 
+# ── Tally / Busy columnar registers ──────────────────────────────────────────
+# Tally's Sales / Purchase Register (Display > Account Books > Sales Register, exported to Excel) has fixed columns
+# up to "Gross Total" and then ONE COLUMN PER LEDGER used in the vouchers: "Sales", "Purchase", "Purchase URP",
+# "Transportation Expenses", "Laptop", "CGST", "SGST", "IGST", "RCM Payable", "ROUNDING OFF", "Sundry Creditors" ...
+# "Value" is filled only for item-invoice vouchers; accounting-mode vouchers carry their amounts in the ledger
+# columns only. So the taxable value is the sum of the goods / service / asset ledger columns, the tax is the sum of
+# the duty ledger columns, and the ledger with the largest amount names the expense (for ITC type and 9C Table 14).
+
+_TALLY_TAX = (("iamt", ("igst", "integrated tax", "integrated gst")), ("camt", ("cgst", "central tax", "central gst")),
+              ("samt", ("sgst", "utgst", "state tax", "state gst", "ut tax")), ("csamt", ("cess",)))
+_TALLY_RCM = ("rcm", "reverse charge", "reverse-charge")
+_TALLY_SKIP = ("round", "sundry creditor", "sundry debtor", "tds", "tcs", "cash", "bank", "discount received",
+               "discount allowed", "addl. cost", "gross total", "value")
+
+
+def _tally_layout(headers: List[Any]) -> Optional[Dict[str, Any]]:
+    """Ledger columns of a Tally-style register, or None when the sheet is not laid out that way."""
+    hs = [_norm_h(h) for h in headers]
+    if "gross total" not in hs:
+        return None
+    start = hs.index("gross total") + 1
+    tax: Dict[str, List[int]] = {k: [] for k, _ in _TALLY_TAX}
+    rcm: List[int] = []
+    value: List[Tuple[int, str]] = []
+    for i in range(start, len(hs)):
+        h = hs[i]
+        if not h:
+            continue
+        if any(w in h for w in _TALLY_RCM):
+            rcm.append(i)
+            continue
+        head = next((k for k, words in _TALLY_TAX if any(re.search(rf"(?<![a-z]){re.escape(w)}(?![a-z])", h) for w in words)), None)
+        if head:
+            tax[head].append(i)
+            continue
+        if any(w in h for w in _TALLY_SKIP):
+            continue
+        value.append((i, str(headers[i]).strip()))
+    if not value and not any(tax.values()):
+        return None
+    return {"start": start, "tax": tax, "rcm": rcm, "value": value,
+            "value_col": hs.index("value") if "value" in hs else None,
+            "gross_col": start - 1,
+            "vch_no": next((i for i, h in enumerate(hs) if h in ("voucher no.", "voucher no", "vch no.", "vch no")), None),
+            "vch_date": hs.index("date") if "date" in hs else None}
+
+
+def tally_columns(headers: List[Any], cols: Dict[str, int]) -> Dict[str, int]:
+    """Drop field mappings that point at Tally ledger columns ("Accounting Fees" is not a ledger-name column,
+    "Electronic Items" is not a description, "RCM Payable" is an amount, not a Y/N flag)."""
+    lay = _tally_layout(headers)
+    if not lay:
+        return cols
+    return {f: i for f, i in cols.items() if i < lay["start"]}
+
+
 def parse_register(rows: List[List[Any]], hi: int, cols: Dict[str, int], kind: str) -> List[dict]:
     src = "books_sales" if kind == "SALES_REGISTER" else "books_purchase"
     out: List[dict] = []
+    lay = _tally_layout(rows[hi]) if hi >= 0 else None
+    if lay:
+        cols = {f: i for f, i in cols.items() if i < lay["start"]}
     get = lambda r, f: (r[cols[f]] if f in cols and cols[f] < len(r) else None)  # noqa: E731
+    cell = lambda r, i: (r[i] if i is not None and i < len(r) else None)  # noqa: E731
     for r in rows[hi + 1:]:
         if not r or all(c in (None, "") for c in r):
             continue
         inv_no = get(r, "inv_no")
+        vch_no = str(cell(r, lay["vch_no"]) or "").strip() if lay else ""
+        if lay and (inv_no in (None, "") or not str(inv_no).strip()) and vch_no:
+            inv_no = vch_no  # purchase vouchers without the supplier's invoice number: fall back to the voucher number
         txval = num(get(r, "txval"))
         name = str(get(r, "name") or "").strip()
         first = " ".join(str(c) for c in r[:3] if c).lower()
         if "total" in first and not inv_no:
             continue
+        ledger_name = ""
+        if lay:
+            led = [(num(cell(r, i)), h) for i, h in lay["value"]]
+            led = [(v, h) for v, h in led if v]
+            if led:
+                txval = sum(v for v, _ in led)
+                ledger_name = max(led, key=lambda x: abs(x[0]))[1]
+            elif lay["value_col"] is not None:
+                txval = num(cell(r, lay["value_col"]))
         if not inv_no and not txval:
             continue
         gstin = clean_gstin(get(r, "gstin"))
-        rcm_v = _norm_h(get(r, "rcm"))
-        rcm = rcm_v in ("y", "yes", "true", "1", "rcm", "reverse charge")
-        iamt, camt, samt, csamt = (num(get(r, f)) for f in ("iamt", "camt", "samt", "csamt"))
+        if lay:
+            iamt, camt, samt, csamt = (sum(num(cell(r, i)) for i in lay["tax"][k]) for k in ("iamt", "camt", "samt", "csamt"))
+            rcm = any(num(cell(r, i)) for i in lay["rcm"])
+        else:
+            rcm_v = _norm_h(get(r, "rcm"))
+            rcm = rcm_v in ("y", "yes", "true", "1", "rcm", "reverse charge") or (bool(rcm_v) and num(rcm_v) != 0)
+            iamt, camt, samt, csamt = (num(get(r, f)) for f in ("iamt", "camt", "samt", "csamt"))
         # a mistyped GSTIN is still a registered party: keep it B2B and let the review flag the format
         doc, cat = _doc_and_cat(f"{get(r, 'doc_type') or ''} {get(r, 'supply_type') or ''}", rcm, gstin if len(gstin) >= 10 else "",
                                 txval, iamt + camt + samt)
@@ -630,16 +710,29 @@ def parse_register(rows: List[List[Any]], hi: int, cols: Dict[str, int], kind: s
         rate = num(str(rate_v).replace("%", "")) if rate_v not in (None, "") else None
         if rate is not None and 0 < rate < 1:
             rate = rate * 100
+        if rate is None and lay and txval and (iamt + camt + samt):
+            # Tally has no rate column: the effective rate of the voucher, snapped to a GST slab when it is close
+            eff = 100 * (iamt + camt + samt) / abs(txval)
+            slab = min((0.1, 0.25, 1, 1.5, 3, 5, 12, 18, 28, 40), key=lambda s: abs(s - eff))
+            rate = float(slab) if abs(slab - eff) <= max(0.05, 0.02 * slab) else None
+        if (lay and kind == "SALES_REGISTER" and doc == "INV" and cat in ("B2B", "B2C") and txval > 0 and not rcm
+                and not (iamt + camt + samt + csamt)):
+            cat, rate = "NIL", 0.0  # a sales voucher with no GST at all: nil-rated / exempt supply (GSTR-9 Table 5D-5F)
         itc_flag = _norm_h(get(r, "itc_eligible"))
+        inv_date = parse_date(get(r, "date"))
+        vch_date = parse_date(cell(r, lay["vch_date"])) if lay else ""
         rec = _rec(
-            src, doc=doc, cat=cat, gstin=gstin, name=name, inv_no=inv_no, date=parse_date(get(r, "date")),
+            src, doc=doc, cat=cat, gstin=gstin, name=name, inv_no=inv_no, date=inv_date or vch_date,
             pos=str(get(r, "pos") or ""), rcm=rcm, txval=txval, iamt=iamt, camt=camt, samt=samt, csamt=csamt,
             rate=rate, hsn=re.sub(r"\D", "", str(get(r, "hsn") or "")), desc=str(get(r, "desc") or "").strip(),
-            qty=num(get(r, "qty")), uqc=str(get(r, "uqc") or "").strip().upper(), ledger=str(get(r, "ledger") or "").strip(),
+            qty=num(get(r, "qty")), uqc=str(get(r, "uqc") or "").strip().upper(),
+            ledger=ledger_name or str(get(r, "ledger") or "").strip(),
             itc_type=str(get(r, "itc_type") or "").strip(), payment_date=parse_date(get(r, "payment_date")),
             itc_avl=not (itc_flag in ("n", "no", "false", "0", "ineligible", "blocked")),
             period=period_from(get(r, "period")),
         )
+        rec["vch_no"] = vch_no
+        rec["vch_date"] = vch_date
         rec["outstanding"] = r2(num(get(r, "outstanding")))
         rec["gstin_invalid"] = bool(gstin) and not gstin_ok(gstin)
         out.append(rec)
@@ -693,7 +786,59 @@ def parse_trial_balance(rows: List[List[Any]], hi: int, unit: float = 1.0) -> Li
     return out
 
 
+def _is_tally_ledger_report(rows: List[List[Any]], hi: int) -> bool:
+    """Tally's ledger-vouchers report (a group exported with "Ledger:" blocks and Date / Particulars / Vch Type /
+    Vch No. / Debit / Credit columns)."""
+    if hi < 0:
+        return False
+    hs = [_norm_h(h) for h in rows[hi]]
+    has_cols = "debit" in hs and "credit" in hs and any(h in ("vch type", "voucher type") for h in hs)
+    has_ledger = any(isinstance(r[0] if r else None, str) and _norm_h(r[0]).startswith("ledger:") for r in rows[:hi + 3] if r)
+    return has_cols and (has_ledger or any(isinstance(c, str) and "group:" in c.lower() for r in rows[:hi] for c in (r or [])))
+
+
+def parse_tally_ledger_assets(rows: List[List[Any]], hi: int, unit: float = 1.0) -> List[dict]:
+    """Additions to fixed assets from a Tally "Group: Fixed Assets" ledger-vouchers export.
+
+    Each "Ledger: <asset>" block lists the vouchers posted to that asset ledger. Debits from Purchase / Journal /
+    Payment vouchers are additions (capital goods ITC, GSTR-9 Table 6B/6E); the opening balance, depreciation,
+    sales and other credits are not."""
+    hs = [_norm_h(h) for h in rows[hi]]
+    ci = lambda *keys: next((i for i, h in enumerate(hs) if h in keys), None)  # noqa: E731
+    c_date, c_part, c_type, c_no, c_dr, c_cr = (ci("date"), ci("particulars"), ci("vch type", "voucher type"),
+                                                 ci("vch no.", "vch no", "voucher no.", "voucher no"), ci("debit"), ci("credit"))
+    asset = ""
+    out: List[dict] = []
+    for i, r in enumerate(rows):
+        if not r:
+            continue
+        head = _norm_h(r[0]) if r and isinstance(r[0], str) else ""
+        if head.startswith("ledger:"):
+            asset = str(r[1] if len(r) > 1 and r[1] else r[0].split(":", 1)[-1]).strip()
+            continue
+        if i <= hi or not asset:
+            continue
+        g = lambda c: r[c] if c is not None and c < len(r) else None  # noqa: E731
+        date_v = parse_date(g(c_date))
+        if not date_v:
+            continue
+        # Tally writes "To"/"By" in Particulars and the party in the next column
+        part = " ".join(str(x).strip() for x in r[(c_part or 1):(c_part or 1) + 2] if x not in (None, "") and str(x).strip().lower() not in ("to", "by"))
+        vtype = _norm_h(g(c_type))
+        debit = num(g(c_dr)) * unit
+        low = part.lower()
+        if debit <= 0 or not vtype or "opening balance" in low or "depreciation" in low:
+            continue
+        no = str(g(c_no) or "").strip()
+        # a Tally voucher number is not the supplier's invoice number: it is matched with its date, never alone
+        out.append({"asset": asset, "inv_no": no, "inv_key": "", "vch_no": no, "vch_type": str(g(c_type) or "").strip(),
+                    "date": date_v, "cost": r2(debit), "supplier": part})
+    return out
+
+
 def parse_fixed_assets(rows: List[List[Any]], hi: int, unit: float = 1.0) -> List[dict]:
+    if _is_tally_ledger_report(rows, hi):
+        return parse_tally_ledger_assets(rows, hi, unit)
     hs = [_norm_h(h) for h in rows[hi]] if hi >= 0 else []
     find = lambda *keys: next((i for i, h in enumerate(hs) if any(k in h for k in keys)), None)  # noqa: E731
     ci = {"name": find("asset", "description", "particular"), "inv": find("invoice", "bill"), "date": find("date"),

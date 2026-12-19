@@ -397,13 +397,22 @@ def _counts(rows: List[dict]) -> Dict[str, Any]:
 # ── ITC classification & exceptions ──────────────────────────────────────────
 
 CG_WORDS = ("fixed asset", "capital", "plant", "machinery", "machine", "computer", "laptop", "server", "printer",
-            "furniture", "fixture", "equipment", "air condition", "generator", "vehicle", "tools", "mould", "building",
-            "electrical installation", "office equipment")
+            "furniture", "fixture", "equipment", "air condition", "air conditioner", "generator", "vehicle", "tools", "mould",
+            "building", "electrical installation", "office equipment", "mobile phone", "television", "refrigerator", "camera",
+            "cctv", "projector", "inverter", "ups")
+# goods even when the ledger name also says "printing" (Tally's "Printing and Stationery", packing material)
+GOODS_WORDS = ("stationery", "stationary", "packing material", "packaging material", "consumable")
+# a ledger that is an expense on such an item (mobile phone bills, computer repairs) is not the item itself
+CG_EXPENSE_WORDS = ("expense", "charges", "bill", "recharge", "repair", "maintenance", "maintanace", "rent", "hire", "amc", "insurance")
 SERVICE_WORDS = ("rent", "professional", "legal", "audit", "consult", "freight", "courier", "transport", "telephone",
                  "mobile", "internet", "broadband", "software subscription", "saas", "cloud", "repair", "maintenance",
                  "advertis", "marketing", "commission", "brokerage", "security", "housekeeping", "manpower", "travel",
                  "hotel", "insurance", "bank charges", "service", "contract labour", "job work", "testing", "training",
-                 "event", "printing", "hire charges", "licence fee", "subscription")
+                 "event", "printing", "hire charges", "licence fee", "subscription",
+                 # full words for the stems above (matching is whole-word): Tally ledger names as people write them
+                 "transportation", "consultancy", "consultant", "consulting", "advertisement", "advertising", "accounting fee",
+                 "audit fee", "professional fee", "legal fee", "seminar", "conference", "software", "repair and maintanace",
+                 "maintanace", "travelling", "traveling", "courier services")
 CG_CHAPTERS = ("84", "85", "87", "90", "94")
 BLOCKED = [
     ("17(5)(a)", "Motor vehicle for transport of persons", ("motor car", " car ", "car purchase", "scooter", "motorcycle", "motor bike", "two wheeler", "four wheeler")),
@@ -433,11 +442,15 @@ def classify_itc(rec: dict, asset_keys: set) -> Tuple[str, str, float]:
             return "ip", "ITC type given in the register", 0.99
     if rec.get("inv_key") and rec["inv_key"] in asset_keys:
         return "cg", "Invoice is in the fixed asset register", 0.97
+    if asset_match(rec, asset_keys):
+        return "cg", "Voucher is an addition in the fixed asset register", 0.97
     text = f" {rec.get('ledger', '')} {rec.get('desc', '')} ".lower()
     hsn = str(rec.get("hsn") or "")
     if hsn.startswith("99"):
         return "is", f"SAC {hsn} (services)", 0.95
-    if _has(text, CG_WORDS):
+    if _has(text, GOODS_WORDS) and not hsn.startswith("99"):
+        return "ip", "Goods ledger (stationery / packing material)", 0.8
+    if _has(text, CG_WORDS) and not _has(text, CG_EXPENSE_WORDS):
         return "cg", "Capital asset in ledger / description", 0.85
     if hsn[:2] in CG_CHAPTERS and any(w in text for w in ("asset", "capital", "machine", "equipment", "computer")):
         return "cg", f"HSN chapter {hsn[:2]} with capital wording", 0.8
@@ -449,7 +462,32 @@ def classify_itc(rec: dict, asset_keys: set) -> Tuple[str, str, float]:
 
 
 def _has(text: str, words: Iterable[str]) -> bool:
-    return any(re.search(r"(?<![a-z])" + re.escape(w.strip()) + r"(?![a-z])", text) for w in words)
+    """Whole-word match that also accepts plurals ("Furnitures", "Laptops", "Air Conditioners")."""
+    return any(re.search(r"(?<![a-z])" + re.escape(w.strip()) + r"(?:s|es)?(?![a-z])", text) for w in words)
+
+
+def asset_keys_of(assets: List[dict]) -> set:
+    """Keys that tie a purchase voucher to a fixed asset addition: the invoice number, the Tally voucher number with
+    its date, and the date with the cost (a Tally ledger report gives the voucher number, not the supplier's)."""
+    keys = set()
+    for a in assets:
+        if a.get("inv_key"):
+            keys.add(a["inv_key"])
+        if a.get("vch_no") and a.get("date"):
+            keys.add(("vch", str(a["vch_no"]).strip().upper(), a["date"]))
+        if a.get("date") and a.get("cost"):
+            keys.add(("cost", a["date"], round(float(a["cost"]))))
+    return keys
+
+
+def asset_match(rec: dict, keys: set) -> bool:
+    vch = str(rec.get("vch_no") or "").strip().upper()
+    for d in {rec.get("vch_date"), rec.get("date")} - {None, ""}:
+        if vch and ("vch", vch, d) in keys:
+            return True
+        if ("cost", d, round(float(rec.get("txval") or 0))) in keys:
+            return True
+    return False
 
 
 def blocked_credit(rec: dict) -> Optional[Tuple[str, str]]:
@@ -465,7 +503,7 @@ def blocked_credit(rec: dict) -> Optional[Tuple[str, str]]:
 def classify_purchases(ds: dict, overrides: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     fy: FY = ds["fy"]
     overrides = overrides or {}
-    asset_keys = {a["inv_key"] for a in ds["assets"] if a.get("inv_key")}
+    asset_keys = asset_keys_of(ds["assets"])
     lines, blocked = [], []
     totals = {t: zero() for t in ("ip", "cg", "is")}
     for r in ds["purchases"]:

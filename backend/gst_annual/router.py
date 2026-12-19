@@ -368,7 +368,7 @@ async def _compute(ret: dict) -> Dict[str, Any]:
     hsn_val = E.hsn_checks(hsn["17"] + hsn["18"], turnover, "17/18")
     reasons = ret.get("reasons") or {}
     risk = E.risk_checks(g9.rows, g9c.rows, ds, rec_out, rec_in, cls, r37, hsn_val, turnover, reasons)
-    br = T.bridge(ds, g9, g9c, rec_out)
+    br = T.bridge(ds, g9, g9c, rec_out, rec_in, cls)
     needs_9c = turnover > 5e7
     validation = X.validate(g9, g9c, ret["gstin"], hsn, hsn_val["required_digits"], needs_9c, reasons)
     validation["warnings"].extend(X.source_warnings(ds, hsn, g9))
@@ -536,7 +536,9 @@ async def draft_reasons(ret: dict, table: str, use_ai: bool, c: Optional[dict] =
                "fy": ret["fy"], "bridge_items": bridge,
                "figures": {r: c["g9c"].rows[r]["final"] for r in c["g9c"].order if c["g9c"].rows[r]["table"] in ("5", "7", "12")}}
         ai = await E.ai_reasons(table, ctx)
-        if ai:
+        # AI wording is kept only when its amounts add up to the difference it explains (within Rs. 1); an AI
+        # draft that does not reconcile is dropped for the rule-based reasons, which always close exactly.
+        if ai and abs(sum(float(x.get("amount") or 0) for x in ai) - diff) < 1:
             reasons, source = ai, "ai"
     return reasons, source, diff
 

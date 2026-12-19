@@ -130,10 +130,28 @@ def gstin_in(text: str) -> str:
 # ── archives ─────────────────────────────────────────────────────────────────
 
 
+def is_office_zip(content: bytes) -> bool:
+    """True when a ZIP is really an Office / OpenDocument file (xlsx, docx, ods ...), whatever it is called.
+    Tally and Busy save registers as "Sales_Register.xls" that are xlsx inside; opening those as archives
+    unpacks the workbook's XML parts and the register is lost."""
+    if content[:4] != b"PK\x03\x04":
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            names = set(z.namelist())
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+    if "[Content_Types].xml" in names and any(n.startswith(("xl/", "word/", "ppt/")) for n in names):
+        return True
+    return "mimetype" in names and "content.xml" in names  # OpenDocument (.ods)
+
+
 def archive_kind(name: str, content: bytes) -> str:
     low = (name or "").lower()
     head = content[:8]
     if low.endswith((".xlsx", ".xlsm", ".xltx", ".docx", ".pptx", ".ods")):
+        return ""
+    if is_office_zip(content):
         return ""
     if head[:4] == b"PK\x03\x04" or low.endswith(".zip"):
         return "zip"
