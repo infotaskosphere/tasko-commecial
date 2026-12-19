@@ -509,14 +509,6 @@ export default function BackupRestore() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <a
-              href="/tasko-commercial-backup-update.zip"
-              download="tasko-commercial-backup-update.zip"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-none bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
-              title="Download updated files for tasko-commercial repository"
-            >
-              <Download className="h-3.5 w-3.5" /> Download Commercial Files (.zip)
-            </a>
             <button
               type="button"
               onClick={loadInfo}

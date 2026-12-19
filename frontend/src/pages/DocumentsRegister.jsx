@@ -24,6 +24,7 @@ import {
 import { format } from 'date-fns';
 import { detectDocumentDuplicates } from '@/lib/aiDuplicateEngine';
 import AIDuplicateDialog from '@/components/ui/AIDuplicateDialog';
+import { getHtml2Canvas } from '@/lib/lazyLibs';
 
 // ─── Print styles ─────────────────────────────────────────────────────────────
 const PRINT_STYLE = `
@@ -307,6 +308,7 @@ export default function DocumentRegister() {
   // ── Fetch ─────────────────────────────────────────────────────────────────
   const handleShare = async (method) => {
     if (!shareAreaRef.current) return;
+    const html2canvas = await getHtml2Canvas();
     const canvas = await html2canvas(shareAreaRef.current, { 
       backgroundColor: isDark? '#0f172a' : '#ffffff',
       scale: 2 

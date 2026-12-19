@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as DET  # safe parser for uploaded XML (no entity expansion)
 from collections import OrderedDict
 from datetime import date, datetime
 from io import BytesIO
@@ -513,7 +514,7 @@ def verify_xml(xml: str, expect_vouchers: Optional[int] = None) -> List[str]:
     """Parse a file we wrote and look for what Tally would reject. Returns problems (empty = clean)."""
     problems: List[str] = []
     try:
-        root = ET.fromstring(xml.encode("utf-8"))
+        root = DET.fromstring(xml.encode("utf-8"))
     except ET.ParseError as exc:
         return [f"The file is not well-formed XML: {exc}"]
     report = root.findtext("./BODY/IMPORTDATA/REQUESTDESC/REPORTNAME")

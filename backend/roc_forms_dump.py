@@ -149,7 +149,7 @@ def _xfa_dataset_leaves(raw: bytes) -> Tuple[Dict[str, str], Dict[str, str]]:
     more reliable than rendering the PDF and guessing at page coordinates.
     """
     from pypdf import PdfReader
-    import xml.etree.ElementTree as ET
+    import defusedxml.ElementTree as DET  # safe parser for uploaded XML (no entity expansion)
 
     reader = PdfReader(io.BytesIO(raw))
     root = reader.trailer.get("/Root")
@@ -172,7 +172,7 @@ def _xfa_dataset_leaves(raw: bytes) -> Tuple[Dict[str, str], Dict[str, str]]:
     if not datasets_obj:
         return {}, {}
 
-    dataset_root = ET.fromstring(datasets_obj.get_object().get_data())
+    dataset_root = DET.fromstring(datasets_obj.get_object().get_data())
     leaves: Dict[str, str] = {}
 
     def walk(node: Any, parents: Tuple[str, ...] = ()) -> None:
@@ -193,7 +193,7 @@ def _xfa_dataset_leaves(raw: bytes) -> Tuple[Dict[str, str], Dict[str, str]]:
     template_obj = parts.get("template")
     if template_obj:
         try:
-            template_root = ET.fromstring(template_obj.get_object().get_data())
+            template_root = DET.fromstring(template_obj.get_object().get_data())
             for field in template_root.iter():
                 if field.tag.split("}")[-1] != "field":
                     continue

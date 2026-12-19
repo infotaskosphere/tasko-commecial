@@ -216,16 +216,6 @@ export default function StaffActivity({ embedded = false }) {
   // Admins, and users their admin granted Team Activity (they see themselves + the people listed for them).
   const canView = isAdmin || user?.permissions?.can_view_staff_activity === true;
 
-  if (!canView) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen gap-4" style={{ background: t.pageBg }}>
-        <ShieldAlert className="w-16 h-16" style={{ color: t.textMute }} />
-        <p className="text-lg font-bold" style={{ color: t.text }}>No access to Team Activity</p>
-        <p className="text-sm" style={{ color: t.textSub }}>Ask your admin to turn on Team Activity for you.</p>
-      </div>
-    );
-  }
-
   const [staffList,   setStaffList]   = useState([]);
   const [selectedId,  setSelectedId]  = useState(null);
   const [actData,     setActData]     = useState({});
@@ -314,6 +304,7 @@ export default function StaffActivity({ embedded = false }) {
   }, []);
 
   useEffect(() => {
+    if (!canView) return;
     (async () => {
       setLoading(true);
       await fetchStaff();
@@ -324,6 +315,17 @@ export default function StaffActivity({ embedded = false }) {
 
   useEffect(() => { if (selectedId) fetchUserActivity(selectedId); }, [selectedId]);
   useEffect(() => { if (selectedId) fetchDesktopAgent(selectedId); }, [selectedId]);
+
+  // Checked after every hook above, so React sees the same hooks on each render.
+  if (!canView) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen gap-4" style={{ background: t.pageBg }}>
+        <ShieldAlert className="w-16 h-16" style={{ color: t.textMute }} />
+        <p className="text-lg font-bold" style={{ color: t.text }}>No access to Team Activity</p>
+        <p className="text-sm" style={{ color: t.textSub }}>Ask your admin to turn on Team Activity for you.</p>
+      </div>
+    );
+  }
 
   const handleRefresh = async () => {
     setRefreshing(true);

@@ -260,8 +260,8 @@ def read_grid(contents: bytes, filename: str) -> List[List[Any]]:
 
 def _spreadsheet_ml(contents: bytes) -> List[List[Any]]:
     """Excel 2003 XML ("SpreadsheetML") saved as .xls by some bank portals."""
-    import xml.etree.ElementTree as ET
-    root = ET.fromstring(contents)
+    import defusedxml.ElementTree as DET  # safe parser for uploaded XML (no entity expansion)
+    root = DET.fromstring(contents)
     ns = {"ss": "urn:schemas-microsoft-com:office:spreadsheet"}
     best: List[List[Any]] = []
     for table in root.iter("{urn:schemas-microsoft-com:office:spreadsheet}Table"):

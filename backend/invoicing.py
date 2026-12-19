@@ -66,6 +66,7 @@ except ImportError:
 
 try:
     import xml.etree.ElementTree as ET
+    import defusedxml.ElementTree as DET  # safe parser for uploaded XML (no entity expansion)
 except ImportError:
     ET = None
 
@@ -1150,7 +1151,7 @@ def _parse_tally_xml(file_path: str) -> dict:
     result = {"source": "tally", "source_label": "Tally XML",
               "firms": [], "clients": [], "items": [], "invoices": [], "payments": [], "stats": {}}
     try:
-        tree = ET.parse(file_path)
+        tree = DET.parse(file_path)
         root = tree.getroot()
         vouchers = root.findall(".//VOUCHER") or root.findall(".//Voucher")
         for voucher in vouchers:

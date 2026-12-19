@@ -149,7 +149,7 @@ function DSCPickerModal({ open, onClose, dscRegister, loadingReg, companyName, o
 
         <div className="px-4 py-3 border-t text-xs text-slate-400 flex items-center justify-between" style={{ borderColor: isDark ? "#334155" : "#e2e8f0" }}>
           <span>{sorted.length} certificate{sorted.length !== 1 ? "s" : ""} available</span>
-          <a href="/dsc-register" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-blue-500 hover:underline">
+          <a href="/dsc" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-blue-500 hover:underline">
             <ExternalLink className="h-3 w-3" /> Open DSC Register
           </a>
         </div>

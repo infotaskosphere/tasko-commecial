@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from fastapi.dependencies.utils import get_dependant
 from fastapi.routing import APIRoute
 
@@ -211,7 +211,11 @@ def _wrap_single_payload_route(path_suffix: str, *, stamp: bool) -> None:
 
         previous: Callable = route.endpoint
 
-        async def guarded(payload: Dict[str, Any], _previous=previous, _stamp=stamp):
+        async def guarded(payload: Dict[str, Any], request: Request, _previous=previous, _stamp=stamp):
+            from backend.commercial_onboarding import _limit_public_attempts
+
+            # Counted here, before the licence key is checked; the inner route gets no request so it isn't counted twice.
+            await _limit_public_attempts(request, path_suffix)
             license_doc = await _assert_license_unused(payload)
             result = await _previous(payload)
             if _stamp:

@@ -1288,8 +1288,17 @@ def _register_slash_variants(target_app) -> None:
 _register_slash_variants(app)
 
 
+async def _platform_owner_only(current_user: User = Depends(get_current_user)) -> User:
+    # The full route map helps an attacker find targets, so only the Platform Owner sees it.
+    from backend.platform_owner import is_platform_owner
+
+    if not is_platform_owner(current_user):
+        raise HTTPException(status_code=403, detail="Platform Owner access is required.")
+    return current_user
+
+
 @app.get("/api/__routes", include_in_schema=False)
-async def _debug_list_routes():
+async def _debug_list_routes(_owner: User = Depends(_platform_owner_only)):
     """
     Lightweight introspection endpoint: lists every registered API route.
 

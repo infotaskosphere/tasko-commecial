@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from passlib.context import CryptContext
 
 from backend.dependencies import db, get_current_user, require_admin
@@ -550,8 +550,21 @@ async def generate_custom_license(payload: Dict[str, Any], current_user: User = 
 generate_license = generate_custom_license
 
 
+# These two pages are open to anyone, so cap how fast one address can try licence keys.
+PUBLIC_ATTEMPTS_PER_MINUTE = {"lookup": 10, "create-admin": 5}
+
+
+async def _limit_public_attempts(request: Optional[Request], action: str) -> None:
+    if request is None:  # called directly (not over HTTP), or the outer guard already counted it
+        return
+    from backend.auth_password_reset import _enforce_otp_rate_limit
+
+    await _enforce_otp_rate_limit(request, f"commercial-onboarding:{action}", limit_per_minute=PUBLIC_ATTEMPTS_PER_MINUTE[action])
+
+
 @router.post("/lookup")
-async def lookup_custom_license(payload: Dict[str, Any]):
+async def lookup_custom_license(payload: Dict[str, Any], request: Request = None):
+    await _limit_public_attempts(request, "lookup")
     customer, license_doc = await _find_customer_for_license(payload.get("license_key"), payload.get("company_name"))
     company = await _ensure_company_master(customer, license_doc)
     return {"valid": True, "customer": _customer_public(customer), "license": _public_license(license_doc), "company": company}
@@ -586,7 +599,8 @@ async def _find_licensee_admin_placeholder(customer: Dict[str, Any], license_doc
 
 
 @router.post("/create-admin")
-async def create_custom_admin(payload: Dict[str, Any]):
+async def create_custom_admin(payload: Dict[str, Any], request: Request = None):
+    await _limit_public_attempts(request, "create-admin")
     customer, license_doc = await _find_customer_for_license(payload.get("license_key"), payload.get("company_name"))
     full_name = str(payload.get("full_name") or "").strip()
     email = str(payload.get("email") or "").strip().lower()

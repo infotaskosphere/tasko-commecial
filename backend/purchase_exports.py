@@ -22,6 +22,7 @@ from __future__ import annotations
 import csv
 import re
 import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as DET  # safe parser for uploaded XML (no entity expansion)
 from collections import OrderedDict, defaultdict
 from datetime import date, datetime
 from io import BytesIO, StringIO
@@ -614,7 +615,7 @@ def build_register_xlsx(invoices: List[Dict[str, Any]], meta: Optional[Dict[str,
 def check_tally_xml_balanced(xml: str) -> List[str]:
     """Parse generated XML and verify every voucher's amounts sum to zero. Returns a list of problems."""
     problems: List[str] = []
-    root = ET.fromstring(xml.split("?>", 1)[1] if xml.startswith("<?xml") else xml)
+    root = DET.fromstring(xml.split("?>", 1)[1] if xml.startswith("<?xml") else xml)
     for v in root.iter("VOUCHER"):
         tot = round(sum(float(a.text) for a in v.findall("./LEDGERENTRIES.LIST/AMOUNT")), 2)
         if abs(tot) > 0.005:

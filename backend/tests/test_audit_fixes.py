@@ -190,3 +190,73 @@ def test_compliance_duplicate_check_without_ai_lets_the_page_fall_back(env, monk
     assert one.status_code in (200, 403) and (one.status_code == 403 or one.json()["groups"] == [])
     two = cl.post("/api/compliance/detect-duplicates", json={"items": [{"idx": 0, "name": "GSTR-1"}, {"idx": 1, "name": "GSTR 1"}]}, headers=h)
     assert two.status_code in (503, 403)
+
+
+# ── 11. request body cap ──────────────────────────────────────────────────────
+
+
+def test_oversized_bodies_get_413(env, monkeypatch):
+    import backend.security.request_size_limit as rsl
+    cl, raw, dep = env
+    h = headers(dep, "af-a-admin")
+    monkeypatch.setattr(rsl, "DEFAULT_LIMIT", 1000)
+    monkeypatch.setattr(rsl, "BATCH_LIMIT", 5000)
+
+    # declared size over the cap
+    r = cl.post("/api/business-partners", content=b"x" * 2000, headers={**h, "content-type": "application/json"})
+    assert r.status_code == 413 and "too large" in r.json()["detail"]
+    # no declared size (chunked): counted as it arrives
+    r = cl.post("/api/business-partners", content=iter([b"x" * 600, b"x" * 600]), headers={**h, "content-type": "application/json"})
+    assert r.status_code == 413
+    # small body still reaches the route
+    r = cl.post("/api/business-partners", json={"name": "Small Partner", "roles": ["referrer"]}, headers=h)
+    assert r.status_code != 413
+    # multi-file upload routes get the larger cap
+    assert rsl.limit_for("/api/gst-annual/returns/r1/upload") == 5000
+    assert rsl.limit_for("/api/roc-sphere/companies/c1/roc-dump/upload") == 5000
+    assert rsl.limit_for("/api/roc-sphere/companies/c1/roc-dump/upload/chunk") == 1000
+    r = cl.post("/api/gst-annual/returns/r1/upload", content=b"x" * 2000, headers={**h, "content-type": "application/json"})
+    assert r.status_code != 413
+
+
+# ── 13. hardening ─────────────────────────────────────────────────────────────
+
+
+def test_route_list_is_platform_owner_only(env):
+    cl, raw, dep = env
+    assert cl.get("/api/__routes").status_code == 401
+    assert cl.get("/api/__routes", headers=headers(dep, "af-a-admin")).status_code == 403
+
+
+@pytest.mark.parametrize("action,limit", [("lookup", 10), ("create-admin", 5)])
+def test_licence_setup_pages_are_rate_limited(env, action, limit):
+    cl, raw, dep = env
+    codes = [cl.post(f"/api/commercial-onboarding/{action}", json={"license_key": "NOPE", "company_name": "x"}).status_code
+             for _ in range(limit * 2 + 2)]
+    assert 429 in codes and codes[0] != 429, codes
+    # an invented query value can't pick another bucket or break the check
+    r = cl.post(f"/api/commercial-onboarding/{action}?_action=lookup", json={"license_key": "NOPE"})
+    assert r.status_code == 429
+
+
+def test_attendance_export_hides_password_material():
+    import inspect
+    import backend.attendance_excel as ax
+    src = inspect.getsource(ax)
+    assert src.count('"password_hash": 0, "password_salt": 0') == 2
+
+
+def test_uploaded_xml_is_parsed_safely():
+    from backend.bank_statement_parser import _spreadsheet_ml
+    ok = (b'<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+          b'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet><Table>'
+          b'<Row><Cell><Data ss:Type="String">Date</Data></Cell><Cell><Data ss:Type="String">Amount</Data></Cell></Row>'
+          b'<Row><Cell><Data ss:Type="String">01/04/2026</Data></Cell><Cell><Data ss:Type="Number">5</Data></Cell></Row>'
+          b'</Table></Worksheet></Workbook>')
+    rows = _spreadsheet_ml(ok)
+    assert rows and rows[0][:2] == ["Date", "Amount"]
+    bomb = (b'<?xml version="1.0"?><!DOCTYPE l [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+            b'<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet><Table><Row><Cell><Data>&b;</Data></Cell></Row></Table></Worksheet></Workbook>')
+    from defusedxml import EntitiesForbidden
+    with pytest.raises(EntitiesForbidden):
+        _spreadsheet_ml(bomb)

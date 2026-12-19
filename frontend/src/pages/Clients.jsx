@@ -35,7 +35,7 @@ import {
   Shield, Download, UserCheck, AlertCircle, Sparkles, Loader2,
   ArrowLeftRight, RefreshCw, FileSpreadsheet, ExternalLink as ExternalLinkIcon,
   IndianRupee, Save as SaveIcon, Globe, Settings, Clock, Send, Repeat, Link,
-  Merge, Layers, Paperclip, Minimize2, CalendarClock,
+  Merge, Layers, Paperclip, Minimize2, CalendarClock, Check,
 } from 'lucide-react';
 import { detectClientDuplicates, detectRelatedClients } from '@/lib/aiDuplicateEngine';
 import StandaloneGovtFeeDialog from '@/components/StandaloneGovtFeeDialog';

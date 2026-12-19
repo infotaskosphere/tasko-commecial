@@ -87,6 +87,8 @@ const STATUS_META = {
 // ─── Pure Module-Level Helpers ────────────────────────────────────────────────
 const fmt = (n) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n ?? 0);
 const fmtC = (n) => `₹${fmt(n)}`;
+// Display date for list rows, e.g. 05 Jan 2026; shows the raw text if it isn't a date.
+const fmtDate = (d) => { if (!d) return '—'; try { return format(parseISO(String(d)), 'dd MMM yyyy'); } catch { return String(d); } };
 
 // ── Robust money helpers ────────────────────────────────────────────────────
 // Accounting engine rule: workflow status (Draft/Sent/Partial/Paid/etc) is

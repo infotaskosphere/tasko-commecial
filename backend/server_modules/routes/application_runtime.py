@@ -228,6 +228,10 @@ _cors_kwargs = {
 if CORS_ORIGIN_REGEX:
     _cors_kwargs["allow_origin_regex"] = CORS_ORIGIN_REGEX
 
+# Body size cap sits inside CORS so a 413 still carries CORS headers the page can read.
+from backend.security.request_size_limit import RequestBodyLimitMiddleware  # noqa: E402
+
+app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(CORSMiddleware, **_cors_kwargs)
 
 # Taskosphere Agent device credentials only open the agent's own endpoints.

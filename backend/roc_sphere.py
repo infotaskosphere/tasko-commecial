@@ -1329,7 +1329,7 @@ def _extract_xfa_pdf_text(raw: bytes) -> str:
     """
     try:
         from pypdf import PdfReader
-        import xml.etree.ElementTree as ET
+        import defusedxml.ElementTree as DET  # safe parser for uploaded XML (no entity expansion)
 
         reader = PdfReader(io.BytesIO(raw))
         root = reader.trailer.get("/Root")
@@ -1353,7 +1353,7 @@ def _extract_xfa_pdf_text(raw: bytes) -> str:
             return ""
 
         datasets_raw = datasets_obj.get_object().get_data()
-        xml_root = ET.fromstring(datasets_raw)
+        xml_root = DET.fromstring(datasets_raw)
         leaves: Dict[str, str] = {}
 
         def walk(node: Any, path_parts: List[str]) -> None:

@@ -164,6 +164,15 @@ export function downloadBankAdvice(run, employeesById) {
 }
 
 /* ─────────────────── PF Forms 5 / 10 / 12A and 3A / 6A ─────────────────── */
+/** True when a date ('YYYY-MM-DD…', as date inputs and joining_date store it) falls in month 1-12 of year. */
+function sameMonth(date, month, year) {
+  const s = String(date || '');
+  const m = /^(\d{4})-(\d{2})/.exec(s);
+  if (m) return Number(m[1]) === Number(year) && Number(m[2]) === Number(month);
+  const d = s ? new Date(s) : null;
+  return !!d && !Number.isNaN(d.getTime()) && d.getFullYear() === Number(year) && d.getMonth() + 1 === Number(month);
+}
+
 export function downloadPfForms(run, employeesById, settings) {
   const s = run.summary || summarise(run.lines);
   const pf = pfChallan(s, settings);

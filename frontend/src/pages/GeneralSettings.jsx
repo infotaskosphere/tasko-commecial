@@ -13,7 +13,7 @@ import {
   Save, Loader2, CheckCircle2, Mail, Shield,
   Settings, Clock, Hash, Star, Trophy, TrendingUp,
   CheckSquare, Timer, Users as UsersIcon, Link2,
-  HardDrive, Plug, ChevronRight, KeyRound,
+  HardDrive, Plug, ChevronRight, KeyRound, Zap,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
