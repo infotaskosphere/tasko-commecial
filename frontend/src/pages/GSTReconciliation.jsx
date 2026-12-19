@@ -336,6 +336,63 @@ function _parseBooksStandardFormat(rows, hi) {
   return data;
 }
 
+/** Tally Purchase Register (Display → Account Books → Purchase Register → Export to Excel).
+ *  Header: Date | Particulars | Supplier | Voucher Type | Voucher No. | Supplier Invoice No. |
+ *  Supplier Invoice Date | GSTIN/UIN | Value | Addl. Cost | Gross Total | then one column per ledger
+ *  (Purchase, IGST, CGST, SGST, RCM Payable, expenses…). Amounts carry "Dr"/"Cr"; toNum reads the number. */
+function _parseBooksTallyRegister(rows, hi) {
+  const head = (rows[hi] || []).map(c => String(c ?? '').trim().toLowerCase());
+  const exact = (...names) => head.findIndex(h => names.includes(h));
+  const starts = (prefix) => head.findIndex(h => h.startsWith(prefix));
+  const cols = (test) => head.map((h, i) => (test(h) ? i : -1)).filter(i => i >= 0);
+  const isRcm = (h) => h.includes('rcm') || h.includes('reverse charge') || h.includes('payable');
+  const gstinC   = exact('gstin/uin', 'gstin', 'gstin/uin of supplier');
+  const supInvC  = starts('supplier invoice no');
+  const vchNoC   = exact('voucher no.', 'voucher no', 'vch no.');
+  const supDateC = starts('supplier invoice date');
+  const dateC    = exact('date');
+  const typeC    = exact('voucher type', 'vch type');
+  const nameC    = exact('supplier') >= 0 ? exact('supplier') : exact('particulars');
+  const valueC   = exact('value');
+  const grossC   = exact('gross total');
+  // Tax ledgers can be one column (IGST) or several (Input IGST 18%, CGST @9%…); RCM liability columns are not ITC.
+  const igstCs = cols(h => /\bigst\b|integrated tax/.test(h) && !isRcm(h));
+  const cgstCs = cols(h => /\bcgst\b|central tax/.test(h) && !isRcm(h));
+  const sgstCs = cols(h => /\b(sgst|utgst)\b|state tax|state\/ut tax/.test(h) && !isRcm(h));
+  const cessCs = cols(h => /\bcess\b/.test(h) && !isRcm(h));
+  const rcmCs  = cols(isRcm);
+
+  const data = [];
+  for (let i = hi + 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r) continue;
+    const txt = (c) => (c >= 0 && r[c] != null ? String(r[c]).trim() : '');
+    const sum = (cs) => cs.reduce((t, c) => t + Math.abs(toNum(r[c])), 0);
+    const gstin = normaliseGSTIN(txt(gstinC));
+    const invRaw = txt(supInvC) || txt(vchNoC);
+    const invNo = normaliseInvoice(invRaw);
+    if (!gstin || gstin.length < 10 || !invNo) continue;   // unregistered suppliers and the Grand Total row
+    const igst = sum(igstCs), cgst = sum(cgstCs), sgst = sum(sgstCs), cess = sum(cessCs);
+    const rcm = sum(rcmCs) > 0;
+    const gross = Math.abs(toNum(r[grossC]));
+    const value = Math.abs(toNum(r[valueC]));
+    // "Value" is the taxable amount; when Tally leaves it blank, take it from Gross Total
+    // (under reverse charge the tax is not in Gross Total).
+    const taxable = value || (rcm ? gross : Math.max(0, gross - igst - cgst - sgst - cess));
+    const vtype = txt(typeC).toLowerCase();
+    data.push({
+      gstin, invoiceNo: invNo, invoiceNoRaw: invRaw,
+      invoiceDate: fmtDate(r[supDateC] || r[dateC]),
+      invoiceValue: gross, taxableValue: Math.round(taxable * 100) / 100,
+      igst, cgst, sgst, cess, placeOfSupply: '', reverseCharge: rcm ? 'Y' : 'N',
+      invoiceType: vtype.includes('debit note') ? 'Debit Note' : vtype.includes('credit note') ? 'Credit Note' : 'Regular',
+      rate: 0, tradeOrLegalName: txt(nameC), itcAvailability: 'Inputs',
+      filingDate: '', source: 'books',
+    });
+  }
+  return data;
+}
+
 /** Parses Tally DayBook export.
  *  Columns: Date | Particulars | Voucher No. | Book | Voucher Type | Debit | Credit.
  *  Only Purchase vouchers are extracted; GSTIN is extracted from Particulars. */
@@ -505,7 +562,8 @@ function parseBooksFile(workbook, filename) {
     const s = (r || []).map(c => String(c || '').toLowerCase()).join('|');
     return (s.includes('particulars') || s.includes('narration')) &&
            (s.includes('debit') || s.includes('credit')) &&
-           (s.includes('voucher') || s.includes('vch'));
+           (s.includes('voucher') || s.includes('vch')) &&
+           !s.includes('gstin');   // a register with a GSTIN column (and a "Sundry Creditors" ledger) is not a Day Book
   });
   if (isDayBook) return _parseBooksDayBookFormat(rows);
 
@@ -523,6 +581,11 @@ function parseBooksFile(workbook, filename) {
 
   const headerRow = (rows[hi] || []).map(c => String(c || '').toLowerCase());
   const hStr      = headerRow.join('|');
+
+  // ── 2b. Tally Purchase Register export ──────────────────────────────────
+  const isTallyRegister = headerRow.some(h => h.trim() === 'voucher type') &&
+                          headerRow.some(h => h.trim() === 'gross total' || h.trim().startsWith('supplier invoice no'));
+  if (isTallyRegister) return _parseBooksTallyRegister(rows, hi);
 
   // ── 3. Detect GST Books / B2BInvoices format ───────────────────────────
   const isGSTBooks = hStr.includes('inv. no.') || hStr.includes('inv. date') ||
