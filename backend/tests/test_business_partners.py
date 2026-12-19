@@ -112,3 +112,52 @@ def test_dropdown_add_rename_remove_stay_in_step(env):
     # and adding it again brings it back
     cl.post("/api/auditors", json={"name": "Mehta & Co"}, headers=h)
     assert "Mehta & Co" in {r["name"] for r in cl.get("/api/auditors", headers=h).json()}
+
+
+def test_duplicates_shortlist_not_duplicates_and_merge(env):
+    cl, raw, dep = env
+    h = headers(dep, "bp-a-admin")
+    p = _by_name(cl.get("/api/business-partners", headers=h).json())
+    # three more names that are the same people written differently
+    cl.post("/api/business-partners", json={"name": "CA Suresh Shah & Co.", "roles": ["auditor"], "phone": "+91 98250 11223",
+                                            "membership_no": "112345", "firm_name": "Shah & Co"}, headers=h)
+    cl.put(f"/api/business-partners/{p['Suresh Shah']['id']}", json={"phone": "9825011223", "email": "ss@example.com"}, headers=h)
+    cl.post("/api/business-partners", json={"name": "Ramesh Patil", "roles": ["referrer"]}, headers=h)
+    run(raw.leads.insert_one({"id": "l3", "company_name": "Zeta", "referred_by": "Ramesh Patil", "company_id": "bp-a"}))
+    cl.post("/api/business-partners", json={"name": "Kiran Joshi Associates", "roles": ["referrer"]}, headers=h)
+
+    groups = cl.get("/api/business-partners/duplicates", headers=h).json()
+    by_names = {tuple(sorted(x["name"] for x in g["partners"])): g for g in groups}
+    shah = by_names[("CA Suresh Shah & Co.", "Suresh Shah")]
+    assert {"Same name", "Same phone"} <= set(shah["reasons"]) and shah["strong"]
+    assert by_names[("Ramesh Patel", "Ramesh Patil")]["reasons"] == ["Similar name"]
+    assert ("Kiran Joshi", "Kiran Joshi Associates") in by_names
+    assert not any("Mehta & Co" in k for k in by_names)
+    assert groups[0]["strong"]  # strong matches first
+
+    # "not duplicates" takes the group off the list for good
+    kj = [x["id"] for x in by_names[("Kiran Joshi", "Kiran Joshi Associates")]["partners"]]
+    assert cl.post("/api/business-partners/not-duplicates", json={"ids": kj}, headers=h).status_code == 200
+    after = {tuple(sorted(x["name"] for x in g["partners"])) for g in cl.get("/api/business-partners/duplicates", headers=h).json()}
+    assert ("Kiran Joshi", "Kiran Joshi Associates") not in after
+
+    # merge: records follow the kept name, roles combine, blanks are filled, the merged partner is deleted
+    keep = next(x for x in shah["partners"] if x["name"] == "Suresh Shah")
+    gone = next(x for x in shah["partners"] if x["name"] != "Suresh Shah")
+    run(raw.clients.insert_one({"id": "c5", "company_name": "Omega", "auditor": "CA Suresh Shah & Co.", "company_id": "bp-a"}))
+    staff = cl.post("/api/business-partners/merge", json={"keep_id": keep["id"], "merge_ids": [gone["id"]]}, headers=headers(dep, "bp-a-viewer"))
+    assert staff.status_code == 403
+    res = cl.post("/api/business-partners/merge", json={"keep_id": keep["id"], "merge_ids": [gone["id"]]}, headers=h)
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["roles"] == ["auditor", "referrer"] and out["membership_no"] == "112345" and out["firm_name"] == "Shah & Co"
+    assert out["phone"] == "9825011223"  # the kept partner's own details win
+    assert run(raw.clients.find_one({"id": "c5"}))["auditor"] == "Suresh Shah"
+    assert cl.get(f"/api/business-partners/{gone['id']}", headers=h).status_code == 404
+    names = {r["name"] for r in cl.get("/api/business-partners", headers=h).json()}
+    assert "CA Suresh Shah & Co." not in names and "Suresh Shah" in names
+    # merging the misspelt referrer moves its lead too
+    pat = _by_name(cl.get("/api/business-partners", headers=h).json())
+    cl.post("/api/business-partners/merge", json={"keep_id": pat["Ramesh Patel"]["id"], "merge_ids": [pat["Ramesh Patil"]["id"]]}, headers=h)
+    assert run(raw.leads.find_one({"id": "l3"}))["referred_by"] == "Ramesh Patel"
+    assert cl.post("/api/business-partners/merge", json={"keep_id": pat["Ramesh Patel"]["id"], "merge_ids": []}, headers=h).status_code == 400

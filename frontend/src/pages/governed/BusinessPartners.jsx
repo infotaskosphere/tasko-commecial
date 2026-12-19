@@ -5,7 +5,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle, ArrowUpDown, BadgeCheck, Building2, Download, EyeOff, Eye, Handshake, Loader2, Mail, MapPin, Pencil,
-  Phone, Plus, Search, Trash2, UserCheck, Users, X,
+  Phone, Plus, Search, Trash2, UserCheck, Users, X, GitMerge, Copy, CheckCircle2, ShieldAlert,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
@@ -26,6 +26,7 @@ const EMPTY = {
   name: '', roles: ['referrer'], firm_name: '', contact_person: '', phone: '', email: '', address: '', city: '', state: '',
   pincode: '', pan: '', membership_no: '', firm_reg_no: '', commission_type: '', commission_value: '', notes: '', active: true,
 };
+const DETAIL_KEYS = ['firm_name', 'contact_person', 'phone', 'email', 'address', 'city', 'pan', 'membership_no', 'firm_reg_no', 'commission_type'];
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const SORTS = {
@@ -112,7 +113,23 @@ export default function BusinessPartners() {
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState(null);
   const [detailTab, setDetailTab] = useState('clients_referred');
+  const [view, setView] = useState('partners'); // 'partners' | 'duplicates'
+  const [dups, setDups] = useState([]);
+  const [dupsLoading, setDupsLoading] = useState(true);
+  const [merge, setMerge] = useState(null); // { ids: [...], keepId, mergeIds: Set, add: '' }
+  const [merging, setMerging] = useState(false);
 
+  const loadDups = async () => {
+    setDupsLoading(true);
+    try {
+      const { data } = await api.get('/business-partners/duplicates');
+      setDups(Array.isArray(data) ? data : []);
+    } catch {
+      setDups([]);
+    } finally {
+      setDupsLoading(false);
+    }
+  };
   const load = async () => {
     setLoading(true);
     try {
@@ -123,6 +140,7 @@ export default function BusinessPartners() {
     } finally {
       setLoading(false);
     }
+    loadDups();
   };
   useEffect(() => { load(); }, []);
 
@@ -252,6 +270,41 @@ export default function BusinessPartners() {
     }
   };
 
+  // ── merge ──
+  const richness = (p) => totalUse(p) * 10 + DETAIL_KEYS.filter((k) => p[k]).length;
+  const openMerge = (partners) => {
+    const list = partners.filter(Boolean);
+    const keep = [...list].sort((a, b) => richness(b) - richness(a))[0];
+    setMerge({ ids: list.map((p) => p.id), keepId: keep?.id, mergeIds: new Set(list.filter((p) => p.id !== keep?.id).map((p) => p.id)), add: '' });
+  };
+  const doMerge = async () => {
+    const mergeIds = [...merge.mergeIds].filter((id) => id !== merge.keepId);
+    if (!merge.keepId || !mergeIds.length) { toast.error('Choose the partner to keep and at least one to merge into it.'); return; }
+    setMerging(true);
+    try {
+      const { data } = await api.post('/business-partners/merge', { keep_id: merge.keepId, merge_ids: mergeIds });
+      const moved = Object.values(data?.moved || {}).reduce((s, n) => s + n, 0);
+      toast.success(`Merged ${(data?.merged_names || []).join(', ')} into ${data?.name}${moved ? ` — ${moved} record(s) updated` : ''}.`);
+      setMerge(null);
+      setDetail(null);
+      invalidatePartners();
+      await load();
+    } catch (err) {
+      toast.error(errText(err, 'Could not merge the partners.'));
+    } finally {
+      setMerging(false);
+    }
+  };
+  const notDuplicates = async (g) => {
+    try {
+      await api.post('/business-partners/not-duplicates', { ids: g.partners.map((p) => p.id) });
+      toast.success(`${g.partners.map((p) => p.name).join(' and ')} kept as different partners.`);
+      setDups((d) => d.filter((x) => x.key !== g.key));
+    } catch (err) {
+      toast.error(errText(err, 'Could not update the shortlist.'));
+    }
+  };
+
   // ── styles ──
   const card = isDark ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white';
   const muted = isDark ? 'text-slate-400' : 'text-slate-500';
@@ -300,6 +353,20 @@ export default function BusinessPartners() {
         ))}
       </div>
 
+      {/* view switch */}
+      <div className={`inline-flex rounded-xl border p-1 gap-1 ${isDark ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-white shadow-sm'}`} role="tablist">
+        {[['partners', 'Partners', rows.filter((p) => p.active !== false).length, Handshake], ['duplicates', 'Duplicates', dups.length, Copy]].map(([k, l, n, Icon]) => (
+          <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setView(k)}
+            className={`h-9 px-4 rounded-lg text-sm font-semibold inline-flex items-center gap-2 transition ${view === k ? 'bg-blue-600 text-white shadow' : muted}`}>
+            <Icon className="h-4 w-4" />{l}
+            <span className={`rounded-full px-1.5 text-[11px] ${view === k ? 'bg-white/25' : k === 'duplicates' && n ? 'bg-amber-100 text-amber-800' : isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
+              {k === 'duplicates' && dupsLoading ? '…' : n}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {view === 'partners' && (
       <div className={`rounded-2xl border ${isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-white border-slate-200 shadow-sm'}`}>
         {/* toolbar */}
         <div className={`flex flex-col gap-3 px-5 py-4 border-b ${isDark ? 'border-slate-700/80' : 'border-slate-100'}`}>
@@ -344,7 +411,7 @@ export default function BusinessPartners() {
           ) : (
             <div className={`rounded-xl border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
               <div className={`hidden lg:grid grid-cols-[minmax(0,2.2fr)_minmax(0,1.6fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_auto] gap-3 px-4 py-2 text-[10px] font-bold uppercase tracking-wider ${muted} ${isDark ? 'bg-slate-900/40' : 'bg-slate-50'}`}>
-                <span>Partner</span><span>Contact</span><span>Credentials · commission</span><span>Clients · leads</span><span className="w-[108px] text-right">{isAdmin ? 'Actions' : ''}</span>
+                <span>Partner</span><span>Contact</span><span>Credentials · commission</span><span>Clients · leads</span><span className="w-[140px] text-right">{isAdmin ? 'Actions' : ''}</span>
               </div>
               {shown.map((p, i) => (
                 <div key={p.id}
@@ -383,10 +450,11 @@ export default function BusinessPartners() {
                     {(p.roles || []).includes('referrer') && <UsePill n={p.usage?.leads_referred || 0} label="leads" color="#B45309" onClick={() => openDetail(p, 'leads_referred')} />}
                     {(p.roles || []).includes('auditor') && <UsePill n={p.usage?.clients_audited || 0} label="audited" color="#0F766E" onClick={() => openDetail(p, 'clients_audited')} />}
                   </div>
-                  <div className="flex items-center justify-end gap-0.5 w-full lg:w-[108px]">
+                  <div className="flex items-center justify-end gap-0.5 w-full lg:w-[140px]">
                     {isAdmin && (
                       <>
                         <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => openEdit(p)} title="Edit"><Pencil className="h-3.5 w-3.5" /></Button>
+                        <Button size="icon" variant="ghost" className="h-8 w-8 text-indigo-600 hover:bg-indigo-50" onClick={() => openMerge([p])} title="Merge with another partner"><GitMerge className="h-3.5 w-3.5" /></Button>
                         <Button size="icon" variant="ghost" className="h-8 w-8 text-amber-700 hover:bg-amber-50" onClick={() => setActive(p, p.active === false)}
                           title={p.active === false ? 'Show in the dropdowns again' : 'Hide from the dropdowns'}>
                           {p.active === false ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
@@ -408,6 +476,64 @@ export default function BusinessPartners() {
           )}
         </div>
       </div>
+      )}
+
+      {view === 'duplicates' && (
+        <div className={`rounded-2xl border ${isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-white border-slate-200 shadow-sm'}`}>
+          <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b ${isDark ? 'border-slate-700/80' : 'border-slate-100'}`}>
+            <div>
+              <div className={`text-sm font-bold ${strong}`}>Possible duplicates</div>
+              <div className={`text-[12px] ${muted}`}>Partners that look like the same person or firm: same or similar name, phone, email, PAN, membership no. or FRN. Nothing is merged until you press Merge.</div>
+            </div>
+            <Button variant="outline" className="h-9" onClick={loadDups} disabled={dupsLoading}>{dupsLoading ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Search className="h-4 w-4 mr-1.5" />}Check again</Button>
+          </div>
+          <div className="p-3 sm:p-5 space-y-3">
+            {dupsLoading ? (
+              <div className="py-12 flex justify-center"><Loader2 className={`h-5 w-5 animate-spin ${muted}`} /></div>
+            ) : !dups.length ? (
+              <EmptyState icon={CheckCircle2} title="No duplicates found" hint="Every partner has a distinct name and contact details." />
+            ) : dups.map((g) => (
+              <div key={g.key} className={`rounded-xl border ${g.strong ? (isDark ? 'border-amber-800' : 'border-amber-300') : (isDark ? 'border-slate-700' : 'border-slate-200')}`}>
+                <div className={`flex flex-wrap items-center gap-2 px-4 py-2.5 border-b ${isDark ? 'border-slate-700 bg-slate-900/30' : 'border-slate-100 bg-slate-50/70'} rounded-t-xl`}>
+                  <ShieldAlert className={`h-4 w-4 ${g.strong ? 'text-amber-600' : muted}`} />
+                  <span className={`text-xs font-bold ${strong}`}>{g.strong ? 'Likely the same' : 'Possibly the same'}</span>
+                  {g.reasons.map((r) => <span key={r} className="text-[10px] font-bold px-1.5 py-px rounded bg-amber-50 text-amber-800 border border-amber-200">{r}</span>)}
+                  <div className="flex-1" />
+                  {isAdmin && (
+                    <>
+                      <Button size="sm" variant="ghost" className="h-8" onClick={() => notDuplicates(g)}>Not duplicates</Button>
+                      <Button size="sm" className="h-8" onClick={() => openMerge(g.partners)}><GitMerge className="h-3.5 w-3.5 mr-1" />Merge</Button>
+                    </>
+                  )}
+                </div>
+                <div className={`grid gap-px ${g.partners.length > 2 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'} ${isDark ? 'bg-slate-700' : 'bg-slate-100'} rounded-b-xl overflow-hidden`}>
+                  {g.partners.map((p) => (
+                    <div key={p.id} className={`p-3 space-y-1.5 ${isDark ? 'bg-slate-800' : 'bg-white'}`}>
+                      <div className="flex items-center gap-2.5">
+                        <Avatar p={p} size={32} />
+                        <div className="min-w-0">
+                          <div className={`text-sm font-semibold truncate ${strong}`}>{p.name}</div>
+                          <div className="flex flex-wrap gap-1">{rolesOf(p).map((r) => <RoleChip key={r} role={r} isDark={isDark} />)}</div>
+                        </div>
+                      </div>
+                      <div className={`text-[11px] space-y-0.5 ${muted}`}>
+                        {[['Firm', p.firm_name], ['Phone', p.phone], ['Email', p.email], ['City', p.city], ['PAN', p.pan], ['M.No.', p.membership_no], ['FRN', p.firm_reg_no]]
+                          .filter(([, v]) => v).map(([k, v]) => <div key={k} className="truncate">{k}: <b className={strong}>{v}</b></div>)}
+                        {![p.firm_name, p.phone, p.email, p.city, p.pan, p.membership_no, p.firm_reg_no].some(Boolean) && <div className="italic opacity-70">No details</div>}
+                      </div>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        <UsePill n={p.usage?.clients_referred || 0} label="clients" color="#1F6FB2" onClick={() => openDetail(p, 'clients_referred')} />
+                        <UsePill n={p.usage?.leads_referred || 0} label="leads" color="#B45309" onClick={() => openDetail(p, 'leads_referred')} />
+                        <UsePill n={p.usage?.clients_audited || 0} label="audited" color="#0F766E" onClick={() => openDetail(p, 'clients_audited')} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Add / edit */}
       <Dialog open={!!form} onOpenChange={(o) => !o && setForm(null)}>
@@ -495,6 +621,83 @@ export default function BusinessPartners() {
         </DialogContent>
       </Dialog>
 
+      {/* Merge */}
+      <Dialog open={!!merge} onOpenChange={(o) => !o && !merging && setMerge(null)}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          {merge && (() => {
+            const inv = merge.ids.map((id) => rows.find((p) => p.id === id) || dups.flatMap((g) => g.partners).find((p) => p.id === id)).filter(Boolean);
+            const keep = inv.find((p) => p.id === merge.keepId);
+            const going = inv.filter((p) => p.id !== merge.keepId && merge.mergeIds.has(p.id));
+            const movedCount = going.reduce((s, p) => s + totalUse(p), 0);
+            const others = rows.filter((p) => !merge.ids.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+            const toggle = (id) => setMerge((m) => { const ids = new Set(m.mergeIds); ids.has(id) ? ids.delete(id) : ids.add(id); return { ...m, mergeIds: ids }; });
+            return (
+              <div className="space-y-4">
+                <DialogHeader>
+                  <DialogTitle>Merge business partners</DialogTitle>
+                  <DialogDescription>Choose the partner to keep. The others are merged into it and then deleted.</DialogDescription>
+                </DialogHeader>
+                <div className="space-y-2">
+                  {inv.map((p) => {
+                    const isKeep = p.id === merge.keepId;
+                    return (
+                      <div key={p.id} className={`flex flex-wrap items-center gap-3 rounded-xl border px-3 py-2.5 transition ${isKeep ? 'border-blue-500 ring-1 ring-blue-500' : card}`}>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input type="radio" name="keep" checked={isKeep} onChange={() => setMerge((m) => ({ ...m, keepId: p.id, mergeIds: new Set([...m.ids].filter((x) => x !== p.id)) }))} />
+                          <span className={`text-[11px] font-bold ${isKeep ? 'text-blue-600' : muted}`}>Keep</span>
+                        </label>
+                        {!isKeep && (
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" checked={merge.mergeIds.has(p.id)} onChange={() => toggle(p.id)} />
+                            <span className={`text-[11px] font-bold ${merge.mergeIds.has(p.id) ? 'text-red-600' : muted}`}>Merge in</span>
+                          </label>
+                        )}
+                        <Avatar p={p} size={30} />
+                        <div className="min-w-0 flex-1">
+                          <div className={`text-sm font-semibold truncate ${strong}`}>{p.name}</div>
+                          <div className={`text-[11px] truncate ${muted}`}>
+                            {[rolesOf(p).map((r) => ROLE_META[r].label).join(' + '), p.firm_name, p.phone, p.membership_no && `M.No. ${p.membership_no}`].filter(Boolean).join(' · ')}
+                          </div>
+                        </div>
+                        <span className={`text-[11px] ${muted}`}><b className={strong}>{totalUse(p)}</b> record(s)</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <label className="block space-y-1">
+                  <span className={lbl}>Add another partner to this merge</span>
+                  <select value="" onChange={(e) => { const id = e.target.value; if (!id) return; setMerge((m) => ({ ...m, ids: [...m.ids, id], mergeIds: new Set([...m.mergeIds, id]), keepId: m.keepId || id })); }}
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+                    <option value="">Choose a partner…</option>
+                    {others.map((p) => <option key={p.id} value={p.id}>{p.name}{p.firm_name ? ` — ${p.firm_name}` : ''} ({rolesOf(p).map((r) => ROLE_META[r].label).join(' + ')})</option>)}
+                  </select>
+                </label>
+                {keep && going.length > 0 ? (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[12px] text-red-800 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5"><AlertTriangle className="h-3.5 w-3.5" />This cannot be undone</div>
+                    <div>
+                      {going.map((p) => `“${p.name}”`).join(', ')} will be <b>deleted permanently</b>.
+                      {movedCount ? <> The {movedCount} client / lead record(s) that name {going.length > 1 ? 'them' : 'it'} will be changed to <b>“{keep.name}”</b>.</> : null}
+                    </div>
+                    <div>{keep.name} keeps its own details; blank fields are filled from the merged partner{going.length > 1 ? 's' : ''}, and the roles are combined
+                      ({rolesOf({ roles: [...(keep.roles || []), ...going.flatMap((p) => p.roles || [])] }).map((r) => ROLE_META[r].label).join(' + ')}).</div>
+                  </div>
+                ) : (
+                  <div className={`text-[12px] ${muted}`}>{inv.length < 2 ? 'Add the partner to merge with, above.' : 'Tick at least one partner to merge in.'}</div>
+                )}
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setMerge(null)} disabled={merging}>Cancel</Button>
+                  <Button type="button" onClick={doMerge} disabled={merging || !keep || !going.length} className="bg-red-600 hover:bg-red-700 text-white">
+                    {merging ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <GitMerge className="h-4 w-4 mr-1" />}
+                    Merge {going.length ? `${going.length} into ${keep?.name}` : ''}
+                  </Button>
+                </DialogFooter>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
       {/* Partner detail */}
       <Dialog open={!!detail} onOpenChange={(o) => !o && setDetail(null)}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
@@ -519,7 +722,10 @@ export default function BusinessPartners() {
                       </div>
                     </div>
                     {isAdmin && !detail.loading && (
-                      <Button size="sm" variant="outline" className="ml-auto mr-6" onClick={() => openEdit(detail)}><Pencil className="h-3.5 w-3.5 mr-1" />Edit</Button>
+                      <div className="ml-auto mr-6 flex gap-1.5">
+                        <Button size="sm" variant="outline" onClick={() => { const d = detail; setDetail(null); openMerge([rows.find((x) => x.id === d.id) || d]); }}><GitMerge className="h-3.5 w-3.5 mr-1" />Merge</Button>
+                        <Button size="sm" variant="outline" onClick={() => openEdit(detail)}><Pencil className="h-3.5 w-3.5 mr-1" />Edit</Button>
+                      </div>
                     )}
                   </div>
                 </DialogHeader>

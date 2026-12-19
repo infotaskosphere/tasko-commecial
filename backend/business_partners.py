@@ -221,6 +221,184 @@ async def list_partners(role: Optional[str] = Query(None), include_inactive: boo
     return rows
 
 
+# ── duplicates and merge ─────────────────────────────────────────────────────────────────────────────
+# Possible duplicates are only shortlisted; nothing is merged until an admin presses Merge.
+
+_TITLES = r"^(?:ca|cs|cma|adv|advocate|dr|mr|mrs|ms|shri|smt|m/s|messrs)\.?\s+"
+_SUFFIX_WORDS = {"and", "co", "company", "associates", "associate", "assoc", "pvt", "private", "ltd", "limited", "llp",
+                 "chartered", "accountants", "accountant", "firm", "the", "of"}
+
+
+def _name_key(name: str) -> str:
+    """'CA Suresh Shah & Co.' and 'suresh shah and co' give the same key."""
+    n = re.sub(_TITLES, "", _clean_name(name).lower())
+    words = [w for w in re.split(r"[^a-z0-9]+", n) if w]
+    core = [w for w in words if w not in _SUFFIX_WORDS]
+    return " ".join(core or words)
+
+
+def _digits(v: Any) -> str:
+    d = re.sub(r"\D", "", str(v or ""))
+    return d[-10:] if len(d) >= 10 else ""
+
+
+def _similar(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    from difflib import SequenceMatcher
+    if min(len(a), len(b)) >= 5 and SequenceMatcher(None, a, b).ratio() >= 0.88:
+        return True  # spelling slips: "Ramesh Patel" / "Ramesh Patil"
+    ta, tb = set(a.split()), set(b.split())
+    # same words in another order, or one name is the other plus a word ("Suresh Shah" / "Suresh Kumar Shah")
+    return len(ta) >= 2 and len(tb) >= 2 and (ta == tb or (ta <= tb or tb <= ta) and len(ta & tb) >= 2)
+
+
+def _pair(a: str, b: str) -> str:
+    return "|".join(sorted((a, b)))
+
+
+@router.get("/duplicates")
+async def find_duplicates(current_user: User = Depends(get_current_user)):
+    """Groups of partners that look like the same person or firm, with the reasons."""
+    await ensure_seeded()
+    rows = await db.business_partners.find({"deleted": {"$ne": True}}, {"_id": 0}).to_list(5000)
+    by_id = {r["id"]: r for r in rows}
+    keys = {r["id"]: _name_key(r.get("name")) for r in rows}
+    reasons: Dict[str, set] = {}
+
+    def link(a: dict, b: dict, why: str) -> None:
+        if a["id"] == b["id"]:
+            return
+        pk = _pair(a["id"], b["id"])
+        if pk in set(a.get("not_duplicates") or []) or pk in set(b.get("not_duplicates") or []):
+            return  # an admin said these are different
+        reasons.setdefault(pk, set()).add(why)
+
+    # exact matches on identifiers, grouped by value
+    for field, why, norm in (("phone", "Same phone", _digits), ("email", "Same email", lambda v: _clean_name(v).lower()),
+                             ("pan", "Same PAN", lambda v: _clean_name(v).upper()),
+                             ("membership_no", "Same membership no.", lambda v: re.sub(r"\D", "", str(v or "")).lstrip("0")),
+                             ("firm_reg_no", "Same FRN", lambda v: re.sub(r"[^A-Z0-9]", "", str(v or "").upper()))):
+        groups: Dict[str, List[dict]] = {}
+        for r in rows:
+            v = norm(r.get(field))
+            if v:
+                groups.setdefault(v, []).append(r)
+        for g in groups.values():
+            for i in range(len(g)):
+                for j in range(i + 1, len(g)):
+                    link(g[i], g[j], why)
+    # names: same key, or close enough
+    ordered = sorted(rows, key=lambda r: keys[r["id"]])
+    for i, a in enumerate(ordered):
+        for b in ordered[i + 1:]:
+            ka, kb = keys[a["id"]], keys[b["id"]]
+            if ka == kb:
+                link(a, b, "Same name")
+            elif _similar(ka, kb):
+                link(a, b, "Similar name")
+    # clusters: partners linked directly or through another partner
+    parent = {r["id"]: r["id"] for r in rows}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for pk in reasons:
+        a, b = pk.split("|")
+        parent[find(a)] = find(b)
+    clusters: Dict[str, set] = {}
+    for pk in reasons:
+        a, b = pk.split("|")
+        clusters.setdefault(find(a), set()).update((a, b))
+    counts: Dict[str, Dict[str, int]] = {}
+    for key, coll, field in (("clients_referred", "clients", "referred_by"), ("clients_audited", "clients", "auditor"),
+                             ("leads_referred", "leads", "referred_by")):
+        try:
+            async for g in db[coll].aggregate([{"$match": {field: {"$nin": [None, ""]}}}, {"$group": {"_id": f"${field}", "n": {"$sum": 1}}}]):
+                k = _clean_name(g.get("_id")).lower()
+                counts.setdefault(k, {})[key] = counts.get(k, {}).get(key, 0) + int(g.get("n") or 0)
+        except Exception:
+            pass
+    out = []
+    for ids in clusters.values():
+        members = sorted((by_id[i] for i in ids), key=lambda r: r["name"].lower())
+        for m in members:
+            c = counts.get(_clean_name(m.get("name")).lower(), {})
+            m["usage"] = {k: c.get(k, 0) for k in ("clients_referred", "clients_audited", "leads_referred")}
+        why = sorted({w for pk, ws in reasons.items() if set(pk.split("|")) <= ids for w in ws})
+        strong = any(w != "Similar name" for w in why)
+        out.append({"key": "|".join(sorted(ids)), "reasons": why, "strong": strong, "partners": members})
+    out.sort(key=lambda g: (not g["strong"], g["partners"][0]["name"].lower()))
+    return out
+
+
+@router.post("/not-duplicates")
+async def mark_not_duplicates(body: Dict[str, Any], current_user: User = Depends(get_current_user)):
+    """Take a shortlisted group off the duplicates list: these partners are different people."""
+    _require_admin(current_user)
+    ids = [str(i) for i in (body.get("ids") or []) if i]
+    if len(set(ids)) < 2:
+        raise HTTPException(400, "Choose at least two partners.")
+    for pid in ids:
+        await _get(pid)
+    pairs = [_pair(a, b) for i, a in enumerate(ids) for b in ids[i + 1:]]
+    for pid in ids:
+        await db.business_partners.update_one({"id": pid}, {"$addToSet": {"not_duplicates": {"$each": pairs}}})
+    return {"ok": True}
+
+
+@router.post("/merge")
+async def merge_partners(body: Dict[str, Any], current_user: User = Depends(get_current_user)):
+    """Merge partners into the one kept: every client, lead and invoice that names a merged partner is changed to the
+    kept partner's name, roles are combined, blank details are filled from the merged ones, and the merged partners
+    are deleted permanently."""
+    _require_admin(current_user)
+    keep_id = str(body.get("keep_id") or "")
+    merge_ids = [str(i) for i in (body.get("merge_ids") or []) if i and str(i) != keep_id]
+    merge_ids = list(dict.fromkeys(merge_ids))
+    if not keep_id or not merge_ids:
+        raise HTTPException(400, "Choose the partner to keep and at least one partner to merge into it.")
+    keep = await _get(keep_id)
+    merged = [await _get(i) for i in merge_ids]
+    roles = set(keep.get("roles") or [])
+    fill: Dict[str, Any] = {}
+    notes = [keep.get("notes") or ""]
+    moved: Dict[str, int] = {}
+    for m in merged:
+        roles |= set(m.get("roles") or [])
+        for k in DETAIL_FIELDS:
+            if k in ("notes", "commission_type", "commission_value"):
+                continue
+            have = fill.get(k, keep.get(k))
+            if have in (None, "") and m.get(k) not in (None, ""):
+                fill[k] = m[k]
+        if m.get("notes"):
+            notes.append(f"From {m['name']}: {m['notes']}")
+        # commission type and amount travel together
+        if not (fill.get("commission_type") or keep.get("commission_type")) and m.get("commission_type"):
+            fill["commission_type"], fill["commission_value"] = m["commission_type"], m.get("commission_value")
+        for where, n in (await _rename_everywhere(m["name"], keep["name"])).items():
+            moved[where] = moved.get(where, 0) + n
+    update = {**fill, "roles": sorted(roles), "notes": "\n".join(n for n in notes if n).strip(), "updated_at": _now(),
+              "dismissed_roles": sorted(set(keep.get("dismissed_roles") or []) - roles)}
+    await db.business_partners.update_one({"id": keep_id}, {"$set": update})
+    for m in merged:
+        await db.business_partners.delete_one({"id": m["id"]})
+        for coll in ("referrers", "auditors"):  # the old lists must not bring a merged name back
+            try:
+                await db[coll].delete_many(_name_q(m["name"]))
+            except Exception:
+                pass
+    out = await _get(keep_id)
+    out["moved"] = moved
+    out["merged_names"] = [m["name"] for m in merged]
+    return out
+
+
 @router.get("/{pid}")
 async def get_partner(pid: str, current_user: User = Depends(get_current_user)):
     p = await _get(pid)
