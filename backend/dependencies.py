@@ -136,9 +136,10 @@ def _resolve_jwt_secret():
     if secret and secret.strip():return secret.strip()
     if os.getenv("ENV_MODE")=="production":raise RuntimeError("JWT_SECRET environment variable is not set. Refusing to start in production without an explicit secret.")
     generated=_secrets.token_hex(32);logger.warning("JWT_SECRET is not set. Generated a development-only secret.");return generated
-JWT_SECRET=_resolve_jwt_secret();ALGORITHM="HS256";ACCESS_TOKEN_EXPIRE_MINUTES=60*24*7;security=HTTPBearer(auto_error=False)
+JWT_SECRET=_resolve_jwt_secret();ALGORITHM="HS256";ACCESS_TOKEN_EXPIRE_MINUTES=60*24;security=HTTPBearer(auto_error=False)
 def create_access_token(data):
-    payload=data.copy();payload["exp"]=datetime.now(timezone.utc)+timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES);return jwt.encode(payload,JWT_SECRET,algorithm=ALGORITHM)
+    # Sign-ins last 24 hours (was 7 days); "iat" records when the token was issued.
+    now=datetime.now(timezone.utc);payload=data.copy();payload["iat"]=int(now.timestamp());payload["exp"]=now+timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES);return jwt.encode(payload,JWT_SECRET,algorithm=ALGORITHM)
 def safe_dt(value):
     if not value:return None
     if isinstance(value,datetime):return value

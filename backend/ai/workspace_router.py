@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from backend.dependencies import db, get_current_user
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger("ai_document_workspace")
 
@@ -223,7 +224,7 @@ async def analyze_documents(
     for upload in files:
         filename = upload.filename or "uploaded_file"
         try:
-            contents = await upload.read()
+            contents = await read_upload(upload, refuse=True)
             if not contents:
                 raise ValueError("The uploaded file is empty.")
             file_hash = hashlib.sha256(contents).hexdigest()

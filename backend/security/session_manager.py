@@ -147,12 +147,13 @@ async def _session_was_replaced(user, bearer_token: str) -> bool:
         payload_email = str(payload.get("email") or "").strip().lower()
         if payload_email:
             user_email = payload_email
+        iat = payload.get("iat")
         exp = payload.get("exp")
-        if exp is not None:
-            issued_at = datetime.fromtimestamp(
-                float(exp) - (dependencies.ACCESS_TOKEN_EXPIRE_MINUTES * 60),
-                tz=timezone.utc,
-            )
+        if iat is not None:
+            issued_at = datetime.fromtimestamp(float(iat), tz=timezone.utc)
+        elif exp is not None:
+            # Older tokens have no "iat"; they were issued with the 7-day lifetime.
+            issued_at = datetime.fromtimestamp(float(exp) - 7 * 24 * 60 * 60, tz=timezone.utc)
     except Exception:
         return False
 

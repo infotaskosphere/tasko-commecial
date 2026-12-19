@@ -29,6 +29,7 @@ from backend.models import User
 # Reuse the vision helpers already built for the AI Document Reader instead
 # of duplicating the Groq integration.
 from backend.ai_document_reader import _groq_vision, _groq_vision_multipage
+from backend.upload_limits import read_upload
 
 router = APIRouter(tags=["Purchases"])
 
@@ -240,7 +241,7 @@ async def parse_purchase_invoice(
 ):
     """Read an uploaded vendor invoice and return extracted fields + suggested
     company matches from the Clients list. Does NOT save anything yet."""
-    contents = await file.read()
+    contents = await read_upload(file, MAX_FILE_BYTES)
     if len(contents) > MAX_FILE_BYTES:
         raise HTTPException(status_code=413, detail="File too large — please upload a file under 8 MB.")
     filename = file.filename or "invoice"
@@ -320,7 +321,7 @@ async def create_purchase(
     }
 
     if file is not None:
-        contents = await file.read()
+        contents = await read_upload(file, MAX_FILE_BYTES)
         if len(contents) > MAX_FILE_BYTES:
             raise HTTPException(status_code=413, detail="File too large — please upload a file under 8 MB.")
         if contents:

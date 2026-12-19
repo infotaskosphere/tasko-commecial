@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from backend.dependencies import db, get_current_user
 from backend.models import User
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/statutory-rules", tags=["Tax rules & law updates"])
@@ -264,7 +265,7 @@ async def extract_notification(file: Optional[UploadFile] = File(None), text: st
     filename = ""
     if file is not None:
         filename = file.filename or ""
-        raw = await file.read()
+        raw = await read_upload(file, 15 * 1024 * 1024)
         if len(raw) > 15 * 1024 * 1024:
             raise HTTPException(413, "The file is larger than 15 MB.")
         if filename.lower().endswith(".pdf"):

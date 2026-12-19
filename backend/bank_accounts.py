@@ -65,6 +65,7 @@ from backend.tenant_runtime import (
     set_tenant_company_ids,
     tenant_company_ids,
 )
+from backend.upload_limits import read_upload
 
 router = APIRouter(tags=["Bank Accounts"])
 
@@ -1509,7 +1510,7 @@ async def upload_statement(
     if not bank_acct:
         raise HTTPException(404, "Bank account not found.")
 
-    contents = await file.read()
+    contents = await read_upload(file, MAX_FILE_BYTES)
     if len(contents) > MAX_FILE_BYTES:
         raise HTTPException(413, "File too large — please upload a statement under 15 MB.")
     filename = file.filename or "statement"
@@ -2760,7 +2761,7 @@ async def process_statement_intelligence(
     if not _perm_view_bank(current_user):
         raise HTTPException(403, "Access denied.")
     
-    file_bytes = await file.read()
+    file_bytes = await read_upload(file, MAX_FILE_BYTES)
     if len(file_bytes) > MAX_FILE_BYTES:
         raise HTTPException(413, "File exceeds maximum size limits.")
 

@@ -33,6 +33,7 @@ from backend.models import User
 from . import einvoice_core as C
 from . import gstin_sources as S
 from . import parsers as P
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gst-annual/einvoice", tags=["GST Sphere — E-Invoice"])
@@ -436,7 +437,7 @@ async def template(current_user: User = Depends(get_current_user)):
 async def import_excel(seller_kind: str = Form(...), seller_id: str = Form(...), file: UploadFile = File(...),
                        default_unit: str = Form("NOS"), current_user: User = Depends(get_current_user)):
     seller = await _seller(seller_kind, seller_id)
-    content = await file.read()
+    content = await read_upload(file, MAX_FILE)
     if len(content) > MAX_FILE:
         raise HTTPException(413, "File is larger than 30 MB.")
     docs, problems = C.parse_excel(file.filename or "upload.xlsx", content, default_unit=default_unit or "NOS")
@@ -855,7 +856,7 @@ async def party_template(current_user: User = Depends(get_current_user)):
 
 @router.post("/parties/import")
 async def import_parties(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
-    content = await file.read()
+    content = await read_upload(file, MAX_FILE)
     if len(content) > MAX_FILE:
         raise HTTPException(413, "File is larger than 30 MB.")
     try:
@@ -1072,7 +1073,7 @@ async def import_results(files: List[UploadFile] = File(...), seller_gstin: str 
                          current_user: User = Depends(get_current_user)):
     rows: List[dict] = []
     for f in files:
-        content = await f.read()
+        content = await read_upload(f, MAX_FILE)
         if len(content) > MAX_FILE:
             raise HTTPException(413, f"{f.filename} is larger than 30 MB.")
         rows.extend(C.parse_results(f.filename or "results", content))
@@ -1348,7 +1349,7 @@ async def get_keys(current_user: User = Depends(get_current_user)):
 
 @router.post("/irp-keys")
 async def add_key(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
-    raw = await file.read()
+    raw = await read_upload(file, 200_000)
     if len(raw) > 200_000:
         raise HTTPException(413, "Key file too large.")
     text = raw.decode("utf-8", errors="ignore") if b"-----BEGIN" in raw else __import__("base64").b64encode(raw).decode()

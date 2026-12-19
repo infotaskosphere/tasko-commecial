@@ -47,6 +47,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from backend.live_collection import LiveCollection
 from backend.dependencies import db, get_current_user, check_module_permission
 from backend.models import User
+from backend.upload_limits import read_upload
 
 # Permission flags used here (see backend/models.py DEFAULT_ROLE_PERMISSIONS
 # and backend/dependencies.py MODULE_ACTION_MAP):
@@ -2395,7 +2396,7 @@ async def upload_master_data(
         if not filename.lower().endswith(ROC_FORM_ALLOWED_EXT):
             errors.append(f"{filename}: skipped — use PDF, XLSX, XLSM or CSV for ROC filing data")
             continue
-        raw = await uploaded.read()
+        raw = await read_upload(uploaded, 50 * 1024 * 1024)
         total_size += len(raw)
         if total_size > 50 * 1024 * 1024:
             errors.append(f"{filename}: skipped — combined upload exceeds the 50MB limit")
@@ -2897,7 +2898,7 @@ async def fetch_master_data(
         if not filename.lower().endswith(MASTER_DATA_ALLOWED_EXT):
             errors.append(f"{filename}: unsupported file type — use PDF, XLSX or CSV")
             continue
-        raw = await uploaded.read()
+        raw = await read_upload(uploaded, 25 * 1024 * 1024)
         total_size += len(raw)
         if total_size > 25 * 1024 * 1024:
             errors.append(f"{filename}: skipped — combined upload exceeds the 25MB limit")

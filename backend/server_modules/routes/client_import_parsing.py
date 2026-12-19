@@ -21,6 +21,7 @@ import httpx
 from backend.lazy_modules import pd  # loads pandas on first use
 import re
 from backend.server import MCA_API_KEY, api_router, logger  # created in backend/server.py before route modules load
+from backend.upload_limits import read_upload
 
 def _strip_watermark(s: str) -> str:
     """Remove single/short watermark chars from start/end of a string."""
@@ -910,7 +911,7 @@ async def parse_itr_computation_pdf(
     if not filename.endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
-    content = await file.read()
+    content = await read_upload(file, 20 * 1024 * 1024)
     if len(content) > 20 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="PDF too large — max 20 MB.")
 
@@ -2230,7 +2231,7 @@ async def parse_multi_documents(
     doc_types_found: list = []
 
     for file in files:
-        raw_content = await file.read()
+        raw_content = await read_upload(file, refuse=True)
         fname = (file.filename or "").lower()
         ext = fname.rsplit(".", 1)[-1] if "." in fname else ""
 
@@ -2632,7 +2633,7 @@ async def parse_mds_excel_for_client_form(
             status_code=400, detail="Only Excel files (.xlsx / .xls) are supported."
         )
     try:
-        content = await file.read()
+        content = await read_upload(file, refuse=True)
         excel = pd.ExcelFile(BytesIO(content))
     except Exception as e:
         raise HTTPException(
@@ -2903,7 +2904,7 @@ async def parse_client_pdf(
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
-    content = await file.read()
+    content = await read_upload(file, 15 * 1024 * 1024)
     if len(content) > 15 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="PDF too large — max 15 MB.")
 
@@ -3087,7 +3088,7 @@ async def parse_client_excel_row(
             status_code=400, detail="Only .xlsx, .xls, or .csv files are supported."
         )
 
-    content = await file.read()
+    content = await read_upload(file, refuse=True)
 
     import re as _re
 

@@ -260,3 +260,95 @@ def test_uploaded_xml_is_parsed_safely():
     from defusedxml import EntitiesForbidden
     with pytest.raises(EntitiesForbidden):
         _spreadsheet_ml(bomb)
+
+
+# ── MIS: every tab the page can open has a server route ───────────────────────
+
+
+def test_every_mis_tab_has_a_route(env):
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[2] / "frontend/src/pages/MISReport.jsx").read_text(encoding="utf-8")
+    block = src[src.index("const TABS = ["):]
+    block = block[:block.index("];")]
+    keys = re.findall(r"key: '([a-z_]+)'", block)
+    assert len(keys) == 6, keys
+    cl, raw, dep = env
+    from backend.route_inventory import iter_routes
+    from backend.server import app as server_app
+    get_paths = {r.path for r in iter_routes(server_app) if "GET" in (getattr(r, "methods", None) or set())}
+    missing = [k for k in keys if f"/api/mis/{k}" not in get_paths]
+    assert not missing, missing
+    # and the address answers (not 404/405) for a signed-in admin
+    for k in keys:
+        assert cl.get(f"/api/mis/{k}", params={"client_id": "x", "period": "FY2026-27"},
+                      headers=headers(dep, "af-a-admin")).status_code not in (404, 405), k
+
+
+# ── uploads are read only up to each route's limit ────────────────────────────
+
+
+class _FakeUpload:
+    def __init__(self, data, size=None, filename="big.xlsx"):
+        self.data, self.pos, self.size, self.filename, self.reads = data, 0, size, filename, 0
+
+    async def read(self, n=-1):
+        self.reads += 1
+        n = len(self.data) - self.pos if n is None or n < 0 else n
+        chunk = self.data[self.pos:self.pos + n]
+        self.pos += len(chunk)
+        return chunk
+
+
+def test_read_upload_stops_just_past_the_limit():
+    from fastapi import HTTPException
+    from backend.upload_limits import read_upload
+    small = _FakeUpload(b"a" * 10)
+    assert run(read_upload(small, 100)) == b"a" * 10
+    big = _FakeUpload(b"b" * 5_000_000)
+    got = run(read_upload(big, 1_000_000))
+    assert len(got) == 1_000_001 and big.pos == 1_000_001   # the route's own len() check still fires
+    with pytest.raises(HTTPException) as e:
+        run(read_upload(_FakeUpload(b"c" * 3000), 2000, refuse=True))
+    assert e.value.status_code == 413 and "big.xlsx" in e.value.detail
+    declared = _FakeUpload(b"", size=10_000)
+    with pytest.raises(HTTPException):
+        run(read_upload(declared, 2000, refuse=True))
+    assert declared.reads == 0                              # refused before reading anything
+
+
+def test_route_with_its_own_limit_keeps_its_message(env, monkeypatch):
+    import backend.server_modules.routes.users_todos_admin  # noqa: F401  (route module)
+    import backend.upload_limits as ul
+    cl, raw, dep = env
+    r = cl.post("/api/users/import", headers=headers(dep, "af-a-admin"),
+                files={"file": ("users.csv", b"x" * (5 * 1024 * 1024 + 50), "text/csv")})
+    assert r.status_code in (400, 403, 413), r.text[:200]
+    if r.status_code != 403:
+        assert "5" in r.json()["detail"]
+
+
+# ── sign-ins last 24 hours ────────────────────────────────────────────────────
+
+
+def test_sign_in_tokens_last_24_hours():
+    import time
+    import jwt
+    from backend import dependencies as d
+    from backend.client_portal import create_client_token
+    staff = jwt.decode(d.create_access_token({"sub": "u1"}), d.JWT_SECRET, algorithms=[d.ALGORITHM])
+    assert abs(staff["exp"] - staff["iat"] - 24 * 3600) <= 1 and abs(staff["iat"] - time.time()) < 5
+    portal = jwt.decode(create_client_token({"portal_id": "p"}), options={"verify_signature": False})
+    assert abs(portal["exp"] - time.time() - 24 * 3600) < 5
+
+
+def test_read_upload_handles_objects_without_sized_read():
+    from backend.upload_limits import read_upload
+
+    class Whole:
+        filename = "x.pdf"
+        async def read(self):
+            return b"z" * 50
+
+    assert run(read_upload(Whole(), 100)) == b"z" * 50
+    assert len(run(read_upload(Whole(), 10))) == 11

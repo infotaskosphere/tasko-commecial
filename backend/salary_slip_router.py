@@ -61,6 +61,7 @@ from reportlab.platypus import (
 
 from backend.dependencies import db, get_current_user, check_module_permission
 from backend.models import User
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger("salary_slip")
 router = APIRouter(prefix="/api/compliance/salary-slips", tags=["Salary Slips"])
@@ -720,7 +721,7 @@ async def preview_employee_import(
     confirmation table before anything is written to the database."""
     await _resolve_company(company_key)  # 404s early if the company_key is bad
 
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     df = _read_employee_file(contents, file.filename or "upload.xlsx")
     if df.empty:
         raise HTTPException(400, "The file has no data rows")
@@ -791,7 +792,7 @@ async def import_employees(
     skip_updates is set — updates ones matched by Employee Code (or Name)."""
     company = await _resolve_company(company_key)
 
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     df = _read_employee_file(contents, file.filename or "upload.xlsx")
     if df.empty:
         raise HTTPException(400, "The file has no data rows")

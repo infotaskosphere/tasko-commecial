@@ -32,6 +32,7 @@ from . import engine as E
 from . import parsers as P
 from .router import (MAX_UPLOAD, ReturnIn, _audit, _get, _now, compute_and_snapshot, draft_reasons, ingest,
                      open_or_create_return)
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gst-annual", tags=["GST Sphere — bulk preparation"])
@@ -227,7 +228,7 @@ async def batch_upload(bid: str, files: List[UploadFile] = File(...), current_us
     routed: Dict[str, List[tuple]] = {}
     unmatched = []
     for f in files:
-        raw = await f.read()
+        raw = await read_upload(f, 500 * 1024 * 1024, refuse=True)
         for path, content in _expand(f.filename or "file", raw):
             rid = _route(path, content, known)
             if rid:

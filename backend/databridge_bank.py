@@ -21,6 +21,7 @@ from backend import databridge_tally as dt
 from backend.databridge_common import check_fy, db, get_client, get_settings, now_iso, require_use, rule_for, save_rule, uid
 from backend.dependencies import get_current_user
 from backend.models import User
+from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/databridge/bank", tags=["Databridge"])
 
@@ -128,7 +129,7 @@ async def read_statement(
     bank_ledger = re.sub(r"\s+", " ", bank_ledger or "").strip()
     if not bank_ledger:
         raise HTTPException(400, "Choose the bank ledger this statement belongs to.")
-    contents = await file.read()
+    contents = await read_upload(file, MAX_FILE_BYTES)
     if len(contents) > MAX_FILE_BYTES:
         raise HTTPException(413, f"This file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB.")
     filename = file.filename or "statement"

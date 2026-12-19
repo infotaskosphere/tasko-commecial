@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 from backend.dependencies import db, get_current_user, build_client_query
 from backend.models import User
+from backend.upload_limits import read_upload
 
 logger   = logging.getLogger(__name__)
 router   = APIRouter(prefix="/gst-reconciliation", tags=["gst-reconciliation"])
@@ -475,7 +476,7 @@ async def extract_portal_metadata(
 ):
     """Extract period, taxpayer GSTIN, and trade name from a GSTR-2B Excel header.
     Used by the frontend to auto-populate the reconciliation form."""
-    pb   = await portal_file.read()
+    pb   = await read_upload(portal_file, refuse=True)
     meta = _extract_portal_metadata(pb, portal_file.filename or "portal.xlsx")
 
     # If we got a GSTIN but no name, try a live lookup
@@ -983,7 +984,7 @@ async def reconcile_files(
     current_user: User=Depends(get_current_user),
 ):
     """Reconcile GSTR-2B vs Purchase Register with AI insights, fuzzy matching & ITC analysis."""
-    pb = await portal_file.read(); bb = await books_file.read()
+    pb = await read_upload(portal_file, 20 * 1024 * 1024); bb = await read_upload(books_file, 20 * 1024 * 1024)
     for name,data in [(portal_file.filename,pb),(books_file.filename,bb)]:
         if len(data) > 20*1024*1024:
             raise HTTPException(400, f"File '{name}' exceeds 20 MB limit.")

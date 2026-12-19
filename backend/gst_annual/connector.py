@@ -35,6 +35,7 @@ from backend.models import User
 
 from . import parsers as P
 from .router import _get, _now, _uname, ingest
+from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/gst-annual", tags=["GST Sphere — portal connector"])
 KEY_PREFIX = "gsc_"
@@ -174,7 +175,7 @@ async def connector_upload(files: List[UploadFile] = File(...), x_connector_key:
     results = []
     with tenant_context(key["ctx"]):
         for f in files:
-            content = await f.read()
+            content = await read_upload(f, MAX_FILE)
             results.extend(await receive_portal_file(f.filename or "download", content, user, "extension"))
     return {"results": results}
 

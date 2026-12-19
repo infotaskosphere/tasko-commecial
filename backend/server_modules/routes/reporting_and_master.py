@@ -37,6 +37,7 @@ from backend.lazy_modules import pd  # loads pandas on first use
 import uuid
 from backend.server import IST, api_router, logger  # created in backend/server.py before route modules load
 from backend.server_modules.routes.users_todos_admin import _scope_users_query_by_company
+from backend.upload_limits import read_upload
 rankings_cache = {}
 rankings_cache_time = {}  # per-process cache for staff rankings
 
@@ -512,7 +513,7 @@ async def import_master_data_preview(
             detail="Deployment failed: Only Excel formats (.xlsx, .xls) supported.",
         )
     try:
-        content = await file.read()
+        content = await read_upload(file, refuse=True)
         excel = pd.ExcelFile(BytesIO(content))
         parsed_blueprint = {}
         total_vectors = 0
@@ -542,7 +543,7 @@ async def sync_master_sheets(
             status_code=403, detail="Master Data clearance level 5 required."
         )
     try:
-        content = await file.read()
+        content = await read_upload(file, refuse=True)
         excel = pd.ExcelFile(BytesIO(content))
         sync_results = {"clients": 0, "compliance": 0, "staff": 0}
         now_iso = datetime.now(timezone.utc).isoformat()

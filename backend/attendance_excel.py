@@ -42,6 +42,7 @@ from pydantic import BaseModel
 
 from backend.dependencies import db, get_current_user, get_team_user_ids, get_user_permissions, require_admin
 from backend.models import User
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Attendance Excel"])
@@ -977,7 +978,7 @@ async def import_attendance_excel(
     current_user: User = Depends(require_admin()),
 ):
     """Preview (dry_run, the default) or apply an attendance import. Administrators only."""
-    content = await file.read()
+    content = await read_upload(file, MAX_BYTES)
     try:
         parsed = read_file(file.filename or "attendance.xlsx", content)
     except ImportFileError as exc:

@@ -42,6 +42,7 @@ from typing import Optional
 import csv
 import uuid
 from backend.server import IST, api_router  # created in backend/server.py before route modules load
+from backend.upload_limits import read_upload
 
 async def _assert_task_tenant_references(current_user, assigned_to=None, sub_assignees=None, client_id=None):
     """Reject task relationships that point outside the authenticated company.
@@ -225,7 +226,7 @@ async def import_tasks_from_csv(
 ):
     if file.content_type != "text/csv":
         raise HTTPException(400, "Invalid file type")
-    content = await file.read()
+    content = await read_upload(file, refuse=True)
     content_str = content.decode("utf-8")
     csv_reader = csv.DictReader(StringIO(content_str))
     tasks = []

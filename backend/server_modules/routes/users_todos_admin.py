@@ -40,6 +40,7 @@ import secrets
 import uuid
 from backend.server import IST, api_router, logger  # created in backend/server.py before route modules load
 from backend.server_modules.routes.auth_routes import get_password_hash
+from backend.upload_limits import read_upload
 
 @api_router.post("/todos", response_model=Todo)
 async def create_todo(
@@ -760,7 +761,7 @@ async def import_users(
     from backend.user_import import ImportFileError, run_import
 
     _require_import_admin(current_user)
-    content = await file.read()
+    content = await read_upload(file, 5 * 1024 * 1024)
     try:
         result = await run_import(file.filename or "users.xlsx", content, await _user_import_adapter(current_user),
                                   dry_run=dry_run, activate_new=activate)

@@ -40,6 +40,7 @@ from pydantic import BaseModel
 
 from backend.dependencies import check_module_permission, db
 from backend.models import User
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Invoicing"])
@@ -637,7 +638,7 @@ async def preview_full_import(
     from backend.invoicing import _perm
     if not _perm(current_user):
         raise HTTPException(403, "Access denied")
-    content = await file.read()
+    content = await read_upload(file, refuse=True)
     try:
         return parse_full_workbook(content)
     except ValueError as e:

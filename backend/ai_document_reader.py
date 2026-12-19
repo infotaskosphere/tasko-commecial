@@ -2,6 +2,7 @@ import os, io, base64, asyncio, time, logging
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
 from backend.dependencies import get_current_user, get_user_permissions
 from backend.platform_owner import is_platform_owner
+from backend.upload_limits import read_upload
 
 async def _require_aiweave_access(current_user=Depends(get_current_user)):
     """AIWeave requires an active commercial license for licensees AND an
@@ -290,7 +291,7 @@ async def analyze_document(
     file: UploadFile = File(...),
     current_user=Depends(get_current_user)
 ):
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     filename = file.filename or "uploaded_file"
 
     async def _execute_existing_reader():

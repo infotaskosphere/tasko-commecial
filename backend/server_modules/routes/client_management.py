@@ -42,6 +42,7 @@ from backend.lazy_modules import pd  # loads pandas on first use
 import re
 import uuid
 from backend.server import api_router, logger  # created in backend/server.py before route modules load
+from backend.upload_limits import read_upload
 
 def _client_import_get(row: dict, *aliases: str) -> str:
     """
@@ -81,7 +82,7 @@ async def import_clients_from_csv(
             detail="Only CSV or Excel files are supported (.csv, .xlsx, .xls)",
         )
 
-    content = await file.read()
+    content = await read_upload(file, refuse=True)
 
     rows: list = []
     if filename.endswith(".csv"):

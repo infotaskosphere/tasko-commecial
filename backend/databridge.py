@@ -35,6 +35,7 @@ from backend.databridge_common import (
 from backend.dependencies import build_client_query, get_current_user
 from backend.models import User
 from backend.tally_groups import GROUPS
+from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/databridge", tags=["Databridge"])
 
@@ -373,7 +374,7 @@ async def upload_document(
         raise HTTPException(415, "That is a spreadsheet. Use 'Upload an Excel file' so its columns can be matched.")
     if ext not in INVOICE_EXTS:
         raise HTTPException(415, f"'.{ext}' files cannot be read. Upload a PDF, JPG, PNG or WEBP invoice.")
-    contents = await file.read()
+    contents = await read_upload(file, MAX_FILE_BYTES)
     if len(contents) > MAX_FILE_BYTES:
         raise HTTPException(413, f"This file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB.")
     if not contents:
@@ -595,7 +596,7 @@ async def excel_preview(file: UploadFile = File(...), client_id: str = Form(...)
     require_use(current_user)
     await get_client(current_user, client_id)
     kind = "sales" if kind == "sales" else "purchase"
-    contents = await file.read()
+    contents = await read_upload(file, MAX_FILE_BYTES)
     if len(contents) > MAX_FILE_BYTES:
         raise HTTPException(413, f"This file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB.")
     try:
@@ -700,7 +701,7 @@ async def masters_check(file: UploadFile = File(...), client_id: str = Form(...)
                         current_user: User = Depends(get_current_user)):
     require_use(current_user)
     await get_client(current_user, client_id)
-    contents = await file.read()
+    contents = await read_upload(file, MAX_FILE_BYTES)
     if len(contents) > MAX_FILE_BYTES:
         raise HTTPException(413, "This file is too large.")
     try:

@@ -28,6 +28,7 @@ from typing import List
 import re
 from backend.server import IST, api_router, logger  # created in backend/server.py before route modules load
 from backend.server_modules.routes.document_routes import COMPLIANCE_RULES, MONTH_MAP
+from backend.upload_limits import read_upload
 
 def parse_date_from_text(text: str):
     text = text.strip()
@@ -293,7 +294,7 @@ async def extract_due_dates_from_file(
 ):
     filename = (file.filename or "").lower()
     content_type = file.content_type or ""
-    file_bytes = await file.read()
+    file_bytes = await read_upload(file, refuse=True)
     raw_text = ""
 
     try:

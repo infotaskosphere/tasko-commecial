@@ -22,6 +22,7 @@ from backend.models import User
 from backend.accounting_ai.finix_learning import get_learning_context, record_learning
 from backend.accounting_ai.finix_ai_router import _build_proposal, _can_post, _can_view, _date
 from backend.accounting_ai.finix_access import is_admin_role
+from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/finix/ai", tags=["Finix AI Agent"])
 
@@ -163,7 +164,7 @@ async def agent_inbox_action(payload: InboxActionRequest, current_user: User = D
 
 
 async def _extract_upload(upload: UploadFile) -> dict:
-    raw = await upload.read()
+    raw = await read_upload(upload, refuse=True)
     name = (upload.filename or "upload").lower()
     text = ""
     extraction = "text"

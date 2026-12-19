@@ -166,18 +166,20 @@ function ShareBtn({ file }) {
 // Renders images and PDFs inline; anything else shows a friendly fallback
 // with a direct download action instead of a broken preview.
 function PreviewModal({ file, onClose }) {
+  // The hook runs before the early return so React sees the same hooks on every render.
+  useEffect(() => {
+    if (!file) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
+  }, [file, onClose]);
+
   if (!file) return null;
   const meta = driveIcon(file.mimeType);
   const isImage = PREVIEWABLE_IMAGE.has(file.mimeType);
   const isPdf = PREVIEWABLE_PDF.has(file.mimeType);
   const src = getProxyDownloadUrl(file, { inline: true });
-
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
-    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
-  }, [onClose]);
 
   return (
     <div

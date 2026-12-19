@@ -24,6 +24,7 @@ from backend.dependencies import (
 from backend.data_scope import owner_ids_of, scope_allows
 
 from backend.notifications import create_notification
+from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/leads", tags=["Leads Management"])
 
@@ -301,7 +302,7 @@ async def import_leads(
 ):
     if not file.filename.endswith('.csv'):
         raise HTTPException(status_code=400, detail="Only CSV files allowed")
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     df = pd.read_csv(BytesIO(contents))
     return {"message": f"Imported {len(df)} leads (processing logic pending)"}
 

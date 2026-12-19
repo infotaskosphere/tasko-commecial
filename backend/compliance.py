@@ -19,6 +19,7 @@ from backend.invoicing import (
     sync_invoice_journal_entry,
     recalculate_invoice_accounting,
 )
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/compliance", tags=["compliance"])
@@ -902,7 +903,7 @@ async def preview_excel(
     current_user: User = Depends(check_module_permission("compliance", "create")),
 ):
     """Return columns + first 10 rows so the frontend can map columns before import."""
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     df = _read_file(contents, file.filename or "upload.xlsx")
     df.columns = [str(c).strip() for c in df.columns]
     df = df.where(pd.notnull(df), None)          # NaN → None
@@ -939,7 +940,7 @@ async def import_from_excel(
     if not cm:
         raise HTTPException(404, "Compliance not found")
 
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     df = _read_file(contents, file.filename or "upload.xlsx")
     df.columns = [str(c).strip() for c in df.columns]
 

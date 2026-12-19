@@ -568,6 +568,8 @@ export const MOCK_COMPLIANCE = [
 ];
 
 export function handleMockRoute(method, url, data) {
+  // Several handlers below read the request body as requestData; it was never defined.
+  const requestData = data && typeof data === "object" ? data : {};
   const cleanPath = (url || "").replace(/^https?:\/\/[^/]+/, "");
   const normUrl = (cleanPath.startsWith("/api") ? cleanPath.slice(4) : cleanPath).split("?")[0] || "/";
 

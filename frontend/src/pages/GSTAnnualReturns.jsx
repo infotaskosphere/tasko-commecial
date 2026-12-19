@@ -1746,7 +1746,7 @@ function ReviewGrid({ rows, form, rid, colLabels, onChanged, onDrill, mode }) {
       await onChanged();
     } catch (e) { toast.error(errText(e, 'Could not save the figure.')); } finally { setSaving(''); }
   };
-  const useSide = async (row, side) => {
+  const applySide = async (row, side) => {
     const src = row[side] || {};
     setSaving(row.id);
     try {
@@ -1802,7 +1802,7 @@ function ReviewGrid({ rows, form, rid, colLabels, onChanged, onDrill, mode }) {
                       <td className={`px-2 py-1 text-[10px] font-semibold ${tone}`}>{l}</td>
                       {cols.map((c) => <td key={c} className={`px-2.5 py-1 text-[11px] ${num} text-slate-500`}>{r.cols.includes(c) && r[k] ? fmt(r[k][c]) : ''}</td>)}
                       <td className="px-1.5 py-1 whitespace-nowrap">
-                        {r.editable && differs(r) && <button className="text-[10px] text-indigo-600 hover:underline" disabled={!!saving} onClick={() => useSide(r, k)}>use</button>}
+                        {r.editable && differs(r) && <button className="text-[10px] text-indigo-600 hover:underline" disabled={!!saving} onClick={() => applySide(r, k)}>use</button>}
                       </td>
                     </tr>
                   ))}

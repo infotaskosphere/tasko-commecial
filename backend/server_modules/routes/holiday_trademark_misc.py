@@ -29,6 +29,7 @@ from typing import Optional
 import re
 import uuid
 from backend.server import IST, api_router, app, logger  # created in backend/server.py before route modules load
+from backend.upload_limits import read_upload
 
 # ==================== HOLIDAY ROUTES ====================
 @api_router.get("/holidays", response_model=list[HolidayResponse])
@@ -402,7 +403,7 @@ async def extract_holidays_from_pdf(
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
-    content = await file.read()
+    content = await read_upload(file, refuse=True)
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
@@ -689,7 +690,7 @@ async def extract_trademark_notice(
     if not filename.endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
-    content = await file.read()
+    content = await read_upload(file, refuse=True)
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 

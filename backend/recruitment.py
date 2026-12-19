@@ -35,6 +35,7 @@ from bson import ObjectId
 
 from backend.dependencies import db, get_current_user, create_audit_log, _get_perm
 from backend.governance_core import has_action_access
+from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/recruitment", tags=["Recruitment"])
 logger = logging.getLogger(__name__)
@@ -985,7 +986,7 @@ async def parse_resume(
     For scanned PDFs (no text layer), uses Groq vision to directly extract
     structured fields from page images, bypassing unreliable text extraction."""
     assert_can_manage(current_user)
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     filename = file.filename or "resume"
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 

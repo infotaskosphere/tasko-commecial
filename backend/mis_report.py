@@ -51,6 +51,7 @@ from backend.models import User, ClientCreate
 from backend.mis_doc_readers import read_document, ParsedDocument
 from backend.mis_gst_parser import parse_gst_tables, gst_summary
 from backend.mis_exports import build_pdf_report, build_word_report, build_excel_workbook
+from backend.upload_limits import read_upload
 
 
 logger = logging.getLogger(__name__)
@@ -658,7 +659,7 @@ async def upload_mis_document(
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
 
-    file_bytes = await file.read()
+    file_bytes = await read_upload(file, refuse=True)
     filename = file.filename or "upload"
     upload_id = str(uuid.uuid4())
     parsed_rows: List[Dict[str, Any]] = []

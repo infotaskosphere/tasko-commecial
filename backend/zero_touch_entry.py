@@ -73,6 +73,7 @@ from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.ai.vendor_mapper import find_best_vendor_match
 from backend import accounting_core as ac
+from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/api/zte", tags=["Zero-Touch Entry Engine"])
 
@@ -782,7 +783,7 @@ async def upload_and_process(
     raise HTTPException(410, "Zero Touch has moved into Purchase: upload the bill in Purchase. Pending documents are listed there.")
     if not _perm_post(current_user):
         raise HTTPException(403, "Access denied. Request access from your admin in Permission Governance.")
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     if not contents:
         raise HTTPException(422, "Empty file.")
     # Extracts, matches the company (AI-assisted for multi-company setups),

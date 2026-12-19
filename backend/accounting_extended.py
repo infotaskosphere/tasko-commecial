@@ -69,6 +69,7 @@ from backend.modules.finix_ai.accounting.models_extended import OpeningBalanceLi
 
 from backend.models import User
 from backend.accounting_core import get_default_account_id
+from backend.upload_limits import read_upload
 
 router = APIRouter(tags=["Accounting Extended"])
 
@@ -1116,7 +1117,7 @@ async def upload_bank_statement(
     if not _can_manage(current_user):
         raise HTTPException(403, "Access denied.")
 
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     rows = _parse_bank_statement(contents, file.filename or "statement.csv")
     if not rows:
         raise HTTPException(400, "Could not parse bank statement. Ensure it is CSV or Excel with date/narration/debit/credit columns.")

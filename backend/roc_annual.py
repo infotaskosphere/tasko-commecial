@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from backend.live_collection import LiveCollection
 from backend.dependencies import check_module_permission, db
 from backend.models import User
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger("roc_annual")
 router = APIRouter(prefix="/roc-sphere", tags=["roc-sphere"])
@@ -197,7 +198,7 @@ async def _read_upload(f: Optional[UploadFile], exts: Tuple[str, ...]) -> Option
         return None
     if not f.filename.lower().endswith(exts):
         raise HTTPException(400, f"{f.filename}: use {' or '.join(exts)}")
-    raw = await f.read()
+    raw = await read_upload(f, MAX_FILE)
     if len(raw) > MAX_FILE:
         raise HTTPException(400, f"{f.filename}: larger than 15 MB")
     return raw

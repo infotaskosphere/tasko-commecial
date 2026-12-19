@@ -40,6 +40,7 @@ import uuid
 
 from backend import file_store as _file_store
 from backend.server import IST, PROOF_UPLOAD_DIR, api_router, logger  # created in backend/server.py before route modules load
+from backend.upload_limits import read_upload
 
 def get_real_client_ip(request: Request):
     x_forwarded_for = request.headers.get("x-forwarded-for")
@@ -1325,7 +1326,7 @@ async def upload_attendance_proof(
                 status_code=400,
                 detail=f"File '{photo.filename}' is not an allowed image type",
             )
-        contents = await photo.read()
+        contents = await read_upload(photo, MAX_FILE_SIZE_MB * 1024 * 1024)
         if len(contents) > MAX_FILE_SIZE_MB * 1024 * 1024:
             raise HTTPException(
                 status_code=413,
@@ -1355,7 +1356,7 @@ async def upload_attendance_proof(
                 status_code=400,
                 detail=f"File '{doc.filename}' is not an allowed document type",
             )
-        contents = await doc.read()
+        contents = await read_upload(doc, MAX_FILE_SIZE_MB * 1024 * 1024)
         if len(contents) > MAX_FILE_SIZE_MB * 1024 * 1024:
             raise HTTPException(
                 status_code=413,

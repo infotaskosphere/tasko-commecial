@@ -24,7 +24,6 @@ from fastapi import (
     Depends,
     HTTPException,
     Query,
-    status,
     BackgroundTasks,
     UploadFile,
     File,
@@ -56,6 +55,7 @@ from backend.google_drive_service import (
 # ═══════════════════════════════════════════════════════════
 
 from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
+from backend.upload_limits import read_upload
 
 try:
     import openpyxl
@@ -1959,7 +1959,7 @@ async def parse_vyp_file(
     tmp_path = None
     try:
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".vyp")
-        tmp.write(await file.read())
+        tmp.write(await read_upload(file, 100 * 1024 * 1024, refuse=True))
         tmp.close()
         tmp_path = tmp.name
 
@@ -2006,7 +2006,7 @@ async def parse_backup_file(
     tmp_path = None
     try:
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
-        content = await file.read()
+        content = await read_upload(file, refuse=True)
         tmp.write(content)
         tmp.close()
         tmp_path = tmp.name
@@ -3435,7 +3435,7 @@ async def _read_purchase_upload(file: UploadFile, current_user: User, company_id
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in _PURCHASE_FILE_TYPES:
         raise HTTPException(400, "Unsupported file type. Upload PDF, image, TXT, or CSV invoices.")
-    contents = await file.read()
+    contents = await read_upload(file, _PURCHASE_MAX_BYTES)
     if not contents:
         raise HTTPException(400, "Uploaded file is empty")
     if len(contents) > _PURCHASE_MAX_BYTES:
@@ -4190,7 +4190,7 @@ async def upload_gstr2b_purchases(
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in {"xlsx", "xls"}:
         raise HTTPException(400, "Please upload the GSTR-2B Excel file downloaded from the GST portal (.xlsx or .xls).")
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     if not contents:
         raise HTTPException(400, "Uploaded file is empty")
 

@@ -14,6 +14,7 @@ from backend.lazy_modules import pd  # loads pandas on first use
 import io
 from backend.dependencies import db, get_current_user, require_admin, check_module_permission
 from backend.models import User
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 
@@ -683,7 +684,7 @@ async def bulk_import_passwords(
 ):
     if not _can_edit(current_user):
         raise HTTPException(403, "You do not have permission to bulk import passwords")
-    contents = await file.read()
+    contents = await read_upload(file, refuse=True)
     file_like_object = io.BytesIO(contents)
     df = None
     fname = file.filename or ""

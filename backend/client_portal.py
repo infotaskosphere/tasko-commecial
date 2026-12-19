@@ -50,6 +50,7 @@ from backend.auth_password_reset import _send_otp_email, _enforce_otp_rate_limit
 # CLIENT-facing endpoints, which authenticate separately via
 # get_current_portal_client and must stay reachable by actual clients.
 from backend.governance_core import require_page
+from backend.upload_limits import read_upload
 _client_portal_guard = require_page("taskosphere", "can_view_client_portal")
 
 logger = logging.getLogger(__name__)
@@ -80,7 +81,7 @@ DRIVE_UPLOAD_SEMAPHORE = asyncio.Semaphore(1)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # ── JWT helper (shared secret with main app) ──────────────────────────────
-def create_client_token(data: dict, expires_minutes: int = 60 * 24 * 7) -> str:
+def create_client_token(data: dict, expires_minutes: int = 60 * 24) -> str:  # 24 hours (was 7 days)
     expire = datetime.now(timezone.utc) + timedelta(minutes=expires_minutes)
     return jwt.encode({**data, "exp": expire, "sub_type": "client"}, SECRET_KEY, algorithm=ALGORITHM)
 
@@ -1439,7 +1440,7 @@ async def upload_portal_logo(
     if content_type not in ALLOWED_LOGO_TYPES:
         raise HTTPException(400, "Logo must be a PNG, JPG, WEBP or SVG image.")
 
-    contents = await file.read()
+    contents = await read_upload(file, MAX_LOGO_SIZE_BYTES)
     if len(contents) > MAX_LOGO_SIZE_BYTES:
         raise HTTPException(413, f"Logo must be smaller than {MAX_LOGO_SIZE_BYTES // 1_000_000} MB.")
 
@@ -2724,7 +2725,7 @@ async def classify_document_endpoint(
     if not subfolders:
         subfolders = list(DEFAULT_SUBFOLDERS)
 
-    file_bytes = await file.read()
+    file_bytes = await read_upload(file, 100 * 1024 * 1024, refuse=True)
     mime = file.content_type or "application/octet-stream"
     result = await _ai_classify_document(filename, file_bytes, mime, subfolders)
     return {"filename": filename, **result}
@@ -2782,7 +2783,7 @@ async def smart_bulk_upload(
     results = []
     import mimetypes
     for uf in files:
-        file_bytes = await uf.read()
+        file_bytes = await read_upload(uf, 100 * 1024 * 1024, refuse=True)
         info = class_map.get(uf.filename, {})
         # Admin override takes priority; fall back to AI suggestion; then root
         dest_folder_name = (info.get("override_folder") or info.get("suggested_folder") or "").strip()

@@ -28,6 +28,7 @@ from . import engine as E
 from . import exports as X
 from . import parsers as P
 from . import tables as T
+from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gst-annual", tags=["GST Sphere — GSTR-9 / 9C"])
@@ -258,7 +259,7 @@ async def ingest(rid: str, items: List[tuple], user: Any, hint: Optional[str] = 
 async def upload(rid: str, files: List[UploadFile] = File(...), doc_type: str = Form(""), unit: str = Form(""),
                  current_user: User = Depends(get_current_user)):
     chosen = unit_from_choice(unit)
-    items = [(f.filename or "file", await f.read()) for f in files]
+    items = [(f.filename or "file", await read_upload(f, MAX_UPLOAD)) for f in files]
     return {"documents": await ingest(rid, items, current_user, doc_type, unit=chosen)}
 
 
