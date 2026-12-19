@@ -168,7 +168,7 @@ def test_a_failure_is_not_taken_as_no_picture_and_is_retried_after_a_few_minutes
     assert ask(api, env, [person(3)])[person(3)]
 
 
-@pytest.mark.parametrize("answer", [
+@pytest.mark.parametrize("n,answer", enumerate([
     {"found": True, "mime": "text/html", "b64": base64.b64encode(b"<script>x</script>").decode()},
     {"found": True, "mime": "image/svg+xml", "b64": base64.b64encode(b"<svg/>").decode()},
     {"found": True, "mime": "image/jpeg", "b64": "%%%not base64%%%"},
@@ -176,9 +176,9 @@ def test_a_failure_is_not_taken_as_no_picture_and_is_retried_after_a_few_minutes
     {"found": True, "mime": "image/jpeg", "b64": base64.b64encode(b"x" * (400 * 1024 + 1)).decode()},
     {"found": False, "reason": "error"},
     "garbage",
-])
-def test_an_answer_that_is_not_a_small_picture_is_never_kept(api, env, bridge, answer):
-    jid = person(50 + abs(hash(str(answer))) % 40)
+]))
+def test_an_answer_that_is_not_a_small_picture_is_never_kept(api, env, bridge, n, answer):
+    jid = person(50 + n)  # one contact per case; hash() changes per run and made cases share a contact
     receive(api, jid)
     bridge.answers[jid] = answer
     assert ask(api, env, [jid]) == {}

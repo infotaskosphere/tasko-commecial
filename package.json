@@ -13,5 +13,9 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
+  },
+  "overrides": {
+    "dompurify": "^3.5.0",
+    "engine.io-client": "^6.6.9"
   }
 }
