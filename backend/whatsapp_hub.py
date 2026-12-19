@@ -1508,7 +1508,7 @@ async def hub_inbox(
             "last_message_at": _ts(c.get("last_message_at")),
             "unread_count":    c.get("unread_count", 0),
             "session_id":      c.get("session_id"),
-            "profile_pic_url": c.get("profile_pic_url"),
+            "profile_pic_url": _avatar_url(c),
             "archived":        bool(c.get("archived")),
             "starred":         bool(c.get("starred")),
             "favorite":        _is_favorite(c, current_user),
@@ -1583,6 +1583,145 @@ async def hub_contact_profile_pic(
         raise
     except Exception as e:
         return {"url": None, "error": str(e)}
+
+
+# ── Profile pictures ─────────────────────────────────────────────────────────
+# The page asks for the pictures of the chats on screen. A picture is fetched from WhatsApp once, kept with the company's
+# data (like a photo in a chat) and shown through the same signed, cacheable link, so WhatsApp is not asked again every
+# time the page opens, and the picture does not vanish when WhatsApp's own link expires.
+
+_AVATAR_FRESH      = 7 * 86400     # a kept picture is looked up again after a week
+_AVATAR_NONE_FRESH = 2 * 86400     # "no picture" or "hidden from us" is asked again after two days
+_AVATAR_RETRY      = 10 * 60       # after a failure, wait a little before asking again
+_AVATAR_BATCH      = 15            # chats per request
+_AVATAR_BUDGET     = 25.0          # seconds one request may spend asking the bridge
+_AVATAR_GAP        = 0.25          # a short pause between questions to WhatsApp
+_AVATAR_MAX        = 400 * 1024
+_AVATAR_MIMES      = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+_AVATAR_GATE       = asyncio.Semaphore(1)   # one picture question to the bridge at a time
+
+
+def _avatar_url(contact: Optional[dict]) -> Optional[str]:
+    ref = (contact or {}).get("avatar_ref")
+    sid = str((contact or {}).get("session_id") or "")
+    if isinstance(ref, dict) and ref.get("name") and sid:
+        return _signed_media_url(sid, str(ref["name"]))
+    return None
+
+
+def _avatar_needs_asking(contact: dict, now: float) -> str:
+    """'fresh' (use what is kept), 'wait' (it failed a moment ago) or 'ask'."""
+    if float(contact.get("avatar_retry_after") or 0) > now:
+        return "wait"
+    checked = contact.get("avatar_checked")
+    if checked is None:
+        return "ask"
+    limit = _AVATAR_FRESH if contact.get("avatar_ref") else _AVATAR_NONE_FRESH
+    return "fresh" if now - float(checked) < limit else "ask"
+
+
+async def _fetch_avatar(contact: dict, company_id: Optional[str]) -> str:
+    """Ask the bridge for one chat's picture and keep the answer. Returns 'kept', 'none' or 'error'."""
+    from urllib.parse import quote
+    from backend.whatsapp_integration import _bridge_get
+    db = _db()
+    jid, sid, now = str(contact["jid"]), str(contact.get("session_id") or ""), time.time()
+    if not sid:
+        return "error"
+
+    async def _retry_later() -> str:
+        await db["whatsapp_hub_contacts"].update_one({"_id": contact["_id"]}, {"$set": {"avatar_retry_after": now + _AVATAR_RETRY}})
+        return "error"
+
+    try:
+        answer = await _bridge_get(f"/sessions/{quote(sid, safe='')}/contacts/{quote(jid, safe='')}/profile-pic-image", retries=1)
+    except Exception:
+        return await _retry_later()
+    if not isinstance(answer, dict):
+        return await _retry_later()
+
+    if answer.get("found"):
+        mime = str(answer.get("mime") or "").split(";")[0].strip().lower()
+        try:
+            data = base64.b64decode(str(answer.get("b64") or ""), validate=True)
+        except Exception:
+            data = b""
+        if mime not in _AVATAR_MIMES or not data or len(data) > _AVATAR_MAX:
+            return await _retry_later()
+        digest = hashlib.sha1(data).hexdigest()
+        ref = contact.get("avatar_ref") if isinstance(contact.get("avatar_ref"), dict) else None
+        if not (ref and ref.get("sha1") == digest and ref.get("name")):        # a picture that did not change is not kept twice
+            from backend import file_store
+            name = "avatar__" + re.sub(r"[^\w\-]", "_", jid)[:150] + _AVATAR_MIMES[mime]
+            try:
+                await file_store.put_file(data, name=name, content_type=mime, company_id=company_id or None,
+                                          kind=_MEDIA_KIND, session_id=sid, message_id=f"avatar:{jid}")
+            except Exception:
+                logger.warning("WA Hub: could not keep a profile picture (%s)", name, exc_info=True)
+                return await _retry_later()
+            ref = {"name": name, "mime": mime, "size": len(data), "sha1": digest}
+        await db["whatsapp_hub_contacts"].update_one(
+            {"_id": contact["_id"]},
+            {"$set": {"avatar_ref": ref, "avatar_checked": now}, "$unset": {"avatar_retry_after": ""}})
+        contact["avatar_ref"] = ref
+        return "kept"
+
+    if answer.get("reason") == "none":
+        await db["whatsapp_hub_contacts"].update_one(
+            {"_id": contact["_id"]},
+            {"$set": {"avatar_checked": now}, "$unset": {"avatar_ref": "", "avatar_retry_after": ""}})
+        contact.pop("avatar_ref", None)
+        return "none"
+    return await _retry_later()
+
+
+@router.post("/avatars")
+async def hub_avatars(request: Request, current_user: User = Depends(get_current_user)):
+    """Profile pictures for the chats the page is showing. Body: {"jids": [...]}. Answers {"avatars": {jid: link or null}};
+    a chat that could not be asked just now is left out, so the page asks again later."""
+    if not await _has_hub_access(current_user):
+        raise HTTPException(403, "You do not have WhatsApp Hub access.")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    asked = body.get("jids") if isinstance(body, dict) else None
+    jids: List[str] = []
+    for j in asked if isinstance(asked, list) else []:
+        if isinstance(j, str) and 3 <= len(j) <= 120 and "@" in j and j not in jids:
+            jids.append(j)
+        if len(jids) >= _AVATAR_BATCH:
+            break
+    if not jids:
+        return {"avatars": {}}
+
+    rows = await _db()["whatsapp_hub_contacts"].find({"jid": {"$in": jids}}).to_list(length=len(jids) * 4)
+    contacts: Dict[str, dict] = {}
+    for r in rows:
+        contacts.setdefault(r["jid"], r)
+
+    now, out, todo = time.time(), {}, []
+    for jid in jids:
+        c = contacts.get(jid)
+        if c is None:
+            out[jid] = None                            # not a chat of this company: nothing to show
+        elif _avatar_needs_asking(c, now) == "ask":
+            todo.append(c)
+        else:
+            out[jid] = _avatar_url(c)
+
+    if todo:
+        from backend.tenant_runtime import authenticated_company_id
+        company_id = authenticated_company_id()
+        deadline = time.monotonic() + _AVATAR_BUDGET
+        async with _AVATAR_GATE:
+            for c in todo:
+                if time.monotonic() > deadline:
+                    break
+                if await _fetch_avatar(c, company_id) != "error":
+                    out[c["jid"]] = _avatar_url(c)
+                await asyncio.sleep(_AVATAR_GAP)
+    return {"avatars": out}
 
 
 # ── Conversation ─────────────────────────────────────────────────────────────
@@ -1672,6 +1811,9 @@ async def hub_conversation(
     if shown is not None:
         shown.pop("favorited_by", None)               # other people's favourites are private
         shown["favorite"] = _is_favorite(contact, current_user)
+        for internal in ("avatar_ref", "avatar_checked", "avatar_retry_after"):
+            shown.pop(internal, None)
+        shown["profile_pic_url"] = _avatar_url(contact)
 
     return {
         "contact":  shown,

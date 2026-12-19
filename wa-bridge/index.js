@@ -42,6 +42,7 @@ const { createQueue } = require("./push_queue");
 const { listPersistedSessions } = require("./session_dirs");
 const nameStore = require("./name_store");
 const { classify } = require("./message_content");
+const { profilePicture } = require("./profile_picture");
 
 // Big pushes to the backend (chat history, groups, contact names) go through this queue, one at a time with a short
 // pause. When a number is linked WhatsApp sends its whole history in a dozen or more pieces at once; pushing all of
@@ -1222,6 +1223,21 @@ app.get("/sessions/:id/contacts/:jid/profile-pic", async (req, res) => {
     res.json({ url: url || null, jid });
   } catch (e) {
     res.json({ url: null, jid: req.params.jid, error: e.message });
+  }
+});
+
+// The picture itself (not a link that expires), for the backend to keep. Asked for one chat at a time.
+app.get("/sessions/:id/contacts/:jid/profile-pic-image", async (req, res) => {
+  const s = sessions[req.params.id];
+  if (!s || s.status !== "connected" || !s.socket)
+    return res.status(503).json({ error: "Session not connected" });
+  try {
+    let jid = decodeURIComponent(req.params.jid);
+    if (!jid.includes("@")) jid = `${jid}@s.whatsapp.net`;
+    jid = resolveJid(req.params.id, jid);
+    res.json(await profilePicture(s.socket, jid));
+  } catch (e) {
+    res.json({ found: false, reason: "error", error: e.message });
   }
 });
 

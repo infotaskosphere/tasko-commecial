@@ -185,23 +185,102 @@ function fmtFileSize(bytes) {
 
 const picCache = {};
 
-// ── Avatar — shows colored initials only (no profile-pic API calls) ────────────
-// Profile-pic fetching is disabled to prevent flooding the backend with hundreds
-// of concurrent requests on page load, which caused 503 errors for all other
-// endpoints including the inbox. Re-enable once the bridge is stable.
+// ── Avatar — the chat's profile picture, or coloured initials when it has none ──────────────
+// Pictures used to be switched off, because asking for hundreds at once on page load flooded the backend (503s for every
+// other call). They now come the careful way: only for chats whose avatar is on screen, at most 15 per request, one request
+// at a time, and the server keeps each picture so it asks WhatsApp only once.
+const avatarStore = {
+  urls: new Map(),        // chat id -> link of the kept picture
+  tried: new Map(),       // chat id -> when it was asked for (not asked again for 5 minutes)
+  queue: new Set(),
+  watchers: new Map(),    // chat id -> functions to call when its answer arrives
+  timer: null,
+  busy: false,
+};
+
+function avatarWatch(jid, fn) {
+  if (!avatarStore.watchers.has(jid)) avatarStore.watchers.set(jid, new Set());
+  avatarStore.watchers.get(jid).add(fn);
+  return () => {
+    const set = avatarStore.watchers.get(jid);
+    if (!set) return;
+    set.delete(fn);
+    if (!set.size) avatarStore.watchers.delete(jid);
+  };
+}
+
+async function flushAvatars() {
+  avatarStore.timer = null;
+  if (avatarStore.busy || !avatarStore.queue.size) return;
+  const batch = [...avatarStore.queue].slice(0, 15);
+  batch.forEach(j => { avatarStore.queue.delete(j); avatarStore.tried.set(j, Date.now()); });
+  avatarStore.busy = true;
+  try {
+    const { data } = await api.post('/whatsapp/hub/avatars', { jids: batch });
+    const answers = data?.avatars || {};
+    for (const jid of batch) {
+      if (jid in answers) {
+        if (answers[jid]) avatarStore.urls.set(jid, answers[jid]);
+        avatarStore.watchers.get(jid)?.forEach(fn => fn());
+      } else {
+        avatarStore.tried.delete(jid);      // the server could not ask just now: ask again when it is seen again
+      }
+    }
+  } catch {
+    batch.forEach(j => avatarStore.tried.delete(j));
+  } finally {
+    avatarStore.busy = false;
+    if (avatarStore.queue.size && !avatarStore.timer) avatarStore.timer = setTimeout(flushAvatars, 250);
+  }
+}
+
+function requestAvatar(jid) {
+  const when = avatarStore.tried.get(jid);
+  if (when && Date.now() - when < 5 * 60 * 1000) return;
+  avatarStore.queue.add(jid);
+  if (!avatarStore.timer && !avatarStore.busy) avatarStore.timer = setTimeout(flushAvatars, 250);
+}
+
+function useAvatarPicture(jid, given) {
+  const [, tick] = useState(0);
+  const [broken, setBroken] = useState(null);   // a link that failed to load (it had expired)
+  const holder = useRef(null);
+  useEffect(() => avatarWatch(jid, () => tick(n => n + 1)), [jid]);
+  const link = given || avatarStore.urls.get(jid) || null;
+  useEffect(() => {
+    if (link || !jid) return undefined;
+    const el = holder.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { requestAvatar(jid); return undefined; }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting)) { io.disconnect(); requestAvatar(jid); }
+    }, { rootMargin: '150px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [jid, link]);
+  return {
+    holder,
+    src: link && link !== broken ? mediaSrc(link) : null,
+    onBroken: () => { setBroken(link); avatarStore.urls.delete(jid); },
+  };
+}
+
 function Avatar({ jid, name, size=49, isGrp=false, url=null, style:extra={} }) {
   const bg = avatarColor(jid);
   const r  = isGrp ? '38%' : '50%';
+  const pic = useAvatarPicture(jid, url);
 
   return (
-    <div style={{ width:size, height:size, borderRadius:r, overflow:'hidden',
+    <div ref={pic.holder} style={{ width:size, height:size, borderRadius:r, overflow:'hidden',
       flexShrink:0, background:bg,
       display:'flex', alignItems:'center', justifyContent:'center',
       color:'#fff', fontWeight:700, fontSize:Math.round(size*0.36),
       cursor:'pointer', userSelect:'none', ...extra }}>
-      {isGrp
-        ? <Users size={Math.round(size*0.44)} color='#fff'/>
-        : initials(name)
+      {pic.src
+        ? <img src={pic.src} alt='' draggable={false} onError={pic.onBroken}
+            style={{ width:'100%', height:'100%', objectFit:'cover', display:'block' }}/>
+        : isGrp
+          ? <Users size={Math.round(size*0.44)} color='#fff'/>
+          : initials(name)
       }
     </div>
   );
