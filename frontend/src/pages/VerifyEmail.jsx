@@ -28,7 +28,8 @@ export default function VerifyEmail() {
     setVerifying(true);
     setError(null);
     try {
-      const res = await api.post("/auth/verify-email", { token: tokenVal });
+      // The server verifies with GET /auth/verify-email?token=… (POST is not a route there).
+      const res = await api.get("/auth/verify-email", { params: { token: tokenVal } });
       setVerified(true);
       toast.success(res.data?.message || "Email verified successfully!");
     } catch (err) {

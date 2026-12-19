@@ -341,27 +341,9 @@ const DriveUploadBtn = ({ invoiceId, invoiceNo, invoice, companies }) => {
       const invoiceSlug = (invoiceNo || '').replace(/[/\s]/g, '_');
       const filename = clientSlug ? `${clientSlug}_${invoiceSlug}.pdf` : `Invoice_${invoiceSlug}.pdf`;
 
-      // 4. PRIMARY: Try backend HTML-to-PDF endpoint (uses headless browser = identical to print)
-      //    This is the PREFERRED path — produces 100% identical output to browser print
-      try {
-        const htmlResponse = await api.post(`/invoices/${invoiceId}/upload-html-to-drive`, {
-          html_content: html,
-          filename,
-        });
-
-        if (htmlResponse.data?.drive_link) {
-          toast.success('Saved to Google Drive ✅ (identical to Print PDF)');
-          if (window.confirm('Open in Google Drive?')) {
-            window.open(htmlResponse.data.drive_link, '_blank');
-          }
-          return;
-        }
-      } catch (htmlErr) {
-        // Backend doesn't support HTML endpoint — fall through to canvas method
-        console.warn('HTML-to-PDF endpoint not available, using canvas fallback:', htmlErr.message);
-      }
-
-      // 5. FALLBACK: Use html2canvas with improved settings to minimize difference from print
+      // 4. The server has no HTML-to-PDF route (POST /invoices/{id}/upload-html-to-drive answered 404 on every
+      //    save), so the PDF is drawn here and sent to /invoices/{id}/upload-pdf-to-drive.
+      // 5. Use html2canvas with improved settings to minimize difference from print
       //    Key improvements over old code:
       //    - scale:3 (instead of 2) for sharper text closer to print quality
       //    - useCORS:true for external images (QR codes, logos)

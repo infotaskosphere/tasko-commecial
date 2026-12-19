@@ -1438,7 +1438,7 @@ function SmartConnectOne({ portalUsers, loading, isDark, isAdmin }) {
     setSearching(true);
     setSearchResults(null);
     try {
-      const res = await api.get('/client-portal/drive/search-folders', { params: { query: searchQuery.trim() } });
+      const res = await api.get('/client-portal/drive/admin/search-folders', { params: { query: searchQuery.trim() } });
       setSearchResults(res.data?.folders || []);
     } catch (err) {
       toast.error(err?.response?.data?.detail || 'Search failed');

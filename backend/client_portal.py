@@ -22,7 +22,7 @@ import tempfile
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 import io
 from pydantic import BaseModel, EmailStr, Field
@@ -42,7 +42,7 @@ from backend.models import User
 from backend.platform_owner import is_platform_owner
 # Reuse the same Brevo-backed OTP emailer the main-app forgot-password flow
 # uses, so client portal password resets need no separate email infra.
-from backend.auth_password_reset import _send_otp_email
+from backend.auth_password_reset import _send_otp_email, _enforce_otp_rate_limit, _hash_reset_token
 # Client Portal Manager lives under the Taskosphere tab and is admin-granted
 # per user (see MODULE_HIERARCHY["taskosphere"] in backend/models.py). This
 # guard is applied to every STAFF-facing endpoint below (the ones that take
@@ -482,6 +482,8 @@ async def update_portal_user(
 
 import csv
 import secrets as _secrets
+
+PORTAL_RESET_MAX_ATTEMPTS = 5  # wrong codes before a reset code is cancelled
 import string as _string
 
 _PWD_ALPHABET = _string.ascii_uppercase + _string.ascii_lowercase + _string.digits
@@ -726,7 +728,9 @@ async def get_share_link(
 # ═══════════════════════════════════════════════════════════════════════════
 
 @router.post("/login")
-async def client_portal_login(body: PortalLoginRequest):
+async def client_portal_login(body: PortalLoginRequest, request: Request):
+    # Same throttle as staff sign-in: by client IP + username, so passwords cannot be guessed by script.
+    await _enforce_otp_rate_limit(request, f"portal-login:{body.username}", limit_per_minute=10)
     # Enforce the same status at the API boundary. This prevents direct/API
     # login bypass when the public login page is stale or has not yet polled.
     portal_status = await _get_portal_status()
@@ -767,8 +771,9 @@ async def client_portal_login(body: PortalLoginRequest):
 # ═══════════════════════════════════════════════════════════════════════════
 
 @router.post("/forgot-password")
-async def portal_forgot_password(body: PortalForgotPasswordRequest):
+async def portal_forgot_password(body: PortalForgotPasswordRequest, request: Request):
     identifier = body.username.strip().lower()
+    await _enforce_otp_rate_limit(request, f"portal-forgot:{identifier}", limit_per_minute=3)
     portal_user = await db.client_portal_users.find_one(
         {"$or": [{"portal_username": identifier}, {"email": identifier}]},
         {"_id": 0},
@@ -792,7 +797,9 @@ async def portal_forgot_password(body: PortalForgotPasswordRequest):
             await db.client_portal_reset_tokens.insert_one({
                 "portal_user_id": portal_user["id"],
                 "portal_username": portal_user["portal_username"],
-                "token": otp,
+                # stored hashed, like staff reset codes; the plain code exists only in the email
+                "token_hash": _hash_reset_token(otp),
+                "attempts": 0,
                 "expires_at": expires_at,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             })
@@ -844,8 +851,9 @@ async def portal_forgot_password(body: PortalForgotPasswordRequest):
 
 
 @router.post("/reset-password")
-async def portal_reset_password(body: PortalResetPasswordRequest):
+async def portal_reset_password(body: PortalResetPasswordRequest, request: Request):
     identifier = body.username.strip().lower()
+    await _enforce_otp_rate_limit(request, f"portal-reset:{identifier}", limit_per_minute=5)
     portal_user = await db.client_portal_users.find_one(
         {"$or": [{"portal_username": identifier}, {"email": identifier}]},
         {"_id": 0},
@@ -853,10 +861,22 @@ async def portal_reset_password(body: PortalResetPasswordRequest):
     if not portal_user:
         raise HTTPException(400, "Invalid or expired code.")
 
-    record = await db.client_portal_reset_tokens.find_one(
-        {"portal_user_id": portal_user["id"], "token": body.otp.strip()}
-    )
+    # One live code per portal user (forgot-password replaces it). Five wrong codes end it, so a
+    # 6-digit code cannot be guessed within its 10 minutes, whatever addresses the guesses come from.
+    record = await db.client_portal_reset_tokens.find_one({"portal_user_id": portal_user["id"]})
     if not record:
+        raise HTTPException(400, "Invalid or expired code.")
+    supplied = body.otp.strip()
+    if record.get("token_hash"):
+        matches = _secrets.compare_digest(str(record["token_hash"]), _hash_reset_token(supplied))
+    else:  # codes issued before codes were hashed
+        matches = _secrets.compare_digest(str(record.get("token") or ""), supplied)
+    if not matches:
+        attempts = int(record.get("attempts") or 0) + 1
+        if attempts >= PORTAL_RESET_MAX_ATTEMPTS:
+            await db.client_portal_reset_tokens.delete_many({"portal_user_id": portal_user["id"]})
+            raise HTTPException(400, "Too many wrong codes. Request a new code.")
+        await db.client_portal_reset_tokens.update_one({"portal_user_id": portal_user["id"]}, {"$set": {"attempts": attempts}})
         raise HTTPException(400, "Invalid or expired code.")
 
     try:

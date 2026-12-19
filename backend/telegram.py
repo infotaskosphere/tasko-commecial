@@ -1256,7 +1256,21 @@ async def telegram_webhook(request: Request):  # noqa: C901  (complex but intent
             # ── Delete task shortcut ──────────────────────────────
             if clicked.startswith("delete_"):
                 task_id = clicked.replace("delete_", "")
-                await db.tasks.delete_one({"id": task_id})
+                # The button's data comes from the chat, so check who pressed it: a linked user, a task of their
+                # own company, created by them or with them as the company's admin. Anyone else uses the app.
+                tg_user = await db.users.find_one({"telegram_id": chat_id}, {"_id": 0, "id": 1, "role": 1, "company_id": 1})
+                if not tg_user:
+                    await send_message(chat_id, "❌ Your Telegram is not linked to a user account.")
+                    return {"status": "no_user"}
+                task_q = {"id": task_id}
+                if tg_user.get("company_id"):
+                    task_q["company_id"] = tg_user["company_id"]
+                task = await db.tasks.find_one(task_q, {"_id": 0, "id": 1, "created_by": 1})
+                is_admin = str(tg_user.get("role") or "").lower() == "admin"
+                if not task or not (is_admin or task.get("created_by") == tg_user.get("id")):
+                    await send_message(chat_id, "⚠️ You can delete only tasks you created. Open the app to manage other tasks.")
+                    return {"status": "task_delete_refused"}
+                await db.tasks.delete_one(task_q)
                 await send_message(chat_id, "🗑 Done — I removed that task.")
                 return {"status": "task_deleted"}
 

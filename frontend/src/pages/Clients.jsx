@@ -454,14 +454,12 @@ const BulkMessageModal = React.memo(({ open, onClose, mode, filteredClients, isD
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
     try {
-      const r = await api.get('/whatsapp/history', { params: { limit: 200, message_type: 'bulk_client' } });
+      // /whatsapp/history never existed on the server; this is the call that always answered (no message is
+      // stored with message_type "bulk_client", so that filter would empty the list).
+      const r = await api.get('/whatsapp/messages', { params: { limit: 200 } });
       setHistoryLogs(r.data?.messages || r.data || []);
     } catch {
-      // fallback: try generic messages endpoint
-      try {
-        const r2 = await api.get('/whatsapp/messages', { params: { limit: 200 } });
-        setHistoryLogs(r2.data?.messages || r2.data || []);
-      } catch { setHistoryLogs([]); }
+      setHistoryLogs([]);
     } finally { setHistoryLoading(false); }
   }, []);
 
@@ -6042,10 +6040,18 @@ export default function Clients() {
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const res = await api.post('/clients/parse-gst-pdf', formData, {
+      // The server's PDF reader (it tries the GST certificate layout first) answers company_name / client_type;
+      // this form reads legal_name / constitution. /clients/parse-gst-pdf never existed on the server.
+      const res = await api.post('/clients/parse-pdf', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
-      const parsed = res.data;
+      const raw = res.data || {};
+      const parsed = {
+        ...raw,
+        legal_name: raw.legal_name || raw.company_name || '',
+        constitution: raw.constitution || raw.client_type || '',
+        partners: raw.partners || [],
+      };
 
       // Backend already maps constitution → slug (pvt_ltd, llp, etc.)
       // Frontend map is a safety net for raw values and for existing client flows.

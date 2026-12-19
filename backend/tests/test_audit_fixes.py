@@ -1,0 +1,192 @@
+"""Fixes from the December 2026 application audit."""
+import pytest
+
+pytest.importorskip("mongomock_motor")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from backend.tests.e2e_env import headers, run, seed_company, swapped_database  # noqa: E402
+
+
+@pytest.fixture
+def env():
+    with swapped_database("audit_fixes") as (app, raw, dep):
+        seed_company(raw, "af-a", "AF-A")
+        run(raw.commercial_licenses.update_one({"id": "lic-af-a"}, {"$set": {
+            "modules": ["taskosphere", "compligenie", "clientsync", "leadsense", "trademark"],
+            "licensed_modules": ["taskosphere", "compligenie", "clientsync", "leadsense", "trademark"]}}))
+        yield TestClient(app, raise_server_exceptions=False), raw, dep
+
+
+# ── 1. client portal sign-in ──────────────────────────────────────────────────
+
+
+def _portal_user(raw):
+    from passlib.context import CryptContext
+    run(raw.client_portal_users.insert_one({
+        "id": "pu1", "client_id": "c1", "portal_username": "acme", "email": "acme@example.com", "is_active": True,
+        "hashed_password": CryptContext(schemes=["bcrypt"]).hash("Old-password-1"), "company_id": "af-a"}))
+
+
+def test_portal_login_is_rate_limited(env, monkeypatch):
+    cl, raw, dep = env
+    _portal_user(raw)
+    import backend.client_portal as cp
+
+    async def live():
+        return "live"
+    monkeypatch.setattr(cp, "_get_portal_status", live)
+    # the limiter counts per clock minute; 25 tries reach the limit even when a minute turns over mid-test
+    codes = [cl.post("/api/client-portal/login", json={"username": "acme", "password": "wrong"}).status_code for _ in range(25)]
+    assert set(codes) <= {401, 429} and 429 in codes and codes[:10].count(429) <= codes[:10].count(401)
+
+
+def test_portal_reset_code_is_hashed_and_dies_after_five_wrong_tries(env, monkeypatch):
+    cl, raw, dep = env
+    _portal_user(raw)
+    import backend.client_portal as cp
+    sent = {}
+
+    async def fake_send(*args, **kwargs):
+        text = " ".join(str(a) for a in args) + " " + " ".join(str(v) for v in kwargs.values())
+        import re
+        sent["otp"] = re.search(r"\b(\d{6})\b", text).group(1)
+        return True
+    import backend.org_mail as om
+    monkeypatch.setattr(om, "send_org_email", fake_send)
+    assert cl.post("/api/client-portal/forgot-password", json={"username": "acme"}).status_code == 200
+    rec = run(raw.client_portal_reset_tokens.find_one({"portal_user_id": "pu1"}))
+    assert "token" not in rec and len(rec["token_hash"]) == 64  # never stored in plain text
+    otp = sent.get("otp")
+    assert otp, "the code was not sent"
+    wrong = f"{(int(otp) + 1) % 1_000_000:06d}"
+    body = {"username": "acme", "new_password": "New-password-1"}
+    for i in range(4):
+        r = cl.post("/api/client-portal/reset-password", json={**body, "otp": wrong})
+        assert r.status_code == 400 and "Invalid" in r.text
+    r = cl.post("/api/client-portal/reset-password", json={**body, "otp": wrong})
+    assert r.status_code == 400 and "Too many wrong codes" in r.text
+    # the right code no longer works once the code is cancelled
+    assert cl.post("/api/client-portal/reset-password", json={**body, "otp": otp}).status_code in (400, 429)
+
+
+def test_portal_reset_with_the_right_code(env, monkeypatch):
+    cl, raw, dep = env
+    _portal_user(raw)
+    from backend.auth_password_reset import _hash_reset_token
+    from datetime import datetime, timedelta, timezone
+    run(raw.client_portal_reset_tokens.insert_one({
+        "portal_user_id": "pu1", "portal_username": "acme", "token_hash": _hash_reset_token("123456"), "attempts": 0,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(), "company_id": "af-a"}))
+    import backend.client_portal as cp
+
+    async def nothing(*a, **k):
+        return None
+    monkeypatch.setattr(cp, "_sync_portal_password", nothing)
+    r = cl.post("/api/client-portal/reset-password", json={"username": "acme", "otp": "123456", "new_password": "New-password-1"})
+    assert r.status_code == 200, r.text
+    assert run(raw.client_portal_reset_tokens.count_documents({"portal_user_id": "pu1"})) == 0
+
+
+# ── 2. root-level Trademark Sphere routes with a bare path parameter ─────────
+
+
+TM_ID = "3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90"
+
+
+@pytest.mark.parametrize("method,path", [("GET", f"/api/{TM_ID}"), ("PUT", f"/api/{TM_ID}"), ("POST", f"/api/{TM_ID}/refresh"),
+                                         ("DELETE", f"/api/{TM_ID}"), ("POST", "/api/sync/1234567")])
+def test_bare_trademark_routes_need_the_trademark_page(env, method, path):
+    cl, raw, dep = env
+    run(raw.trademark_sphere.insert_one({"id": TM_ID, "application_number": "1234567", "company_id": "af-a"}))
+    r = cl.request(method, path, json={} if method in ("PUT",) else None, headers=headers(dep, "af-a-viewer"))
+    assert r.status_code == 403, (method, path, r.status_code, r.text[:120])
+    assert run(raw.trademark_sphere.count_documents({"id": TM_ID})) == 1
+
+
+def test_other_one_segment_addresses_are_not_caught_by_trademark_routes(env):
+    cl, raw, dep = env
+    for method in ("GET", "PUT", "DELETE"):
+        r = cl.request(method, "/api/no-such-collection", headers=headers(dep, "af-a-viewer"))
+        assert r.status_code in (404, 405), (method, r.status_code, r.text[:100])
+
+
+# ── 3. Telegram Delete button ─────────────────────────────────────────────────
+
+
+def _tg_delete(cl, monkeypatch, chat_id, task_id):
+    import backend.telegram as tg
+    sent = []
+
+    async def fake_send(chat, text, *a, **k):
+        sent.append(text)
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, *a, **k):
+            return None
+    monkeypatch.setattr(tg, "send_message", fake_send)
+    monkeypatch.setattr(tg.httpx, "AsyncClient", lambda *a, **k: _Client())
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "s3cret")
+    r = cl.post("/api/telegram/webhook", headers={"X-Telegram-Bot-Api-Secret-Token": "s3cret"},
+                json={"callback_query": {"id": "cb1", "data": f"delete_{task_id}", "message": {"chat": {"id": chat_id}}}})
+    return r.json().get("status"), sent
+
+
+def test_telegram_delete_checks_who_pressed_it(env, monkeypatch):
+    cl, raw, dep = env
+    run(raw.users.insert_many([
+        {"id": "tg-staff", "telegram_id": 111, "role": "staff", "company_id": "af-a"},
+        {"id": "tg-other", "telegram_id": 222, "role": "admin", "company_id": "other-co"},
+    ]))
+    run(raw.tasks.insert_many([
+        {"id": "t-own", "title": "Mine", "created_by": "tg-staff", "company_id": "af-a"},
+        {"id": "t-else", "title": "Someone else's", "created_by": "someone", "assigned_to": "tg-staff", "company_id": "af-a"},
+    ]))
+    assert _tg_delete(cl, monkeypatch, 999, "t-own")[0] == "no_user"          # chat not linked
+    assert _tg_delete(cl, monkeypatch, 222, "t-own")[0] == "task_delete_refused"  # admin of another company
+    assert _tg_delete(cl, monkeypatch, 111, "t-else")[0] == "task_delete_refused"  # not the creator
+    assert run(raw.tasks.count_documents({})) == 2
+    assert _tg_delete(cl, monkeypatch, 111, "t-own")[0] == "task_deleted"
+    assert run(raw.tasks.count_documents({"id": "t-own"})) == 0
+
+
+# ── 4-7. frontend calls reach real routes ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("method,path", [
+    ("GET", "/api/auth/verify-email?token=x"),               # VerifyEmail.jsx
+    ("POST", "/api/compliance/"),                             # CompliancePage.jsx create
+    ("POST", "/api/compliance/detect-duplicates"),            # CompliancePage.jsx duplicate check
+    ("POST", "/api/whatsapp/hub/reply"),                      # WhatsAppHub.jsx forward
+    ("GET", "/api/client-portal/drive/admin/search-folders?query=x"),  # ClientPortalManagerPage.jsx
+    ("POST", "/api/clients/parse-pdf"),                       # Clients.jsx GST certificate import
+    ("GET", "/api/whatsapp/messages"),                        # Clients.jsx WhatsApp history
+    ("GET", "/api/pincode/395007"),                           # lib/pincode.js
+])
+def test_repointed_calls_reach_a_route(env, method, path):
+    cl, raw, dep = env
+    r = cl.request(method, path, headers=headers(dep, "af-a-admin"), json={} if method == "POST" else None)
+    assert r.status_code not in (404, 405) or r.json().get("detail") not in ("Not Found", "Method Not Allowed"), (method, path, r.status_code, r.text[:120])
+
+
+def test_pincode_lookup(env):
+    cl, raw, dep = env
+    h = headers(dep, "af-a-admin")
+    assert cl.get("/api/pincode/395007", headers=h).json() == {"pincode": "395007", "valid": True, "state": "Gujarat", "state_code": "24"}
+    assert cl.get("/api/pincode/12", headers=h).status_code == 400
+    assert cl.get("/api/pincode/395007").status_code == 401  # behind login
+
+
+def test_compliance_duplicate_check_without_ai_lets_the_page_fall_back(env, monkeypatch):
+    cl, raw, dep = env
+    h = headers(dep, "af-a-admin")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    one = cl.post("/api/compliance/detect-duplicates", json={"items": [{"idx": 0, "name": "GSTR-1"}]}, headers=h)
+    assert one.status_code in (200, 403) and (one.status_code == 403 or one.json()["groups"] == [])
+    two = cl.post("/api/compliance/detect-duplicates", json={"items": [{"idx": 0, "name": "GSTR-1"}, {"idx": 1, "name": "GSTR 1"}]}, headers=h)
+    assert two.status_code in (503, 403)

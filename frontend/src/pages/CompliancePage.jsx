@@ -589,7 +589,7 @@ function ComplianceFormModal({existing,onClose,onSave,isDark}){
         }:{}),
       };
       if(existing?.id){await api.patch(`/compliance/${existing.id}`,payload);toast.success('Updated');}
-      else{await api.post('/compliance',payload);toast.success('Created');}
+      else{await api.post('/compliance/',payload);toast.success('Created');}
       onSave();
     }catch(err){toast.error(err?.response?.data?.detail||'Save failed');}
     finally{setSaving(false);}

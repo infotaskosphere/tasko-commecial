@@ -638,7 +638,7 @@ function ForwardModal({ msg, contacts, connectedSessions, isDark, onClose }) {
     try {
       const sess = connectedSessions[0]?.sessionId;
       const body = msg.body || (msg.media_type ? `[${msg.media_type}]` : '');
-      await api.post('/whatsapp/hub/send', { jid: selectedJid, message: body, session_id: sess });
+      await api.post('/whatsapp/hub/reply', { jid: selectedJid, message: body, session_id: sess });
       toast.success('Message forwarded!');
       onClose();
     } catch { toast.error('Failed to forward message'); }
@@ -744,7 +744,7 @@ function Bubble({ msg, prev, next, isDark, sessionColorMap, isGrp, multiSession,
 
           {/* Quick emoji reaction bar (floats above bubble on hover) */}
           <AnimatePresence>
-            {showReactBar && (
+            {showReactBar && onReact && (
               <motion.div initial={{opacity:0,y:4}} animate={{opacity:1,y:0}} exit={{opacity:0,y:4}}
                 transition={{duration:0.12}}
                 style={{ position:'absolute', top:-38, [isOut?'right':'left']:0, zIndex:60,
@@ -2138,17 +2138,8 @@ export default function WhatsAppHub() {
                                 setThread(t => t.map(m => m.id === msg.id ? {...m, starred: next} : m));
                               } catch { toast.error('Failed to star message'); }
                             }}
-                            onReact={async (msg, emoji) => {
-                              try {
-                                await api.post(`/whatsapp/hub/messages/${msg.id}/react`, { emoji });
-                                setThread(t => t.map(m => {
-                                  if (m.id !== msg.id) return m;
-                                  const reactions = { ...(m.reactions||{}) };
-                                  reactions[emoji] = (reactions[emoji]||0) + 1;
-                                  return { ...m, reactions };
-                                }));
-                              } catch { toast.error('Failed to send reaction'); }
-                            }}
+                            /* No onReact: neither the server nor the WhatsApp bridge can send a reaction, so the
+                               quick-emoji bar stays hidden (it called a route that does not exist). */
                             onForward={m=>setForwardMsg(m)}
                             onDelete={deleteMsg}/>
                         </React.Fragment>

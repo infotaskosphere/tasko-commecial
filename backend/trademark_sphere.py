@@ -32,6 +32,14 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, R
 from pydantic import BaseModel, Field
 
 from backend.dependencies import db, get_current_user
+from backend.governance_core import require_action
+
+# Five routes below sit at the root of the API with a bare path parameter (/api/{tm_id}, /api/sync/{no}), so the
+# commercial guard cannot tell them apart by prefix and skipped its page check: they check the Trademark page here.
+# {tm_id} matches only a UUID (every trademark id is one), so other one-segment /api addresses still answer 404.
+_TM_VIEW = require_action("compliance", "can_view_trademark_sphere", "view")
+_TM_EDIT = require_action("compliance", "can_view_trademark_sphere", "edit")
+_TM_DELETE = require_action("compliance", "can_view_trademark_sphere", "delete")
 from backend.models import User
 from backend.pdf_renderer import build_combined_report_pdf
 
@@ -1553,8 +1561,9 @@ async def constants(user: User = Depends(get_current_user)):
     }
 
 
-@router.get("/{tm_id}")
-async def get_tm(tm_id: str, user: User = Depends(get_current_user)):
+@router.get("/{tm_id:uuid}")
+async def get_tm(tm_id: uuid.UUID, user: User = Depends(_TM_VIEW)):
+    tm_id = str(tm_id)
     d = await db.trademark_sphere.find_one({"id": tm_id})
     if not d:
         raise HTTPException(404, "Not found")
@@ -1741,11 +1750,12 @@ async def portal_sync_status(sync_id: str, user: User = Depends(get_current_user
     return progress
 
 
-@router.put("/{tm_id}")
+@router.put("/{tm_id:uuid}")
 async def update_tm(
-    tm_id: str, body: TrademarkUpdateRequest, bg: BackgroundTasks,
-    user: User = Depends(get_current_user),
+    tm_id: uuid.UUID, body: TrademarkUpdateRequest, bg: BackgroundTasks,
+    user: User = Depends(_TM_EDIT),
 ):
+    tm_id = str(tm_id)
     upd = {k: v for k, v in body.dict().items() if v is not None}
     upd["updated_at"] = datetime.now(IST).isoformat()
     if "valid_upto" in upd:
@@ -1759,11 +1769,12 @@ async def update_tm(
     return {k: v for k, v in d.items() if k != "_id"}
 
 
-@router.post("/{tm_id}/refresh")
+@router.post("/{tm_id:uuid}/refresh")
 async def refresh_tm(
-    tm_id: str, bg: BackgroundTasks,
-    user: User = Depends(get_current_user),
+    tm_id: uuid.UUID, bg: BackgroundTasks,
+    user: User = Depends(_TM_EDIT),
 ):
+    tm_id = str(tm_id)
     d = await db.trademark_sphere.find_one({"id": tm_id})
     if not d:
         raise HTTPException(404, "Not found")
@@ -1793,8 +1804,9 @@ async def refresh_tm(
     return {k: v for k, v in {**d, **upd}.items() if k != "_id"}
 
 
-@router.delete("/{tm_id}")
-async def delete_tm(tm_id: str, user: User = Depends(get_current_user)):
+@router.delete("/{tm_id:uuid}")
+async def delete_tm(tm_id: uuid.UUID, user: User = Depends(_TM_DELETE)):
+    tm_id = str(tm_id)
     res = await db.trademark_sphere.delete_one({"id": tm_id})
     if res.deleted_count == 0:
         raise HTTPException(404, "Not found")
@@ -1803,7 +1815,7 @@ async def delete_tm(tm_id: str, user: User = Depends(get_current_user)):
 
 
 @router.post("/sync/{application_number}")
-async def sync_trademark(application_number: str, user: User = Depends(get_current_user)):
+async def sync_trademark(application_number: str, user: User = Depends(_TM_EDIT)):
     data = await scrape_trademark(application_number)
     return data
 

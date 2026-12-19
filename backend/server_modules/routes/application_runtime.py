@@ -726,6 +726,9 @@ from backend.gst_annual.credentials import router as gst_annual_credentials_rout
 api_router.include_router(gst_annual_credentials_router)  # GST portal logins in the Password Vault
 from backend.business_partners import router as business_partners_router  # noqa: E402
 api_router.include_router(business_partners_router)  # Admin > Business Partners (referrers and auditors)
+from backend.pincode_lookup import router as pincode_router  # noqa: E402
+# PIN code -> state for address forms (lib/pincode.js); same module as Final-Taskosphere-3, behind login here
+api_router.include_router(pincode_router, dependencies=[Depends(get_current_user)])
 api_router.include_router(invoicing_router)
 api_router.include_router(accounting_router)
 api_router.include_router(party_ledgers_router)   # Customer/Vendor sub-ledgers under AR/AP control accounts

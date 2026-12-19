@@ -118,6 +118,54 @@ async def detect_duplicate_tasks(current_user: User = Depends(get_current_user))
     return {"groups": groups, "total_tasks_scanned": len(tasks)}
 
 
+# ── AI: Detect duplicate compliance items / client entries ─────────────────────
+@api_router.post("/compliance/detect-duplicates")
+async def detect_duplicate_compliance(body: dict, current_user: User = Depends(get_current_user)):
+    """The Compliance page sends its own list ({"items": [{"idx", "name", ...}], "context"}) and reads back
+    {"groups": [{"item_ids": [idx, ...], "confidence", "reason"}]}. Without Gemini it answers 503 and the page
+    uses its local matcher, as it did before this route existed."""
+    import json as _json, re as _re
+
+    items = [i for i in (body.get("items") or []) if isinstance(i, dict) and "idx" in i][:200]
+    if len(items) < 2:
+        return {"groups": [], "total_items_scanned": len(items)}
+    gemini_key = os.environ.get("GEMINI_API_KEY", "")
+    if not gemini_key:
+        raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not set on the server.")
+    try:
+        import google.generativeai as _genai
+
+        _genai.configure(api_key=gemini_key)
+        _model = _genai.GenerativeModel("gemini-2.0-flash")
+    except ImportError:
+        raise HTTPException(status_code=503, detail="google-generativeai package not installed.")
+
+    summaries = [{k: (str(v)[:100] if isinstance(v, str) else v) for k, v in i.items()} for i in items]
+    kind = "client entries" if body.get("context") == "client_entries" else "compliance items"
+    prompt = (
+        f"Find duplicate or very similar {kind}. "
+        "Return ONLY a JSON array, no markdown, no explanation. "
+        'Format: [{"reason":"brief reason","confidence":"high|medium","item_ids":[idx1,idx2]}] '
+        "using the idx numbers given. Only groups with 2+ items. If none found return []. "
+        f"Items: {_json.dumps(summaries, ensure_ascii=False)}"
+    )
+    try:
+        resp = await _model.generate_content_async(prompt)
+        raw = _re.sub(r"```[a-zA-Z]*", "", resp.text.strip()).replace("```", "").strip()
+        groups = _json.loads(raw)
+        if not isinstance(groups, list):
+            groups = []
+    except Exception as e:
+        err_str = str(e)
+        if "429" in err_str or "quota" in err_str.lower() or "rate" in err_str.lower():
+            raise HTTPException(status_code=429, detail="Gemini API quota exceeded. Wait and retry.")
+        logger.warning(f"Gemini compliance duplicate detection failed: {e}")
+        raise HTTPException(status_code=500, detail=f"AI error: {err_str[:200]}")
+    valid = {i["idx"] for i in items}
+    groups = [g for g in groups if isinstance(g, dict) and len([x for x in (g.get("item_ids") or []) if x in valid]) > 1]
+    return {"groups": groups, "total_items_scanned": len(items)}
+
+
 # ── AI: Detect Duplicate Tasks via Groq (Llama) ────────────────────────────────
 @api_router.post("/tasks/detect-duplicates-grok")
 async def detect_duplicate_tasks_grok(
