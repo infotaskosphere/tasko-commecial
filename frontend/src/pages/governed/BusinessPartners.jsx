@@ -28,7 +28,12 @@ const EMPTY = {
 };
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-const SORTS = { name: 'Name A–Z', clients: 'Most clients', recent: 'Recently added' };
+const SORTS = {
+  name: 'Name A–Z', clients: 'Most clients and leads', clients_referred: 'Most clients referred', clients_audited: 'Most clients audited',
+  leads_referred: 'Most leads referred', recent: 'Recently added',
+};
+// cards and chips that show the partners who have at least one record of that kind
+const USAGE_KEYS = ['clients_referred', 'clients_audited', 'leads_referred'];
 
 const errText = (err, fallback) => {
   const d = err?.response?.data?.detail;
@@ -132,6 +137,7 @@ export default function BusinessPartners() {
       referred: rows.reduce((s, p) => s + (p.usage?.clients_referred || 0), 0),
       audited: rows.reduce((s, p) => s + (p.usage?.clients_audited || 0), 0),
       leads: rows.reduce((s, p) => s + (p.usage?.leads_referred || 0), 0),
+      ...Object.fromEntries(USAGE_KEYS.map((k) => [`with_${k}`, live.filter((p) => (p.usage?.[k] || 0) > 0).length])),
     };
   }, [rows]);
 
@@ -141,6 +147,7 @@ export default function BusinessPartners() {
       if (filter === 'inactive') return p.active === false;
       if (p.active === false) return false;
       if (filter === 'details') return needsDetails(p);
+      if (USAGE_KEYS.includes(filter)) return (p.usage?.[filter] || 0) > 0;
       return filter === 'all' || (p.roles || []).includes(filter);
     };
     const out = rows.filter((p) => keep(p) && (!t || [p.name, p.firm_name, p.contact_person, p.phone, p.email, p.city,
@@ -148,6 +155,7 @@ export default function BusinessPartners() {
     const by = {
       name: (a, b) => a.name.localeCompare(b.name),
       clients: (a, b) => totalUse(b) - totalUse(a) || a.name.localeCompare(b.name),
+      ...Object.fromEntries(USAGE_KEYS.map((k) => [k, (a, b) => (b.usage?.[k] || 0) - (a.usage?.[k] || 0) || a.name.localeCompare(b.name)])),
       recent: (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')),
     }[sort];
     return out.sort(by);
@@ -257,9 +265,20 @@ export default function BusinessPartners() {
   const STATS = [
     { key: 'referrer', icon: Handshake, label: 'Referrers', value: counts.referrer, color: '#7C3AED' },
     { key: 'auditor', icon: BadgeCheck, label: 'Auditors', value: counts.auditor, color: '#0F766E' },
-    { key: 'clients', icon: Building2, label: 'Clients referred / audited', value: `${counts.referred} / ${counts.audited}`, color: '#1F6FB2' },
-    { key: 'leads', icon: Users, label: 'Leads referred', value: counts.leads, color: '#B45309' },
+    { key: 'clients_referred', icon: Building2, label: 'Clients referred', value: counts.referred, color: '#1F6FB2' },
+    { key: 'clients_audited', icon: UserCheck, label: 'Clients audited', value: counts.audited, color: '#0E7490' },
+    { key: 'leads_referred', icon: Users, label: 'Leads referred', value: counts.leads, color: '#B45309' },
   ];
+  const STAT_TITLE = {
+    referrer: 'Show referrers', auditor: 'Show auditors', clients_referred: 'Show partners who referred clients, most first',
+    clients_audited: 'Show auditors with clients, most first', leads_referred: 'Show partners who referred leads, most first',
+  };
+  const pickFilter = (k) => {
+    if (filter === k) { setFilter('all'); if (USAGE_KEYS.includes(k)) setSort('name'); return; }
+    setFilter(k);
+    if (USAGE_KEYS.includes(k)) setSort(k);
+    else if (USAGE_KEYS.includes(sort)) setSort('name');
+  };
 
   return (
     <PageShell>
@@ -270,18 +289,15 @@ export default function BusinessPartners() {
         subtitle="Referrers who bring you clients and auditors of your clients. This list feeds every Referred By and Auditor field in the app."
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {STATS.map((s) => {
-          const clickable = s.key === 'referrer' || s.key === 'auditor';
-          const sorts = s.key === 'clients' || s.key === 'leads';
-          return (
-            <button key={s.key} type="button" className={`text-left rounded-xl transition ${filter === s.key ? 'ring-2 ring-blue-500' : ''} hover:-translate-y-px`}
-              onClick={() => { if (clickable) setFilter(filter === s.key ? 'all' : s.key); else if (sorts) { setFilter('all'); setSort('clients'); } }}
-              title={clickable ? `Show ${s.label.toLowerCase()}` : 'Sort by most clients'}>
-              <StatCard isDark={isDark} {...s} loading={loading} />
-            </button>
-          );
-        })}
+      <div className="grid grid-cols-2 tablet:grid-cols-3 lg:grid-cols-5 gap-3">
+        {STATS.map((s) => (
+          <button key={s.key} type="button" onClick={() => pickFilter(s.key)} title={filter === s.key ? 'Show all partners' : STAT_TITLE[s.key]}
+            aria-pressed={filter === s.key}
+            className={`text-left rounded-xl transition hover:-translate-y-px focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${filter === s.key ? 'ring-2 ring-offset-1' : ''}`}
+            style={filter === s.key ? { '--tw-ring-color': s.color } : undefined}>
+            <StatCard isDark={isDark} {...s} loading={loading} />
+          </button>
+        ))}
       </div>
 
       <div className={`rounded-2xl border ${isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-white border-slate-200 shadow-sm'}`}>
@@ -305,10 +321,12 @@ export default function BusinessPartners() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {[['all', 'All', counts.all], ['referrer', 'Referrers', counts.referrer], ['auditor', 'Auditors', counts.auditor],
+              ['clients_referred', 'With clients referred', counts.with_clients_referred], ['clients_audited', 'With clients audited', counts.with_clients_audited],
+              ['leads_referred', 'With leads', counts.with_leads_referred],
               ['details', 'Needs details', counts.details], ['inactive', 'Hidden', counts.inactive]]
               .filter(([k, , n]) => k === 'all' || n || filter === k)
               .map(([k, l, n]) => (
-                <button key={k} type="button" onClick={() => setFilter(k)} className={chip(filter === k)}>
+                <button key={k} type="button" onClick={() => (k === 'all' ? pickFilter(filter) : pickFilter(k))} className={chip(filter === k)}>
                   {k === 'details' && <AlertTriangle className={`h-3 w-3 ${filter === k ? '' : 'text-amber-500'}`} />}
                   {l}<span className={`rounded-full px-1.5 text-[10px] ${filter === k ? 'bg-white/25' : isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>{n}</span>
                 </button>
@@ -481,9 +499,7 @@ export default function BusinessPartners() {
       <Dialog open={!!detail} onOpenChange={(o) => !o && setDetail(null)}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           {detail && (() => {
-            const roles = detail.roles || [];
-            const tabs = [['clients_referred', 'Clients referred', roles.includes('referrer')], ['leads_referred', 'Leads referred', roles.includes('referrer')],
-              ['clients_audited', 'Clients audited', roles.includes('auditor')]].filter(([k, , on]) => on || (detail[k] || []).length);
+            const tabs = [['clients_referred', 'Clients referred'], ['leads_referred', 'Leads referred'], ['clients_audited', 'Clients audited']];
             const list = detail[detailTab] || [];
             const facts = [['Firm', detail.firm_name], ['Contact person', detail.contact_person], ['Phone', detail.phone], ['Email', detail.email],
               ['Address', [detail.address, detail.city, detail.state, detail.pincode].filter(Boolean).join(', ')],
