@@ -1,0 +1,259 @@
+'use strict';
+
+/**
+ * depotShare.js
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Lets Documents Depot send client documents straight from a folder on this
+ * computer (for example an SSD at D:\Clients), without a Google Drive copy.
+ *
+ *   1. Someone at this computer picks the folder on the local page
+ *      http://127.0.0.1:<port>/depot-share. The server can never choose or change
+ *      the folder: it only ever sees file names inside it.
+ *   2. The agent sends the list of files in that folder (names, sizes, dates;
+ *      not the files) when it starts and whenever the list changes.
+ *   3. Every 15 seconds it asks the server whether a file is wanted. When one is,
+ *      it checks the file is really inside the shared folder, reads it and
+ *      uploads only that file, and the server sends it to the WhatsApp group.
+ *
+ * If this computer, the agent or the SSD is off, nothing can be fetched: the
+ * server keeps the request and it goes out as soon as the computer is back.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const secureStore = require('./secureStore');
+
+const POLL_EVERY_MS = 15 * 1000;
+const INDEX_CHECK_EVERY_MS = 5 * 60 * 1000;
+const INDEX_RESEND_EVERY_MS = 60 * 60 * 1000;   // send the list at least hourly even when unchanged
+const MAX_FILES = 20000;
+const MAX_DEPTH = 8;
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;       // hard stop on this side; the server asks for its own lower limit
+const SKIP = new Set(['thumbs.db', 'desktop.ini', '.ds_store']);
+
+function settingsFile() { return path.join(secureStore.dataDir(), 'depot-share.json'); }
+
+function loadSettings() {
+  try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) || {}; } catch { return {}; }
+}
+
+function saveSettings(s) {
+  fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
+}
+
+/** Skip temporary and system files that are never client documents. */
+function skipName(name) {
+  const n = name.toLowerCase();
+  return n.startsWith('~$') || n.startsWith('.') || n.endsWith('.tmp') || n.endsWith('.lnk') || SKIP.has(n);
+}
+
+/** Every file under root, as paths relative to root with "/" between folders. Links are not followed. */
+function listFolder(root, { maxFiles = MAX_FILES, maxDepth = MAX_DEPTH } = {}) {
+  const files = [];
+  let capped = false;
+  const walk = (dir, rel, depth) => {
+    if (files.length >= maxFiles) { capped = true; return; }
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (skipName(e.name)) continue;
+      const full = path.join(dir, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        if (depth + 1 < maxDepth) walk(full, r, depth + 1); else capped = true;
+      } else if (e.isFile()) {
+        if (files.length >= maxFiles) { capped = true; return; }
+        try {
+          const st = fs.statSync(full);
+          files.push({ rel: r, size: st.size, mtime: st.mtime.toISOString() });
+        } catch { /* vanished while listing */ }
+      }
+    }
+  };
+  walk(root, '', 0);
+  return { files, capped };
+}
+
+/**
+ * The real path of `rel` inside `root`, or null when it is not a plain file inside
+ * the shared folder (blocks "..", absolute paths, drive letters and links that lead out).
+ */
+function resolveInside(root, rel) {
+  if (typeof rel !== 'string' || !rel || rel.length > 1000 || rel.includes('\0')) return null;
+  const parts = rel.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..' || /[\\:]/.test(p))) return null;
+  let realRoot;
+  try { realRoot = fs.realpathSync(root); } catch { return null; }
+  let real;
+  try { real = fs.realpathSync(path.join(realRoot, ...parts)); } catch { return null; }
+  const prefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+  const same = process.platform === 'win32' ? real.toLowerCase().startsWith(prefix.toLowerCase()) : real.startsWith(prefix);
+  if (!same) return null;
+  try { if (!fs.statSync(real).isFile()) return null; } catch { return null; }
+  return real;
+}
+
+function hashList(list) {
+  const h = crypto.createHash('sha256');
+  for (const f of list.files) h.update(`${f.rel}\t${f.size}\t${f.mtime}\n`);
+  h.update(list.capped ? 'capped' : '');
+  return h.digest('hex');
+}
+
+function create({ apiClient, getToken, agentId, logger = console }) {
+  let timers = [];
+  let lastHash = null;
+  let lastSentAt = 0;
+  let busy = false;
+  const authed = () => !!getToken();
+
+  function getFolder() { return loadSettings().folder || ''; }
+
+  /** Set (or clear, with '') the shared folder. Only the local page calls this. */
+  async function setFolder(folder) {
+    const value = String(folder || '').trim();
+    if (value) {
+      if (!path.isAbsolute(value)) throw new Error('Type the full folder path, for example D:\\Clients');
+      let st;
+      try { st = fs.statSync(value); } catch { throw new Error('That folder was not found on this computer.'); }
+      if (!st.isDirectory()) throw new Error('That is a file, not a folder.');
+      if (path.parse(value).root === path.resolve(value)) throw new Error('Choose a folder, not a whole drive.');
+    }
+    saveSettings({ ...loadSettings(), folder: value, changed_at: new Date().toISOString() });
+    lastHash = null;
+    await pushIndex(true);
+    return value;
+  }
+
+  async function pushIndex(force = false) {
+    if (!authed()) return null;
+    const folder = getFolder();
+    const list = folder ? listFolder(folder) : { files: [], capped: false };
+    const hash = hashList(list) + '|' + folder;
+    if (!force && hash === lastHash && Date.now() - lastSentAt < INDEX_RESEND_EVERY_MS) return null;
+    const res = await apiClient.request('POST', '/api/desktop/depot-share/index', {
+      agent_id: agentId, folder_label: folder, files: list.files, capped: list.capped,
+    }, getToken(), { timeoutMs: 120000 });
+    if (res && res.success) { lastHash = hash; lastSentAt = Date.now(); }
+    return res;
+  }
+
+  async function serve(fetch) {
+    const folder = getFolder();
+    const fail = (message) => apiClient.post(`/api/desktop/depot-share/fail/${encodeURIComponent(fetch.id)}`,
+      { agent_id: agentId, message }, getToken()).catch(() => {});
+    if (!folder) return fail('No folder is shared on this computer.');
+    const real = resolveInside(folder, fetch.rel);
+    if (!real) return fail('The file is no longer in the shared folder (moved, renamed or deleted), or the drive is not connected.');
+    const limit = Math.min(Number(fetch.max_bytes) || MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES);
+    let data;
+    try {
+      if (fs.statSync(real).size > limit) return fail('The file is bigger than the WhatsApp limit.');
+      data = fs.readFileSync(real);
+    } catch (e) {
+      return fail('The file could not be read: ' + e.message);
+    }
+    await apiClient.request('POST', `/api/desktop/depot-share/upload/${encodeURIComponent(fetch.id)}`, {
+      agent_id: agentId, name: path.basename(real), data_b64: data.toString('base64'),
+    }, getToken(), { timeoutMs: 180000 });
+    return true;
+  }
+
+  async function poll() {
+    if (!authed() || busy) return;
+    busy = true;
+    try {
+      const res = await apiClient.get(`/api/desktop/depot-share/poll?agent_id=${encodeURIComponent(agentId)}&sharing=${getFolder() ? 1 : 0}`, getToken());
+      for (const f of (res && res.fetches) || []) {
+        try { await serve(f); } catch (e) { logger.warn('[depot-share] Could not send a file:', e.message); }
+      }
+      if (res && res.want_index) await pushIndex(true);
+    } catch (e) {
+      logger.warn('[depot-share] Could not check for file requests:', e.message);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function start() {
+    stop();
+    timers = [
+      setInterval(poll, POLL_EVERY_MS),
+      setInterval(() => pushIndex().catch((e) => logger.warn('[depot-share] Could not send the file list:', e.message)), INDEX_CHECK_EVERY_MS),
+    ];
+    timers.forEach((t) => t.unref && t.unref());
+    pushIndex(true).catch(() => {});
+    poll();
+  }
+
+  function stop() { timers.forEach(clearInterval); timers = []; }
+
+  return { start, stop, poll, pushIndex, serve, getFolder, setFolder };
+}
+
+// ── local page ───────────────────────────────────────────────────────────────
+
+const esc = (v) => String(v == null ? '' : v)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function renderPage(folder) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Taskosphere Agent - Documents Depot folder</title>
+<style>
+*{box-sizing:border-box;border-radius:0}body{margin:0;font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;background:#f4f6f9;color:#1b2430}
+header{background:#0D3B66;color:#fff;padding:22px 32px}header h1{margin:0;font-size:20px;font-weight:600}header p{margin:6px 0 0;font-size:13px;opacity:.85}
+main{max-width:760px;margin:24px auto;padding:0 16px}.box{background:#fff;border:1px solid #d5dce6;padding:20px 24px;margin-bottom:16px}
+h2{font-size:15px;margin:0 0 10px;color:#0D3B66}p,li{font-size:14px;line-height:1.6}input{font:inherit;font-size:14px;width:100%;padding:9px 10px;border:1px solid #b9c3d0;margin:6px 0 12px}
+button{font:inherit;font-size:14px;padding:10px 22px;border:1px solid #0D3B66;cursor:pointer;margin-right:10px}.yes{background:#0D3B66;color:#fff}.no{background:#fff;color:#0D3B66}
+#msg{margin-top:14px;font-size:13px;min-height:18px}
+</style></head><body>
+<header><h1>Documents Depot - shared folder on this computer</h1><p>Only this computer can change this setting.</p></header>
+<main>
+<div class="box"><h2>${folder ? 'Shared folder' : 'No folder is shared yet'}</h2>
+<p>${folder ? esc(folder) : 'Type the folder that holds your client folders, for example D:\\Clients.'}</p>
+<label for="f">Folder</label><input id="f" value="${esc(folder)}" placeholder="D:\\Clients">
+<button class="yes" id="save">Share this folder</button><button class="no" id="stop" ${folder ? '' : 'disabled'}>Stop sharing</button><div id="msg"></div></div>
+<div class="box"><h2>What this does</h2><ul>
+<li>Your firm's Taskosphere sees the names, sizes and dates of the files in this folder, not their contents.</li>
+<li>A file leaves this computer only when Documents Depot sends it to a client's WhatsApp group, and only from this folder.</li>
+<li>While this computer, the agent or the drive is off, nothing can be sent from here. Requests wait and go out when it is back.</li>
+</ul></div>
+</main>
+<script>
+async function act(folder){const m=document.getElementById('msg');m.textContent='Please wait...';
+try{const r=await fetch('/depot-share/folder',{method:'POST',headers:{'Content-Type':'application/json','X-Depot-Page':'1'},body:JSON.stringify({folder})});
+const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||'Failed');m.textContent=j.message;setTimeout(()=>location.reload(),900)}
+catch(e){m.textContent='Could not save: '+e.message}}
+document.getElementById('save').onclick=()=>act(document.getElementById('f').value);
+document.getElementById('stop').onclick=()=>act('');
+</script></body></html>`;
+}
+
+/** Mount /depot-share routes. Only a page served by this agent on this computer may change the folder. */
+function mount(app, { port, share }) {
+  const hostOk = (req) => {
+    const h = String(req.headers.host || '').toLowerCase();
+    return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+  };
+  app.get('/depot-share', (req, res) => {
+    if (!hostOk(req)) return res.status(403).send('Forbidden');
+    res.set('Cache-Control', 'no-store').type('html').send(renderPage(share.getFolder()));
+  });
+  // X-Depot-Page is not an allowed CORS header, so no web page from another site can send it.
+  app.post('/depot-share/folder', async (req, res) => {
+    if (!hostOk(req) || req.headers['x-depot-page'] !== '1' || !req.is('application/json')) {
+      return res.status(403).json({ success: false, error: 'Forbidden' });
+    }
+    try {
+      const folder = await share.setFolder((req.body || {}).folder);
+      res.json({ success: true, message: folder ? 'Shared. The file list is being sent to Documents Depot.' : 'Sharing stopped.' });
+    } catch (e) {
+      res.status(400).json({ success: false, error: e.message });
+    }
+  });
+}
+
+module.exports = { create, mount, listFolder, resolveInside, skipName, renderPage, _settingsFile: settingsFile };

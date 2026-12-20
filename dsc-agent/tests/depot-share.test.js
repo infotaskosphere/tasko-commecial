@@ -1,0 +1,126 @@
+'use strict';
+
+// Documents Depot folder sharing: listing, staying inside the folder, the local page, and serving a file.
+//   node --test tests/
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-depot-'));
+process.env.TASKOSPHERE_AGENT_DATA_DIR = path.join(tmp, 'data');
+
+const depotShare = require('../modules/depotShare');
+
+const root = path.join(tmp, 'Clients');
+const put = (rel, body = 'pdf') => { const p = path.join(root, ...rel.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+put('Sharma Traders/KYC/PAN Card.pdf', 'PAN-BYTES');
+put('Sharma Traders/GST/GSTR3B Oct 2025.pdf');
+put('Sharma Traders/GST/~$GSTR3B.xlsx');            // Office lock file
+put('Sharma Traders/Thumbs.db');
+fs.writeFileSync(path.join(tmp, 'secret.txt'), 'outside');
+try { fs.symlinkSync(path.join(tmp, 'secret.txt'), path.join(root, 'Sharma Traders', 'link.txt')); } catch { /* no symlinks here */ }
+
+function fakeApi() {
+  const calls = [];
+  return {
+    calls,
+    replies: {},
+    async post(p, body) { calls.push(['POST', p, body]); return { success: true }; },
+    async get(p) { calls.push(['GET', p]); return this.replies[p.split('?')[0]] || { success: true, fetches: [] }; },
+    async request(m, p, body) { calls.push([m, p, body]); return { success: true }; },
+  };
+}
+
+test('the folder list has client files only: no lock files, system files or links', () => {
+  const { files, capped } = depotShare.listFolder(root);
+  assert.equal(capped, false);
+  assert.deepEqual(files.map((f) => f.rel).sort(), ['Sharma Traders/GST/GSTR3B Oct 2025.pdf', 'Sharma Traders/KYC/PAN Card.pdf']);
+  assert.ok(files.every((f) => typeof f.size === 'number' && f.mtime));
+});
+
+test('a file outside the shared folder can never be reached', () => {
+  assert.ok(depotShare.resolveInside(root, 'Sharma Traders/KYC/PAN Card.pdf'));
+  for (const bad of ['../secret.txt', 'Sharma Traders/../../secret.txt', '/etc/passwd', 'C:/Windows/win.ini', 'Sharma Traders\\..\\..\\secret.txt',
+    '', 'Sharma Traders', 'Sharma Traders/link.txt', 'Sharma Traders/KYC/missing.pdf']) {
+    assert.equal(depotShare.resolveInside(root, bad), null, bad);
+  }
+});
+
+test('the folder must be a real folder, typed in full, and not a whole drive', async () => {
+  const share = depotShare.create({ apiClient: fakeApi(), getToken: () => 'tok', agentId: 'a1', logger: { warn() {} } });
+  await assert.rejects(share.setFolder('Clients'), /full folder path/);
+  await assert.rejects(share.setFolder(path.join(tmp, 'nope')), /not found/);
+  await assert.rejects(share.setFolder(path.join(root, 'Sharma Traders', 'KYC', 'PAN Card.pdf')), /not a folder/);
+  await assert.rejects(share.setFolder(path.parse(tmp).root), /not a whole drive/);
+  assert.equal(await share.setFolder(root), root);
+  assert.equal(share.getFolder(), root);
+});
+
+test('sharing sends the file list (names only) and serving uploads just the asked file', async () => {
+  const api = fakeApi();
+  const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'a1', logger: { warn() {} } });
+  await share.setFolder(root);
+  const index = api.calls.find((c) => c[1] === '/api/desktop/depot-share/index');
+  assert.equal(index[2].folder_label, root);
+  assert.equal(index[2].files.length, 2);
+  assert.ok(!JSON.stringify(index[2]).includes('PAN-BYTES'));              // contents are never in the list
+  api.replies['/api/desktop/depot-share/poll'] = { success: true, fetches: [{ id: 'f1', rel: 'Sharma Traders/KYC/PAN Card.pdf', max_bytes: 1000 }] };
+  await share.poll();
+  const up = api.calls.find((c) => c[1] === '/api/desktop/depot-share/upload/f1');
+  assert.equal(Buffer.from(up[2].data_b64, 'base64').toString(), 'PAN-BYTES');
+  assert.equal(up[2].name, 'PAN Card.pdf');
+});
+
+test('a moved file or one above the size limit is reported, not uploaded', async () => {
+  const api = fakeApi();
+  const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'a1', logger: { warn() {} } });
+  await share.serve({ id: 'f2', rel: 'Sharma Traders/KYC/Old PAN.pdf', max_bytes: 1000 });
+  await share.serve({ id: 'f3', rel: 'Sharma Traders/KYC/PAN Card.pdf', max_bytes: 3 });
+  await share.serve({ id: 'f4', rel: '../secret.txt', max_bytes: 1000 });
+  const fails = api.calls.filter((c) => c[1].startsWith('/api/desktop/depot-share/fail/')).map((c) => c[1].split('/').pop());
+  assert.deepEqual(fails, ['f2', 'f3', 'f4']);
+  assert.ok(!api.calls.some((c) => c[1].includes('/upload/')));
+});
+
+test('stopping sharing sends an empty list', async () => {
+  const api = fakeApi();
+  const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'a1', logger: { warn() {} } });
+  await share.setFolder('');
+  const index = api.calls.find((c) => c[1] === '/api/desktop/depot-share/index');
+  assert.deepEqual([index[2].folder_label, index[2].files.length], ['', 0]);
+  await share.setFolder(root);
+});
+
+test('only a page from this agent can change the folder', async () => {
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  const share = depotShare.create({ apiClient: fakeApi(), getToken: () => 'tok', agentId: 'a1', logger: { warn() {} } });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const port = server.address().port;
+  depotShare.mount(app, { port, share });
+  const call = (headers, body) => fetch(`http://127.0.0.1:${port}/depot-share/folder`, { method: 'POST', headers, body: JSON.stringify(body) });
+  try {
+    // no page header (what another website's form or fetch would send)
+    assert.equal((await call({ 'Content-Type': 'application/json' }, { folder: tmp })).status, 403);
+    // wrong host (a DNS-rebinding page); fetch() cannot set Host, so use http.request
+    const status = await new Promise((resolve, reject) => {
+      const body = JSON.stringify({ folder: tmp });
+      const r = require('http').request({ host: '127.0.0.1', port, path: '/depot-share/folder', method: 'POST',
+        headers: { Host: `evil.test:${port}`, 'Content-Type': 'application/json', 'X-Depot-Page': '1', 'Content-Length': Buffer.byteLength(body) } },
+      (res) => { res.resume(); resolve(res.statusCode); });
+      r.on('error', reject); r.end(body);
+    });
+    assert.equal(status, 403);
+    const ok = await call({ 'Content-Type': 'application/json', 'X-Depot-Page': '1' }, { folder: root });
+    assert.equal(ok.status, 200);
+    assert.equal(share.getFolder(), root);
+    const page = await (await fetch(`http://127.0.0.1:${port}/depot-share`)).text();
+    assert.ok(page.includes('Documents Depot') && page.includes('Clients'));
+  } finally {
+    server.close();
+  }
+});

@@ -77,6 +77,7 @@ const platform             = require('./modules/platform');
 const policy               = require('./modules/policy');
 const controlModule        = require('./modules/control');
 const consentPage          = require('./modules/consentPage');
+const depotShareModule     = require('./modules/depotShare');
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const PORT         = config.AGENT_PORT;
@@ -124,6 +125,9 @@ const control = controlModule.create({
   consentUrl: `http://127.0.0.1:${PORT}/consent`,
 });
 
+// Documents Depot: send client files from a folder on this computer (chosen here, never by the server).
+const depotShare = depotShareModule.create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+
 /** Give every module the credential and start the ones that need it. */
 function applyAuth(token, userId, source) {
   authToken  = token;
@@ -134,6 +138,7 @@ function applyAuth(token, userId, source) {
   notificationReceiver.setAuth(token, userId);
   autoUpdater.setAuth(token);
   try { control.start(); } catch (e) { console.warn('[agent] Control channel could not start:', e.message); }
+  try { depotShare.start(); } catch (e) { console.warn('[agent] Documents Depot folder sharing could not start:', e.message); }
 
   if (!monitoringStarted) {
     monitoringStarted = true;
@@ -163,6 +168,7 @@ function applyAuth(token, userId, source) {
 
 function clearAuth() {
   try { control.stop(); } catch {}
+  try { depotShare.stop(); } catch {}
   authToken = null;
   authUserId = null;
   authSource = null;
@@ -418,6 +424,7 @@ app.use(cors({
 }));
 
 consentPage.mount(app, { port: PORT, control, getUserName: () => connection.userName, machineName: os.hostname() });
+depotShareModule.mount(app, { port: PORT, share: depotShare });
 
 // ── Existing endpoints (preserved) ───────────────────────────────────────────
 
@@ -715,6 +722,9 @@ function trayCommand(cmd) {
       break;
     case 'sync':
       syncAll().catch((e) => console.error('[tray] Sync failed:', e.message));
+      break;
+    case 'depot_share':
+      pairing.openUrl(`http://127.0.0.1:${PORT}/depot-share`);
       break;
     case 'restart':
       restartAgent();

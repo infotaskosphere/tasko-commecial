@@ -4,7 +4,7 @@
 // (the client's saved Drive folder and the hidden-file list); it does not use any Client Portal page.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Check, EyeOff, FileSearch, FolderOpen, Lock, Plus, RefreshCcw, RotateCcw, Search, X } from 'lucide-react';
+import { Check, EyeOff, FileSearch, FolderOpen, HardDrive, Lock, Plus, RefreshCcw, RotateCcw, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { BASE_URL } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext.jsx';
@@ -40,6 +40,7 @@ function Tabs({ value, onChange, pending, groups }) {
       { value: 'groups', label: 'Linked groups', count: groups },
       { value: 'rules', label: 'Document rules' },
       { value: 'guide', label: 'Group message' },
+      { value: 'office', label: 'Office computer' },
     ]} />
   );
 }
@@ -111,6 +112,17 @@ function ReqCard({ r, isAdmin, onDone, onFind }) {
         {r.note === 'no_folder' && <Note tone="amber">This client has no Drive folder yet. Set one in Linked groups, then ask again.</Note>}
         {r.note === 'drive_error' && <Note tone="amber">Google Drive could not be read just now. Use “Choose another file” to try again.</Note>}
         {r.note === 'auto_failed' && <Note tone="amber">It should have gone automatically but did not send. You can send it yourself.</Note>}
+        {r.note === 'no_local_source' && <Note tone="amber">This group uses the office computer, but none is chosen. Choose it in the Office computer tab.</Note>}
+        {r.note === 'local_not_shared' && <Note tone="amber">The office computer has stopped sharing its folder. Share it again from the agent's tray menu.</Note>}
+        {r.note === 'no_local_folder' && <Note tone="amber">This group has no folder on the office computer yet. Choose it in Linked groups.</Note>}
+        {r.note === 'local_failed' && <Note tone="amber">The office computer could not send it: {r.local_error || 'unknown reason'} Check the file and send again.</Note>}
+        {r.note === 'computer_offline' && <Note tone="amber">The office computer was off for 3 days, so the file was not sent. Send it again when the computer is on.</Note>}
+        {r.fetching && (
+          <div className="flex flex-wrap items-center gap-2 border border-sky-200 bg-sky-50 px-3 py-2 text-[13px] text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100">
+            <Chip tone="blue"><HardDrive className="h-3 w-3" /> From the office computer</Chip>
+            <span>{r.fetching.name || 'An Admin-only file'} is being fetched{r.fetching.by_name ? ` (sent by ${r.fetching.by_name})` : ''}. It goes to the group as soon as the office computer is on.</span>
+          </div>
+        )}
 
         {adminOnlyForMe ? (
           <div className="flex items-center gap-3 border border-slate-200 bg-slate-50 px-3 py-2.5 opacity-80 dark:border-slate-700 dark:bg-slate-900">
@@ -145,8 +157,12 @@ function ReqCard({ r, isAdmin, onDone, onFind }) {
           </>
         ) : (
           <>
-            <Btn kind="green" icon={Check} busy={busy === 'send'} disabled={!sel || !!busy}
-              onClick={() => act('send', () => send('post', `/requests/${r.id}/send`, { file_id: sel }), 'Sent to the group.')}>Send to group</Btn>
+            <Btn kind="green" icon={Check} busy={busy === 'send'} disabled={!sel || !!busy || !!r.fetching}
+              onClick={() => act('send', async () => {
+                const d = await send('post', `/requests/${r.id}/send`, { file_id: sel });
+                if (d?.status === 'fetching') toast.success(d.computer_online ? 'Fetching from the office computer. It reaches the group in a few seconds.' : 'The office computer is off. The file goes to the group as soon as it is on.');
+                else toast.success('Sent to the group.');
+              })}>Send to group</Btn>
             <Btn icon={Search} disabled={!!busy} onClick={() => onFind(r, (f) => { setExtra(f); setSel(f.file_id); })}>{shown.length ? 'Choose another file' : 'Pick a file from Drive'}</Btn>
             {!r.replied_at && <Btn disabled={!!busy} busy={busy === 'reply'} onClick={() => act('reply', () => send('post', `/requests/${r.id}/reply`, {}), 'Reply sent to the group.')}>Reply: we will share it shortly</Btn>}
             <Btn busy={busy === 'ignore'} disabled={!!busy} onClick={() => act('ignore', () => send('post', `/requests/${r.id}/ignore`))}>Ignore</Btn>
@@ -170,6 +186,7 @@ function DoneRow({ r, isAdmin }) {
         <span className="font-bold text-slate-900 dark:text-slate-100">{r.group_name || r.client_name}</span>
         <span className="text-slate-500">{r.sender_name} asked for “{(r.tags && r.tags[0]) || r.text}”</span>
         {(auto || sent) && <span className="text-slate-700 dark:text-slate-300">{fname || (isAdmin ? '' : 'An Admin-only file')}</span>}
+        {(auto || sent) && r.sent_file?.source === 'local' && <Chip tone="grey"><HardDrive className="h-3 w-3" /> Office computer</Chip>}
         <span className="ml-auto text-xs text-slate-400">{when(r.handled_at || r.created_at)}</span>
       </div>
     </Card>
@@ -240,6 +257,9 @@ function RequestsPage({ isAdminHint, onCount }) {
         <Btn icon={RefreshCcw} onClick={load}>Refresh</Btn>
       </div>
       {err && <Note tone="red">{err}</Note>}
+      {data?.office_computer && !data.office_computer.online && (
+        <Note tone="amber">The office computer ({data.office_computer.machine_name || 'chosen in Office computer'}) is off{data.office_computer.last_seen ? `, last seen ${when(data.office_computer.last_seen)}` : ''}. Files from it wait and go when it is back on; files from Google Drive are not affected.</Note>
+      )}
       {!data && !err && <p className="px-1 text-sm text-slate-500">Loading…</p>}
       {data && pending.length === 0 && (
         <Card><p className="text-sm text-slate-600 dark:text-slate-300">Nothing is waiting. When a client asks for a document in a linked WhatsApp group, it appears here.</p></Card>
@@ -454,6 +474,7 @@ function GroupsPage({ onCount }) {
   const [err, setErr] = useState('');
   const [dlg, setDlg] = useState({ open: false, editing: null, preset: null });
   const [folderFor, setFolderFor] = useState(null);
+  const [sourceFor, setSourceFor] = useState(null);
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState('all');
   const [sort, setSort] = useState('recent');
@@ -486,7 +507,7 @@ function GroupsPage({ onCount }) {
   const loadFolders = useCallback((items, all) => {
     items.forEach((g) => {
       if (!all && foldersRef.current[g.id]) return;
-      if (!g.drive_folder_id) { setFolders((f) => ({ ...f, [g.id]: { status: 'missing' } })); return; }
+      if (!g.drive_folder_id && g.source !== 'local') { setFolders((f) => ({ ...f, [g.id]: { status: 'missing' } })); return; }
       get(`/groups/${g.id}/folder`).then((x) => setFolders((f) => ({ ...f, [g.id]: x }))).catch(() => setFolders((f) => ({ ...f, [g.id]: { status: 'error' } })));
     });
   }, []);
@@ -702,7 +723,7 @@ function GroupsPage({ onCount }) {
       {data && (
         <Card padded={false}>
           <div className={cx('hidden items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:border-slate-700 dark:bg-slate-900 lg:grid', cols)}>
-            <div>WhatsApp group</div><div>Client</div><div>Who can ask</div><div>Watching</div><div>Drive folder</div><div className="w-[150px]" />
+            <div>WhatsApp group</div><div>Client</div><div>Who can ask</div><div>Watching</div><div>Files from</div><div className="w-[150px]" />
           </div>
           {visible.map((r, i) => {
             const line = cx('grid items-center gap-3 px-4 py-3 text-[13px]', cols, i > 0 && 'border-t border-slate-100 dark:border-slate-700');
@@ -721,15 +742,18 @@ function GroupsPage({ onCount }) {
                   <div className="min-w-0 break-words text-slate-800 dark:text-slate-200"><Hi text={g.client_name} q={q} /></div>
                   <div className="text-slate-600 dark:text-slate-300">{n}</div>
                   <div><SquareSwitch on={g.watching} disabled={!can} onChange={(v) => watch(g, v)} label={g.watching ? 'Watching' : 'Not watching'} /></div>
-                  <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {g.source === 'local' && <Chip tone="grey" title={g.local_folder || ''}><HardDrive className="h-3 w-3" /> Office computer</Chip>}
                     {!f ? <span className="text-xs text-slate-400">Checking…</span>
                       : f.status === 'found' ? <Chip tone="green"><Check className="h-3 w-3" /> Found · {f.files}{f.capped ? '+' : ''} files</Chip>
                         : f.status === 'error' ? <Chip tone="amber">Could not read Drive</Chip>
                           : <Chip tone="amber">Folder not set</Chip>}
+                    {g.source === 'local' && f?.computer_online === false && <Chip tone="amber">Computer off</Chip>}
+                    {can && <button type="button" data-no-save="1" className="text-xs font-semibold text-[#1F6FB2] underline-offset-2 hover:underline" onClick={() => setSourceFor(g)}>Change</button>}
                   </div>
                   <div className="flex justify-start lg:w-[150px] lg:justify-end">
                     {can && (f?.status === 'missing'
-                      ? <Btn small kind="navy" onClick={() => setFolderFor(g)}>Set folder</Btn>
+                      ? <Btn small kind="navy" onClick={() => (g.source === 'local' ? setSourceFor(g) : setFolderFor(g))}>Set folder</Btn>
                       : <Btn small onClick={() => setDlg({ open: true, editing: g, preset: null })}>Edit</Btn>)}
                   </div>
                 </div>
@@ -770,9 +794,131 @@ function GroupsPage({ onCount }) {
       )}
       <LinkDialog open={dlg.open} onClose={() => setDlg((d) => ({ ...d, open: false }))} options={options} fetching={fetching} editing={dlg.editing} preset={dlg.preset} onSaved={() => load(false)} canUnlink={can} />
       <FolderDialog target={folderFor} onClose={() => setFolderFor(null)} onSaved={() => load(false)} />
+      <SourceDialog target={sourceFor} onClose={() => setSourceFor(null)} onSaved={() => load(false)} onDrive={(g) => { setSourceFor(null); if (!g.drive_folder_id) setFolderFor(g); }} />
     </div>
   );
 }
+
+/** Where a linked group's files come from: the client's Google Drive folder, or a folder on the office computer. */
+function SourceDialog({ target, onClose, onSaved, onDrive }) {
+  const [source, setSource] = useState('drive');
+  const [folder, setFolder] = useState('');
+  const [q, setQ] = useState('');
+  const [list, setList] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!target) return;
+    setSource(target.source || 'drive'); setFolder(target.local_folder || ''); setQ(''); setList(null);
+  }, [target]);
+  useEffect(() => {
+    if (!target || source !== 'local') return undefined;
+    let live = true;
+    const t = setTimeout(() => {
+      get('/local/folders', { q }).then((d) => { if (live) setList(d); }).catch((e) => { if (live) setList({ items: [], error: errText(e) }); });
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [target, source, q]);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await send('put', `/groups/${target.id}/source`, source === 'local' ? { source, local_folder: folder } : { source });
+      toast.success(source === 'local' ? 'This group now gets files from the office computer.' : 'This group now gets files from Google Drive.');
+      await onSaved();
+      if (source === 'drive') onDrive(target); else onClose();
+    } catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
+  };
+  const note = list?.note === 'no_local_source' ? 'No office computer is chosen yet. Choose it in the Office computer tab.'
+    : list?.note === 'local_not_shared' ? 'The office computer is not sharing a folder right now.' : list?.error || '';
+  return (
+    <Modal open={!!target} onClose={onClose} title="Where files come from" subtitle={target ? `For ${target.client_name}.` : ''}
+      footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="green" icon={Check} busy={busy} disabled={source === 'local' && !folder} onClick={save}>Save</Btn></>}>
+      <div className="space-y-3">
+        <Seg label="Files from" value={source} onChange={setSource} options={[{ value: 'drive', label: 'Google Drive' }, { value: 'local', label: 'Office computer' }]} />
+        {source === 'drive' ? (
+          <p className="text-[13px] text-slate-600 dark:text-slate-300">Files come from this client's Google Drive folder{target?.drive_folder_name ? ` (${target.drive_folder_name})` : ''}. This works even when office computers are off.</p>
+        ) : (
+          <>
+            <p className="text-[13px] text-slate-600 dark:text-slate-300">Files come straight from the office computer's shared folder. Nothing can be sent while that computer, the agent or the drive is off; requests wait and go when it is back.</p>
+            {note && <Note tone="amber">{note}</Note>}
+            {list?.computer && <p className="text-xs text-slate-500">{list.computer.machine_name} · {list.computer.folder_label} · {list.computer.online ? 'on now' : `off, last seen ${when(list.computer.last_seen)}`}</p>}
+            <input aria-label="Search folders" className={inputCls} placeholder="Search the client's folder name" value={q} onChange={(e) => setQ(e.target.value)} />
+            <div className="max-h-[18rem] space-y-1 overflow-y-auto">
+              {(list?.items || []).map((it) => (
+                <label key={it.folder} className={cx('flex cursor-pointer items-center gap-2 border px-3 py-2 text-[13px]', folder === it.folder ? 'border-[#1F6FB2] bg-blue-50/50 dark:bg-sky-950/30' : 'border-slate-200 dark:border-slate-700')}>
+                  <input type="radio" name="local-folder" checked={folder === it.folder} onChange={() => setFolder(it.folder)} />
+                  <FolderOpen className="h-4 w-4 text-slate-500" />
+                  <span className="min-w-0 flex-1 break-words font-semibold text-slate-800 dark:text-slate-100">{it.folder.split('/').join(' › ')}</span>
+                  <span className="text-xs text-slate-500">{it.files} files</span>
+                </label>
+              ))}
+              {list && !note && (list.items || []).length === 0 && <p className="text-sm text-slate-500">No folder matches.</p>}
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/* ───────────────────────────── Office computer ───────────────────────────── */
+
+function OfficePage() {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState('');
+  const load = useCallback(async () => {
+    try { setData(await get('/local')); setErr(''); } catch (e) { setErr(errText(e)); }
+  }, []);
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 20000);
+    return () => clearInterval(t);
+  }, [load]);
+  const choose = async (agentId) => {
+    setBusy(agentId || 'none');
+    try { await send('put', '/local', { agent_id: agentId }); toast.success(agentId ? 'Office computer chosen.' : 'Office computer removed.'); await load(); }
+    catch (e) { toast.error(errText(e)); } finally { setBusy(''); }
+  };
+  const sharing = (data?.computers || []).filter((c) => c.sharing || c.selected);
+  return (
+    <div className="space-y-4">
+      <Card>
+        <h2 className="text-[15px] font-bold text-slate-900 dark:text-slate-100">Send files from a folder on an office computer</h2>
+        <p className="mt-1 text-[13px] text-slate-600 dark:text-slate-300">Use this when client documents are kept on a computer's own drive (for example an SSD) instead of Google Drive.</p>
+        <ol className="mt-3 list-decimal space-y-1 pl-5 text-[13px] text-slate-700 dark:text-slate-200">
+          <li>On that computer, right-click the Taskosphere Agent icon in the taskbar and choose <b>Documents Depot folder…</b></li>
+          <li>Type the folder that holds the client folders (for example <code>D:\Clients</code>) and press <b>Share this folder</b>. Only that computer can choose or change the folder.</li>
+          <li>Choose the computer below, then in <b>Linked groups</b> press <b>Change</b> next to a group and pick that client's folder.</li>
+        </ol>
+        <div className="mt-3"><Note tone="amber">Files are sent from this computer only while it, the agent and the drive are on. Requests made while it is off wait and go out when it is back (staff get them back after 3 days). To keep sending when it is off, keep the folder in Google Drive with Google Drive for desktop and leave the groups on Google Drive.</Note></div>
+      </Card>
+      {err && <Note tone="red">{err}</Note>}
+      {!data && !err && <p className="px-1 text-sm text-slate-500">Loading…</p>}
+      {data && (
+        <Card padded={false}>
+          <div className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:border-slate-700 dark:bg-slate-900">Computers sharing a folder</div>
+          {sharing.length === 0 && <p className="px-4 py-5 text-sm text-slate-600 dark:text-slate-300">No computer is sharing a folder yet. Follow steps 1 and 2 on the office computer.</p>}
+          {sharing.map((c, i) => (
+            <div key={c.agent_id} className={cx('flex flex-wrap items-center gap-3 px-4 py-3 text-[13px]', i > 0 && 'border-t border-slate-100 dark:border-slate-700')}>
+              <HardDrive className="h-5 w-5 text-slate-500" />
+              <div className="min-w-0 flex-1">
+                <div className="font-bold text-slate-900 dark:text-slate-100">{c.machine_name || 'Office computer'} {c.user_name && <span className="font-normal text-slate-500">· {c.user_name}</span>}</div>
+                <div className="break-words text-xs text-slate-500">{c.sharing ? `${c.folder_label} · ${c.file_count}${c.capped ? '+' : ''} files · list updated ${when(c.last_index_at)}` : 'Not sharing a folder now'}</div>
+              </div>
+              <Chip tone={c.online ? 'green' : 'amber'}>{c.online ? 'On now' : `Off · last seen ${when(c.last_seen) || 'never'}`}</Chip>
+              {c.selected ? <Chip tone="blue"><Check className="h-3 w-3" /> Chosen</Chip> : null}
+              {data.can_edit && (c.selected
+                ? <Btn small busy={busy === 'none'} onClick={() => choose(null)}>Stop using</Btn>
+                : <Btn small kind="navy" busy={busy === c.agent_id} disabled={!c.sharing} onClick={() => choose(c.agent_id)}>Use this computer</Btn>)}
+            </div>
+          ))}
+          {data.waiting > 0 && <div className="border-t border-slate-200 px-4 py-2.5 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300">{data.waiting} {data.waiting === 1 ? 'file is' : 'files are'} waiting for the office computer.</div>}
+        </Card>
+      )}
+    </div>
+  );
+}
+
 
 /* ───────────────────────────── Document rules ───────────────────────────── */
 
@@ -1117,7 +1263,7 @@ function GuidePage() {
 
 export default function DocumentsDepot() {
   const [sp, setSp] = useSearchParams();
-  const tab = ['requests', 'groups', 'rules', 'guide'].includes(sp.get('tab')) ? sp.get('tab') : 'requests';
+  const tab = ['requests', 'groups', 'rules', 'guide', 'office'].includes(sp.get('tab')) ? sp.get('tab') : 'requests';
   const { user } = useAuth() || {};
   const [counts, setCounts] = useState({ pending: undefined, groups: undefined });
   const setPending = useCallback((n) => setCounts((c) => (c.pending === n ? c : { ...c, pending: n })), []);
@@ -1136,13 +1282,14 @@ export default function DocumentsDepot() {
         icon={FileSearch}
         eyebrow="ClientSync › Documents Depot"
         title="Documents Depot"
-        subtitle="Clients ask in their WhatsApp group. The file is found in their Drive folder and sent back."
+        subtitle="Clients ask in their WhatsApp group. The file is found in their Drive folder (or on the office computer) and sent back."
       />
       <Tabs value={tab} onChange={(v) => setSp({ tab: v }, { replace: true })} pending={counts.pending} groups={counts.groups} />
       {tab === 'requests' && <RequestsPage isAdminHint={hint} onCount={setPending} />}
       {tab === 'groups' && <GroupsPage onCount={setGroups} />}
       {tab === 'rules' && <RulesPage />}
       {tab === 'guide' && <GuidePage />}
+      {tab === 'office' && <OfficePage />}
     </div>
   );
 }

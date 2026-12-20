@@ -323,6 +323,12 @@ async def _safe_release() -> None:
         await release_held_requests()
     except Exception:
         logger.warning("documents depot: could not release requests held after hours", exc_info=True)
+    try:
+        from backend import documents_depot_local as local
+
+        await local.expire_old_fetches()
+    except Exception:
+        logger.warning("documents depot: could not expire old office-computer fetches", exc_info=True)
 
 
 # ── understanding a message ────────────────────────────────────────────────
@@ -638,7 +644,16 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
     cands: List[dict] = []
     folder_id = client.get("drive_folder_id")
     note = None
-    if not folder_id:
+    if link.get("source") == "local":
+        folder_id = None
+        from backend import documents_depot_local as local
+
+        try:
+            tree = await local.local_tree(link)
+            cands = rank_files(tree["files"], types, toks, period, rules, await hidden_ids_for(link["client_id"]))
+        except local.LocalUnavailable as exc:
+            note = exc.note
+    elif not folder_id:
         note = "no_folder"
     else:
         try:
@@ -720,6 +735,10 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
 async def _send_file(req: dict, file_id: str, user, allow_tiers=None, root_id: Optional[str] = None, rules: Optional[dict] = None) -> dict:
     """Check the file again, here and now, then send it. `user` is None for the automatic path."""
     rules = rules or await load_rules()
+    if (req.get("fetching") or {}).get("fetch_id"):
+        raise HTTPException(409, "This file is already being fetched from the office computer.")
+    if str(file_id).startswith("local:"):
+        return await _send_local_file(req, file_id, user, allow_tiers, rules)
     client = await db.clients.find_one({"id": req["client_id"]}, {"_id": 0}) or {}
     root_id = root_id or client.get("drive_folder_id")
     if not root_id:
@@ -763,13 +782,49 @@ async def _send_file(req: dict, file_id: str, user, allow_tiers=None, root_id: O
     return done
 
 
+async def _send_local_file(req: dict, file_id: str, user, allow_tiers, rules: dict) -> dict:
+    """Same checks as a Drive file, then the office computer is asked for it (see documents_depot_local)."""
+    from backend import documents_depot_local as local
+
+    link = await db.depot_groups.find_one({"id": req.get("group_id")}, {"_id": 0}) or {}
+    try:
+        meta = await local.local_meta(link, file_id)
+    except local.LocalUnavailable:
+        raise HTTPException(409, "No office computer is sharing this client's folder.")
+    if not meta:
+        raise HTTPException(403, "That file is not inside this client's folder.")
+    types = doc_types_in(req.get("text", ""), rules)
+    req_tier = strictest(*[t["tier"] for t in types]) if types else ("admin" if rules["safety"].get("unlisted") == "admin" else "approve")
+    ft, _why = file_tier(meta, rules, await hidden_ids_for(req["client_id"]))
+    tier = strictest(ft, req_tier)
+    if tier == "admin" and not (user is not None and is_admin(user)):
+        raise HTTPException(403, "Only an Admin or Super Admin can send this document.")
+    if allow_tiers is not None and tier not in allow_tiers:
+        raise HTTPException(403, "This document needs a person to approve it first.")
+    max_mb = rules["safety"].get("max_file_mb", 18)
+    max_bytes = int(max_mb) * 1024 * 1024
+    if int(meta.get("size") or 0) > max_bytes:
+        raise HTTPException(413, f"This file is bigger than {max_mb} MB, so it cannot go on WhatsApp. Share it from the Client Portal instead.")
+    session_id = req.get("session_id")
+    if user is not None and not is_platform_owner(user):
+        from backend.whatsapp_integration import resolve_sendable_session
+
+        session_id = await resolve_sendable_session(user, session_id)
+    if not session_id:
+        raise HTTPException(503, "No connected WhatsApp number for this group.")
+    return await local.queue_fetch(req, meta, user, tier, session_id, max_bytes)
+
+
 # ── screens: views ─────────────────────────────────────────────────────────
 
 def view_request(r: dict, admin: bool) -> dict:
     """What a person is allowed to see. Admin-only file names are hidden from everyone else."""
     out = {k: r.get(k) for k in ("id", "group_id", "group_name", "client_id", "client_name", "sender_name", "text", "created_at", "status", "tier",
                                  "admin_only", "tags", "suggested_file_id", "note", "needs_admin", "portal_link_sent", "handled_at", "handled_by_name",
-                                 "replied_at", "after_hours", "hold_until", "after_hours_reply_sent")}
+                                 "replied_at", "after_hours", "hold_until", "after_hours_reply_sent", "local_error")}
+    fx = r.get("fetching")
+    out["fetching"] = ({"name": fx.get("name") if (admin or fx.get("tier") != "admin") else None, "since": fx.get("since"),
+                        "by_name": fx.get("by_name")} if fx else None)
     cands = []
     for c in r.get("candidates") or []:
         if c.get("tier") == "admin" and not admin:
@@ -781,7 +836,7 @@ def view_request(r: dict, admin: bool) -> dict:
         out["suggested_file_id"] = None
     sf = r.get("sent_file")
     if sf:
-        out["sent_file"] = {"name": sf.get("name") if (admin or sf.get("tier") != "admin") else None, "tier": sf.get("tier")}
+        out["sent_file"] = {"name": sf.get("name") if (admin or sf.get("tier") != "admin") else None, "tier": sf.get("tier"), "source": sf.get("source")}
     return out
 
 
@@ -827,7 +882,8 @@ def _group_out(g: dict, client: Optional[dict], admin: bool) -> dict:
             "client_id": g["client_id"], "client_name": (client or {}).get("company_name") or (client or {}).get("name") or g.get("client_name") or "",
             "requesters": g.get("requesters") or [], "anyone": bool(g.get("anyone")), "watching": bool(g.get("watching")),
             "drive_folder_id": (client or {}).get("drive_folder_id"), "drive_folder_name": (client or {}).get("drive_folder_name"),
-            "created_at": g.get("created_at"), "guide_posted_at": g.get("guide_posted_at")}
+            "created_at": g.get("created_at"), "guide_posted_at": g.get("guide_posted_at"),
+            "source": g.get("source") or "drive", "local_folder": g.get("local_folder")}
 
 
 @router.get("/groups")
@@ -1086,6 +1142,16 @@ async def group_folder(group_id: str, current_user: User = Depends(get_current_u
     g = await db.depot_groups.find_one({"id": group_id}, {"_id": 0})
     if not g:
         raise HTTPException(404, "Linked group not found.")
+    if g.get("source") == "local":
+        from backend import documents_depot_local as local
+
+        try:
+            tree = await local.local_tree(g)
+        except local.LocalUnavailable as exc:
+            return {"status": "missing", "files": 0, "source": "local", "note": exc.note, "name": g.get("local_folder")}
+        comp = tree["computer"]
+        return {"status": "found" if tree["files"] else "missing", "files": len(tree["files"]), "capped": tree["capped"], "source": "local",
+                "name": g.get("local_folder"), "computer": comp.get("machine_name"), "computer_online": local.is_online(comp)}
     c = await db.clients.find_one({"id": g["client_id"]}, {"_id": 0, "drive_folder_id": 1, "drive_folder_name": 1})
     if not c or not c.get("drive_folder_id"):
         return {"status": "missing", "files": 0}
@@ -1236,7 +1302,11 @@ async def list_requests(status: str = Query("pending", pattern="^(pending|done|a
     rows = await db.depot_requests.find(q, {"_id": 0}).sort("created_at", -1).to_list(limit)
     counts = {"pending": await db.depot_requests.count_documents({"status": "pending"}),
               "done": await db.depot_requests.count_documents({"status": {"$ne": "pending"}})}
-    return {"items": [view_request(r, admin) for r in rows], "counts": counts, "is_admin": admin}
+    from backend import documents_depot_local as local
+
+    comp = await local.selected_computer()
+    office = ({"machine_name": comp.get("machine_name"), "online": local.is_online(comp), "last_seen": comp.get("last_seen")} if comp else None)
+    return {"items": [view_request(r, admin) for r in rows], "counts": counts, "is_admin": admin, "office_computer": office}
 
 
 async def _get_req(request_id: str, pending_only: bool = True) -> dict:
@@ -1256,13 +1326,20 @@ class SendIn(BaseModel):
 async def send_request(request_id: str, body: SendIn, current_user: User = Depends(get_current_user)):
     r = await _get_req(request_id)
     done = await _send_file(r, body.file_id, current_user)
-    return {"ok": True, **{k: done[k] for k in ("status", "handled_at")}}
+    out = {"ok": True, **{k: done[k] for k in ("status", "handled_at")}}
+    if "computer_online" in done:                     # a file being fetched from the office computer
+        out["computer_online"] = done["computer_online"]
+    return out
 
 
 @router.post("/requests/{request_id}/ignore")
 async def ignore_request(request_id: str, current_user: User = Depends(get_current_user)):
     r = await _get_req(request_id)
-    await db.depot_requests.update_one({"id": request_id}, {"$set": {"status": "ignored", "handled_at": now_iso(), "handled_by": current_user.id,
+    if r.get("fetching"):
+        from backend import documents_depot_local as local
+
+        await local.cancel_fetch(request_id)
+    await db.depot_requests.update_one({"id": request_id}, {"$set": {"status": "ignored", "fetching": None, "handled_at": now_iso(), "handled_by": current_user.id,
                                                                      "handled_by_name": current_user.full_name or current_user.email}})
     await audit("ignored", r, current_user)
     return {"ok": True}
@@ -1302,17 +1379,26 @@ async def tell_admin(request_id: str, current_user: User = Depends(get_current_u
 async def search_in_folder(request_id: str, q: str = Query("", max_length=80), current_user: User = Depends(get_current_user)):
     """Look inside this client's folder by name (for "Choose another" / "Pick a file from Drive")."""
     r = await _get_req(request_id, pending_only=False)
+    link = await db.depot_groups.find_one({"id": r.get("group_id")}, {"_id": 0}) or {}
     c = await db.clients.find_one({"id": r["client_id"]}, {"_id": 0, "drive_folder_id": 1})
-    if not c or not c.get("drive_folder_id"):
+    if link.get("source") != "local" and (not c or not c.get("drive_folder_id")):
         return {"items": [], "note": "no_folder"}
     rules = await load_rules()
     hidden = await hidden_ids_for(r["client_id"])
     req_types = doc_types_in(r.get("text", ""), rules)
     req_tier = strictest(*[t["tier"] for t in req_types]) if req_types else ("admin" if rules["safety"].get("unlisted") == "admin" else "approve")
-    try:
-        tree = await get_tree(c["drive_folder_id"])
-    except Exception:
-        return {"items": [], "note": "drive_error"}
+    if link.get("source") == "local":
+        from backend import documents_depot_local as local
+
+        try:
+            tree = await local.local_tree(link)
+        except local.LocalUnavailable as exc:
+            return {"items": [], "note": exc.note}
+    else:
+        try:
+            tree = await get_tree(c["drive_folder_id"])
+        except Exception:
+            return {"items": [], "note": "drive_error"}
     words = norm(q).split()
     admin = is_admin(current_user)
     out = []
@@ -1338,3 +1424,7 @@ async def get_audit(limit: int = Query(100, ge=1, le=500), current_user: User = 
         raise HTTPException(403, "Only an Admin or Super Admin can see the audit log.")
     rows = await db.depot_audit.find({}, {"_id": 0}).sort("at", -1).to_list(limit)
     return {"items": rows}
+
+
+# Office-computer (SSD) source: its routes join this router and the desktop agent router.
+from backend import documents_depot_local as _documents_depot_local  # noqa: E402,F401

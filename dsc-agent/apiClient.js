@@ -11,7 +11,7 @@ function setOnUnauthorized(fn) { onUnauthorized = fn; }
 function post(path, body, token) { return request('POST', path, body, token); }
 function get(path, token) { return request('GET', path, undefined, token); }
 
-function request(method, path, body, token) {
+function request(method, path, body, token, opts = {}) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? '' : JSON.stringify(body);
     let baseUrl = config.BACKEND_URL;
@@ -42,7 +42,7 @@ function request(method, path, body, token) {
     });
 
     req.on('error', reject);
-    req.setTimeout(10000, () => { req.destroy(new Error('Request timeout')); });
+    req.setTimeout(opts.timeoutMs || 10000, () => { req.destroy(new Error('Request timeout')); });  // uploads pass a longer time
     if (body !== undefined) req.write(data);
     req.end();
   });

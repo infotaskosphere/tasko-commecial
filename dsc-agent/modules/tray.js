@@ -59,6 +59,7 @@ $status = $menu.Items.Add('Starting...'); $status.Enabled = $false
 $connect = $menu.Items.Add('Connect to Taskosphere'); $connect.add_Click({ Send-Command 'connect' })
 $open = $menu.Items.Add('Open Taskosphere'); $open.add_Click({ Send-Command 'open' })
 $sync = $menu.Items.Add('Sync now'); $sync.add_Click({ Send-Command 'sync' })
+$depot = $menu.Items.Add('Documents Depot folder...'); $depot.add_Click({ Send-Command 'depot_share' })
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $restart = $menu.Items.Add('Restart agent'); $restart.add_Click({ Send-Command 'restart' })
 $quit = $menu.Items.Add('Exit'); $quit.add_Click({ Send-Command 'exit' })

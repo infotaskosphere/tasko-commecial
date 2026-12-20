@@ -1,0 +1,382 @@
+"""Documents Depot from an office computer's own folder (for example an SSD), with no Google Drive copy.
+
+How it fits together:
+  * On the office computer, someone picks the folder on the Taskosphere Agent's local page. The server never chooses or
+    changes that folder; it only receives the list of files inside it (names, sizes, dates).
+  * An Admin chooses that computer as the Depot's office computer, and per linked group picks the client's sub-folder.
+  * A request is matched against the file list exactly as Drive files are, with the same lists and Admin-only rules.
+  * Sending a file queues a fetch. The agent asks every 15 seconds, uploads only that file, and the server sends it to
+    the WhatsApp group. If the computer (or the SSD) is off, the fetch waits and goes out when the computer is back;
+    after LOCAL_FETCH_TTL it is given up and the request goes back to staff.
+
+Agent routes live under /api/desktop/depot-share (the agent's own credential); screen routes under /api/documents-depot.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import logging
+import mimetypes
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from backend import documents_depot as depot
+from backend.dependencies import db, get_current_user
+from backend.desktop_agent import router as desktop_router
+from backend.desktop_agent_control import _agent_of_own
+from backend.models import User
+
+logger = logging.getLogger(__name__)
+
+ONLINE_WITHIN = timedelta(seconds=60)        # the agent asks every 15 seconds
+REDELIVER_AFTER = timedelta(minutes=3)       # handed out but no answer: hand it out again
+LOCAL_FETCH_TTL = timedelta(days=3)          # computer off for longer: give the request back to staff
+MAX_INDEX_FILES = 20000
+MAX_FOLDER_DEPTH = 3                          # sub-folders offered as a client's folder
+
+
+class LocalUnavailable(Exception):
+    def __init__(self, note: str):
+        super().__init__(note)
+        self.note = note
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso_to_dt(v: Any) -> Optional[datetime]:
+    try:
+        d = datetime.fromisoformat(str(v))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def is_online(computer: Optional[dict]) -> bool:
+    seen = _iso_to_dt((computer or {}).get("last_seen"))
+    return bool(seen and _now() - seen <= ONLINE_WITHIN)
+
+
+def file_id_for(agent_id: str, rel: str) -> str:
+    return "local:" + hashlib.sha1(f"{agent_id}\n{rel}".encode("utf-8")).hexdigest()[:32]
+
+
+def _clean_rel(rel: str) -> Optional[str]:
+    rel = str(rel or "").replace("\\", "/").strip()
+    parts = rel.split("/")
+    if not rel or len(rel) > 1000 or any(p in ("", ".", "..") or ":" in p or "\0" in p for p in parts):
+        return None
+    return "/".join(parts)
+
+
+# ── the office computer ────────────────────────────────────────────────────
+
+async def selected_computer() -> Optional[dict]:
+    s = await db.depot_settings.find_one({"id": "local_source"}, {"_id": 0}) or {}
+    if not s.get("agent_id"):
+        return None
+    return await db.depot_local_computers.find_one({"agent_id": s["agent_id"]}, {"_id": 0})
+
+
+async def _source_or_raise() -> dict:
+    comp = await selected_computer()
+    if not comp:
+        raise LocalUnavailable("no_local_source")
+    if not comp.get("sharing"):
+        raise LocalUnavailable("local_not_shared")
+    return comp
+
+
+def _shape(f: dict, folder: str) -> dict:
+    inner = f["rel"][len(folder) + 1:]
+    parts = inner.split("/")
+    return {"id": f["id"], "name": f["name"], "mimeType": mimetypes.guess_type(f["name"])[0] or "application/octet-stream",
+            "size": str(int(f.get("size") or 0)), "modifiedTime": f.get("mtime"), "path": parts[:-1], "rel": f["rel"]}
+
+
+async def local_tree(link: dict) -> dict:
+    """The files in this group's client sub-folder, shaped like the Drive tree so the same matching applies."""
+    comp = await _source_or_raise()
+    folder = (link.get("local_folder") or "").strip("/")
+    if not folder:
+        raise LocalUnavailable("no_local_folder")
+    rows = await db.depot_local_files.find(
+        {"agent_id": comp["agent_id"], "rel": {"$regex": "^" + re.escape(folder + "/")}}, {"_id": 0}).to_list(depot.MAX_FILES + 1)
+    return {"files": [_shape(r, folder) for r in rows[: depot.MAX_FILES]], "capped": len(rows) > depot.MAX_FILES or bool(comp.get("capped")),
+            "computer": comp}
+
+
+async def local_meta(link: dict, file_id: str) -> Optional[dict]:
+    """The file, only if it is in the office computer's list and inside this group's client sub-folder."""
+    comp = await _source_or_raise()
+    folder = (link.get("local_folder") or "").strip("/")
+    if not folder:
+        return None
+    f = await db.depot_local_files.find_one({"id": file_id, "agent_id": comp["agent_id"]}, {"_id": 0})
+    if not f or not f["rel"].startswith(folder + "/"):
+        return None
+    return _shape(f, folder)
+
+
+# ── sending: queue a fetch, the agent uploads, then WhatsApp ───────────────
+
+async def queue_fetch(req: dict, meta: dict, user, tier: str, session_id: str, max_bytes: int) -> dict:
+    comp = await _source_or_raise()
+    fetch = {"id": str(uuid.uuid4()), "request_id": req["id"], "agent_id": comp["agent_id"], "rel": meta["rel"], "name": meta["name"],
+             "file_id": meta["id"], "max_bytes": max_bytes, "session_id": session_id, "jid": req["group_jid"], "tier": tier,
+             "auto": user is None, "by_user_id": getattr(user, "id", None) if user else None,
+             "by_name": (getattr(user, "full_name", None) or getattr(user, "email", None)) if user else "Automatic",
+             "status": "waiting", "created_at": depot.now_iso()}
+    claimed = await db.depot_requests.update_one(
+        {"id": req["id"], "status": "pending", "$or": [{"fetching": None}, {"fetching": {"$exists": False}}]},
+        {"$set": {"fetching": {"fetch_id": fetch["id"], "name": meta["name"], "tier": tier, "since": fetch["created_at"],
+                               "by_name": fetch["by_name"]}, "note": None}})
+    if not getattr(claimed, "modified_count", 0):
+        raise HTTPException(409, "This file is already being fetched from the office computer.")
+    await db.depot_local_fetches.insert_one(dict(fetch))
+    await depot.audit("local_fetch_queued", req, user, file_id=meta["id"], file_name=meta["name"], tier=tier,
+                      computer_online=is_online(comp))
+    return {"status": "fetching", "handled_at": None, "computer_online": is_online(comp)}
+
+
+async def _give_back(fetch: dict, note: str, error: str) -> None:
+    await db.depot_local_fetches.update_one({"id": fetch["id"]}, {"$set": {"status": "failed", "error": error[:300], "finished_at": depot.now_iso()}})
+    await db.depot_requests.update_one({"id": fetch["request_id"], "fetching.fetch_id": fetch["id"]},
+                                       {"$set": {"fetching": None, "note": note, "local_error": error[:200]}})
+    req = await db.depot_requests.find_one({"id": fetch["request_id"]}, {"_id": 0})
+    await depot.audit("local_fetch_failed", req, None, error=error[:200], file_name=fetch.get("name"))
+
+
+async def cancel_fetch(request_id: str) -> None:
+    """Called when staff ignore a request that is waiting for the office computer."""
+    await db.depot_local_fetches.update_many({"request_id": request_id, "status": {"$in": ["waiting", "delivered"]}},
+                                             {"$set": {"status": "cancelled", "finished_at": depot.now_iso()}})
+
+
+async def expire_old_fetches() -> int:
+    cutoff = (_now() - LOCAL_FETCH_TTL).isoformat()
+    rows = await db.depot_local_fetches.find({"status": {"$in": ["waiting", "delivered"]}, "created_at": {"$lt": cutoff}}, {"_id": 0}).to_list(200)
+    for f in rows:
+        await _give_back(f, "computer_offline", "The office computer was not reachable for 3 days.")
+    return len(rows)
+
+
+# ── screen routes (/api/documents-depot) ───────────────────────────────────
+
+def _computer_out(c: dict, selected: Optional[str]) -> dict:
+    return {"agent_id": c["agent_id"], "machine_name": c.get("machine_name") or "", "user_name": c.get("user_name") or "",
+            "folder_label": c.get("folder_label") or "", "sharing": bool(c.get("sharing")), "file_count": int(c.get("file_count") or 0),
+            "capped": bool(c.get("capped")), "last_index_at": c.get("last_index_at"), "last_seen": c.get("last_seen"),
+            "online": is_online(c), "selected": c["agent_id"] == selected}
+
+
+@depot.router.get("/local")
+async def get_local_source(current_user: User = Depends(get_current_user)):
+    s = await db.depot_settings.find_one({"id": "local_source"}, {"_id": 0}) or {}
+    rows = await db.depot_local_computers.find({}, {"_id": 0}).sort("last_seen", -1).to_list(100)
+    waiting = await db.depot_local_fetches.count_documents({"status": {"$in": ["waiting", "delivered"]}})
+    return {"computers": [_computer_out(r, s.get("agent_id")) for r in rows], "selected_agent_id": s.get("agent_id"),
+            "waiting": waiting, "can_edit": depot.is_admin(current_user)}
+
+
+class LocalSourceIn(BaseModel):
+    agent_id: Optional[str] = None
+
+
+@depot.router.put("/local")
+async def set_local_source(body: LocalSourceIn, current_user: User = Depends(get_current_user)):
+    if not depot.is_admin(current_user):
+        raise HTTPException(403, "Only an Admin or Super Admin can choose the office computer.")
+    if body.agent_id:
+        comp = await db.depot_local_computers.find_one({"agent_id": body.agent_id}, {"_id": 0})
+        if not comp or not comp.get("sharing"):
+            raise HTTPException(404, "That computer is not sharing a folder. Share one on that computer first.")
+    await db.depot_settings.update_one({"id": "local_source"}, {"$set": {"id": "local_source", "agent_id": body.agent_id or None,
+                                                                         "updated_by": current_user.id, "updated_at": depot.now_iso()}}, upsert=True)
+    await depot.audit("local_source_set", None, current_user, agent_id=body.agent_id)
+    return {"ok": True, "selected_agent_id": body.agent_id or None}
+
+
+@depot.router.get("/local/folders")
+async def local_folders(q: str = Query("", max_length=80), current_user: User = Depends(get_current_user)):
+    """Sub-folders of the shared folder, to choose a client's folder from."""
+    try:
+        comp = await _source_or_raise()
+    except LocalUnavailable as exc:
+        return {"items": [], "note": exc.note}
+    dirs: Dict[str, int] = {}
+    async for f in _iter_files(comp["agent_id"]):
+        parts = f["rel"].split("/")[:-1]
+        for depth in range(1, min(len(parts), MAX_FOLDER_DEPTH) + 1):
+            key = "/".join(parts[:depth])
+            dirs[key] = dirs.get(key, 0) + 1
+    words = depot.norm(q).split()
+    items = [{"folder": k, "files": v} for k, v in sorted(dirs.items(), key=lambda kv: kv[0].lower())
+             if not words or all(w in depot.norm(k) for w in words)]
+    return {"items": items[:200], "computer": _computer_out(comp, comp["agent_id"])}
+
+
+async def _iter_files(agent_id: str):
+    for f in await db.depot_local_files.find({"agent_id": agent_id}, {"_id": 0, "rel": 1}).to_list(MAX_INDEX_FILES):
+        yield f
+
+
+class GroupSourceIn(BaseModel):
+    source: str = Field(pattern="^(drive|local)$")
+    local_folder: Optional[str] = None
+
+
+@depot.router.put("/groups/{group_id}/source")
+async def set_group_source(group_id: str, body: GroupSourceIn, current_user: User = Depends(get_current_user)):
+    depot._require_manage(current_user)
+    g = await db.depot_groups.find_one({"id": group_id}, {"_id": 0})
+    if not g:
+        raise HTTPException(404, "Linked group not found.")
+    upd: Dict[str, Any] = {"source": body.source, "updated_at": depot.now_iso()}
+    if body.source == "local":
+        folder = _clean_rel(body.local_folder or "")
+        if not folder:
+            raise HTTPException(400, "Choose this client's folder on the office computer.")
+        comp = await selected_computer()
+        if not comp or not comp.get("sharing"):
+            raise HTTPException(409, "Choose the office computer first (Settings > Office computer).")
+        if not await db.depot_local_files.find_one({"agent_id": comp["agent_id"], "rel": {"$regex": "^" + re.escape(folder + "/")}}, {"_id": 0, "id": 1}):
+            raise HTTPException(404, "That folder is empty or not in the office computer's list.")
+        upd["local_folder"] = folder
+    await db.depot_groups.update_one({"id": group_id}, {"$set": upd})
+    await depot.audit("group_source_set", {"group_jid": g["group_jid"], "client_id": g["client_id"]}, current_user,
+                      source=body.source, local_folder=upd.get("local_folder"))
+    return {"ok": True, "source": body.source, "local_folder": upd.get("local_folder", g.get("local_folder"))}
+
+
+# ── agent routes (/api/desktop/depot-share) ────────────────────────────────
+
+async def _touch(agent: dict, current_user: User, sharing: Optional[bool] = None) -> None:
+    upd: Dict[str, Any] = {"agent_id": agent["agent_id"], "user_id": str(current_user.id), "last_seen": depot.now_iso(),
+                           "machine_name": agent.get("machine_name") or agent.get("hostname") or "",
+                           "user_name": getattr(current_user, "full_name", None) or getattr(current_user, "email", None) or ""}
+    if sharing is not None:
+        upd["sharing"] = sharing
+    await db.depot_local_computers.update_one({"agent_id": agent["agent_id"]}, {"$set": upd}, upsert=True)
+
+
+@desktop_router.get("/depot-share/poll")
+async def agent_poll(agent_id: str = Query(...), sharing: int = Query(0), current_user: User = Depends(get_current_user)):
+    """The agent asks: is a file wanted? Also marks the computer as on."""
+    agent = await _agent_of_own(db, current_user, agent_id)
+    comp = await db.depot_local_computers.find_one({"agent_id": agent_id}, {"_id": 0})
+    if not comp and not sharing:
+        return {"success": True, "fetches": []}          # this computer shares nothing: nothing to record
+    await _touch(agent, current_user)
+    redeliver = (_now() - REDELIVER_AFTER).isoformat()
+    rows = await db.depot_local_fetches.find({"agent_id": agent_id, "$or": [
+        {"status": "waiting"}, {"status": "delivered", "delivered_at": {"$lt": redeliver}}]}, {"_id": 0}).sort("created_at", 1).to_list(5)
+    now = depot.now_iso()
+    for r in rows:
+        await db.depot_local_fetches.update_one({"id": r["id"]}, {"$set": {"status": "delivered", "delivered_at": now}})
+    want_index = bool(sharing) and not (comp or {}).get("last_index_at")
+    return {"success": True, "fetches": [{"id": r["id"], "rel": r["rel"], "max_bytes": r["max_bytes"]} for r in rows], "want_index": want_index}
+
+
+class IndexFile(BaseModel):
+    rel: str = Field(max_length=1000)
+    size: int = Field(ge=0)
+    mtime: Optional[str] = Field(default=None, max_length=40)
+
+
+class IndexIn(BaseModel):
+    agent_id: str
+    folder_label: str = Field(default="", max_length=400)
+    files: List[IndexFile] = Field(default_factory=list, max_length=MAX_INDEX_FILES)
+    capped: bool = False
+
+
+@desktop_router.post("/depot-share/index")
+async def agent_index(body: IndexIn, current_user: User = Depends(get_current_user)):
+    """The agent sends the list of files in its shared folder (names only). An empty folder label = sharing stopped."""
+    agent = await _agent_of_own(db, current_user, body.agent_id)
+    sharing = bool(body.folder_label.strip())
+    rows, seen = [], set()
+    for f in body.files if sharing else []:
+        rel = _clean_rel(f.rel)
+        if not rel or rel in seen:
+            continue
+        seen.add(rel)
+        rows.append({"id": file_id_for(body.agent_id, rel), "agent_id": body.agent_id, "rel": rel, "name": rel.rsplit("/", 1)[-1],
+                     "size": f.size, "mtime": f.mtime})
+    await db.depot_local_files.delete_many({"agent_id": body.agent_id})
+    for i in range(0, len(rows), 1000):
+        await db.depot_local_files.insert_many([dict(r) for r in rows[i:i + 1000]])
+    await _touch(agent, current_user, sharing=sharing)
+    await db.depot_local_computers.update_one({"agent_id": body.agent_id}, {"$set": {
+        "folder_label": body.folder_label.strip(), "file_count": len(rows), "capped": bool(body.capped), "last_index_at": depot.now_iso()}})
+    return {"success": True, "files": len(rows), "sharing": sharing}
+
+
+class UploadIn(BaseModel):
+    agent_id: str
+    name: str = Field(default="", max_length=300)
+    data_b64: str
+
+
+@desktop_router.post("/depot-share/upload/{fetch_id}")
+async def agent_upload(fetch_id: str, body: UploadIn, current_user: User = Depends(get_current_user)):
+    """The agent uploads the one file that was asked for; the server sends it to the group straight away."""
+    await _agent_of_own(db, current_user, body.agent_id)
+    fetch = await db.depot_local_fetches.find_one({"id": fetch_id, "agent_id": body.agent_id}, {"_id": 0})
+    if not fetch or fetch.get("status") not in ("waiting", "delivered"):
+        return {"success": False, "message": "This file is no longer wanted."}
+    if len(body.data_b64) > (int(fetch["max_bytes"]) * 4) // 3 + 16:
+        await _give_back(fetch, "local_failed", "The file is bigger than the WhatsApp limit.")
+        raise HTTPException(413, "The file is bigger than the WhatsApp limit.")
+    try:
+        data = base64.b64decode(body.data_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "The file did not arrive in one piece.")
+    claimed = await db.depot_local_fetches.update_one({"id": fetch_id, "status": {"$in": ["waiting", "delivered"]}},
+                                                      {"$set": {"status": "sending"}})
+    if not getattr(claimed, "modified_count", 0):
+        return {"success": False, "message": "This file is no longer wanted."}
+    req = await db.depot_requests.find_one({"id": fetch["request_id"]}, {"_id": 0})
+    if not req or req.get("status") != "pending" or (req.get("fetching") or {}).get("fetch_id") != fetch_id:
+        await db.depot_local_fetches.update_one({"id": fetch_id}, {"$set": {"status": "cancelled", "finished_at": depot.now_iso()}})
+        return {"success": False, "message": "The request was handled another way."}
+    fname = fetch["name"]
+    mime = mimetypes.guess_type(fname)[0] or "application/octet-stream"
+    try:
+        await depot._send_media(fetch["session_id"], fetch["jid"], data, mime, fname, f"As requested: {fname}")
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        await _give_back(fetch, "local_failed", f"WhatsApp could not send it: {detail}")
+        return {"success": False, "message": "WhatsApp could not send the file."}
+    done = {"status": "auto_sent" if fetch.get("auto") else "sent", "fetching": None,
+            "sent_file": {"id": fetch["file_id"], "name": fname, "tier": fetch["tier"], "source": "local"},
+            "handled_at": depot.now_iso(), "handled_by": fetch.get("by_user_id"), "handled_by_name": fetch.get("by_name")}
+    await db.depot_requests.update_one({"id": req["id"]}, {"$set": done})
+    await db.depot_local_fetches.update_one({"id": fetch_id}, {"$set": {"status": "done", "finished_at": depot.now_iso(), "bytes": len(data)}})
+    await depot.audit("auto_sent" if fetch.get("auto") else "sent", req, None, file_id=fetch["file_id"], file_name=fname,
+                      tier=fetch["tier"], source="local", sent_for=fetch.get("by_name"))
+    return {"success": True}
+
+
+class FailIn(BaseModel):
+    agent_id: str
+    message: str = Field(default="", max_length=300)
+
+
+@desktop_router.post("/depot-share/fail/{fetch_id}")
+async def agent_fail(fetch_id: str, body: FailIn, current_user: User = Depends(get_current_user)):
+    """The agent could not send the file (moved, deleted, drive unplugged): the request goes back to staff."""
+    await _agent_of_own(db, current_user, body.agent_id)
+    fetch = await db.depot_local_fetches.find_one({"id": fetch_id, "agent_id": body.agent_id}, {"_id": 0})
+    if not fetch or fetch.get("status") not in ("waiting", "delivered"):
+        return {"success": True}
+    await _give_back(fetch, "local_failed", body.message or "The office computer could not send the file.")
+    return {"success": True}
