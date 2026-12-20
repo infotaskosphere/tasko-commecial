@@ -41,6 +41,21 @@ import {
 
 const DSC_AGENT_ENDPOINT = (import.meta.env?.VITE_DSC_AGENT_URL || 'http://127.0.0.1:7432').replace(/\/+$/, '');
 
+// USB devices the person closed the "DSC Token Detected" box for (or already added), remembered in this browser so the
+// box does not open again on every visit. The Scan button still works for them.
+const USB_SEEN_KEY = 'dsc_usb_dismissed_v1';
+const usbKey = (d) => (d ? `${d.vendorId}:${d.productId}:${d.serialNumber || ''}` : '');
+function usbSeen(d) {
+  try { return JSON.parse(localStorage.getItem(USB_SEEN_KEY) || '[]').includes(usbKey(d)); } catch { return false; }
+}
+function rememberUsb(d) {
+  if (!d) return;
+  try {
+    const list = JSON.parse(localStorage.getItem(USB_SEEN_KEY) || '[]').filter((k) => k !== usbKey(d));
+    localStorage.setItem(USB_SEEN_KEY, JSON.stringify([...list, usbKey(d)].slice(-50)));
+  } catch { /* private mode: the box simply shows again next time */ }
+}
+
 // ─── Print styles ─────────────────────────────────────────────────────────────
 const PRINT_STYLE = `
 @media print {
@@ -1472,12 +1487,14 @@ export default function DSCRegister() {
   // permission. We must call requestDevice() at least once to get permission,
   // then the browser remembers it and fires 'connect' on future plug-ins.
 
+  // Token and card-reader makers only. Chip makers whose parts sit in ordinary pen drives, hubs and gadgets
+  // (Alcor Micro 0x058F, NXP 0x1FC9, OpenMoko 0x1D50) were removed: they opened the box with no DSC plugged in.
   const DSC_VENDOR_IDS = [
     { vendorId: 0x0529 }, { vendorId: 0x08E6 }, { vendorId: 0x096E },
-    { vendorId: 0x1FC9 }, { vendorId: 0x076B }, { vendorId: 0x04B9 },
+    { vendorId: 0x076B }, { vendorId: 0x04B9 },
     { vendorId: 0x073D }, { vendorId: 0x072F }, { vendorId: 0x22CD },
-    { vendorId: 0x311F }, { vendorId: 0x058F }, { vendorId: 0x04E6 },
-    { vendorId: 0x0DC3 }, { vendorId: 0x1D50 },
+    { vendorId: 0x311F }, { vendorId: 0x04E6 },
+    { vendorId: 0x0DC3 },
   ];
 
   const DSC_NAME_KEYWORDS = [
@@ -1507,7 +1524,7 @@ export default function DSCRegister() {
           setUsbPermission('granted');
           // Only auto-popup if a previously-permitted device looks like a real DSC token.
           // (A USB mouse / wireless receiver / generic HID should NOT trigger the popup.)
-          const dscDev = devices.find(isDSCDevice);
+          const dscDev = devices.find((d) => isDSCDevice(d) && !usbSeen(d));
           if (dscDev && !usbDismissed) {
             setUsbDevice(dscDev);
             setUsbPromptOpen(true);
@@ -1520,8 +1537,8 @@ export default function DSCRegister() {
     const handleConnect = (event) => {
       if (usbDismissed) return;
       setUsbPermission('granted');
-      // Only show popup for plugged-in devices that look like a DSC token.
-      if (!isDSCDevice(event.device)) return;
+      // Only show popup for plugged-in devices that look like a DSC token and were not closed before.
+      if (!isDSCDevice(event.device) || usbSeen(event.device)) return;
       setUsbDevice(event.device);
       setUsbPromptOpen(true);
     };
@@ -2876,10 +2893,12 @@ export default function DSCRegister() {
           isDark={isDark}
           clients={clients}
           onDismiss={() => {
+            rememberUsb(usbDevice);
             setUsbPromptOpen(false);
             setUsbDismissed(true);
           }}
           onSaved={() => {
+            rememberUsb(usbDevice);
             setUsbPromptOpen(false);
             fetchDSC();
             // Switch to IN tab to show the newly added DSC

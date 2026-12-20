@@ -399,6 +399,8 @@ app.use(express.json());
 const AGENT_ALLOWED_ORIGINS = new Set([
   'https://taskosphere.com',
   'https://www.taskosphere.com',
+  'https://onenexa.in',                       // the web app since December 2026
+  'https://www.onenexa.in',
   'https://tasko-commercial-frontend.vercel.app',
   'https://tasko-commecial-frontend.vercel.app',
   'https://final-taskosphere-frontend.onrender.com',
