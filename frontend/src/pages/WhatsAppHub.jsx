@@ -805,8 +805,11 @@ function Bubble({ msg, prev, next, isDark, sessionColorMap, isGrp, multiSession,
               {msg.media_type==='document' && <FileText size={18}/>}
               <span style={{ fontSize:12, color:isDark?'#8696a0':'#667781', fontStyle:'italic' }}>
                 {msg.filename || (msg.media_type==='image'?'Photo':msg.media_type==='video'?'Video':msg.media_type==='audio'?'Voice message':'Document')}
+                {/* Not kept in the database (videos, very large files) or removed later to save space: see it on the phone. */}
+                {msg.media_note === 'not_kept' && ' · not stored here, open it on the phone'}
+                {msg.media_note === 'removed' && ' · removed to save space, open it on the phone'}
               </span>
-              <Loader2 size={13} style={{ animation:'waSpinKf 1s linear infinite', marginLeft:'auto' }}/>
+              {!msg.media_note && <Loader2 size={13} style={{ animation:'waSpinKf 1s linear infinite', marginLeft:'auto' }}/>}
             </div>
           )}
 

@@ -193,3 +193,39 @@ def test_a_photo_sent_from_the_hub_shows_in_the_chat(api, env, monkeypatch):
     assert api.get(API + m["media_url"]).content == PNG
     chat = run(env[1].whatsapp_hub_contacts.find_one({"company_id": CO, "jid": jid(8)}))
     assert chat["latest_message"]["media_type"] == "image" and chat["latest_message"]["direction"] == "out"
+
+
+# ── keeping the database small ────────────────────────────────────────────────
+
+
+def test_a_received_video_is_not_copied_into_the_database(api, env):
+    receive(api, 40, "v40", media_type="video", media_b64=b64(b"\x00\x00\x00\x18ftypmp42" + b"v" * 5000), media_mime="video/mp4",
+            media_url="https://bridge.example/media/v40.mp4?expires=1&sig=x", filename="clip.mp4")
+    (m,) = thread(api, env, 40)
+    assert m["media_note"] == "not_kept" and not str(m.get("media_url") or "").startswith("/whatsapp/hub/media/")
+    assert run(env[1].whatsapp_hub_messages.find_one({"message_id": "v40"}))["media_ref"] is None
+
+
+def test_old_files_and_files_over_the_cap_are_removed_and_their_messages_say_so(api, env, monkeypatch):
+    import os
+    from backend import file_store, whatsapp_hub as hub
+    from backend.tenant_runtime import reset_authenticated_company, set_authenticated_company
+    for i in range(3):
+        receive(api, 50 + i, f"c{i}", media_type="image", media_b64=b64(PNG + bytes([i]) * 2000), media_mime="image/png")
+    folder = file_store._dev_path("x", CO, hub._MEDIA_KIND).parent
+    names = {f"c{i}": next(p for p in folder.iterdir() if f"__c{i}." in p.name and not p.name.endswith(".json")) for i in range(3)}
+    old = time.time() - 40 * 86400
+    os.utime(names["c0"], (old, old))                                         # c0 is 40 days old
+    os.utime(names["c1"], (old + 20 * 86400, old + 20 * 86400))               # c1 is 20 days old, c2 is new
+    # cap: room for about one picture, so after the old one, the oldest of the rest goes too
+    monkeypatch.setattr(hub, "_MEDIA_TOTAL_CAP", len(PNG) + 2500)
+    tok = set_authenticated_company(CO)
+    try:
+        removed = run(hub._prune_media(CO, force=True))
+    finally:
+        reset_authenticated_company(tok)
+    assert removed >= 2 and not names["c0"].exists() and not names["c1"].exists() and names["c2"].exists()
+    (m0,) = thread(api, env, 50)
+    (m2,) = thread(api, env, 52)
+    assert m0["media_note"] == "removed" and m0["media_url"] is None
+    assert m2["media_note"] is None and m2["media_url"].startswith("/whatsapp/hub/media/")

@@ -900,6 +900,14 @@ async def _claim_unowned_numbers(current_user: User) -> int:
 _MEDIA_KIND = "wa_media"
 _MEDIA_WINDOW = 6 * 3600                  # one link works for between one and two windows
 _MAX_STORED_MEDIA = 16 * 1024 * 1024
+# The database is small (the free plan holds 512 MB in all), so received files are kept only for a while:
+#   * videos are not kept at all (24 videos took 178 MB in two days); the chat keeps the phone's link while it works;
+#   * other files are kept for _KEEP_MEDIA_DAYS, and all of them together never take more than _MEDIA_TOTAL_CAP
+#     (the oldest go first). A message whose file was removed says so instead of showing a broken picture.
+_KEEP_MEDIA_DAYS = int(os.getenv("WA_KEEP_MEDIA_DAYS", "30") or 30)
+_MEDIA_TOTAL_CAP = int(float(os.getenv("WA_MEDIA_TOTAL_CAP_MB", "150") or 150) * 1024 * 1024)
+_PRUNE_EVERY = 600.0                      # seconds between clean-ups, per company
+_LAST_PRUNE: Dict[str, float] = {}
 # Shown inside the page; anything else is only ever offered as a download.
 _INLINE_MEDIA = {
     "image/jpeg", "image/png", "image/webp", "image/gif",
@@ -966,9 +974,36 @@ def _media_file_name(session_id: str, message_id: str, mime: str) -> str:
     return f"{stem}{ext}"
 
 
+def _media_not_kept(data: bytes, mime: str) -> bool:
+    """A file that is never copied into the database (see _KEEP_MEDIA_DAYS above)."""
+    return bool(data) and (str(mime or "").lower().startswith("video/") or len(data) > _MAX_STORED_MEDIA)
+
+
+async def _prune_media(company_id: Optional[str], force: bool = False) -> int:
+    """Remove kept files past their time or over the total cap, and mark their messages. Never raises."""
+    key = str(company_id or "")
+    now = time.time()
+    if not force and now - _LAST_PRUNE.get(key, 0.0) < _PRUNE_EVERY:
+        return 0
+    _LAST_PRUNE[key] = now
+    try:
+        from backend import file_store
+        cutoff = datetime.now(timezone.utc) - timedelta(days=_KEEP_MEDIA_DAYS)
+        names = await file_store.prune_files(_MEDIA_KIND, company_id=company_id or None, older_than=cutoff, max_total_bytes=_MEDIA_TOTAL_CAP)
+        for i in range(0, len(names), 500):
+            await _db()["whatsapp_hub_messages"].update_many(
+                {"media_ref.name": {"$in": names[i:i + 500]}}, {"$set": {"media_ref": None, "media_note": "removed"}})
+        if names:
+            logger.info("WA Hub: removed %d kept files to save database space", len(names))
+        return len(names)
+    except Exception:
+        logger.warning("WA Hub: could not clean up kept files", exc_info=True)
+        return 0
+
+
 async def _keep_media(data: bytes, *, session_id: str, message_id: str, mime: str, company_id: Optional[str]) -> Optional[dict]:
     """Keep the file with the company's data. Returns what the message must remember, or None if it could not be kept."""
-    if not data or len(data) > _MAX_STORED_MEDIA:
+    if not data or _media_not_kept(data, mime):
         return None
     from backend import file_store
     name = _media_file_name(session_id, message_id, mime)
@@ -980,6 +1015,7 @@ async def _keep_media(data: bytes, *, session_id: str, message_id: str, mime: st
     except Exception:
         logger.warning("WA Hub: could not keep a received file (%s)", name, exc_info=True)
         return None
+    await _prune_media(company_id)
     return {"name": name, "mime": mime, "size": len(data)}
 
 
@@ -1040,6 +1076,7 @@ async def hub_incoming_message(request: Request):
 
     phone = jid.split("@")[0]
     media_ref = None
+    media_note = None
     media_b64 = payload.get("media_b64")
     if media_b64 and isinstance(media_b64, str):
         try:
@@ -1052,6 +1089,9 @@ async def hub_incoming_message(request: Request):
         )
         if media_ref and not payload.get("file_size"):
             payload["file_size"] = media_ref["size"]
+        if not media_ref and _media_not_kept(raw_media, str(payload.get("media_mime") or "")):
+            payload["file_size"] = payload.get("file_size") or len(raw_media)
+            media_note = "not_kept"
     stored_message = {
         "jid":           jid,
         "message_id":    msg_id,
@@ -1067,6 +1107,7 @@ async def hub_incoming_message(request: Request):
         "body":          body,
         "media_url":     None if media_ref else payload.get("media_url"),   # kept in the database, or only a preview
         "media_ref":     media_ref,
+        "media_note":    media_note,                  # not_kept (videos, very large files) | removed (cleaned up later)
         "media_type":    payload.get("media_type"),
         "filename":      payload.get("filename"),     # ★ v3.0
         "file_size":     payload.get("file_size"),    # ★ v3.0
@@ -1756,6 +1797,7 @@ def _format_message(m: dict) -> dict:
         "contact_name":  m.get("contact_name"),
         "body":          m.get("body", ""),
         "media_url":     media_url,
+        "media_note":    m.get("media_note"),
         "media_type":    m.get("media_type"),
         "filename":      fname,
         "file_size":     m.get("file_size") or (ref.get("size") if ref else None),
@@ -1929,6 +1971,7 @@ async def hub_reply_media(body: HubReplyMedia, current_user: User = Depends(get_
         "is_group": body.jid.endswith("@g.us"),
         "body": body.caption or f"[{media_type}]",
         "media_url": None, "media_ref": media_ref, "media_type": media_type,
+        "media_note": None if media_ref or not _media_not_kept(sent_bytes, body.mime_type) else "not_kept",
         "filename": body.filename, "file_size": len(sent_bytes) or None,
         "timestamp": ts,
         "read": True, "assigned_to": None,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -95,3 +96,37 @@ async def delete_files(names: list[str], *, company_id: Optional[str], kind: str
         await bucket.delete(doc["_id"])
         removed += 1
     return removed
+
+
+async def prune_files(kind: str, *, company_id: Optional[str], older_than: datetime, max_total_bytes: int) -> list[str]:
+    """Delete this company's files of ``kind`` uploaded before ``older_than``, then the oldest ones until the rest add
+    up to at most ``max_total_bytes``. Returns the names removed (newest files are always kept first)."""
+    if older_than.tzinfo is None:
+        older_than = older_than.replace(tzinfo=timezone.utc)
+    bucket = _bucket()
+    rows: list[tuple[datetime, int, str, Any]] = []        # (uploaded, size, name, id or path)
+    if bucket is None:
+        folder = _dev_path("x", company_id, kind).parent
+        for path in folder.glob("*") if folder.is_dir() else []:
+            if path.name.endswith(".meta.json") or not path.is_file():
+                continue
+            rows.append((datetime.fromtimestamp(path.stat().st_mtime, timezone.utc), path.stat().st_size, path.name, path))
+    else:
+        cursor = bucket.find({"metadata.kind": kind, "metadata.company_id": company_id}, no_cursor_timeout=False)
+        async for doc in cursor:
+            up = doc.get("uploadDate") or datetime.now(timezone.utc)
+            rows.append((up if up.tzinfo else up.replace(tzinfo=timezone.utc), int(doc.get("length") or 0), doc["filename"], doc["_id"]))
+    rows.sort(key=lambda r: r[0])                          # oldest first
+    total = sum(r[1] for r in rows)
+    doomed = []
+    for up, size, name, ref in rows:
+        if up < older_than or total > max_total_bytes:
+            doomed.append((name, ref))
+            total -= size
+    for name, ref in doomed:
+        if bucket is None:
+            ref.unlink(missing_ok=True)
+            ref.with_suffix(ref.suffix + ".meta.json").unlink(missing_ok=True)
+        else:
+            await bucket.delete(ref)
+    return [name for name, _ in doomed]
