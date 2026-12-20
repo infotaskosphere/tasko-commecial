@@ -293,9 +293,10 @@ try {
     try {
       $c = $_
       # Check if it has private key via smart card provider
+      # HasPrivateKey only: reading $c.PrivateKey opens the key, and for a smart-card key with no
+      # token plugged in Windows shows "Insert a smart card" (every few seconds, from this loop).
       if ($c.HasPrivateKey) {
-        $pk = $c.PrivateKey
-        if ($pk -ne $null) {
+        if ($true) {
           $results += [PSCustomObject]@{
             subject      = $c.Subject
             issuer       = $c.Issuer
@@ -382,11 +383,31 @@ try {
 const PS_FILE_MULTI  = path.join(os.tmpdir(), 'ts-dsc-multi.ps1');
 const PS_FILE_CNG    = path.join(os.tmpdir(), 'ts-dsc-cng.ps1');
 const PS_FILE_SCINFO = path.join(os.tmpdir(), 'ts-dsc-scinfo.ps1');
+const PS_FILE_PRESENT = path.join(os.tmpdir(), 'ts-dsc-present.ps1');
+
+// DSC token makers checked for "is a token plugged in". Chip makers used in ordinary pen drives, hubs and laptops'
+// built-in card readers (NXP 0x1FC9, Alcor 0x058F, OpenMoko 0x1D50, O2Micro 0x0B97, Clay Logic 0x20A0) are left out:
+// they made the agent report a DSC on computers that have none.
+const GENERIC_VIDS = new Set([0x1FC9, 0x058F, 0x1D50, 0x0B97, 0x20A0]);
+const TOKEN_VIDS = [...DSC_VENDOR_IDS].filter((v) => !GENERIC_VIDS.has(v));
+const PS_TOKEN_PRESENT = String.raw`
+$vids = @(__VIDS__)
+$found = @()
+try {
+  Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB\\VID_%'" -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($_.PNPDeviceID -match 'VID_([0-9A-Fa-f]{4})') {
+      if ($vids -contains $matches[1].ToUpper()) { $found += [PSCustomObject]@{ vid = $matches[1].ToUpper(); name = [string]$_.Name } }
+    }
+  }
+} catch {}
+if ($found.Count -gt 0) { $found | ConvertTo-Json -Compress -Depth 2 } else { Write-Output "[]" }
+`.replace('__VIDS__', TOKEN_VIDS.map((v) => "'" + v.toString(16).toUpperCase().padStart(4, '0') + "'").join(','));
 
 function writePsFiles() {
   try { fs.writeFileSync(PS_FILE_MULTI,  '\uFEFF' + PS_MULTISOURCE,    'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_CNG,    '\uFEFF' + PS_CNG_SMARTCARD,  'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_SCINFO, '\uFEFF' + PS_SCINFO,         'utf8'); } catch {}
+  try { fs.writeFileSync(PS_FILE_PRESENT, '\uFEFF' + PS_TOKEN_PRESENT,  'utf8'); } catch {}
 }
 
 function runPs(file, timeoutMs = 10000) {
@@ -963,7 +984,36 @@ function startPcscWatcher() {
 let prevThumbprints = new Set();
 let psWatchInterval = null;
 
+/**
+ * A certificate that can be someone's DSC: issued by an Indian DSC authority (eMudhra, Capricorn, Sify, ...),
+ * and not itself an authority's certificate (root, CA or sub-CA). Without this, any certificate on the PC
+ * (Microsoft roots, website certificates) was taken as "the DSC" and the agent always said one was plugged in.
+ */
+function isDscCandidate(c) {
+  if (!c || !isDscIssuer(c.issuer || '')) return false;
+  if ((c.storeSource || '').includes('/Root')) return false;
+  const subjectCN = (parseDistinguishedName(c.subject || '').CN || '').trim();
+  if (!subjectCN) return false;
+  if (isDscIssuer(subjectCN) || /\b(CA|Certifying Authority|Certification Authority|Root)\b/i.test(subjectCN)) return false;
+  return true;
+}
+
+function clearPlugged(reason) {
+  if (state.plugged || state.cert) console.log('[dsc] Token removed (' + reason + ')');
+  state.plugged = false; state.cert = null; state.method = null; state.reader = null;
+}
+
 function pollCertStore() {
+  // A DSC certificate stays in Windows' certificate store after the token is pulled out, so first check that a DSC
+  // token is actually plugged in. This is one small query; the store is read only while a token is present.
+  if (process.platform === 'win32' && !state.method?.startsWith('pcsclite')) {
+    if (runPs(PS_FILE_PRESENT, 8000).length === 0) {
+      clearPlugged('no DSC token connected');
+      prevThumbprints = new Set();
+      return;
+    }
+  }
+
   // Gather certs from all sources, dedup by serial number
   let allCerts = [];
 
@@ -983,11 +1033,8 @@ function pollCertStore() {
     if (cngCerts.length) allCerts.push(...cngCerts);
   }
 
-  // Source 4: certutil -scinfo (reads directly from token — last resort)
-  if (allCerts.length === 0) {
-    const scinfoCerts = runPs(PS_FILE_SCINFO, 15000);
-    if (scinfoCerts.length) allCerts.push(...scinfoCerts);
-  }
+  // (certutil -scinfo was removed from this loop: it talks to the card directly and Windows shows a smart-card
+  //  prompt when it cannot read it. Tokens are found through the certificates Windows copies into the store.)
 
   // Source 5: certutil My LocalMachine (MDM-enrolled / enterprise tokens)
   if (allCerts.length === 0) {
@@ -995,7 +1042,7 @@ function pollCertStore() {
     if (lmCerts.length) allCerts.push(...lmCerts);
   }
 
-  allCerts = deduplicateCerts(allCerts);
+  allCerts = deduplicateCerts(allCerts).filter(isDscCandidate);
 
   const currThumbs = new Set(allCerts.map(c => c.thumbprint));
 
@@ -1089,4 +1136,4 @@ function getAutofillFields() {
   };
 }
 
-module.exports = { startWatcher, getStatus, getAutofillFields };
+module.exports = { startWatcher, getStatus, getAutofillFields, _isDscCandidate: isDscCandidate, _tokenPresentScript: () => PS_TOKEN_PRESENT };

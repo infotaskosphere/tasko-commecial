@@ -49,6 +49,9 @@ jobs:
       - name: Agent tests (Documents Depot folder sharing)
         run: node --test tests/depot-share.test.js
 
+      - name: Agent tests (DSC detection, no smart-card prompts)
+        run: node --test tests/dsc-watcher.test.js
+
       - name: Build TaskosphereAgent.exe
         run: npx pkg . --targets node18-win-x64 --output dist/TaskosphereAgent.exe
 

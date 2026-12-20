@@ -1,0 +1,38 @@
+'use strict';
+
+// DSC detection: only real DSC certificates count, only while a DSC token is plugged in, and nothing in the
+// polling loop makes Windows show a smart-card prompt.
+//   node --test tests/
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const w = require('../dscWatcher');
+
+const cert = (subject, issuer, storeSource = 'CurrentUser/My') => ({ subject, issuer, storeSource, hasPrivateKey: true });
+
+test('only a person or company DSC from an Indian DSC authority counts', () => {
+  assert.equal(w._isDscCandidate(cert('CN=RAMESH SHARMA, O=Personal', 'CN=e-Mudhra Sub CA for Class 3 Individual 2022, O=eMudhra Limited')), true);
+  assert.equal(w._isDscCandidate(cert('CN=ABCDE1234F-PRIYA PATEL', 'CN=Capricorn Sub CA for Individual DSC 2022')), true);
+  for (const [s, i, st] of [
+    ['CN=Microsoft Root Certificate Authority', 'CN=Microsoft Root Certificate Authority'],
+    ['CN=onenexa.in', "CN=R11, O=Let's Encrypt"],
+    ['CN=e-Mudhra Sub CA for Class 3 Individual 2022', 'CN=e-Mudhra CA 2019, O=eMudhra Limited'],
+    ['CN=RAMESH', 'CN=Capricorn Sub CA', 'LocalMachine/Root'],
+    ['O=No Common Name', 'CN=e-Mudhra Sub CA'],
+  ]) assert.equal(w._isDscCandidate(cert(s, i, st)), false, s);
+});
+
+test('the token check lists DSC token makers but not pen-drive, hub or laptop card-reader chips', () => {
+  const ps = w._tokenPresentScript();
+  for (const vid of ['096E', '163C', '0529', '22CD']) assert.ok(ps.includes(`'${vid}'`), vid);    // ePass, Watchdata, SafeNet, ProxKey
+  for (const vid of ['058F', '1FC9', '1D50', '0B97', '20A0']) assert.ok(!ps.includes(`'${vid}'`), vid);
+  assert.ok(ps.includes("LIKE 'USB\\\\VID_%'"));
+});
+
+test('the polling loop never opens a private key or runs certutil -scinfo', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'dscWatcher.js'), 'utf8');
+  const loop = src.slice(src.indexOf('function pollCertStore()'), src.indexOf('// ── Public API'));
+  assert.ok(!/PS_FILE_SCINFO|-scinfo/.test(loop.replace(/\/\/.*$/gm, '')));
+  assert.ok(!/\$c\.PrivateKey|\$_\.PrivateKey/.test(src.replace(/#.*$/gm, '')));
+});
