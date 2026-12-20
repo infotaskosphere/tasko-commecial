@@ -708,6 +708,8 @@ function trayState() {
     connect_label: connection.state === 'pairing' ? 'Open the connection page' : 'Connect to Taskosphere',
     notice:        connection.notice,
     version:       AGENT_VERSION,
+    // "Documents Depot folder..." is shown only on a computer connected to an Admin or Super Admin.
+    depot_share_allowed: connection.state === 'connected' && depotShare.isAllowed() === true,
   };
 }
 

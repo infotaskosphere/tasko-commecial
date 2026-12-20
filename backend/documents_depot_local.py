@@ -10,6 +10,10 @@ How it fits together:
     after LOCAL_FETCH_TTL it is given up and the request goes back to staff.
 
 Agent routes live under /api/desktop/depot-share (the agent's own credential); screen routes under /api/documents-depot.
+
+Only a computer connected to an Admin or Super Admin may share a folder. On every other computer the agent only tracks
+activity: its folder list and uploads are refused, anything it shared before is removed, and it cannot be chosen as the
+office computer. The check is made on every agent check-in (every 15 seconds), so a demoted Admin's computer stops at once.
 """
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from backend import documents_depot as depot
@@ -39,6 +43,10 @@ REDELIVER_AFTER = timedelta(minutes=3)       # handed out but no answer: hand it
 LOCAL_FETCH_TTL = timedelta(days=3)          # computer off for longer: give the request back to staff
 MAX_INDEX_FILES = 20000
 MAX_FOLDER_DEPTH = 3                          # sub-folders offered as a client's folder
+
+
+NOT_ADMIN = ("Only a computer connected to an Admin or Super Admin can share a folder for Documents Depot. "
+             "On this computer the agent only tracks activity.")
 
 
 class LocalUnavailable(Exception):
@@ -89,6 +97,8 @@ async def _source_or_raise() -> dict:
     comp = await selected_computer()
     if not comp:
         raise LocalUnavailable("no_local_source")
+    if not comp.get("owner_is_admin"):
+        raise LocalUnavailable("local_not_admin")
     if not comp.get("sharing"):
         raise LocalUnavailable("local_not_shared")
     return comp
@@ -174,13 +184,14 @@ def _computer_out(c: dict, selected: Optional[str]) -> dict:
     return {"agent_id": c["agent_id"], "machine_name": c.get("machine_name") or "", "user_name": c.get("user_name") or "",
             "folder_label": c.get("folder_label") or "", "sharing": bool(c.get("sharing")), "file_count": int(c.get("file_count") or 0),
             "capped": bool(c.get("capped")), "last_index_at": c.get("last_index_at"), "last_seen": c.get("last_seen"),
-            "online": is_online(c), "selected": c["agent_id"] == selected}
+            "online": is_online(c), "selected": c["agent_id"] == selected, "owner_is_admin": bool(c.get("owner_is_admin"))}
 
 
 @depot.router.get("/local")
 async def get_local_source(current_user: User = Depends(get_current_user)):
     s = await db.depot_settings.find_one({"id": "local_source"}, {"_id": 0}) or {}
-    rows = await db.depot_local_computers.find({}, {"_id": 0}).sort("last_seen", -1).to_list(100)
+    # Only Admins' computers can share; a staff computer that once shared (before this rule) is not offered.
+    rows = await db.depot_local_computers.find({"$or": [{"owner_is_admin": True}, {"agent_id": s.get("agent_id") or "-"}]}, {"_id": 0}).sort("last_seen", -1).to_list(100)
     waiting = await db.depot_local_fetches.count_documents({"status": {"$in": ["waiting", "delivered"]}})
     return {"computers": [_computer_out(r, s.get("agent_id")) for r in rows], "selected_agent_id": s.get("agent_id"),
             "waiting": waiting, "can_edit": depot.is_admin(current_user)}
@@ -198,6 +209,8 @@ async def set_local_source(body: LocalSourceIn, current_user: User = Depends(get
         comp = await db.depot_local_computers.find_one({"agent_id": body.agent_id}, {"_id": 0})
         if not comp or not comp.get("sharing"):
             raise HTTPException(404, "That computer is not sharing a folder. Share one on that computer first.")
+        if not comp.get("owner_is_admin"):
+            raise HTTPException(409, "That computer is connected to a staff member. Only an Admin's or Super Admin's computer can share a folder.")
     await db.depot_settings.update_one({"id": "local_source"}, {"$set": {"id": "local_source", "agent_id": body.agent_id or None,
                                                                          "updated_by": current_user.id, "updated_at": depot.now_iso()}}, upsert=True)
     await depot.audit("local_source_set", None, current_user, agent_id=body.agent_id)
@@ -245,7 +258,7 @@ async def set_group_source(group_id: str, body: GroupSourceIn, current_user: Use
         if not folder:
             raise HTTPException(400, "Choose this client's folder on the office computer.")
         comp = await selected_computer()
-        if not comp or not comp.get("sharing"):
+        if not comp or not comp.get("sharing") or not comp.get("owner_is_admin"):
             raise HTTPException(409, "Choose the office computer first (Settings > Office computer).")
         if not await db.depot_local_files.find_one({"agent_id": comp["agent_id"], "rel": {"$regex": "^" + re.escape(folder + "/")}}, {"_id": 0, "id": 1}):
             raise HTTPException(404, "That folder is empty or not in the office computer's list.")
@@ -258,8 +271,33 @@ async def set_group_source(group_id: str, body: GroupSourceIn, current_user: Use
 
 # ── agent routes (/api/desktop/depot-share) ────────────────────────────────
 
+async def _this_computer(request: Request, current_user: User, agent_id: str) -> dict:
+    """The computer making the call. Its own device credential is enough (it names the computer and its person), so a
+    computer is known straight after it is connected or re-connected to someone else, before its first check-in."""
+    auth = request.headers.get("authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if token.startswith("tsa_"):
+        from backend import desktop_agent_pairing as pairing
+
+        dev = await pairing._raw_db()[pairing.DEVICES].find_one(
+            {"token_hash": pairing._hash(token), "status": "active", "agent_id": agent_id, "user_id": str(current_user.id)},
+            {"_id": 0, "agent_id": 1, "machine_name": 1})
+        if dev:
+            return dev
+    return await _agent_of_own(db, current_user, agent_id)
+
+
+async def _stop_sharing(agent_id: str) -> None:
+    """A computer that may not share: forget its file list and give back anything waiting for it."""
+    await db.depot_local_files.delete_many({"agent_id": agent_id})
+    await db.depot_local_computers.update_one({"agent_id": agent_id}, {"$set": {"sharing": False, "owner_is_admin": False, "file_count": 0}})
+    for f in await db.depot_local_fetches.find({"agent_id": agent_id, "status": {"$in": ["waiting", "delivered"]}}, {"_id": 0}).to_list(200):
+        await _give_back(f, "local_not_admin", NOT_ADMIN)
+
+
 async def _touch(agent: dict, current_user: User, sharing: Optional[bool] = None) -> None:
     upd: Dict[str, Any] = {"agent_id": agent["agent_id"], "user_id": str(current_user.id), "last_seen": depot.now_iso(),
+                           "owner_is_admin": True,
                            "machine_name": agent.get("machine_name") or agent.get("hostname") or "",
                            "user_name": getattr(current_user, "full_name", None) or getattr(current_user, "email", None) or ""}
     if sharing is not None:
@@ -268,12 +306,16 @@ async def _touch(agent: dict, current_user: User, sharing: Optional[bool] = None
 
 
 @desktop_router.get("/depot-share/poll")
-async def agent_poll(agent_id: str = Query(...), sharing: int = Query(0), current_user: User = Depends(get_current_user)):
+async def agent_poll(request: Request, agent_id: str = Query(...), sharing: int = Query(0), current_user: User = Depends(get_current_user)):
     """The agent asks: is a file wanted? Also marks the computer as on."""
-    agent = await _agent_of_own(db, current_user, agent_id)
+    agent = await _this_computer(request, current_user, agent_id)
     comp = await db.depot_local_computers.find_one({"agent_id": agent_id}, {"_id": 0})
+    if not depot.is_admin(current_user):                 # a staff computer: activity tracking only
+        if comp and (comp.get("sharing") or comp.get("owner_is_admin")):
+            await _stop_sharing(agent_id)
+        return {"success": True, "fetches": [], "share_allowed": False}
     if not comp and not sharing:
-        return {"success": True, "fetches": []}          # this computer shares nothing: nothing to record
+        return {"success": True, "fetches": [], "share_allowed": True}   # shares nothing: nothing to record
     await _touch(agent, current_user)
     redeliver = (_now() - REDELIVER_AFTER).isoformat()
     rows = await db.depot_local_fetches.find({"agent_id": agent_id, "$or": [
@@ -282,7 +324,8 @@ async def agent_poll(agent_id: str = Query(...), sharing: int = Query(0), curren
     for r in rows:
         await db.depot_local_fetches.update_one({"id": r["id"]}, {"$set": {"status": "delivered", "delivered_at": now}})
     want_index = bool(sharing) and not (comp or {}).get("last_index_at")
-    return {"success": True, "fetches": [{"id": r["id"], "rel": r["rel"], "max_bytes": r["max_bytes"]} for r in rows], "want_index": want_index}
+    return {"success": True, "fetches": [{"id": r["id"], "rel": r["rel"], "max_bytes": r["max_bytes"]} for r in rows], "want_index": want_index,
+            "share_allowed": True}
 
 
 class IndexFile(BaseModel):
@@ -299,10 +342,15 @@ class IndexIn(BaseModel):
 
 
 @desktop_router.post("/depot-share/index")
-async def agent_index(body: IndexIn, current_user: User = Depends(get_current_user)):
+async def agent_index(request: Request, body: IndexIn, current_user: User = Depends(get_current_user)):
     """The agent sends the list of files in its shared folder (names only). An empty folder label = sharing stopped."""
-    agent = await _agent_of_own(db, current_user, body.agent_id)
+    agent = await _this_computer(request, current_user, body.agent_id)
     sharing = bool(body.folder_label.strip())
+    if not depot.is_admin(current_user):
+        await _stop_sharing(body.agent_id)
+        if sharing:
+            raise HTTPException(403, NOT_ADMIN)
+        return {"success": True, "files": 0, "sharing": False}
     rows, seen = [], set()
     for f in body.files if sharing else []:
         rel = _clean_rel(f.rel)
@@ -327,9 +375,12 @@ class UploadIn(BaseModel):
 
 
 @desktop_router.post("/depot-share/upload/{fetch_id}")
-async def agent_upload(fetch_id: str, body: UploadIn, current_user: User = Depends(get_current_user)):
+async def agent_upload(request: Request, fetch_id: str, body: UploadIn, current_user: User = Depends(get_current_user)):
     """The agent uploads the one file that was asked for; the server sends it to the group straight away."""
-    await _agent_of_own(db, current_user, body.agent_id)
+    await _this_computer(request, current_user, body.agent_id)
+    if not depot.is_admin(current_user):
+        await _stop_sharing(body.agent_id)
+        raise HTTPException(403, NOT_ADMIN)
     fetch = await db.depot_local_fetches.find_one({"id": fetch_id, "agent_id": body.agent_id}, {"_id": 0})
     if not fetch or fetch.get("status") not in ("waiting", "delivered"):
         return {"success": False, "message": "This file is no longer wanted."}
@@ -372,9 +423,9 @@ class FailIn(BaseModel):
 
 
 @desktop_router.post("/depot-share/fail/{fetch_id}")
-async def agent_fail(fetch_id: str, body: FailIn, current_user: User = Depends(get_current_user)):
+async def agent_fail(request: Request, fetch_id: str, body: FailIn, current_user: User = Depends(get_current_user)):
     """The agent could not send the file (moved, deleted, drive unplugged): the request goes back to staff."""
-    await _agent_of_own(db, current_user, body.agent_id)
+    await _this_computer(request, current_user, body.agent_id)
     fetch = await db.depot_local_fetches.find_one({"id": fetch_id, "agent_id": body.agent_id}, {"_id": 0})
     if not fetch or fetch.get("status") not in ("waiting", "delivered"):
         return {"success": True}

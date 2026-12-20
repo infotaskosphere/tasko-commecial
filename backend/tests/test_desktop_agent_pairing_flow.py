@@ -67,3 +67,35 @@ def test_a_pairing_code_cannot_be_claimed_with_the_wrong_secret(api, env):
     api.post(f"/api/desktop/pair/{start['code']}/approve", headers=headers(env[2], f"{CO}-viewer"))
     bad = api.post("/api/desktop/pair/claim", json={"code": start["code"], "claim_token": "x" * 40})
     assert bad.status_code in (400, 401, 403, 404) or bad.json().get("status") != "approved"
+
+
+def test_a_staff_computer_reports_full_activity_and_cannot_share_a_folder(api, env):
+    dep = env[2]
+    staff, admin = headers(dep, f"{CO}-viewer"), headers(dep, f"{CO}-admin")
+    agent = "agent-pairing-tracking-03"
+    start = api.post("/api/desktop/pair/start", json={"agent_id": agent, "machine_name": "STAFF-PC-3"}).json()
+    api.post(f"/api/desktop/pair/{start['code']}/approve", headers=staff)
+    token = api.post("/api/desktop/pair/claim", json={"code": start["code"], "claim_token": start["claim_token"]}).json()["token"]
+    device = {"Authorization": f"Bearer {token}"}
+    me = {"agent_id": agent, "user_id": f"{CO}-viewer", "machine_name": "STAFF-PC-3", "date": "2026-12-20"}
+    assert api.post("/api/desktop/agent/heartbeat", json={**me, "hostname": "STAFF-PC-3", "agent_version": "4.4.3"}, headers=device).status_code == 200
+    sent = {
+        "/api/desktop/activity": {**me, "activeSeconds": 5400, "idleSeconds": 600, "focusSeconds": 3600,
+                                  "topApps": [{"name": "EXCEL.EXE", "seconds": 3000}, {"name": "chrome.exe", "seconds": 1800}],
+                                  "timeline": [{"start": "2026-12-20T04:00:00Z", "end": "2026-12-20T05:30:00Z", "app": "EXCEL.EXE"}]},
+        "/api/desktop/browser": {**me, "topDomains": [{"domain": "gst.gov.in", "seconds": 900, "count": 4}], "totalBrowseSeconds": 900},
+        "/api/desktop/usb": {**me, "events": [{"type": "connected", "kind": "usb_drive", "name": "SanDisk", "at": "2026-12-20T05:00:00Z"}]},
+        "/api/desktop/productivity": {**me, "focusTime": 3600, "idleTime": 600, "productiveTime": 4200, "score": 78,
+                                      "appBreakdown": [{"name": "EXCEL.EXE", "seconds": 3000}]},
+    }
+    for path, body in sent.items():
+        r = api.post(path, json=body, headers=device)
+        assert r.status_code == 200, (path, r.text)
+    # the Admin sees it in Activity Tracker > Desktop agent
+    for path in ("/api/desktop/activity", "/api/desktop/usb", "/api/desktop/productivity"):
+        got = api.get(path, params={"agent_id": agent, "limit": 7}, headers=admin)
+        assert got.status_code == 200 and "STAFF-PC-3" in got.text or agent in got.text, (path, got.text[:200])
+    assert "EXCEL.EXE" in api.get("/api/desktop/activity", params={"agent_id": agent, "limit": 7}, headers=admin).text
+    # and that staff computer cannot share a folder for Documents Depot
+    assert api.post("/api/desktop/depot-share/index", json={"agent_id": agent, "folder_label": "D:\\Docs", "files": []}, headers=device).status_code == 403
+    assert api.get(f"/api/desktop/depot-share/poll?agent_id={agent}&sharing=1", headers=device).json()["share_allowed"] is False

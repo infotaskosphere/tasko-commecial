@@ -17,6 +17,9 @@
  *
  * If this computer, the agent or the SSD is off, nothing can be fetched: the
  * server keeps the request and it goes out as soon as the computer is back.
+ *
+ * Only a computer connected to an Admin or Super Admin may share. The server says so on every check-in
+ * (share_allowed); on any other computer the agent only tracks activity, and a folder set earlier is cleared.
  */
 
 const fs = require('fs');
@@ -31,6 +34,7 @@ const MAX_FILES = 20000;
 const MAX_DEPTH = 8;
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;       // hard stop on this side; the server asks for its own lower limit
 const SKIP = new Set(['thumbs.db', 'desktop.ini', '.ds_store']);
+const NOT_ADMIN = 'Only a computer connected to an Admin or Super Admin can share a folder for Documents Depot. On this computer the agent only tracks activity.';
 
 function settingsFile() { return path.join(secureStore.dataDir(), 'depot-share.json'); }
 
@@ -108,21 +112,42 @@ function create({ apiClient, getToken, agentId, logger = console }) {
   let lastHash = null;
   let lastSentAt = 0;
   let busy = false;
+  let allowed = null;                 // true / false once the server has said; null until then
   const authed = () => !!getToken();
 
   function getFolder() { return loadSettings().folder || ''; }
+
+  /** Ask the server whether this computer may share (it may only if connected to an Admin or Super Admin). */
+  async function checkAllowed() {
+    if (!authed()) return allowed;
+    const res = await apiClient.get(`/api/desktop/depot-share/poll?agent_id=${encodeURIComponent(agentId)}&sharing=0`, getToken());
+    if (res && typeof res.share_allowed === 'boolean') allowed = res.share_allowed;
+    return allowed;
+  }
+
+  /** Not an Admin's computer: stop sharing here, and tell the server the list is empty. */
+  async function stopNotAllowed() {
+    if (!getFolder()) return;
+    logger.warn('[depot-share] ' + NOT_ADMIN + ' Sharing stopped.');
+    saveSettings({ ...loadSettings(), folder: '', changed_at: new Date().toISOString(), stopped_reason: 'not_admin' });
+    lastHash = null;
+    await pushIndex(true).catch(() => {});
+  }
 
   /** Set (or clear, with '') the shared folder. Only the local page calls this. */
   async function setFolder(folder) {
     const value = String(folder || '').trim();
     if (value) {
+      if (allowed !== true) { try { await checkAllowed(); } catch { /* offline: handled below */ } }
+      if (allowed === false) throw new Error(NOT_ADMIN);
+      if (allowed !== true) throw new Error('Could not check with Taskosphere whether this computer may share. Make sure it is connected and online, then try again.');
       if (!path.isAbsolute(value)) throw new Error('Type the full folder path, for example D:\\Clients');
       let st;
       try { st = fs.statSync(value); } catch { throw new Error('That folder was not found on this computer.'); }
       if (!st.isDirectory()) throw new Error('That is a file, not a folder.');
       if (path.parse(value).root === path.resolve(value)) throw new Error('Choose a folder, not a whole drive.');
     }
-    saveSettings({ ...loadSettings(), folder: value, changed_at: new Date().toISOString() });
+    saveSettings({ ...loadSettings(), folder: value, changed_at: new Date().toISOString(), ever_shared: loadSettings().ever_shared || !!value });
     lastHash = null;
     await pushIndex(true);
     return value;
@@ -131,6 +156,8 @@ function create({ apiClient, getToken, agentId, logger = console }) {
   async function pushIndex(force = false) {
     if (!authed()) return null;
     const folder = getFolder();
+    if (!folder && !loadSettings().ever_shared) return null;       // never shared here: nothing to tell the server
+    if (folder && allowed === false) return null;                   // not an Admin's computer
     const list = folder ? listFolder(folder) : { files: [], capped: false };
     const hash = hashList(list) + '|' + folder;
     if (!force && hash === lastHash && Date.now() - lastSentAt < INDEX_RESEND_EVERY_MS) return null;
@@ -167,6 +194,8 @@ function create({ apiClient, getToken, agentId, logger = console }) {
     busy = true;
     try {
       const res = await apiClient.get(`/api/desktop/depot-share/poll?agent_id=${encodeURIComponent(agentId)}&sharing=${getFolder() ? 1 : 0}`, getToken());
+      if (res && typeof res.share_allowed === 'boolean') allowed = res.share_allowed;
+      if (allowed === false) { await stopNotAllowed(); return; }
       for (const f of (res && res.fetches) || []) {
         try { await serve(f); } catch (e) { logger.warn('[depot-share] Could not send a file:', e.message); }
       }
@@ -191,7 +220,7 @@ function create({ apiClient, getToken, agentId, logger = console }) {
 
   function stop() { timers.forEach(clearInterval); timers = []; }
 
-  return { start, stop, poll, pushIndex, serve, getFolder, setFolder };
+  return { start, stop, poll, pushIndex, serve, getFolder, setFolder, checkAllowed, isAllowed: () => allowed };
 }
 
 // ── local page ───────────────────────────────────────────────────────────────
@@ -199,7 +228,15 @@ function create({ apiClient, getToken, agentId, logger = console }) {
 const esc = (v) => String(v == null ? '' : v)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function renderPage(folder) {
+function renderPage(folder, allowed = true) {
+  if (allowed === false) {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Taskosphere Agent - Documents Depot folder</title>
+<style>*{border-radius:0}body{margin:0;font-family:"Segoe UI",system-ui,Arial,sans-serif;background:#f4f6f9;color:#1b2430}
+header{background:#0D3B66;color:#fff;padding:22px 32px}header h1{margin:0;font-size:20px;font-weight:600}
+main{max-width:760px;margin:24px auto;padding:0 16px}.box{background:#fff;border:1px solid #d5dce6;padding:20px 24px}p{font-size:14px;line-height:1.6}</style></head><body>
+<header><h1>Documents Depot - shared folder on this computer</h1></header>
+<main><div class="box"><p><b>This computer only tracks activity.</b></p><p>${esc(NOT_ADMIN)}</p></div></main></body></html>`;
+  }
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Taskosphere Agent - Documents Depot folder</title>
 <style>
@@ -238,9 +275,11 @@ function mount(app, { port, share }) {
     const h = String(req.headers.host || '').toLowerCase();
     return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
   };
-  app.get('/depot-share', (req, res) => {
+  app.get('/depot-share', async (req, res) => {
     if (!hostOk(req)) return res.status(403).send('Forbidden');
-    res.set('Cache-Control', 'no-store').type('html').send(renderPage(share.getFolder()));
+    if (share.isAllowed && share.isAllowed() !== true) { try { await share.checkAllowed(); } catch { /* offline */ } }
+    const allowed = share.isAllowed ? share.isAllowed() : true;
+    res.set('Cache-Control', 'no-store').type('html').send(renderPage(share.getFolder(), allowed));
   });
   // X-Depot-Page is not an allowed CORS header, so no web page from another site can send it.
   app.post('/depot-share/folder', async (req, res) => {
@@ -256,4 +295,4 @@ function mount(app, { port, share }) {
   });
 }
 
-module.exports = { create, mount, listFolder, resolveInside, skipName, renderPage, _settingsFile: settingsFile };
+module.exports = { create, mount, listFolder, resolveInside, skipName, renderPage, NOT_ADMIN, _settingsFile: settingsFile };

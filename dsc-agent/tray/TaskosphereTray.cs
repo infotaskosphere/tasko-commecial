@@ -40,6 +40,7 @@ namespace Taskosphere
         static ToolStripMenuItem status;
         static ToolStripMenuItem connect;
         static ToolStripMenuItem sync;
+        static ToolStripMenuItem depot;
         static string lastNotice = "";
 
         [STAThread]
@@ -77,10 +78,13 @@ namespace Taskosphere
                 connect = new ToolStripMenuItem("Connect to Taskosphere", null, delegate { Send("connect"); });
                 var open = new ToolStripMenuItem("Open Taskosphere", null, delegate { Send("open"); });
                 sync = new ToolStripMenuItem("Sync now", null, delegate { Send("sync"); });
+                // Shown only on a computer connected to an Admin or Super Admin (see depot_share_allowed).
+                depot = new ToolStripMenuItem("Documents Depot folder...", null, delegate { Send("depot_share"); });
+                depot.Visible = false;
                 var restart = new ToolStripMenuItem("Restart agent", null, delegate { Send("restart"); });
                 var exit = new ToolStripMenuItem("Exit", null, delegate { Send("exit"); });
                 menu.Items.AddRange(new ToolStripItem[] {
-                    title, status, new ToolStripSeparator(), connect, open, sync, new ToolStripSeparator(), restart, exit
+                    title, status, new ToolStripSeparator(), connect, open, sync, depot, new ToolStripSeparator(), restart, exit
                 });
                 tray.ContextMenuStrip = menu;
                 tray.DoubleClick += delegate { Send("open"); };
@@ -144,6 +148,7 @@ namespace Taskosphere
             connect.Visible = !connected;
             connect.Text = Get(s, "connect_label", "Connect to Taskosphere");
             sync.Enabled = connected;
+            depot.Visible = Get(s, "depot_share_allowed", "false") == "true";
 
             string noticeId = Get(s, "notice_id", "");
             if (noticeId.Length > 0 && noticeId != lastNotice)

@@ -59,7 +59,7 @@ $status = $menu.Items.Add('Starting...'); $status.Enabled = $false
 $connect = $menu.Items.Add('Connect to Taskosphere'); $connect.add_Click({ Send-Command 'connect' })
 $open = $menu.Items.Add('Open Taskosphere'); $open.add_Click({ Send-Command 'open' })
 $sync = $menu.Items.Add('Sync now'); $sync.add_Click({ Send-Command 'sync' })
-$depot = $menu.Items.Add('Documents Depot folder...'); $depot.add_Click({ Send-Command 'depot_share' })
+$depot = $menu.Items.Add('Documents Depot folder...'); $depot.add_Click({ Send-Command 'depot_share' }); $depot.Visible = $false
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $restart = $menu.Items.Add('Restart agent'); $restart.add_Click({ Send-Command 'restart' })
 $quit = $menu.Items.Add('Exit'); $quit.add_Click({ Send-Command 'exit' })
@@ -84,6 +84,7 @@ $timer.add_Tick({
     $connect.Visible = -not $s.connected
     $connect.Text = [string]$s.connect_label
     $sync.Enabled = [bool]$s.connected
+    $depot.Visible = [bool]$s.depot_share_allowed
     if ($s.notice -and ([string]$s.notice.id) -ne $script:lastNotice) {
       $script:lastNotice = [string]$s.notice.id
       $tray.ShowBalloonTip(10000, [string]$s.notice.title, [string]$s.notice.text, [System.Windows.Forms.ToolTipIcon]::Info)

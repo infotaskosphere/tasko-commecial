@@ -28,7 +28,7 @@ function fakeApi() {
     calls,
     replies: {},
     async post(p, body) { calls.push(['POST', p, body]); return { success: true }; },
-    async get(p) { calls.push(['GET', p]); return this.replies[p.split('?')[0]] || { success: true, fetches: [] }; },
+    async get(p) { calls.push(['GET', p]); return this.replies[p.split('?')[0]] || { success: true, fetches: [], share_allowed: true }; },
     async request(m, p, body) { calls.push([m, p, body]); return { success: true }; },
   };
 }
@@ -66,7 +66,7 @@ test('sharing sends the file list (names only) and serving uploads just the aske
   assert.equal(index[2].folder_label, root);
   assert.equal(index[2].files.length, 2);
   assert.ok(!JSON.stringify(index[2]).includes('PAN-BYTES'));              // contents are never in the list
-  api.replies['/api/desktop/depot-share/poll'] = { success: true, fetches: [{ id: 'f1', rel: 'Sharma Traders/KYC/PAN Card.pdf', max_bytes: 1000 }] };
+  api.replies['/api/desktop/depot-share/poll'] = { success: true, share_allowed: true, fetches: [{ id: 'f1', rel: 'Sharma Traders/KYC/PAN Card.pdf', max_bytes: 1000 }] };
   await share.poll();
   const up = api.calls.find((c) => c[1] === '/api/desktop/depot-share/upload/f1');
   assert.equal(Buffer.from(up[2].data_b64, 'base64').toString(), 'PAN-BYTES');
@@ -123,4 +123,31 @@ test('only a page from this agent can change the folder', async () => {
   } finally {
     server.close();
   }
+});
+
+test('a computer not connected to an Admin cannot share, and a folder set earlier is cleared', async () => {
+  const api = fakeApi();
+  api.replies['/api/desktop/depot-share/poll'] = { success: true, fetches: [], share_allowed: false };
+  const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'staff1', logger: { warn() {} } });
+  await assert.rejects(share.setFolder(root), /Admin or Super Admin/);
+  // a folder shared before (older agent, or the person was an Admin then) is cleared on the next check-in
+  const allowedApi = fakeApi();
+  const before = depotShare.create({ apiClient: allowedApi, getToken: () => 'tok', agentId: 'staff1', logger: { warn() {} } });
+  await before.setFolder(root);
+  assert.equal(share.getFolder(), root);
+  await share.poll();
+  assert.equal(share.getFolder(), '');
+  assert.equal(share.isAllowed(), false);
+  const cleared = api.calls.filter((c) => c[1] === '/api/desktop/depot-share/index').pop();
+  assert.deepEqual([cleared[2].folder_label, cleared[2].files.length], ['', 0]);
+  assert.ok(!api.calls.some((c) => c[1].includes('/upload/')));
+  assert.match(depotShare.renderPage('', false), /only tracks activity/);
+  await before.setFolder(root);                                    // put back for the other tests
+});
+
+test('offline: sharing cannot be switched on until the server has said this computer may share', async () => {
+  const api = fakeApi();
+  api.get = async () => { throw new Error('offline'); };
+  const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'a9', logger: { warn() {} } });
+  await assert.rejects(share.setFolder(root), /Could not check/);
 });

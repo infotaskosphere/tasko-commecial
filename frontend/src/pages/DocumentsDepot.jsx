@@ -114,6 +114,7 @@ function ReqCard({ r, isAdmin, onDone, onFind }) {
         {r.note === 'auto_failed' && <Note tone="amber">It should have gone automatically but did not send. You can send it yourself.</Note>}
         {r.note === 'no_local_source' && <Note tone="amber">This group uses the office computer, but none is chosen. Choose it in the Office computer tab.</Note>}
         {r.note === 'local_not_shared' && <Note tone="amber">The office computer has stopped sharing its folder. Share it again from the agent's tray menu.</Note>}
+        {r.note === 'local_not_admin' && <Note tone="amber">The office computer is no longer connected to an Admin, so it cannot share files. Connect an Admin's computer in the Office computer tab, or send this from Google Drive.</Note>}
         {r.note === 'no_local_folder' && <Note tone="amber">This group has no folder on the office computer yet. Choose it in Linked groups.</Note>}
         {r.note === 'local_failed' && <Note tone="amber">The office computer could not send it: {r.local_error || 'unknown reason'} Check the file and send again.</Note>}
         {r.note === 'computer_offline' && <Note tone="amber">The office computer was off for 3 days, so the file was not sent. Send it again when the computer is on.</Note>}
@@ -828,6 +829,7 @@ function SourceDialog({ target, onClose, onSaved, onDrive }) {
     } catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
   };
   const note = list?.note === 'no_local_source' ? 'No office computer is chosen yet. Choose it in the Office computer tab.'
+    : list?.note === 'local_not_admin' ? 'The office computer is no longer connected to an Admin, so it cannot share files.'
     : list?.note === 'local_not_shared' ? 'The office computer is not sharing a folder right now.' : list?.error || '';
   return (
     <Modal open={!!target} onClose={onClose} title="Where files come from" subtitle={target ? `For ${target.client_name}.` : ''}
@@ -886,7 +888,7 @@ function OfficePage() {
         <h2 className="text-[15px] font-bold text-slate-900 dark:text-slate-100">Send files from a folder on an office computer</h2>
         <p className="mt-1 text-[13px] text-slate-600 dark:text-slate-300">Use this when client documents are kept on a computer's own drive (for example an SSD) instead of Google Drive.</p>
         <ol className="mt-3 list-decimal space-y-1 pl-5 text-[13px] text-slate-700 dark:text-slate-200">
-          <li>On that computer, right-click the Taskosphere Agent icon in the taskbar and choose <b>Documents Depot folder…</b></li>
+          <li>On a computer connected to an <b>Admin or Super Admin</b>, right-click the Taskosphere Agent icon in the taskbar and choose <b>Documents Depot folder…</b> Staff computers do not have this option: their agent only tracks activity.</li>
           <li>Type the folder that holds the client folders (for example <code>D:\Clients</code>) and press <b>Share this folder</b>. Only that computer can choose or change the folder.</li>
           <li>Choose the computer below, then in <b>Linked groups</b> press <b>Change</b> next to a group and pick that client's folder.</li>
         </ol>

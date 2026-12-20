@@ -21,6 +21,7 @@ CO, CO2 = "lsx", "lsy"
 GROUP = "120363000000000071@g.us"
 SESSION = "wa_local_session"
 AGENT, AGENT2 = "agent-office-ssd", "agent-other-firm"
+STAFF_AGENT = "agent-staff-desk"
 
 FILES = [
     {"rel": "Sharma Traders/KYC/PAN Card - Sharma Traders.pdf", "size": 2000, "mtime": "2026-01-01T00:00:00Z"},
@@ -78,7 +79,9 @@ def env():
         run(raw.whatsapp_hub_contacts.insert_one({"company_id": CO, "jid": GROUP, "display_name": "Sharma Traders", "is_group": True, "session_id": SESSION}))
         # the office computer runs the agent for the staff member; another firm has its own computer
         run(raw.desktop_agents.insert_many([
-            {"agent_id": AGENT, "user_id": f"{CO}-viewer", "company_id": CO, "machine_name": "OFFICE-SSD-PC"},
+            # the office computer is connected to the Admin; a staff member's desk computer only tracks activity
+            {"agent_id": AGENT, "user_id": f"{CO}-admin", "company_id": CO, "machine_name": "OFFICE-SSD-PC"},
+            {"agent_id": STAFF_AGENT, "user_id": f"{CO}-viewer", "company_id": CO, "machine_name": "STAFF-DESK-PC"},
             {"agent_id": AGENT2, "user_id": f"{CO2}-viewer", "company_id": CO2, "machine_name": "OTHER-PC"},
         ]))
         yield e
@@ -101,8 +104,8 @@ def H(env, who="admin", co=CO):
 
 
 def AG(env):
-    """The agent's own credential: the staff member signed in on the office computer."""
-    return H(env, "viewer")
+    """The agent's own credential on the office computer: it is connected to the Admin."""
+    return H(env, "admin")
 
 
 def feed(text, mid=None):
@@ -288,3 +291,36 @@ def test_stopping_sharing_on_the_computer_stops_the_depot_using_it(api, env, wa)
     req = feed("please send PAN card now")
     assert req_doc(env, req["id"])["note"] == "local_not_shared" and not req_doc(env, req["id"]).get("fetching")
     share(api, env)                                                        # shared again for any later test
+
+
+# ───────────────────────── only an Admin's computer shares ─────────────────────────
+
+def test_a_staff_computer_cannot_share_and_only_tracks_activity(api, env):
+    staff = H(env, "viewer")
+    r = api.post("/api/desktop/depot-share/index", json={"agent_id": STAFF_AGENT, "folder_label": "D:\\Staff", "files": FILES[:2]}, headers=staff)
+    assert r.status_code == 403 and "Admin" in r.json()["detail"]
+    assert run(env[1].depot_local_files.count_documents({"agent_id": STAFF_AGENT})) == 0
+    p = api.get(f"/api/desktop/depot-share/poll?agent_id={STAFF_AGENT}&sharing=1", headers=staff).json()
+    assert p == {"success": True, "fetches": [], "share_allowed": False}
+    assert all(c["agent_id"] != STAFF_AGENT for c in api.get("/api/documents-depot/local", headers=H(env)).json()["computers"])
+    assert api.put("/api/documents-depot/local", json={"agent_id": STAFF_AGENT}, headers=H(env)).status_code in (404, 409)
+    assert api.get(f"/api/desktop/depot-share/poll?agent_id={AGENT}&sharing=1", headers=AG(env)).json()["share_allowed"] is True
+
+
+def test_a_computer_whose_admin_is_demoted_stops_sharing(api, env, wa):
+    share(api, env)
+    from backend import auth_cache
+    # what the Users page does when an Admin is made staff (it also clears the sign-in cache)
+    run(env[1].users.update_one({"id": f"{CO}-admin"}, {"$set": {"role": "staff", "identity_type": "licensee_user"}}))
+    auth_cache.clear()
+    try:
+        dep = env[2]
+        p = api.get(f"/api/desktop/depot-share/poll?agent_id={AGENT}&sharing=1", headers=headers(dep, f"{CO}-admin"))
+        assert p.status_code == 200                      # the demotion is seen on the next check-in
+        assert p.json()["share_allowed"] is False
+        assert run(env[1].depot_local_files.count_documents({"agent_id": AGENT})) == 0
+        req = feed("please send PAN card again")
+        assert req_doc(env, req["id"])["note"] == "local_not_admin"
+    finally:
+        run(env[1].users.update_one({"id": f"{CO}-admin"}, {"$set": {"role": "admin", "identity_type": "licensee_admin"}}))
+        auth_cache.clear()
