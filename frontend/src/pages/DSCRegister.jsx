@@ -1,6 +1,7 @@
 import { PageStatCards } from '@/components/layout/PageHeader';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { agentEnabledInThisBrowser } from '@/lib/desktopAgent';
 import GifLoader, { MiniLoader } from "@/components/ui/GifLoader.jsx";
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -48,6 +49,30 @@ const usbKey = (d) => (d ? `${d.vendorId}:${d.productId}:${d.serialNumber || ''}
 function usbSeen(d) {
   try { return JSON.parse(localStorage.getItem(USB_SEEN_KEY) || '[]').includes(usbKey(d)); } catch { return false; }
 }
+// A DSC read by the desktop agent counts as already in the register when its serial number matches, or when the
+// holder name and expiry date both match (older entries were often typed in without a serial number).
+const normSerial = (v) => String(v || '').replace(/[^0-9a-z]/gi, '').toUpperCase().replace(/^0+/, '');
+const normName = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+function dscAlreadyAdded(cert, list) {
+  if (!cert) return false;
+  const serial = normSerial(cert.serial_number);
+  const name = normName(cert.holder_name);
+  const expiry = String(cert.expiry_date || '').slice(0, 10);
+  return (list || []).some((d) => (serial && normSerial(d.serial_number) === serial)
+    || (name && expiry && normName(d.holder_name) === name && String(d.expiry_date || '').slice(0, 10) === expiry));
+}
+const agentCertKey = (c) => (c ? `agent:${normSerial(c.serial_number) || `${normName(c.holder_name)}|${String(c.expiry_date || '').slice(0, 10)}`}` : '');
+function agentCertSeen(c) {
+  try { return JSON.parse(localStorage.getItem(USB_SEEN_KEY) || '[]').includes(agentCertKey(c)); } catch { return false; }
+}
+function rememberAgentCert(c) {
+  if (!c) return;
+  try {
+    const list = JSON.parse(localStorage.getItem(USB_SEEN_KEY) || '[]').filter((k) => k !== agentCertKey(c));
+    localStorage.setItem(USB_SEEN_KEY, JSON.stringify([...list, agentCertKey(c)].slice(-50)));
+  } catch { /* private mode: it may ask again next time */ }
+}
+
 function rememberUsb(d) {
   if (!d) return;
   try {
@@ -338,7 +363,7 @@ const ENTITY_TYPE_OPTIONS = [
 ];
 
 // ─── USB DSC Popup Component ──────────────────────────────────────────────────
-function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [] }) {
+function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCert = null }) {
   const [saving, setSaving]             = useState(false);
   const [saved,  setSaved]              = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -432,6 +457,11 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [] }) {
   };
 
   // ── Apply parsed cert data to form (legacy /dsc-status path) ─────────────────
+  // Opened because the desktop agent read a DSC that is not in the register: fill the form from it straight away.
+  useEffect(() => {
+    if (agentCert?.holder_name) { applyCert(agentCert); setAutoFillDone(true); }
+  }, [agentCert]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const applyCert = (cert) => {
     setForm(prev => ({
       ...prev,
@@ -668,7 +698,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [] }) {
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <p style={{ margin: 0, fontSize: 16, fontWeight: 700, color: textClr, lineHeight: 1.2 }}>
-                  {saved ? 'DSC Added ✓' : (device ? 'DSC Token Detected' : 'Add New DSC')}
+                  {saved ? 'DSC Added ✓' : (agentCert ? 'New DSC plugged in. Add it to the register?' : (device ? 'DSC Token Detected' : 'Add New DSC'))}
                 </p>
                 {/* Live USB dot */}
                 {!saved && (
@@ -680,6 +710,8 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [] }) {
                   ? `"${form.holder_name}" added to DSC Register & marked IN`
                   : device?.productName
                       ? <><span style={{ color: '#818cf8', fontWeight: 600 }}>{device.productName}</span> — fill details below</>
+                      : agentCert
+                        ? <><span style={{ color: '#818cf8', fontWeight: 600 }}>{agentCert.holder_name}</span> is not in the DSC Register yet. Check the details and add it, or choose &quot;Don&apos;t add&quot;.</>
                       : (device ? 'Fill details to add this certificate to the register' : 'Add a new digital signature certificate')}
               </p>
             </div>
@@ -1128,7 +1160,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [] }) {
                   cursor: 'pointer', transition: 'opacity 0.15s',
                 }}
               >
-                {device ? 'Not a DSC' : 'Cancel'}
+                {agentCert ? "Don't add" : (device ? 'Not a DSC' : 'Cancel')}
               </button>
               <button
                 type="button"
@@ -1240,6 +1272,34 @@ export default function DSCRegister() {
   const [usbPromptOpen, setUsbPromptOpen] = useState(false);
   const [usbDevice,     setUsbDevice]     = useState(null);
   const [usbDismissed,  setUsbDismissed]  = useState(false);
+  const [agentCert,     setAgentCert]     = useState(null);   // DSC the desktop agent read, not yet in the register
+  const agentSeenRef = useRef(false);                          // the agent answered: it is the source of truth
+  const listLoadedRef = useRef(false);
+
+  // While this page is open, ask the desktop agent every 5 s whether a DSC is plugged in. If it is not in the register
+  // yet, offer to add it (filled in from the certificate); if it is already there, or was declined before, do nothing.
+  useEffect(() => {
+    if (!agentEnabledInThisBrowser()) return undefined;   // no agent on this computer: never probe 127.0.0.1
+    let live = true;
+    const check = async () => {
+      if (!live || document.hidden || !listLoadedRef.current || usbPromptOpen) return;
+      try {
+        const r = await fetch(`${DSC_AGENT_ENDPOINT}/dsc-status`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+        if (!r.ok) return;
+        agentSeenRef.current = true;
+        const d = await r.json();
+        const cert = d?.plugged ? d.cert : null;
+        if (!live || !cert?.holder_name) return;
+        if (dscAlreadyAdded(cert, dscList) || agentCertSeen(cert)) return;
+        setAgentCert(cert);
+        setUsbDevice(null);
+        setUsbPromptOpen(true);
+      } catch { /* agent not running: nothing to do */ }
+    };
+    check();
+    const t = setInterval(check, 5000);
+    return () => { live = false; clearInterval(t); };
+  }, [dscList, usbPromptOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   const [usbSupported,  setUsbSupported]  = useState(false);
   const [usbPermission, setUsbPermission] = useState('unknown'); // 'unknown'|'granted'|'denied'
   const [usbGranting,   setUsbGranting]   = useState(false);
@@ -1525,7 +1585,7 @@ export default function DSCRegister() {
           // Only auto-popup if a previously-permitted device looks like a real DSC token.
           // (A USB mouse / wireless receiver / generic HID should NOT trigger the popup.)
           const dscDev = devices.find((d) => isDSCDevice(d) && !usbSeen(d));
-          if (dscDev && !usbDismissed) {
+          if (dscDev && !usbDismissed && !agentSeenRef.current) {   // the agent's reading takes over when it runs
             setUsbDevice(dscDev);
             setUsbPromptOpen(true);
           }
@@ -1538,7 +1598,7 @@ export default function DSCRegister() {
       if (usbDismissed) return;
       setUsbPermission('granted');
       // Only show popup for plugged-in devices that look like a DSC token and were not closed before.
-      if (!isDSCDevice(event.device) || usbSeen(event.device)) return;
+      if (!isDSCDevice(event.device) || usbSeen(event.device) || agentSeenRef.current) return;
       setUsbDevice(event.device);
       setUsbPromptOpen(true);
     };
@@ -1640,6 +1700,7 @@ export default function DSCRegister() {
     try {
       const response = await api.get('/dsc', { params: { limit: 500 } });
       setDscList(extractItems(response.data));
+      listLoadedRef.current = true;
     } catch (error) {
       toast.error('Failed to fetch DSC');
       setDscList([]);
@@ -2890,15 +2951,19 @@ export default function DSCRegister() {
       {usbPromptOpen && (
         <UsbDscPopup
           device={usbDevice}
+          agentCert={agentCert}
           isDark={isDark}
           clients={clients}
           onDismiss={() => {
             rememberUsb(usbDevice);
+            rememberAgentCert(agentCert);
+            setAgentCert(null);
             setUsbPromptOpen(false);
             setUsbDismissed(true);
           }}
           onSaved={() => {
             rememberUsb(usbDevice);
+            setAgentCert(null);
             setUsbPromptOpen(false);
             fetchDSC();
             // Switch to IN tab to show the newly added DSC
