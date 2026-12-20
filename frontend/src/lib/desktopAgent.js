@@ -24,6 +24,49 @@ export function setAgentEnabledInThisBrowser(enabled) {
   } catch { /* storage unavailable */ }
 }
 
+// Connect on sign-in: the first time someone signs in on a computer with the agent, that computer is connected to
+// them without the "Connect this computer" click. Only Windows browsers ask (the agent is a Windows program), and a
+// browser where no agent answered is not asked again for a week, so other people are not asked for local access
+// over and over.
+const PROBE_MISS_KEY = 'onenexa_agent_probe_miss_at';
+const PROBE_GAP_MS = 7 * 24 * 3600 * 1000;
+
+function isWindowsDesktop() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  return /Windows/i.test(ua) && !/Mobile|Android|iPhone|iPad/i.test(ua);
+}
+
+/**
+ * Connect this computer's agent to the signed-in person, if it is not connected yet.
+ * Returns 'connected' (already), 'paired' (just now), or null (no agent here / not possible). Never throws.
+ */
+export async function autoConnectThisComputer(apiClient) {
+  if (!apiClient || !isWindowsDesktop()) return null;
+  try {
+    const miss = Number(localStorage.getItem(PROBE_MISS_KEY) || 0);
+    if (!agentEnabledInThisBrowser() && miss && Date.now() - miss < PROBE_GAP_MS) return null;
+  } catch { /* storage unavailable: ask anyway */ }
+  let state;
+  try {
+    const res = await fetch(`${AGENT_URL}/pair/pending`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error(String(res.status));
+    state = await res.json();
+  } catch {
+    try { localStorage.setItem(PROBE_MISS_KEY, String(Date.now())); } catch { /* ignore */ }
+    return null;
+  }
+  try { localStorage.removeItem(PROBE_MISS_KEY); } catch { /* ignore */ }
+  if (state?.connected) { setAgentEnabledInThisBrowser(true); return 'connected'; }
+  if (!state?.code) return null;
+  try {
+    await apiClient.post(`/desktop/pair/${encodeURIComponent(state.code)}/approve`, null, { _silent: true });
+    setAgentEnabledInThisBrowser(true);
+    return 'paired';
+  } catch {
+    return null;
+  }
+}
+
 /** Agent /health, or null when it is not running / not reachable. */
 export async function getAgentHealth(timeoutMs = 2500) {
   try {

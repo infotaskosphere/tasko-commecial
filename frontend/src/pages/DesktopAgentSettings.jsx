@@ -197,8 +197,9 @@ export default function DesktopAgentSettings() {
             If Windows shows “Windows protected your PC”, click <b>More info</b> → <b>Run anyway</b>. The installer is not yet code-signed.
           </p>
         </Step>
-        <Step n={3} title="Click “Connect this computer”" done={connected || devices.items.length > 0}>
-          <p>The first time it runs, the agent opens a Taskosphere page in your browser. Click <b>Connect this computer</b> there. No login is needed in the agent, and it stays connected after restarts.</p>
+        <Step n={3} title="Sign in to OneNexa on that computer" done={connected || devices.items.length > 0}>
+          <p>The computer connects by itself the first time its user signs in to OneNexa in the browser on it. Chrome may ask once to allow this site to reach this device: choose <b>Allow</b>. Nothing needs to be typed into the agent, and it stays connected after restarts.</p>
+          <p className="mt-1">You can also click <b>Connect this computer</b> on the page the agent opens after installing.</p>
           <p className="mt-1">If the page did not open, right-click the Taskosphere tray icon and choose <b>Connect to Taskosphere</b>.</p>
         </Step>
       </div>

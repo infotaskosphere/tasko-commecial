@@ -484,6 +484,30 @@ function webAuth(req, res, message) {
   res.json({ success: true, message, agent_id: AGENT_ID });
 }
 
+// ── Connect on sign-in ───────────────────────────────────────────────────────
+// When someone signs in to the web app on this computer, the page asks whether this computer is connected. If not,
+// the agent starts pairing and hands the page the code; the page approves it with the person's own sign-in, so no
+// "Connect this computer" click is needed. Only the real web app may ask (exact Origin list, and the Host must be
+// this computer, which blocks DNS-rebinding pages).
+app.get('/pair/pending', async (req, res) => {
+  const host = String(req.headers.host || '').toLowerCase();
+  const origin = String(req.headers.origin || '');
+  if ((host !== `127.0.0.1:${PORT}` && host !== `localhost:${PORT}`) || !AGENT_ALLOWED_ORIGINS.has(origin)) {
+    return res.status(403).json({ error: 'forbidden' });
+  }
+  res.set('Cache-Control', 'no-store');
+  if (connection.state === 'connected' && authSource === 'device') {
+    return res.json({ connected: true, user_name: connection.userName || null, machine_name: os.hostname() });
+  }
+  if (connection.state !== 'pairing' || !connection.pairUrl) {
+    startPairing({ openBrowser: false }).catch(() => {});
+    const until = Date.now() + 8000;
+    while (Date.now() < until && !connection.pairUrl && connection.state === 'pairing') await new Promise((r) => setTimeout(r, 200));
+  }
+  const code = connection.pairUrl ? new URL(connection.pairUrl).searchParams.get('code') : null;
+  res.json({ connected: false, code, machine_name: os.hostname() });
+});
+
 app.post('/api/auth', (req, res) => webAuth(req, res, 'Agent authenticated and monitoring'));
 app.post('/activity/auth', (req, res) => webAuth(req, res, 'Auth set for all modules'));
 

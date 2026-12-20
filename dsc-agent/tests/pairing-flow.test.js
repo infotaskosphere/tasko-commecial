@@ -59,7 +59,7 @@ async function stop(agent) {
   await new Promise((r) => agent.child.once('exit', r));
 }
 
-test('pairs once, keeps working after a restart, and asks again when disconnected', { timeout: 90000 }, async () => {
+test('pairs once, keeps working after a restart, and asks again when disconnected', { timeout: 150000 }, async () => {
   const backend = await mockBackend();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-'));
   const env = {
@@ -76,7 +76,7 @@ test('pairs once, keeps working after a restart, and asks again when disconnecte
   // 1. First start: no credential → pairing, browser page, approval, saved.
   let agent = startAgent(env);
   try {
-    await waitFor(() => fs.existsSync(credFile));
+    await waitFor(() => fs.existsSync(credFile), 60000);   // slow Windows runners: encryption goes through PowerShell
     const onDisk = fs.readFileSync(credFile, 'utf8');
     assert.ok(onDisk.startsWith('TSAENC1:') && !onDisk.includes('tsa_device-token'), 'credential is stored encrypted');
     process.env.TASKOSPHERE_AGENT_DATA_DIR = dataDir; secureStore._resetForTests();
@@ -99,6 +99,11 @@ test('pairs once, keeps working after a restart, and asks again when disconnecte
     assert.equal(shown.notice_title, 'Taskosphere Agent connected');
     // A log file is written (the agent has no window).
     assert.ok(fs.readFileSync(path.join(dataDir, 'agent.log'), 'utf8').includes('Connected (device)'));
+    // Connect on sign-in: the web app may ask whether this computer is connected; other websites may not.
+    const pending = (origin) => fetch('http://127.0.0.1:7432/pair/pending', { headers: origin ? { Origin: origin } : {} });
+    assert.equal((await (await pending('https://onenexa.in')).json()).connected, true);
+    assert.equal((await pending()).status, 403);
+    assert.notEqual((await pending('https://evil.example')).status, 200);
   } finally {
     await stop(agent);
   }
@@ -125,6 +130,9 @@ test('pairs once, keeps working after a restart, and asks again when disconnecte
     await fetch('http://127.0.0.1:7432/tray/command', { method: 'POST', headers: { 'X-Tray-Key': 'k'.repeat(48), 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd: 'connect' }) });
     await waitFor(() => (agent.output().match(/Would open: https:\/\/app\.test\/agent\/pair/g) || []).length >= 1);
     assert.equal((await trayState()).connected, 'false');
+    // While it waits to be connected, the signed-in web app gets the code (and approves it with the person's login).
+    const waiting = await (await fetch('http://127.0.0.1:7432/pair/pending', { headers: { Origin: 'https://onenexa.in' } })).json();
+    assert.deepEqual([waiting.connected, waiting.code], [false, 'ABCD2345']);
   } finally {
     await stop(agent);
     backend.server.close();

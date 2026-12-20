@@ -1,10 +1,24 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import api from "../lib/api";
 import { autoAuthenticateAgent, resetAgentAuth } from "../lib/agentAutoAuth";
+import { autoConnectThisComputer } from "../lib/desktopAgent";
 import { isPlatformOwner as matrixIsPlatformOwner, hasEffectivePermission } from "../lib/commercialPermissionMatrix";
 import { toast } from "sonner";
 
 const AuthContext = createContext(null);
+
+// A few seconds after sign-in, connect this computer's desktop agent to the person (no "Connect this computer" click).
+// Runs once per page load and never holds up sign-in.
+let connectThisComputerStarted = false;
+function connectThisComputerSoon() {
+  if (connectThisComputerStarted || typeof window === "undefined") return;
+  connectThisComputerStarted = true;
+  setTimeout(() => {
+    autoConnectThisComputer(api).then((r) => {
+      if (r === "paired") toast.success("This computer is now connected to Activity Tracker.");
+    }).catch(() => {});
+  }, 4000);
+}
 export const useAuth = () => { const context = useContext(AuthContext); if (!context) throw new Error("useAuth must be used within an AuthProvider"); return context; };
 const isKeepSignedIn = () => localStorage.getItem('taskosphere_keep_signed_in') === 'true';
 const PLATFORM_OWNER_EMAIL = "info.taskosphere@gmail.com";
@@ -296,6 +310,7 @@ export const AuthProvider = ({ children }) => {
         storage.setItem("user", JSON.stringify(freshUser));
         setUser(freshUser);
         autoAuthenticateAgent(token, freshUser.id).catch(() => {});
+        connectThisComputerSoon();
       }
       catch (error) {
         if (cancelled || generation !== authGenerationRef.current || window.__TASKO_LOGOUT_IN_PROGRESS__) return;
@@ -333,7 +348,7 @@ export const AuthProvider = ({ children }) => {
     return () => { cancelled = true; };
   }, []);
 
-  const login = (responseData, rememberMe = false) => { const token = responseData?.access_token || responseData?.token; const userData = responseData?.user || responseData?.data?.user; const sessionToken = responseData?.session_token || responseData?.data?.session_token || null; if (!token || !userData) { console.error("Invalid login response:", responseData); return false; } const normalizedUser = normalizeTenantContext(userData); purgeCompanyScopedCaches(); authGenerationRef.current += 1; window.__TASKO_SESSION_REPLACEMENT_LOGGED_OUT__ = false; window.__TASKO_LOGOUT_IN_PROGRESS__ = false; persistAuth(token, normalizedUser, rememberMe, sessionToken); setUser(normalizedUser); window.__STOP_ACTIVITY__ = false; autoAuthenticateAgent(token, normalizedUser.id).catch(() => {}); return true; };
+  const login = (responseData, rememberMe = false) => { const token = responseData?.access_token || responseData?.token; const userData = responseData?.user || responseData?.data?.user; const sessionToken = responseData?.session_token || responseData?.data?.session_token || null; if (!token || !userData) { console.error("Invalid login response:", responseData); return false; } const normalizedUser = normalizeTenantContext(userData); purgeCompanyScopedCaches(); authGenerationRef.current += 1; window.__TASKO_SESSION_REPLACEMENT_LOGGED_OUT__ = false; window.__TASKO_LOGOUT_IN_PROGRESS__ = false; persistAuth(token, normalizedUser, rememberMe, sessionToken); setUser(normalizedUser); window.__STOP_ACTIVITY__ = false; autoAuthenticateAgent(token, normalizedUser.id).catch(() => {}); connectThisComputerSoon(); return true; };
   const logout = async () => {
     const token = sessionStorage.getItem("token") || localStorage.getItem("token");
     const sessionToken = sessionStorage.getItem("session_token") || localStorage.getItem("session_token");
