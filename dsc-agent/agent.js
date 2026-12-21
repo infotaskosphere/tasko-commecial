@@ -78,6 +78,7 @@ const policy               = require('./modules/policy');
 const controlModule        = require('./modules/control');
 const consentPage          = require('./modules/consentPage');
 const depotShareModule     = require('./modules/depotShare');
+const setupWindowModule    = require('./modules/setupWindow');
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const PORT         = config.AGENT_PORT;
@@ -127,6 +128,48 @@ const control = controlModule.create({
 
 // Documents Depot: send client files from a folder on this computer (chosen here, never by the server).
 const depotShare = depotShareModule.create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+
+// First run: the app's own window (sign in, then the next step for the person's role). Windows only; elsewhere the
+// browser pairing is used as before.
+const setupWindow = setupWindowModule.create({
+  port: PORT,
+  frontendUrl: config.FRONTEND_URL,
+  agentInfo: () => ({ agent_id: AGENT_ID, machine_name: os.hostname(), agent_version: AGENT_VERSION,
+                      os_user: (() => { try { return os.userInfo().username; } catch { return ''; } })() }),
+  requestJson: (m, p, b) => pairing.requestJson(m, p, b),
+  apiGet: (p, t) => apiClient.get(p, t),
+  apiPost: (p, b, t) => apiClient.post(p, b, t),
+  getToken: () => authToken,
+  getConnection: () => connection,
+  onSignedIn: (r) => signedInOnDesktop(r),
+  depotShare,
+  openUrl: (u) => pairing.openUrl(u),
+  startBrowserPairing: () => { startPairing({ openBrowser: true }).catch(() => {}); },
+});
+const useSetupWindow = () => process.platform === 'win32' && process.env.TASKOSPHERE_AGENT_BROWSER_PAIRING !== '1';
+
+/** The person signed in on the app's own window: keep the device credential and start working. */
+function signedInOnDesktop(r) {
+  if (!r || !r.token || !String(r.token).startsWith('tsa_')) throw new Error('Taskosphere did not send this computer\'s key.');
+  pairingRun++;                                     // a browser pairing still waiting is no longer needed
+  credentials.save({ token: r.token, user_id: r.user_id, user_name: r.user_name, device_id: r.device_id, agent_id: AGENT_ID, role: r.role });
+  applyAuth(r.token, r.user_id, 'device');
+  connection.state = 'connected';
+  connection.userName = r.user_name || null;
+  connection.pairUrl = null;
+  credentials.saveState({ setup_signed_in_at: Date.now() });
+  try { tray.update && tray.update(trayState()); } catch {}
+}
+
+/** Not connected yet: the app's window on Windows, the browser pairing elsewhere. */
+function askToConnect({ open }) {
+  if (useSetupWindow()) {
+    connection.state = 'not_connected';
+    if (open) setupWindow.open();
+    return;
+  }
+  startPairing({ openBrowser: open }).catch((e) => console.error('[pairing] Failed:', e.message));
+}
 
 /** Give every module the credential and start the ones that need it. */
 function applyAuth(token, userId, source) {
@@ -249,6 +292,7 @@ function onCredentialRejected() {
   connection.state = 'not_connected';
   connection.userName = null;
   notify('Taskosphere Agent was disconnected', 'This computer is no longer connected to Taskosphere. Click here to connect it again.');
+  if (useSetupWindow()) setupWindow.open();
 }
 
 // ── Sync orchestrator ────────────────────────────────────────────────────────
@@ -427,6 +471,7 @@ app.use(cors({
 
 consentPage.mount(app, { port: PORT, control, getUserName: () => connection.userName, machineName: os.hostname() });
 depotShareModule.mount(app, { port: PORT, share: depotShare });
+setupWindow.mount(app);
 
 // ── Existing endpoints (preserved) ───────────────────────────────────────────
 
@@ -686,9 +731,14 @@ function startAllModules() {
   // The browser opens by itself at most twice a day; after that the tray
   // balloon offers to connect instead of opening tabs at every Windows login.
   if (!connectFromSavedCredential()) {
-    const last = Number(credentials.loadState().last_auto_open_at || 0);
-    const openBrowser = Date.now() - last > 12 * 60 * 60 * 1000;
-    startPairing({ openBrowser }).catch((e) => console.error('[pairing] Failed:', e.message));
+    if (useSetupWindow()) {
+      // Straight after installing (and at each Windows sign-in until someone signs in): the app's sign-in window.
+      askToConnect({ open: true });
+    } else {
+      const last = Number(credentials.loadState().last_auto_open_at || 0);
+      const openBrowser = Date.now() - last > 12 * 60 * 60 * 1000;
+      startPairing({ openBrowser }).catch((e) => console.error('[pairing] Failed:', e.message));
+    }
   }
 }
 
@@ -738,11 +788,12 @@ function restartAgent() {
 function trayCommand(cmd) {
   switch (cmd) {
     case 'connect':
-      startPairing({ openBrowser: true });
+      if (connection.state === 'connected' && useSetupWindow()) setupWindow.open();   // window 2: drive, details
+      else askToConnect({ open: true });
       break;
     case 'balloon':
       if (connection.state === 'connected') pairing.openUrl(config.FRONTEND_URL);
-      else startPairing({ openBrowser: true });
+      else askToConnect({ open: true });
       break;
     case 'open':
       if (connection.state === 'pairing' && connection.pairUrl) pairing.openUrl(connection.pairUrl);

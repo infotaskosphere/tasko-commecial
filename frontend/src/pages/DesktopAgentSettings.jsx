@@ -25,6 +25,66 @@ function currentToken() {
   }
 }
 
+// Admins: the "To continue, please download" pop-up for the firm, and who is exempt (a shared PC, a Mac user).
+function RequireAppCard() {
+  const [s, setS] = useState(null);
+  const [people, setPeople] = useState([]);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api.get('/desktop/gate/settings').then((r) => setS(r.data)).catch(() => setS(false));
+    api.get('/users', { params: { limit: 500 } }).then((r) => {
+      const list = Array.isArray(r.data) ? r.data : (r.data?.users || r.data?.items || []);
+      setPeople(list.filter((u) => u && u.id).map((u) => ({ id: u.id, name: u.full_name || u.email || u.id })));
+    }).catch(() => setPeople([]));
+  }, []);
+  if (s === false || s === null) return null;
+  const save = async (next) => {
+    setSaving(true);
+    try {
+      const r = await api.put('/desktop/gate/settings', next);
+      setS(r.data);
+      toast.success(r.data.required ? 'Saved. The desktop app is compulsory on Windows computers.' : 'Saved. Nobody is asked to install the desktop app.');
+    } catch (e) {
+      toast.error(getErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const exempt = new Set(s.exempt_user_ids || []);
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold">Make the desktop app compulsory</p>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">On a first sign-in from a Windows computer, OneNexa shows “To continue, please download” and opens only once the person has signed in on the desktop app. Phones and Macs are never asked. The Super Admin can skip it for a day.</p>
+        </div>
+        <label className="flex items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" className="h-4 w-4" checked={!!s.required} disabled={saving} onChange={(e) => save({ ...s, required: e.target.checked })} />
+          {s.required ? 'On' : 'Off'}
+        </label>
+      </div>
+      {s.required ? (
+        <div className="mt-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Not asked to install</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {[...exempt].map((id) => (
+              <button key={id} type="button" disabled={saving} onClick={() => save({ ...s, exempt_user_ids: [...exempt].filter((x) => x !== id) })}
+                className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs dark:border-slate-700 dark:bg-slate-800" title="Remove">
+                {(people.find((p) => p.id === id) || {}).name || id} ×
+              </button>
+            ))}
+            <select aria-label="Exempt a person" className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-slate-900" value=""
+              disabled={saving} onChange={(e) => e.target.value && save({ ...s, exempt_user_ids: [...exempt, e.target.value] })}>
+              <option value="">+ Exempt a person…</option>
+              {people.filter((p) => !exempt.has(p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function Step({ n, title, children, done }) {
   return (
     <div className="flex gap-3">
@@ -191,16 +251,15 @@ export default function DesktopAgentSettings() {
           </a>
         </Step>
         <Step n={2} title="Run TaskosphereAgentSetup.exe" done={running || devices.items.length > 0}>
-          <p>Open the downloaded file and click through the installer. The agent starts straight away, shows the Taskosphere icon in the system tray (bottom-right, next to the clock; it may be under the <b>^</b> arrow), and from then on starts whenever you sign in to Windows.</p>
+          <p>Open the downloaded file. It installs by itself in about 10 seconds, with no questions, shows the Taskosphere icon next to the clock (it may be under the <b>^</b> arrow), and from then on starts whenever you sign in to Windows.</p>
           <p className="mt-1 flex items-start gap-1.5 text-xs text-slate-500 dark:text-slate-400">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             If Windows shows “Windows protected your PC”, click <b>More info</b> → <b>Run anyway</b>. The installer is not yet code-signed.
           </p>
         </Step>
-        <Step n={3} title="Sign in to OneNexa on that computer" done={connected || devices.items.length > 0}>
-          <p>The computer connects by itself the first time its user signs in to OneNexa in the browser on it. Chrome may ask once to allow this site to reach this device: choose <b>Allow</b>. Nothing needs to be typed into the agent, and it stays connected after restarts.</p>
-          <p className="mt-1">You can also click <b>Connect this computer</b> on the page the agent opens after installing.</p>
-          <p className="mt-1">If the page did not open, right-click the Taskosphere tray icon and choose <b>Connect to Taskosphere</b>.</p>
+        <Step n={3} title="Sign in on the Taskosphere window" done={connected || devices.items.length > 0}>
+          <p>The app opens its own window: sign in with your OneNexa e-mail and password. The next window depends on your role: a Super Admin or Admin can connect a drive for Documents Depot and complete their details; everyone else just clicks Finish. It stays connected after restarts.</p>
+          <p className="mt-1">If the window did not open, right-click the Taskosphere icon next to the clock and choose <b>Connect to Taskosphere</b>.</p>
         </Step>
       </div>
 
@@ -237,6 +296,7 @@ export default function DesktopAgentSettings() {
         )}
       </div>
 
+      {devices.isAdmin ? <RequireAppCard /> : null}
       {devices.isAdmin ? <AgentAdminPanel devices={devices.items} /> : null}
 
       <GuidanceNote icon={Monitor}>

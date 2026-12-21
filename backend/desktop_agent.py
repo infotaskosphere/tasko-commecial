@@ -1188,3 +1188,5 @@ def _report_file(report_type: str, docs: list, fmt: str):
 from backend import desktop_agent_pairing as _desktop_agent_pairing  # noqa: E402,F401
 # Admin control: rules, consent, screenshots, remote commands.
 from backend import desktop_agent_control as _desktop_agent_control  # noqa: E402,F401
+# First run: sign in on the desktop, the window for each role, and the browser's "please download" pop-up.
+from backend import desktop_agent_setup as _desktop_agent_setup  # noqa: E402,F401

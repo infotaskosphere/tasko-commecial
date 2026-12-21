@@ -15,8 +15,15 @@ AppVerName=Taskosphere Agent {#AppVersion}
 AppPublisher=Taskosphere
 AppPublisherURL=https://taskosphere.com
 DefaultDirName={localappdata}\Programs\Taskosphere Agent
+; One click: no welcome, folder, ready or finished pages and no questions. Only the progress bar shows, then the
+; app starts by itself and opens its own sign-in window.
+DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableFinishedPage=yes
+ShowLanguageDialog=no
+AllowCancelDuringInstall=no
 DefaultGroupName=Taskosphere Agent
 PrivilegesRequired=lowest
 OutputDir=..\dist
@@ -47,12 +54,15 @@ Name: "{group}\Uninstall Taskosphere Agent"; Filename: "{uninstallexe}"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TaskosphereAgent"; ValueData: """{sys}\wscript.exe"" ""{app}\start-agent.vbs"""; Flags: uninsdeletevalue
 
 [Run]
-; Starts the agent (no window). It shows the Taskosphere icon in the system
-; tray and, the first time, opens the browser to connect this computer.
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-agent.vbs"""; WorkingDir: "{app}"; Description: "Start Taskosphere Agent now"; Flags: postinstall nowait
+; Starts the app as soon as the files are in (no checkbox to tick). It shows the Taskosphere icon next to the clock
+; and, the first time, opens its own "Sign in to Taskosphere" window.
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-agent.vbs"""; WorkingDir: "{app}"; Flags: nowait runasoriginaluser
 
 [Messages]
-FinishedLabel=Taskosphere Agent is installed. It runs in the background: look for the Taskosphere icon in the system tray (bottom-right corner, next to the clock; it may be under the ^ arrow).%n%nThe first time, your browser opens a Taskosphere page - click Connect this computer. No login is needed in the agent, and it starts automatically with Windows.
+FinishedLabel=Taskosphere is installed. Its sign-in window opens by itself: sign in with the e-mail and password your firm created for you. It starts automatically with Windows.
+SetupWindowTitle=Installing Taskosphere
+WizardPreparing=Installing Taskosphere
+PreparingDesc=Taskosphere is being installed. This takes about 10 seconds.
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM TaskosphereAgent.exe"; Flags: runhidden; RunOnceId: "StopAgent"
