@@ -2,6 +2,7 @@ import { PageStatCards } from '@/components/layout/PageHeader';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { agentEnabledInThisBrowser } from '@/lib/desktopAgent';
+import { isWindowsDesktop } from '@/components/DesktopAppGate';
 import GifLoader, { MiniLoader } from "@/components/ui/GifLoader.jsx";
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -546,7 +547,16 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
         tierErrors.push(`Tier 2 (local agent): ${err.message}`);
       }
     } else {
-      tierErrors.push('Tier 2 (local agent): not running on localhost:7432');
+      tierErrors.push('Tier 2 (local agent): not reachable from this browser');
+      try {
+        const d3 = (await api.get('/desktop/my-dsc', { _silent: true, timeout: 8000 })).data;
+        if (d3?.plugged && d3.cert?.holder_name) {
+          applyCert(d3.cert);
+          toast.success('Certificate read from the token by the Taskosphere app ✓');
+          setReading(false);
+          return;
+        }
+      } catch { /* nothing reported */ }
       console.log('[DSC] Tier 2: local agent not running');
     }
 
@@ -790,8 +800,19 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
                             const d2 = await r2.json();
                             if (d2.cert?.holder_name) { applyCert(d2.cert); return; }
                           }
+                          try {
+                            const d3 = (await api.get('/desktop/my-dsc', { _silent: true, timeout: 8000 })).data;
+                            if (d3?.plugged && d3.cert?.holder_name) { applyCert(d3.cert); setAutoFillDone(true); return; }
+                          } catch { /* OneNexa has nothing either */ }
                           toast.info('No DSC token detected yet — plug in your token and try again.');
-                        } catch { toast.error('Could not reach agent.'); }
+                        } catch {
+                          // The browser could not reach the app directly: ask OneNexa what it reported.
+                          try {
+                            const d3 = (await api.get('/desktop/my-dsc', { _silent: true, timeout: 8000 })).data;
+                            if (d3?.plugged && d3.cert?.holder_name) { applyCert(d3.cert); setAutoFillDone(true); return; }
+                            toast.info('No DSC token detected yet — plug in your token and try again.');
+                          } catch { toast.error('Could not reach the Taskosphere app on this computer.'); }
+                        }
                         finally { setAgentAutoFetching(false); }
                       }}
                       style={{
@@ -1292,15 +1313,20 @@ export default function DSCRegister() {
   // While this page is open, ask the desktop agent every 5 s whether a DSC is plugged in. If it is not in the register
   // yet, offer to add it (filled in from the certificate); if it is already there, or was declined before, do nothing.
   useEffect(() => {
-    if (!agentEnabledInThisBrowser()) return undefined;   // no agent on this computer: never probe 127.0.0.1
+    if (!isWindowsDesktop()) return undefined;             // only Windows computers have the app
     let live = true;
     const check = async () => {
       if (!live || document.hidden || !listLoadedRef.current || usbPromptOpen) return;
       try {
-        const r = await fetch(`${DSC_AGENT_ENDPOINT}/dsc-status`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
-        if (!r.ok) return;
-        agentSeenRef.current = true;
-        const d = await r.json();
+        let d = null;
+        if (agentEnabledInThisBrowser()) {
+          try {
+            const r = await fetch(`${DSC_AGENT_ENDPOINT}/dsc-status`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+            if (r.ok) { agentSeenRef.current = true; d = await r.json(); }
+          } catch { /* blocked by the browser or not running: ask OneNexa below */ }
+        }
+        // The app also tells OneNexa what is plugged in, so this works when the browser can't reach it directly.
+        if (!d) d = (await api.get('/desktop/my-dsc', { _silent: true, timeout: 8000 })).data;
         const cert = d?.plugged ? d.cert : null;
         if (!live || !cert?.holder_name) return;
         if (dscAlreadyAdded(cert, dscList) || agentCertSeen(cert)) return;

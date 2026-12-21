@@ -453,6 +453,25 @@ async def push_browser(
 # ── 4. DSC Status Sync ──────────────────────────────────────────────────────
 
 
+@router.get("/my-dsc")
+async def dsc_now(request: Request, current_user: User = Depends(get_current_user), db=Depends(get_db)):
+    """The DSC plugged into this person's computer now, as their desktop app last reported it. For pages where the
+    browser may not reach the app directly (Chrome's local network access): only computers checking in right now."""
+    from backend import desktop_agent_pairing as pairing
+
+    since = datetime.now(timezone.utc) - timedelta(minutes=3)
+    live = await pairing._raw_db()[pairing.DEVICES].find(
+        {"user_id": str(current_user.id), "status": "active", "last_seen_at": {"$gte": since}}, {"_id": 0, "agent_id": 1}).to_list(20)
+    ids = [d["agent_id"] for d in live if d.get("agent_id")]
+    if not ids:
+        return {"plugged": False, "cert": None, "source": "none"}
+    rows = await db.desktop_agents.find({"agent_id": {"$in": ids}, "dsc_plugged": True},
+                                        {"_id": 0, "dsc_cert": 1, "dsc_updated_at": 1, "machine_name": 1}).sort("dsc_updated_at", -1).to_list(1)
+    if not rows or not (rows[0].get("dsc_cert") or {}).get("holder_name"):
+        return {"plugged": False, "cert": None, "source": "server"}
+    return {"plugged": True, "cert": rows[0]["dsc_cert"], "machine_name": rows[0].get("machine_name"), "source": "server"}
+
+
 @router.post("/dsc")
 async def push_dsc(
     payload: AgentDscPayload,

@@ -118,3 +118,30 @@ def test_an_app_that_stopped_reporting_no_longer_counts(api, env):
     old = datetime.now(timezone.utc) - timedelta(minutes=30)
     run(env[1].desktop_agent_devices.update_many({"user_id": f"{CO}-viewer"}, {"$set": {"last_seen_at": old}}))
     assert api.get("/api/desktop/gate", headers=browser).json()["connected"] is False
+
+
+def test_the_dsc_register_sees_a_plugged_dsc_through_onenexa(api, env):
+    """Chrome can block a page from reaching the app on this computer: the app also tells OneNexa which DSC is
+    plugged in, and the DSC Register reads it from there (only while that computer is checking in)."""
+    from datetime import datetime, timedelta, timezone
+
+    us = signin(api, f"{CO}-viewer@{CO}.test", agent="agent-dsc").json()
+    run(env[1].desktop_agents.update_one({"agent_id": "agent-dsc"}, {"$set": {"agent_id": "agent-dsc", "company_id": CO, "user_id": f"{CO}-viewer"}},
+                                         upsert=True))
+    dev = {"Authorization": f"Bearer {us['token']}"}
+    browser = headers(env[2], f"{CO}-viewer")
+    first = api.get("/api/desktop/my-dsc", headers=browser)
+    assert first.status_code == 200, first.text
+    assert first.json()["plugged"] is False
+    cert = {"holder_name": "PRIYA PATEL", "serial_number": "6FB0B4", "expiry_date": "2027-09-01", "uncertain": False}
+    r = api.post("/api/desktop/dsc", json={"agent_id": "agent-dsc", "user_id": f"{CO}-viewer", "machine_name": "OFFICE-PC-1",
+                                           "plugged": True, "cert": cert}, headers=dev)
+    assert r.status_code == 200, r.text
+    now = api.get("/api/desktop/my-dsc", headers=browser).json()
+    assert now["plugged"] is True and now["cert"]["holder_name"] == "PRIYA PATEL"
+    # Another person never sees it.
+    assert api.get("/api/desktop/my-dsc", headers=headers(env[2], f"{CO}-admin")).json()["plugged"] is False
+    # The computer stopped checking in: no longer shown.
+    old = datetime.now(timezone.utc) - timedelta(minutes=30)
+    run(env[1].desktop_agent_devices.update_many({"agent_id": "agent-dsc"}, {"$set": {"last_seen_at": old}}))
+    assert api.get("/api/desktop/my-dsc", headers=browser).json()["plugged"] is False

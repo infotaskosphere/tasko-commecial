@@ -726,6 +726,22 @@ function startAllModules() {
   // 2. DSC watcher
   try {
     dscWatcher.startWatcher();
+    // Tell OneNexa as soon as a DSC is plugged in or pulled out (not only at the next sync): the DSC Register reads it
+    // from there when the browser may not reach this app directly.
+    let lastDscKey = null;
+    setInterval(async () => {
+      if (!authToken || !authUserId) return;
+      const st = dscWatcher.getStatus();
+      const k = st.plugged && st.cert ? `${st.cert.thumbprint || st.cert.serial_number}|${st.cert.uncertain ? 1 : 0}` : 'none';
+      if (k === lastDscKey) return;
+      try {
+        await apiClient.post('/api/desktop/dsc', {
+          agent_id: AGENT_ID, user_id: authUserId, machine_name: os.hostname(),
+          plugged: st.plugged, cert: st.cert, reader: st.reader, connected_at: st.insertedAt,
+        }, authToken);
+        lastDscKey = k;
+      } catch (e) { console.warn('[dsc] Could not report the DSC:', e.message); }
+    }, 5000).unref();
   } catch (e) {
     console.warn('[agent] DSC watcher could not start:', e.message);
   }
