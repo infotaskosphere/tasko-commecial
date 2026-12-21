@@ -30,7 +30,10 @@ const secureStore = require('./secureStore');
 const POLL_EVERY_MS = 15 * 1000;
 const INDEX_CHECK_EVERY_MS = 5 * 60 * 1000;
 const INDEX_RESEND_EVERY_MS = 60 * 60 * 1000;   // send the list at least hourly even when unchanged
-const MAX_FILES = 20000;
+const MAX_FILES = 200000;            // files listed (sent to OneNexa in parts)
+const PART_FILES = 10000;            // files in one request
+const FOLDER_DEPTH = 3;              // client folders offered in OneNexa: top level and two levels down
+const MAX_FOLDERS = 30000;
 const MAX_DEPTH = 8;
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;       // hard stop on this side; the server asks for its own lower limit
 const SKIP = new Set(['thumbs.db', 'desktop.ini', '.ds_store']);
@@ -55,9 +58,16 @@ function skipName(name) {
 /** Every file under root, as paths relative to root with "/" between folders. Links are not followed. */
 function listFolder(root, { maxFiles = MAX_FILES, maxDepth = MAX_DEPTH } = {}) {
   const files = [];
+  const counts = new Map();            // every client folder (to FOLDER_DEPTH) and how many files it holds
   let capped = false;
+  const countFile = (r) => {
+    const parts = r.split('/').slice(0, -1);
+    for (let d = 1; d <= Math.min(parts.length, FOLDER_DEPTH); d++) {
+      const k = parts.slice(0, d).join('/');
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+  };
   const walk = (dir, rel, depth) => {
-    if (files.length >= maxFiles) { capped = true; return; }
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -67,9 +77,11 @@ function listFolder(root, { maxFiles = MAX_FILES, maxDepth = MAX_DEPTH } = {}) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isSymbolicLink()) continue;
       if (e.isDirectory()) {
+        if (depth < FOLDER_DEPTH && !counts.has(r) && counts.size < MAX_FOLDERS) counts.set(r, 0);
         if (depth + 1 < maxDepth) walk(full, r, depth + 1); else capped = true;
       } else if (e.isFile()) {
-        if (files.length >= maxFiles) { capped = true; return; }
+        countFile(r);                    // counted even past the file limit, so every folder shows
+        if (files.length >= maxFiles) { capped = true; continue; }
         try {
           const st = fs.statSync(full);
           files.push({ rel: r, size: st.size, mtime: st.mtime.toISOString() });
@@ -78,7 +90,8 @@ function listFolder(root, { maxFiles = MAX_FILES, maxDepth = MAX_DEPTH } = {}) {
     }
   };
   walk(root, '', 0);
-  return { files, capped };
+  const folders = [...counts].slice(0, MAX_FOLDERS).map(([rel, n]) => ({ rel, files: n }));
+  return { files, folders, capped };
 }
 
 /**
@@ -158,12 +171,18 @@ function create({ apiClient, getToken, agentId, logger = console }) {
     const folder = getFolder();
     if (!folder && !loadSettings().ever_shared) return null;       // never shared here: nothing to tell the server
     if (folder && allowed === false) return null;                   // not an Admin's computer
-    const list = folder ? listFolder(folder) : { files: [], capped: false };
-    const hash = hashList(list) + '|' + folder;
+    const list = folder ? listFolder(folder) : { files: [], folders: [], capped: false };
+    const hash = hashList(list) + '|' + list.folders.length + '|' + folder;
     if (!force && hash === lastHash && Date.now() - lastSentAt < INDEX_RESEND_EVERY_MS) return null;
-    const res = await apiClient.request('POST', '/api/desktop/depot-share/index', {
-      agent_id: agentId, folder_label: folder, files: list.files, capped: list.capped,
-    }, getToken(), { timeoutMs: 120000 });
+    const parts = Math.max(1, Math.ceil(list.files.length / PART_FILES));
+    let res = null;
+    for (let part = 0; part < parts; part++) {
+      res = await apiClient.request('POST', '/api/desktop/depot-share/index', {
+        agent_id: agentId, folder_label: folder, files: list.files.slice(part * PART_FILES, (part + 1) * PART_FILES),
+        capped: list.capped, part, parts, folders: part === 0 ? list.folders : [],
+      }, getToken(), { timeoutMs: 120000 });
+      if (!res || !res.success) return res;
+    }
     if (res && res.success) { lastHash = hash; lastSentAt = Date.now(); }
     return res;
   }

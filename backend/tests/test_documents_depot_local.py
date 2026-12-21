@@ -326,3 +326,21 @@ def test_a_computer_whose_admin_is_demoted_stops_sharing(api, env, wa):
     finally:
         run(env[1].users.update_one({"id": f"{CO}-admin"}, {"$set": {"role": "admin", "identity_type": "licensee_admin"}}))
         auth_cache.clear()
+
+
+def test_a_big_folder_comes_in_parts_and_every_client_folder_shows(api, env):
+    """E:\\Clients had more than 20,000 files: the list stopped part-way through the clients. Now the app sends every
+    folder and the files in parts, and the picker finds clients after the first 200 folders."""
+    folders = [{"rel": f"Client {i:04d}", "files": 3} for i in range(1500)] + [{"rel": "Zeta Traders/GST", "files": 2}, {"rel": "Zeta Traders", "files": 2}]
+    part0 = [{"rel": "Client 0000/a.pdf", "size": 1, "mtime": "2026-01-01T00:00:00Z"}]
+    part1 = [{"rel": "Zeta Traders/GST/b.pdf", "size": 1, "mtime": "2026-01-01T00:00:00Z"}]
+    for i, files in enumerate((part0, part1)):
+        r = api.post("/api/desktop/depot-share/index", json={"agent_id": AGENT, "folder_label": "E:\\Clients", "files": files, "capped": False,
+                                                             "part": i, "parts": 2, "folders": folders if i == 0 else []}, headers=AG(env))
+        assert r.status_code == 200, r.text
+    comp = run(env[1].depot_local_computers.find_one({"agent_id": AGENT}))
+    assert comp["file_count"] == 2                                   # both parts kept
+    out = api.get("/api/documents-depot/local/folders", headers=H(env)).json()
+    assert out["total"] == 1502 and len(out["items"]) == 1000
+    found = api.get("/api/documents-depot/local/folders", params={"q": "zeta"}, headers=H(env)).json()["items"]
+    assert [f["folder"] for f in found] == ["Zeta Traders", "Zeta Traders/GST"]

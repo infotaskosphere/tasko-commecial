@@ -41,7 +41,10 @@ logger = logging.getLogger(__name__)
 ONLINE_WITHIN = timedelta(seconds=60)        # the agent asks every 15 seconds
 REDELIVER_AFTER = timedelta(minutes=3)       # handed out but no answer: hand it out again
 LOCAL_FETCH_TTL = timedelta(days=3)          # computer off for longer: give the request back to staff
-MAX_INDEX_FILES = 20000
+MAX_INDEX_FILES = 20000                        # files in one request (the app sends big folders in parts)
+TOTAL_INDEX_FILES = 200000                     # files kept for one computer
+MAX_INDEX_FOLDERS = 30000
+FOLDERS_SHOWN = 1000
 MAX_FOLDER_DEPTH = 3                          # sub-folders offered as a client's folder
 
 
@@ -225,19 +228,23 @@ async def local_folders(q: str = Query("", max_length=80), current_user: User = 
     except LocalUnavailable as exc:
         return {"items": [], "note": exc.note}
     dirs: Dict[str, int] = {}
-    async for f in _iter_files(comp["agent_id"]):
-        parts = f["rel"].split("/")[:-1]
-        for depth in range(1, min(len(parts), MAX_FOLDER_DEPTH) + 1):
-            key = "/".join(parts[:depth])
-            dirs[key] = dirs.get(key, 0) + 1
+    sent = await db.depot_local_folders.find({"agent_id": comp["agent_id"]}, {"_id": 0, "folder": 1, "files": 1}).to_list(MAX_INDEX_FOLDERS)
+    if sent:                                          # the app sends every folder (newer versions), even past the file limit
+        dirs = {d["folder"]: int(d.get("files") or 0) for d in sent}
+    else:
+        async for f in _iter_files(comp["agent_id"]):
+            parts = f["rel"].split("/")[:-1]
+            for depth in range(1, min(len(parts), MAX_FOLDER_DEPTH) + 1):
+                key = "/".join(parts[:depth])
+                dirs[key] = dirs.get(key, 0) + 1
     words = depot.norm(q).split()
     items = [{"folder": k, "files": v} for k, v in sorted(dirs.items(), key=lambda kv: kv[0].lower())
              if not words or all(w in depot.norm(k) for w in words)]
-    return {"items": items[:200], "computer": _computer_out(comp, comp["agent_id"])}
+    return {"items": items[:FOLDERS_SHOWN], "total": len(items), "computer": _computer_out(comp, comp["agent_id"])}
 
 
 async def _iter_files(agent_id: str):
-    for f in await db.depot_local_files.find({"agent_id": agent_id}, {"_id": 0, "rel": 1}).to_list(MAX_INDEX_FILES):
+    for f in await db.depot_local_files.find({"agent_id": agent_id}, {"_id": 0, "rel": 1}).to_list(TOTAL_INDEX_FILES):
         yield f
 
 
@@ -260,7 +267,8 @@ async def set_group_source(group_id: str, body: GroupSourceIn, current_user: Use
         comp = await selected_computer()
         if not comp or not comp.get("sharing") or not comp.get("owner_is_admin"):
             raise HTTPException(409, "Choose the office computer first (Settings > Office computer).")
-        if not await db.depot_local_files.find_one({"agent_id": comp["agent_id"], "rel": {"$regex": "^" + re.escape(folder + "/")}}, {"_id": 0, "id": 1}):
+        if not (await db.depot_local_folders.find_one({"agent_id": comp["agent_id"], "folder": folder}, {"_id": 0, "folder": 1})
+                or await db.depot_local_files.find_one({"agent_id": comp["agent_id"], "rel": {"$regex": "^" + re.escape(folder + "/")}}, {"_id": 0, "id": 1})):
             raise HTTPException(404, "That folder is empty or not in the office computer's list.")
         upd["local_folder"] = folder
     await db.depot_groups.update_one({"id": group_id}, {"$set": upd})
@@ -290,6 +298,7 @@ async def _this_computer(request: Request, current_user: User, agent_id: str) ->
 async def _stop_sharing(agent_id: str) -> None:
     """A computer that may not share: forget its file list and give back anything waiting for it."""
     await db.depot_local_files.delete_many({"agent_id": agent_id})
+    await db.depot_local_folders.delete_many({"agent_id": agent_id})
     await db.depot_local_computers.update_one({"agent_id": agent_id}, {"$set": {"sharing": False, "owner_is_admin": False, "file_count": 0}})
     for f in await db.depot_local_fetches.find({"agent_id": agent_id, "status": {"$in": ["waiting", "delivered"]}}, {"_id": 0}).to_list(200):
         await _give_back(f, "local_not_admin", NOT_ADMIN)
@@ -334,11 +343,19 @@ class IndexFile(BaseModel):
     mtime: Optional[str] = Field(default=None, max_length=40)
 
 
+class IndexFolder(BaseModel):
+    rel: str = Field(max_length=1000)
+    files: int = Field(default=0, ge=0)
+
+
 class IndexIn(BaseModel):
     agent_id: str
     folder_label: str = Field(default="", max_length=400)
     files: List[IndexFile] = Field(default_factory=list, max_length=MAX_INDEX_FILES)
     capped: bool = False
+    part: int = Field(default=0, ge=0, le=99)          # big folders come in parts: 0 first; the list is complete at parts-1
+    parts: int = Field(default=1, ge=1, le=100)
+    folders: List[IndexFolder] = Field(default_factory=list, max_length=MAX_INDEX_FOLDERS)   # with part 0
 
 
 @desktop_router.post("/depot-share/index")
@@ -359,12 +376,29 @@ async def agent_index(request: Request, body: IndexIn, current_user: User = Depe
         seen.add(rel)
         rows.append({"id": file_id_for(body.agent_id, rel), "agent_id": body.agent_id, "rel": rel, "name": rel.rsplit("/", 1)[-1],
                      "size": f.size, "mtime": f.mtime})
-    await db.depot_local_files.delete_many({"agent_id": body.agent_id})
+    first, last = body.part == 0, body.part >= body.parts - 1
+    if first:
+        await db.depot_local_files.delete_many({"agent_id": body.agent_id})
+        await db.depot_local_folders.delete_many({"agent_id": body.agent_id})
+        folders, fseen = [], set()
+        for d in body.folders if sharing else []:
+            rel = _clean_rel(d.rel)
+            if rel and rel not in fseen and rel.count("/") < MAX_FOLDER_DEPTH:
+                fseen.add(rel)
+                folders.append({"agent_id": body.agent_id, "folder": rel, "files": d.files})
+        for i in range(0, len(folders), 1000):
+            await db.depot_local_folders.insert_many([dict(r) for r in folders[i:i + 1000]])
+    else:
+        have = await db.depot_local_files.count_documents({"agent_id": body.agent_id})
+        rows = rows[: max(0, TOTAL_INDEX_FILES - have)]
     for i in range(0, len(rows), 1000):
         await db.depot_local_files.insert_many([dict(r) for r in rows[i:i + 1000]])
     await _touch(agent, current_user, sharing=sharing)
-    await db.depot_local_computers.update_one({"agent_id": body.agent_id}, {"$set": {
-        "folder_label": body.folder_label.strip(), "file_count": len(rows), "capped": bool(body.capped), "last_index_at": depot.now_iso()}})
+    upd = {"folder_label": body.folder_label.strip(), "capped": bool(body.capped), "last_index_at": depot.now_iso()}
+    upd["file_count"] = await db.depot_local_files.count_documents({"agent_id": body.agent_id}) if body.parts > 1 else len(rows)
+    await db.depot_local_computers.update_one({"agent_id": body.agent_id}, {"$set": upd})
+    if not last:
+        return {"success": True, "files": len(rows), "sharing": sharing, "part": body.part}
     if sharing:
         # The first computer to share becomes the office computer, so nobody has to choose it by hand.
         cur = await db.depot_settings.find_one({"id": "local_source"}, {"_id": 0}) or {}

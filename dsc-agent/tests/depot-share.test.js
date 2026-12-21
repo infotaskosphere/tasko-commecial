@@ -151,3 +151,19 @@ test('offline: sharing cannot be switched on until the server has said this comp
   const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'a9', logger: { warn() {} } });
   await assert.rejects(share.setFolder(root), /Could not check/);
 });
+
+test('every client folder is listed even past the file limit', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-many-'));
+  for (const name of ['369 CAPITAL', 'Alpha Traders', 'Zeta Traders']) {
+    fs.mkdirSync(path.join(root, name, 'GST'), { recursive: true });
+    for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(root, name, 'GST', `f${i}.pdf`), 'x');
+  }
+  fs.mkdirSync(path.join(root, 'Empty Client'));
+  const list = depotShare.listFolder(root, { maxFiles: 5 });
+  assert.equal(list.files.length, 5);
+  assert.equal(list.capped, true);
+  const by = Object.fromEntries(list.folders.map((f) => [f.rel, f.files]));
+  assert.equal(by['Zeta Traders'], 4);                 // after the limit, still listed and counted
+  assert.equal(by['Zeta Traders/GST'], 4);
+  assert.equal(by['Empty Client'], 0);
+});

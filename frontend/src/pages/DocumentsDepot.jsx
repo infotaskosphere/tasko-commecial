@@ -855,6 +855,7 @@ function SourceDialog({ target, onClose, onSaved, onDrive }) {
                 </label>
               ))}
               {list && !note && (list.items || []).length === 0 && <p className="text-sm text-slate-500">No folder matches.</p>}
+              {list?.total > (list.items || []).length && <p className="px-1 pt-1 text-xs text-slate-500">Showing {(list.items || []).length} of {list.total} folders. Type the client's name to find the rest.</p>}
             </div>
           </>
         )}
