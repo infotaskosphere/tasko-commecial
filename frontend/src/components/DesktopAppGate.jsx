@@ -1,16 +1,23 @@
 // First sign-in on a Windows computer: "To continue, please download". Built from the app's standard pop-up (navy
 // header band, plain body, light footer), with no close button and no way round it: Escape and clicks outside do
-// nothing. It stays until this person's Taskosphere desktop app is signed in and running (the server says so:
-// /api/desktop/gate), then closes by itself and shows "Welcome back!" (held back at sign-in until then).
-// Phones, Macs and Linux are never asked; an Admin can switch it off or exempt a person in Settings > Desktop Agent.
+// nothing. Nothing opens on the desktop: once the app is installed, this pop-up connects it to the person's account
+// by itself (it asks the app on this computer for a code and approves it with this sign-in), then shows the next step
+// for the person's role, here in the pop-up:
+//   Super Admin: connect a drive for Documents Depot (or skip it), complete your details, Finish.
+//   Admin:       the same; the drive only while no Super Admin has shared one.
+//   User:        Finish.
+// "Welcome back!" (held back at sign-in) shows when the pop-up closes. Phones, Macs and Linux are never asked; an
+// Admin can switch the pop-up off or exempt a person in Settings > Desktop Agent.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Monitor } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { CheckCircle2, Download, FolderOpen, HardDrive, Loader2, Monitor } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import api from '@/lib/api';
+import api, { getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { AGENT_DOWNLOAD_URL, setAgentEnabledInThisBrowser } from '@/lib/desktopAgent';
+import { AGENT_DOWNLOAD_URL, agentWeb, autoConnectThisComputer, setAgentEnabledInThisBrowser } from '@/lib/desktopAgent';
 
 export const WELCOME_AFTER_GATE_KEY = 'ts_welcome_after_desktop_app';
 
@@ -40,11 +47,133 @@ function welcomeIfHeld() {
 }
 
 const stop = (e) => e.preventDefault();
+const gb = (n) => `${Math.round((Number(n) || 0) / 1073741824)} GB`;
+const split = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 
+// ── The step after connecting, by role ─────────────────────────────────────
+function SetupStep({ onFinish }) {
+  const navigate = useNavigate();
+  const [s, setS] = useState(null);
+  const [local, setLocal] = useState(null);
+  const [folder, setFolder] = useState('');
+  const [driveMsg, setDriveMsg] = useState('');
+  const [driveDone, setDriveDone] = useState('');
+  const [driveOpen, setDriveOpen] = useState(true);
+  const [details, setDetails] = useState({ phone: '', departments: '', dsc: '' });
+  const [busy, setBusy] = useState('');
+
+  useEffect(() => {
+    api.get('/desktop/setup', { _silent: true }).then((r) => {
+      setS(r.data);
+      const d = r.data?.details || {};
+      setDetails({ phone: d.phone || '', departments: (d.departments || []).join(', '), dsc: (d.dsc_held || []).join(', ') });
+      if (r.data?.offer_drive) {
+        agentWeb('/web/setup').then((l) => { setLocal(l); setFolder(l.folder || ''); if (l.folder) setDriveDone(l.folder); })
+          .catch(() => setLocal({ drives: [], unreachable: true }));
+      }
+    }).catch(() => setS({ role: 'user', role_label: 'User', offer_drive: false, offer_details: false }));
+  }, []);
+
+  if (!s) return <p className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Loading…</p>;
+
+  const share = async () => {
+    setBusy('share'); setDriveMsg('');
+    try {
+      const r = await agentWeb('/web/depot-folder', { folder });
+      setDriveDone(r.folder);
+      toast.success('Shared. Documents Depot is reading the file list.');
+    } catch (e) { setDriveMsg(e.message); } finally { setBusy(''); }
+  };
+  const browse = async () => {
+    setBusy('browse');
+    try { const r = await agentWeb('/web/pick-folder', { start: folder }); if (r.folder) setFolder(r.folder); }
+    catch (e) { setDriveMsg(e.message); } finally { setBusy(''); }
+  };
+  const finish = async () => {
+    if (s.offer_details && (details.phone || details.departments || details.dsc)) {
+      setBusy('finish');
+      try {
+        await api.post('/desktop/setup/details', { phone: details.phone, departments: split(details.departments), dsc_held: split(details.dsc) });
+      } catch (e) { setBusy(''); toast.error(getErrorMessage(e)); return; }
+    }
+    onFinish();
+  };
+
+  return (
+    <>
+      <div className="grid gap-4">
+        {s.role === 'admin' && s.drive?.shared_by_super_admin ? (
+          <p className="m-0 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[13px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+            Your Super Admin has already connected a drive ({s.drive.super_admin_computer || 'their computer'}) for Documents Depot.
+          </p>
+        ) : null}
+
+        {s.offer_drive && driveOpen ? (
+          <section className="grid gap-2.5">
+            <p className="m-0 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><HardDrive className="h-3.5 w-3.5" />Connect a drive for Documents Depot</p>
+            {driveDone ? (
+              <p className="m-0 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[13px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none" />Shared: <b className="break-all">{driveDone}</b>
+              </p>
+            ) : <p className="m-0 text-[13px] text-slate-600 dark:text-slate-300">Pick the folder that holds your client folders. Documents Depot sends client files from it on WhatsApp.</p>}
+            {local?.unreachable ? (
+              <p className="m-0 text-[13px] text-amber-800 dark:text-amber-200">The app on this computer did not answer. You can connect the drive later from Settings › Desktop Agent.</p>
+            ) : (
+              <>
+                {(local?.drives || []).length ? (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {local.drives.map((d) => (
+                      <button key={d.letter} type="button" onClick={() => { if (!folder.toUpperCase().startsWith(d.letter.toUpperCase())) setFolder(`${d.letter}\\`); }}
+                        className={`rounded-lg border px-3 py-2 text-left text-sm ${folder.toUpperCase().startsWith(d.letter.toUpperCase()) ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/30' : 'border-slate-200 dark:border-slate-700'}`}>
+                        <span className="block font-semibold">{d.letter} {d.label || 'Local disk'}</span>
+                        <span className="block text-xs text-slate-500">{gb(d.free)} free of {gb(d.size)}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="flex gap-2">
+                  <Input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="D:\Clients" aria-label="Clients folder" />
+                  <Button type="button" variant="outline" onClick={browse} disabled={!!busy}><FolderOpen className="mr-1.5 h-4 w-4" />Browse</Button>
+                </div>
+                {driveMsg ? <p className="m-0 text-[13px] text-rose-600" role="alert">{driveMsg}</p> : null}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" onClick={share} disabled={!folder.trim() || !!busy} className="bg-blue-700 text-white hover:bg-blue-800">{busy === 'share' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}Share this folder</Button>
+                  <Button type="button" variant="outline" onClick={() => setDriveOpen(false)}>{driveDone ? 'Done' : 'Skip for now'}</Button>
+                </div>
+              </>
+            )}
+          </section>
+        ) : null}
+
+        {s.offer_details ? (
+          <section className="grid gap-2.5">
+            <p className="m-0 text-xs font-bold uppercase tracking-wide text-slate-500">Complete your details</p>
+            <label className="grid gap-1 text-sm font-medium">Mobile number<Input value={details.phone} onChange={(e) => setDetails({ ...details, phone: e.target.value })} placeholder="98250 12345" inputMode="tel" /></label>
+            <label className="grid gap-1 text-sm font-medium">Department(s)<Input value={details.departments} onChange={(e) => setDetails({ ...details, departments: e.target.value })} placeholder="GST, Audit" /></label>
+            <label className="grid gap-1 text-sm font-medium">DSCs you hold<Input value={details.dsc} onChange={(e) => setDetails({ ...details, dsc: e.target.value })} placeholder="Names on the certificates" /></label>
+          </section>
+        ) : null}
+
+        {!s.offer_drive && !s.offer_details ? (
+          <p className="m-0 flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200"><CheckCircle2 className="h-5 w-5 text-emerald-600" />Taskosphere is set up on this computer.</p>
+        ) : null}
+      </div>
+      <DialogFooter className="sm:justify-between">
+        {s.role === 'super_admin'
+          ? <Button variant="ghost" onClick={() => { onFinish(); navigate('/settings/desktop-agent'); }}>Team computers</Button>
+          : <span />}
+        <Button onClick={finish} disabled={!!busy} className="bg-blue-700 text-white hover:bg-blue-800">{busy === 'finish' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}Finish</Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+// ── The pop-up ──────────────────────────────────────────────────────────────
 export default function DesktopAppGate() {
   const { user, logout } = useAuth();
   const [gate, setGate] = useState(null);
-  const [phase, setPhase] = useState('ask');          // ask | waiting
+  const [phase, setPhase] = useState('ask');          // ask | waiting | setup
+  const [setupFor, setSetupFor] = useState(null);     // machine name once connected here
   const timer = useRef(null);
   const uid = user?.id;
 
@@ -66,21 +195,26 @@ export default function DesktopAppGate() {
       if (!live) return;
       if (!g || !g.required || g.connected) { welcomeIfHeld(); return; }
       timer.current = setInterval(async () => {
+        // The app may have just been installed: connect it to this account (no sign-in on the desktop needed).
+        autoConnectThisComputer(api, { force: true }).catch(() => {});
         const n = await check();
         if (n && (n.connected || !n.required)) {
           clearInterval(timer.current);
           if (n.connected) {
             setAgentEnabledInThisBrowser(true);
-            toast.success(`This computer is connected${n.machine_name ? ` (${n.machine_name})` : ''}.`);
+            setSetupFor(n.machine_name || 'This computer');
+            setPhase('setup');
+          } else {
+            welcomeIfHeld();
           }
-          welcomeIfHeld();
         }
       }, 3000);
     });
     return () => { live = false; clearInterval(timer.current); };
   }, [uid, check]);
 
-  const open = !!(gate && gate.required && !gate.connected && isWindowsDesktop());
+  const needsApp = !!(gate && gate.required && !gate.connected && isWindowsDesktop());
+  const open = needsApp || phase === 'setup';
 
   const download = () => {
     setPhase('waiting');
@@ -91,50 +225,60 @@ export default function DesktopAppGate() {
     a.click();
     a.remove();
   };
+  const finish = () => {
+    setPhase('done');
+    welcomeIfHeld();
+  };
+
+  const title = phase === 'setup' ? 'This computer is connected' : phase === 'waiting' ? 'Open the downloaded file' : 'To continue, please download';
+  const text = phase === 'setup'
+    ? `${setupFor} is connected to your account. One last step.`
+    : phase === 'waiting'
+      ? 'Taskosphere is downloading. This window moves on by itself as soon as the app is installed.'
+      : 'Your firm needs the Taskosphere desktop app on this computer. Download it and open the file: it installs and connects by itself.';
 
   return (
     <Dialog open={open} onOpenChange={() => {}}>
       <DialogContent hideClose className="max-w-lg" onEscapeKeyDown={stop} onPointerDownOutside={stop} onInteractOutside={stop}>
-        <DialogHeader icon={Monitor} eyebrow="One-time setup on this computer">
-          <DialogTitle>{phase === 'ask' ? 'To continue, please download' : 'Open the downloaded file'}</DialogTitle>
-          <DialogDescription>
-            {phase === 'ask'
-              ? 'Your firm needs the Taskosphere desktop app on this computer. It installs and opens by itself, then you sign in with your OneNexa e-mail and password.'
-              : 'Taskosphere is downloading. This window closes by itself as soon as you sign in on the desktop app.'}
-          </DialogDescription>
+        <DialogHeader icon={phase === 'setup' ? CheckCircle2 : Monitor} eyebrow="One-time setup on this computer">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{text}</DialogDescription>
         </DialogHeader>
 
-        {phase === 'ask' ? (
-          <div className="flex items-center gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
-            <img src="/taskosphere-app.png" alt="" className="h-12 w-12 flex-none object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-            <div className="min-w-0 text-sm">
-              <p className="font-semibold text-slate-900 dark:text-white">Taskosphere for Windows</p>
-              <p className="text-slate-500 dark:text-slate-400">Windows 10 or 11 · no administrator rights needed · once per computer</p>
-            </div>
-          </div>
-        ) : (
-          <div className="grid gap-3">
-            <ol className="m-0 grid list-none gap-2.5 p-0 text-sm text-slate-700 dark:text-slate-200">
-              <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-700">1</span><span>Downloaded: <b>TaskosphereAgentSetup.exe</b></span></li>
-              <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">2</span><span>Click it in your browser's downloads. It installs by itself in about 10 seconds.</span></li>
-              <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-200">3</span><span>Sign in on the Taskosphere window that opens.</span></li>
-            </ol>
-            <p className="m-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-              <b>"Windows protected your PC"?</b> Click <b>More info</b>, then <b>Run anyway</b>.
-            </p>
-            <p className="m-0 flex items-center gap-2 text-xs text-slate-500" role="status">
-              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700 motion-reduce:animate-none" aria-hidden="true" />
-              Waiting for the desktop app…
-            </p>
-          </div>
+        {phase === 'setup' ? <SetupStep onFinish={finish} /> : (
+          <>
+            {phase === 'ask' ? (
+              <div className="flex items-center gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
+                <img src="/taskosphere-app.png" alt="" className="h-12 w-12 flex-none object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                <div className="min-w-0 text-sm">
+                  <p className="font-semibold text-slate-900 dark:text-white">Taskosphere for Windows</p>
+                  <p className="text-slate-500 dark:text-slate-400">Windows 10 or 11 · no administrator rights needed · once per computer</p>
+                </div>
+              </div>
+            ) : (
+              <div className="grid gap-3">
+                <ol className="m-0 grid list-none gap-2.5 p-0 text-sm text-slate-700 dark:text-slate-200">
+                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-700">1</span><span>Downloaded: <b>TaskosphereAgentSetup.exe</b></span></li>
+                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">2</span><span>Click it in your browser's downloads. It installs by itself in about 10 seconds.</span></li>
+                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-200">3</span><span>If the browser asks to let this site reach this device, choose <b>Allow</b>.</span></li>
+                </ol>
+                <p className="m-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <b>"Windows protected your PC"?</b> Click <b>More info</b>, then <b>Run anyway</b>.
+                </p>
+                <p className="m-0 flex items-center gap-2 text-xs text-slate-500" role="status">
+                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700 motion-reduce:animate-none" aria-hidden="true" />
+                  Waiting for the app on this computer…
+                </p>
+              </div>
+            )}
+            <DialogFooter className="sm:justify-between">
+              <Button variant="ghost" onClick={() => logout()}>Sign out</Button>
+              <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800">
+                <Download className="mr-2 h-4 w-4" />{phase === 'ask' ? 'Download Taskosphere' : 'Download again'}
+              </Button>
+            </DialogFooter>
+          </>
         )}
-
-        <DialogFooter className="sm:justify-between">
-          <Button variant="ghost" onClick={() => logout()}>Sign out</Button>
-          <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800">
-            <Download className="mr-2 h-4 w-4" />{phase === 'ask' ? 'Download Taskosphere' : 'Download again'}
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

@@ -64,6 +64,11 @@ SetupWindowTitle=Installing Taskosphere
 WizardPreparing=Installing Taskosphere
 PreparingDesc=Taskosphere is being installed. This takes about 10 seconds.
 
+[UninstallDelete]
+; Uninstalling also forgets this computer's sign-in, so installing again starts fresh (and asks to connect again).
+Type: files; Name: "{localappdata}\TaskosphereAgent\credential.json"
+Type: files; Name: "{localappdata}\TaskosphereAgent\state.json"
+
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM TaskosphereAgent.exe"; Flags: runhidden; RunOnceId: "StopAgent"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM TaskosphereTray.exe"; Flags: runhidden; RunOnceId: "StopTray"

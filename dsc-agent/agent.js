@@ -463,7 +463,11 @@ app.use(cors({
     // send Origin on cross-origin requests.
     if (!origin) return callback(null, true);
     if (AGENT_ALLOWED_ORIGINS.has(origin)) return callback(null, true);
-    callback(new Error('CORS: origin not allowed: ' + origin));
+    // This agent's own pages (Documents Depot folder, sign-in window): browsers label their requests with this origin.
+    if (origin === `http://127.0.0.1:${PORT}` || origin === `http://localhost:${PORT}`) return callback(null, true);
+    const err = new Error('CORS: origin not allowed: ' + origin);
+    err.status = 403;
+    callback(err);
   },
   methods: ['GET', 'POST', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
@@ -552,6 +556,40 @@ app.get('/pair/pending', async (req, res) => {
   }
   const code = connection.pairUrl ? new URL(connection.pairUrl).searchParams.get('code') : null;
   res.json({ connected: false, code, machine_name: os.hostname() });
+});
+
+// ── The web app's "set up this computer" pop-up ──────────────────────────────
+// After installing, OneNexa itself shows the next step (connect a drive for Documents Depot, details, Finish), so no
+// window opens on the desktop. These calls choose the drive on THIS computer: only the real web app may make them
+// (exact Origin list) and the Host must be this computer. Whether this computer may share at all is still decided by
+// Taskosphere for the account connected here (Admins and Super Admins only), inside depotShare.setFolder.
+function fromWebApp(req, res) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const origin = String(req.headers.origin || '');
+  if ((host !== `127.0.0.1:${PORT}` && host !== `localhost:${PORT}`) || !AGENT_ALLOWED_ORIGINS.has(origin)) {
+    res.status(403).json({ ok: false, error: 'forbidden' });
+    return false;
+  }
+  res.set('Cache-Control', 'no-store');
+  return true;
+}
+app.get('/web/setup', async (req, res) => {
+  if (!fromWebApp(req, res)) return;
+  const connected = connection.state === 'connected' && !!authToken;
+  res.json({ ok: true, connected, machine_name: os.hostname(), user_name: connection.userName || null,
+             folder: depotShare.getFolder(), drives: connected ? await setupWindowModule.listDrives() : [] });
+});
+app.post('/web/pick-folder', async (req, res) => {
+  if (!fromWebApp(req, res)) return;
+  res.json({ ok: true, folder: await setupWindowModule.pickFolder((req.body || {}).start) });
+});
+app.post('/web/depot-folder', async (req, res) => {
+  if (!fromWebApp(req, res)) return;
+  if (!(connection.state === 'connected' && authToken)) return res.status(409).json({ ok: false, error: 'This computer is not connected yet.' });
+  try {
+    const folder = await depotShare.setFolder((req.body || {}).folder);
+    res.json({ ok: true, folder });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
 app.post('/api/auth', (req, res) => webAuth(req, res, 'Agent authenticated and monitoring'));
@@ -733,8 +771,11 @@ function startAllModules() {
   // balloon offers to connect instead of opening tabs at every Windows login.
   if (!connectFromSavedCredential()) {
     if (useSetupWindow()) {
-      // Straight after installing (and at each Windows sign-in until someone signs in): the app's sign-in window.
-      askToConnect({ open: true });
+      // Straight after installing: no window on the desktop. OneNexa (open in the browser, showing "please download")
+      // connects this computer by itself and shows the next step in its own pop-up. The tray's "Connect to
+      // Taskosphere" still opens the app's sign-in window, for a computer where the browser can't do it.
+      connection.state = 'not_connected';
+      startPairing({ openBrowser: false }).catch(() => {});
     } else {
       const last = Number(credentials.loadState().last_auto_open_at || 0);
       const openBrowser = Date.now() - last > 12 * 60 * 60 * 1000;
@@ -837,6 +878,14 @@ function stopAllModules() {
 }
 
 // ── Start HTTP server and all modules ────────────────────────────────────────
+
+// Errors answer in JSON (a refused website gets 403, not an HTML error page that the agent's own pages can't read).
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  const status = Number(err && err.status) || 500;
+  if (status >= 500) console.error('[agent] Request failed:', err && err.message);
+  res.status(status).json({ success: false, ok: false, error: status === 403 ? 'Not allowed from this website.' : (err && err.message) || 'Something went wrong.' });
+});
 
 const server = app.listen(PORT, '127.0.0.1', () => {
   console.log('');

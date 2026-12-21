@@ -34,6 +34,7 @@ function mockBackend() {
         if (b.password !== 'right') return json(401, { detail: 'The e-mail or password is not correct.' });
         return json(200, { status: 'signed_in', token: 'tsa_desktop-token', user_id: 'u2', user_name: 'Priya Shah', device_id: 'd2', role: 'user' });
       }
+      if (req.url.startsWith('/api/desktop/depot-share/poll')) return json(200, { success: true, fetches: [], share_allowed: true });
       if (req.url === '/api/desktop/setup') return json(200, { role: 'user', role_label: 'User', user_name: 'Priya Shah', offer_drive: false, offer_details: false });
       if (auth === 'Bearer tsa_device-token' && state.rejectDevice) return json(401, { detail: 'Could not validate credentials' });
       return json(200, { ok: true });
@@ -147,9 +148,11 @@ test('pairs once, keeps working after a restart, and asks again when disconnecte
 });
 
 
-test('a fresh install opens the setup window, and signing in there connects the computer', { timeout: 150000 }, async () => {
+test('after installing, no window opens on the desktop: the web app connects the computer and sets the drive', { timeout: 150000 }, async () => {
   const backend = await mockBackend();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-'));
+  const clients = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-clients-'));
+  fs.mkdirSync(path.join(clients, 'Sharma Traders'));
   const env = {
     TASKOSPHERE_BACKEND_URL: `http://127.0.0.1:${backend.port}`,
     TASKOSPHERE_FRONTEND_URL: 'https://app.test',
@@ -158,32 +161,46 @@ test('a fresh install opens the setup window, and signing in there connects the 
     TASKOSPHERE_AGENT_SETUP_WINDOW: '1',
     TASKOSPHERE_AGENT_TRAY_KEY: 'k'.repeat(48),
   };
+  const web = (p, body) => fetch('http://127.0.0.1:7432' + p, { method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://onenexa.in' }, body: body ? JSON.stringify(body) : undefined });
   const credFile = path.join(dataDir, 'credential.json');
-  let agent = startAgent(env);
+  const agent = startAgent(env);
   try {
-    const url = await waitFor(() => (agent.output().match(/\[setup\] Would open: (http:\/\/127\.0\.0\.1:\d+\/setup\?k=[\w-]+)/) || [])[1], 60000);
-    assert.equal(backend.calls.filter((c) => c.url === '/api/desktop/pair/start').length, 0);       // no browser pairing
-    const page = await fetch(url).then((r) => r.text());
-    assert.match(page, /Sign in to Taskosphere/);
-    const key = new URL(url).searchParams.get('k');
-    const call = (p, body) => fetch('http://127.0.0.1:7432' + p, { method: body ? 'POST' : 'GET',
-      headers: { 'Content-Type': 'application/json', 'X-Setup-Key': key }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
-    const bad = await call('/setup/api/signin', { email: 'p@firm.in', password: 'nope' });
-    assert.match(bad.error, /not correct/);
-    const ok = await call('/setup/api/signin', { email: 'p@firm.in', password: 'right' });
-    assert.equal(ok.signed_in, true);
+    await waitFor(() => backend.calls.some((c) => c.url === '/api/desktop/pair/start'), 60000);    // ready for the browser
+    assert.doesNotMatch(agent.output(), /Would open/);                                            // no desktop window, no tab
+    const other = await fetch('http://127.0.0.1:7432/web/setup', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(other.status, 403);
+    assert.equal((await (await web('/web/setup')).json()).connected, false);
+    // the web app's pop-up asks for the code and approves it with the person's own sign-in (the mock approves)
+    const pending = await (await web('/pair/pending')).json();
+    assert.ok(pending.code);
     await waitFor(() => fs.existsSync(credFile), 60000);
-    const st = await call('/setup/api/state');
-    assert.equal(st.connected, true);
-    assert.equal(st.setup.role, 'user');
-    const sent = JSON.parse(backend.calls.find((c) => c.url === '/api/desktop/signin').body);
-    assert.equal(sent.machine_name, os.hostname());
-  } finally { await stop(agent); }
+    await waitFor(async () => (await (await web('/web/setup')).json()).connected, 30000);
+    const bad = await web('/web/depot-folder', { folder: path.join(clients, 'nope') });
+    assert.equal(bad.status, 400);
+    const ok = await (await web('/web/depot-folder', { folder: clients })).json();
+    assert.equal(ok.folder, clients);
+    assert.equal((await (await web('/web/setup')).json()).folder, clients);
+  } finally { await stop(agent); backend.server.close(); }
+});
 
-  // Restart: signed in already, so no window opens.
-  agent = startAgent(env);
+test("the agent's own Documents Depot page can save (browsers send the agent's own origin)", { timeout: 150000 }, async () => {
+  const backend = await mockBackend();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-'));
+  const env = { TASKOSPHERE_BACKEND_URL: `http://127.0.0.1:${backend.port}`, TASKOSPHERE_FRONTEND_URL: 'https://app.test',
+                TASKOSPHERE_AGENT_DATA_DIR: dataDir, TASKOSPHERE_AGENT_NO_BROWSER: '1', TASKOSPHERE_AGENT_BROWSER_PAIRING: '1',
+                TASKOSPHERE_AGENT_TRAY_KEY: 'k'.repeat(48) };
+  const agent = startAgent(env);
   try {
-    await waitFor(() => /Connected \(device\)/.test(agent.output()), 60000);
-    assert.doesNotMatch(agent.output(), /\[setup\] Would open/);
+    await waitFor(() => /Agent server/i.test(agent.output()) || backend.calls.length > 0, 60000);
+    const r = await fetch('http://127.0.0.1:7432/depot-share/folder', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Depot-Page': '1', Origin: 'http://127.0.0.1:7432' }, body: JSON.stringify({ folder: 'Z:\\Nope' }) });
+    const body = await r.json();                                   // JSON, not an HTML error page
+    assert.notEqual(r.status, 500);
+    assert.equal(body.success, false);
+    const evil = await fetch('http://127.0.0.1:7432/depot-share/folder', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Depot-Page': '1', Origin: 'https://evil.example' }, body: '{}' });
+    assert.equal(evil.status, 403);
+    assert.equal((await evil.json()).ok, false);
   } finally { await stop(agent); backend.server.close(); }
 });

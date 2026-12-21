@@ -40,11 +40,12 @@ function isWindowsDesktop() {
  * Connect this computer's agent to the signed-in person, if it is not connected yet.
  * Returns 'connected' (already), 'paired' (just now), or null (no agent here / not possible). Never throws.
  */
-export async function autoConnectThisComputer(apiClient) {
+export async function autoConnectThisComputer(apiClient, { force = false } = {}) {
   if (!apiClient || !isWindowsDesktop()) return null;
   try {
     const miss = Number(localStorage.getItem(PROBE_MISS_KEY) || 0);
-    if (!agentEnabledInThisBrowser() && miss && Date.now() - miss < PROBE_GAP_MS) return null;
+    // force: the "please download" pop-up is open, so the app is about to be installed here: always ask.
+    if (!force && !agentEnabledInThisBrowser() && miss && Date.now() - miss < PROBE_GAP_MS) return null;
   } catch { /* storage unavailable: ask anyway */ }
   let state;
   try {
@@ -121,4 +122,17 @@ export function compareVersions(a, b) {
     if (d) return d > 0 ? 1 : -1;
   }
   return 0;
+}
+
+
+/** For the web app's "set up this computer" pop-up: talk to the app on this computer (onenexa.in only). */
+export async function agentWeb(path, body) {
+  const res = await fetch(`${AGENT_URL}${path}`, {
+    method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: AbortSignal.timeout(body && path === '/web/pick-folder' ? 600000 : 15000),
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* not JSON */ }
+  if (!res.ok || data.ok === false) throw new Error(data.error || 'The Taskosphere app on this computer did not answer.');
+  return data;
 }
