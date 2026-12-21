@@ -165,8 +165,9 @@ function signedInOnDesktop(r) {
 /** Not connected yet: the app's window on Windows, the browser pairing elsewhere. */
 function askToConnect({ open }) {
   if (useSetupWindow()) {
-    connection.state = 'not_connected';
-    if (open) setupWindow.open();
+    // Set up inside OneNexa: open it, and its pop-up connects this computer and shows the next step.
+    startPairing({ openBrowser: false }).catch(() => {});
+    if (open) pairing.openUrl(config.FRONTEND_URL);
     return;
   }
   startPairing({ openBrowser: open }).catch((e) => console.error('[pairing] Failed:', e.message));
@@ -235,15 +236,23 @@ function connectFromSavedCredential() {
  * Connect this computer to a Taskosphere account (no login in the agent):
  * opens the browser on the confirmation page and waits for the user's click.
  */
+let pairingStarting = null;           // the code being asked for right now (asked for once, however many callers)
 async function startPairing({ openBrowser }) {
   if (connection.state === 'pairing' && connection.pairUrl) {
     if (openBrowser) pairing.openUrl(connection.pairUrl);
+    return;
+  }
+  if (pairingStarting) {
+    await pairingStarting.catch(() => {});
+    if (openBrowser && connection.pairUrl) pairing.openUrl(connection.pairUrl);
     return;
   }
   const run = ++pairingRun;
   connection.state = 'pairing';
   connection.pairUrl = null;
   let started;
+  let doneStarting;
+  pairingStarting = new Promise((r) => { doneStarting = r; });
   try {
     started = await pairing.begin({
       agentId: AGENT_ID, machineName: os.hostname(), version: AGENT_VERSION,
@@ -251,18 +260,21 @@ async function startPairing({ openBrowser }) {
     });
   } catch (e) {
     console.warn('[pairing] Could not reach Taskosphere:', e.message);
+    pairingStarting = null; doneStarting();
     connection.state = 'not_connected';
     notify('Taskosphere Agent is not connected', 'Could not reach Taskosphere. Check the internet connection, then click here to try again.');
     return;
   }
-  if (run !== pairingRun) return;
+  if (run !== pairingRun) { pairingStarting = null; doneStarting(); return; }
   connection.pairUrl = pairing.pairUrl(started.code);
+  pairingStarting = null; doneStarting();
   console.log('[pairing] Waiting for approval:', connection.pairUrl);
   if (openBrowser) {
     pairing.openUrl(connection.pairUrl);
     credentials.saveState({ last_auto_open_at: Date.now() });
   }
-  notify('Connect Taskosphere Agent', 'Click Connect on the Taskosphere page in your browser. Click here if it did not open.');
+  if (openBrowser) notify('Connect Taskosphere Agent', 'Click Connect on the Taskosphere page in your browser. Click here if it did not open.');
+  else notify('Taskosphere is installed', 'Go back to OneNexa in your browser: it connects this computer by itself. Click here to open it.');
 
   const result = await pairing.waitForApproval(started, { isCancelled: () => run !== pairingRun });
   if (run !== pairingRun) return;
@@ -292,8 +304,9 @@ function onCredentialRejected() {
   clearAuth();
   connection.state = 'not_connected';
   connection.userName = null;
-  notify('Taskosphere Agent was disconnected', 'This computer is no longer connected to Taskosphere. Click here to connect it again.');
-  if (useSetupWindow()) setupWindow.open();
+  notify('Taskosphere Agent was disconnected', 'This computer is no longer connected to Taskosphere. Open OneNexa to connect it again.');
+  // No window on the desktop: get a code ready, so OneNexa's pop-up reconnects this computer by itself.
+  if (useSetupWindow()) startPairing({ openBrowser: false }).catch(() => {});
 }
 
 // ── Sync orchestrator ────────────────────────────────────────────────────────
@@ -830,7 +843,7 @@ function restartAgent() {
 function trayCommand(cmd) {
   switch (cmd) {
     case 'connect':
-      if (connection.state === 'connected' && useSetupWindow()) setupWindow.open();   // window 2: drive, details
+      if (connection.state === 'connected') pairing.openUrl(`${config.FRONTEND_URL}/settings/desktop-agent`);
       else askToConnect({ open: true });
       break;
     case 'balloon':

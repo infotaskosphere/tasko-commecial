@@ -55,7 +55,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 ; Starts the app as soon as the files are in (no checkbox to tick). It shows the Taskosphere icon next to the clock
-; and, the first time, opens its own "Sign in to Taskosphere" window.
+; OneNexa, open in the browser, then connects it by itself (no window on the desktop).
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-agent.vbs"""; WorkingDir: "{app}"; Flags: nowait runasoriginaluser
 
 [Messages]

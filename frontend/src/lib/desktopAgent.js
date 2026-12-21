@@ -40,7 +40,16 @@ function isWindowsDesktop() {
  * Connect this computer's agent to the signed-in person, if it is not connected yet.
  * Returns 'connected' (already), 'paired' (just now), or null (no agent here / not possible). Never throws.
  */
-export async function autoConnectThisComputer(apiClient, { force = false } = {}) {
+// One attempt at a time across the whole page (the sign-in, the layout and the pop-up all ask), and each code is
+// approved once: two approvals racing used to leave the computer with a cancelled key.
+let connecting = null;
+const approvedCodes = new Set();
+export function autoConnectThisComputer(apiClient, opts = {}) {
+  if (!connecting) connecting = connectOnce(apiClient, opts).finally(() => { connecting = null; });
+  return connecting;
+}
+
+async function connectOnce(apiClient, { force = false } = {}) {
   if (!apiClient || !isWindowsDesktop()) return null;
   try {
     const miss = Number(localStorage.getItem(PROBE_MISS_KEY) || 0);
@@ -58,7 +67,8 @@ export async function autoConnectThisComputer(apiClient, { force = false } = {})
   }
   try { localStorage.removeItem(PROBE_MISS_KEY); } catch { /* ignore */ }
   if (state?.connected) { setAgentEnabledInThisBrowser(true); return 'connected'; }
-  if (!state?.code) return null;
+  if (!state?.code || approvedCodes.has(state.code)) return null;
+  approvedCodes.add(state.code);
   try {
     await apiClient.post(`/desktop/pair/${encodeURIComponent(state.code)}/approve`, null, { _silent: true });
     setAgentEnabledInThisBrowser(true);

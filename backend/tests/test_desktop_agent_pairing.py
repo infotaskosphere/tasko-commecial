@@ -126,3 +126,43 @@ def test_guard_limits_device_credentials_to_agent_endpoints():
     # checks, installed globally by backend.server, may still answer).
     normal = client.get("/api/invoices", headers={"Authorization": "Bearer normal-session"})
     assert normal.json().get("detail") != "This credential is only valid for the Taskosphere Agent."
+
+
+@pytest.mark.parametrize("lag", range(10))
+def test_two_approvals_at_once_leave_one_working_key(env, lag):
+    """The OneNexa pop-up and the sign-in both approved the same code together: the computer must still get a key
+    that works (before, each approval cancelled the other's key and the computer got a cancelled one)."""
+    raw, user = env
+    started = asyncio.run(pairing.pair_start(pairing.PairStartIn(agent_id="a1b2c3d4", machine_name="PC", agent_version="4.5.2")))
+
+    class Slow:                                          # let the two requests take turns at every database step
+        def __init__(self, c): self._c = c
+        def __getattr__(self, name):
+            f = getattr(self._c, name)
+            if name not in ("find_one", "update_one", "update_many", "insert_one", "find_one_and_update"):
+                return f
+            async def slow(*a, **k):
+                await asyncio.sleep(0)
+                return await f(*a, **k)
+            return slow
+    real = pairing._raw_db()
+    class SlowDb:
+        def __getitem__(self, name): return Slow(real[name])
+
+    async def approve(wait):
+        for _ in range(wait):
+            await asyncio.sleep(0)
+        return await pairing.pair_approve(started["code"], _request(), current_user=user)
+
+    async def both():
+        return await asyncio.gather(approve(0), approve(lag), return_exceptions=True)
+    saved = pairing._raw_db
+    pairing._raw_db = lambda: SlowDb()
+    try:
+        results = asyncio.run(both())
+    finally:
+        pairing._raw_db = saved
+    assert sum(1 for r in results if isinstance(r, dict)) == 1, results
+    got = asyncio.run(pairing.pair_claim(pairing.PairClaimIn(code=started["code"], claim_token=started["claim_token"])))
+    active = asyncio.run(raw[pairing.DEVICES].find({"status": "active"}).to_list(10))
+    assert len(active) == 1 and active[0]["token_hash"] == pairing._hash(got["token"])

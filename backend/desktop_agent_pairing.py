@@ -204,8 +204,12 @@ async def pair_approve(code: str, request: Request, current_user: User = Depends
     doc = await _live_pairing(code)
     if doc.get("status") != "pending":
         raise HTTPException(status_code=409, detail="This computer is already connected.")
-    token = DEVICE_TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = _now()
+    # Take the code first, so two approvals arriving together (two tabs, a retry) can't each cancel the other's key.
+    took = await db[PAIRINGS].update_one({"_id": doc["_id"], "status": "pending"}, {"$set": {"status": "approving", "approving_at": now}})
+    if not took.modified_count:
+        raise HTTPException(status_code=409, detail="This computer is already connected.")
+    token = DEVICE_TOKEN_PREFIX + secrets.token_urlsafe(32)
     user_id = str(current_user.id)
     # One credential per computer and user: reconnecting replaces the old one.
     await db[DEVICES].update_many(
@@ -230,7 +234,7 @@ async def pair_approve(code: str, request: Request, current_user: User = Depends
     # claims it (then it is removed); the record itself expires after
     # PAIRING_TTL. Devices store only its hash.
     res = await db[PAIRINGS].update_one(
-        {"_id": doc["_id"], "status": "pending"},
+        {"_id": doc["_id"], "status": "approving"},
         {"$set": {"status": "approved", "device_token": token, "device_id": device_id, "user_id": user_id,
                   "user_name": getattr(current_user, "full_name", None) or getattr(current_user, "email", None),
                   "approved_at": now}},
