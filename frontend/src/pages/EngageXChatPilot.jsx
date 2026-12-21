@@ -4,8 +4,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Bot, CheckCircle2, ClipboardList, FileText, HelpCircle, Inbox, ListChecks, Loader2, MessageSquareText, Pause, Play, Plus,
-  RefreshCw, RotateCcw, Save, Send, Smartphone, Sparkles, Trash2, UserPlus, Users,
+  ArrowDown, ArrowUp, Bot, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
+  Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, Save, Send, Smartphone, Sparkles, Trash2, UserPlus, Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { EmptyState, GuidanceNote, LoadingState, PageBanner } from '@/components/ui/PageKit';
 import api from '@/lib/api';
 import { engagexApi, engagexError } from '@/lib/engagexApi';
@@ -27,32 +28,60 @@ const cp = {
   save: (settings) => api.put(`${BASE}/settings`, { settings }, { timeout: 45000 }).then((r) => r.data),
   chats: (status) => api.get(`${BASE}/chats`, { params: { status }, timeout: 45000 }).then((r) => r.data),
   stats: () => api.get(`${BASE}/stats`, { timeout: 45000 }).then((r) => r.data),
+  edit: (id, body) => api.patch(`${BASE}/chats/${encodeURIComponent(id)}`, body, { timeout: 45000 }).then((r) => r.data),
+  messages: (id) => api.get(`${BASE}/chats/${encodeURIComponent(id)}/messages`, { timeout: 45000 }).then((r) => r.data),
   pause: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/pause`).then((r) => r.data),
   resume: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/resume`).then((r) => r.data),
   simulate: (body) => api.post(`${BASE}/simulate`, body, { timeout: 60000 }).then((r) => r.data),
 };
 
-// The pre-drafted messages, in the order a conversation meets them.
-const MESSAGE_FIELDS = [
-  { key: 'welcome', label: 'Welcome', hint: 'First reply to a new chat. {menu} adds the menu below.', tags: ['{name_part}', '{firm_name}', '{menu}'] },
-  { key: 'menu', label: 'Menu', hint: 'Shown with the welcome and when someone types MENU.', tags: ['{menu_items}'] },
-  { key: 'pick_service', label: 'Which service?', hint: 'Asked before a checklist or quotation when the service is not clear.', tags: ['{services_list}'] },
-  { key: 'checklist_header', label: 'Checklist heading', hint: 'Sent above the list of documents.', tags: ['{service}'] },
-  { key: 'checklist_footer', label: 'After the checklist', hint: 'Sent below the list of documents.', tags: ['{name}'] },
-  { key: 'ask_name', label: 'Ask for the name', tags: [] },
-  { key: 'ask_email', label: 'Ask for the e-mail', hint: 'Only for quotations, when "Ask for e-mail" is on.', tags: ['{name}'] },
-  { key: 'quote_sent', label: 'Quotation sent', hint: 'Sent with the quotation PDF.', tags: ['{name}', '{service}', '{total}', '{validity_days}'] },
-  { key: 'quote_review', label: 'Quotation being prepared', hint: 'When quotations are checked by the team first.', tags: ['{name}', '{service}'] },
-  { key: 'quote_no_price', label: 'No fixed fee', hint: 'When the service has no fee set, or no company is chosen for quotations.', tags: ['{name}', '{service}'] },
-  { key: 'ask_requirement', label: 'Ask for the requirement', tags: [] },
-  { key: 'requirement_thanks', label: 'Requirement noted', tags: ['{name}'] },
-  { key: 'handoff', label: 'Passed to the team', hint: 'After this, ChatPilot stays quiet in that chat.', tags: ['{name}'] },
-  { key: 'not_understood', label: "Didn't understand", hint: 'After three of these in a row the chat goes to the team.', tags: [] },
-  { key: 'stopped', label: 'After STOP', tags: [] },
+// The pre-drafted messages, grouped in the order a conversation meets them. Any message the server adds later
+// and this list does not name still shows (under "Other"), so every message stays editable.
+const MESSAGE_GROUPS = [
+  { title: 'Start and menu', fields: [
+    { key: 'welcome', label: 'Welcome (details asked only when needed)', hint: 'First reply to a new chat. {menu} adds the menu.', tags: ['{name_part}', '{firm_name}', '{menu}'] },
+    { key: 'welcome_details', label: 'Welcome (details asked first)', hint: 'First reply when details are asked at the start. The first question follows it.', tags: ['{firm_name}'] },
+    { key: 'details_done', label: 'After the details', hint: 'Sent once the details are in, when nothing else was asked yet.', tags: ['{name}', '{menu}'] },
+    { key: 'menu', label: 'Menu', hint: 'Shown with the welcome and when someone types MENU.', tags: ['{menu_items}'] },
+    { key: 'menu_checklist', label: 'Menu option 1', tags: [] },
+    { key: 'menu_quote', label: 'Menu option 2', tags: [] },
+    { key: 'menu_requirement', label: 'Menu option 3', tags: [] },
+    { key: 'menu_team', label: 'Menu option 4', tags: [] },
+  ] },
+  { title: 'Details (name, mobile, e-mail)', fields: [
+    { key: 'ask_name', label: 'Ask for the name', tags: ['{skip_hint}'] },
+    { key: 'ask_mobile', label: 'Ask for the mobile number', hint: 'They can reply yes to use the WhatsApp number they wrote from.', tags: ['{name}', '{skip_hint}'] },
+    { key: 'ask_email', label: 'Ask for the e-mail', tags: ['{name}', '{skip_hint}'] },
+    { key: 'invalid_name', label: 'Name not understood', tags: ['{skip_hint}'] },
+    { key: 'invalid_mobile', label: 'Mobile number not valid', tags: ['{skip_hint}'] },
+    { key: 'invalid_email', label: 'E-mail not valid', tags: ['{skip_hint}'] },
+    { key: 'skip_hint', label: 'The "reply skip" line', hint: 'Added for details that are not required, where {skip_hint} is written.', tags: [] },
+  ] },
+  { title: 'Checklist', fields: [
+    { key: 'pick_service', label: 'Which service?', hint: 'Asked before a checklist or quotation when the service is not clear.', tags: ['{services_list}'] },
+    { key: 'checklist_header', label: 'Checklist heading', tags: ['{service}'] },
+    { key: 'checklist_empty', label: 'Service with no checklist', tags: ['{service}'] },
+    { key: 'checklist_footer', label: 'After the checklist', tags: ['{name}'] },
+  ] },
+  { title: 'Quotation', fields: [
+    { key: 'quote_sent', label: 'Quotation sent', hint: 'Sent after the quotation PDF.', tags: ['{name}', '{service}', '{total}', '{validity_days}'] },
+    { key: 'quote_caption', label: 'Caption on the PDF', tags: ['{quotation_no}', '{service}'] },
+    { key: 'quote_review', label: 'Quotation being prepared', hint: 'When the team checks quotations first.', tags: ['{name}', '{service}'] },
+    { key: 'quote_no_price', label: 'No fixed fee', hint: 'When the service has no fee set, or no company is chosen for quotations.', tags: ['{name}', '{service}'] },
+  ] },
+  { title: 'Requirement, team and other replies', fields: [
+    { key: 'ask_requirement', label: 'Ask for the requirement', tags: [] },
+    { key: 'requirement_thanks', label: 'Requirement noted', tags: ['{name}'] },
+    { key: 'handoff', label: 'Passed to the team', hint: 'After this, ChatPilot stays quiet in that chat.', tags: ['{name}'] },
+    { key: 'not_understood', label: "Didn't understand", hint: 'After three of these in a row the chat goes to the team.', tags: [] },
+    { key: 'stopped', label: 'After STOP', tags: [] },
+  ] },
 ];
 
+const DETAIL_LABEL = { name: 'Name', mobile: 'Mobile number', email: 'E-mail' };
+
 const STEP_LABEL = {
-  new: 'Started', idle: 'Answered', menu: 'Menu', pick_service: 'Choosing a service', ask_name: 'Asked for name', ask_email: 'Asked for e-mail',
+  new: 'Started', idle: 'Answered', menu: 'Menu', pick_service: 'Choosing a service', ask_name: 'Asked for name', ask_email: 'Asked for e-mail', ask_detail: 'Giving details',
   ask_requirement: 'Writing requirement', handoff: 'Waiting for the team', stopped: 'Said STOP',
 };
 
@@ -140,7 +169,7 @@ function Simulator({ settings }) {
         <div>
           <p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Try these</p>
           <div className="flex flex-wrap gap-2">
-            {['Hi', '1', 'What documents are required for GST registration?', 'What are your fees for trademark registration?', 'I want to start a private limited company with my brother next month', 'Please call me', 'MENU', 'STOP'].map((s) => (
+            {['Hi', 'Ramesh Shah', 'yes', 'skip', '1', 'What documents are required for GST registration?', 'What are your fees for trademark registration?', 'I want to start a private limited company with my brother next month', 'Please call me', 'MENU', 'STOP'].map((s) => (
               <button key={s} type="button" disabled={busy} onClick={() => send(s)} className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-700 hover:border-emerald-400 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">{s}</button>
             ))}
           </div>
@@ -153,9 +182,76 @@ function Simulator({ settings }) {
 // ═════════════════════════════════════════════════════════════════════════════
 // Chats
 // ═════════════════════════════════════════════════════════════════════════════
-function ChatsPanel() {
+function EditChatDialog({ chat, services, onClose, onSaved }) {
+  const [form, setForm] = useState({});
+  const [msgs, setMsgs] = useState(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!chat) return;
+    setForm({ name: chat.name || '', mobile: chat.mobile ? `+${chat.mobile}` : '', email: chat.email || '', service: chat.service || '', note: chat.note || '' });
+    setMsgs(null);
+    cp.messages(chat.id).then((d) => setMsgs(d.messages || [])).catch(() => setMsgs([]));
+  }, [chat]);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const r = await cp.edit(chat.id, form);
+      toast.success(r.lead_updated ? 'Saved. The lead in LeadSense is updated too.' : 'Saved.');
+      onSaved();
+    } catch (e) {
+      toast.error(engagexError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const by = { person: 'Customer', chatpilot: 'ChatPilot', team: 'Team', documents_depot: 'Documents Depot' };
+  return (
+    <Dialog open={!!chat} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Chat record · +{chat?.phone}</DialogTitle>
+          <DialogDescription>Correct what ChatPilot saved. The lead in LeadSense, and a quotation still in draft, get the same changes.</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-5 md:grid-cols-2">
+          <div className="space-y-3">
+            <Field label="Name"><Input value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={chat?.wa_name ? `WhatsApp name: ${chat.wa_name}` : ''} /></Field>
+            <Field label="Mobile to call" hint={`They wrote from +${chat?.phone || ''}.`}><Input value={form.mobile || ''} onChange={(e) => setForm({ ...form, mobile: e.target.value })} placeholder="98250 12345" /></Field>
+            <Field label="E-mail"><Input type="email" value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
+            <Field label="Service">
+              <Select value={form.service || 'none'} onValueChange={(v) => setForm({ ...form, service: v === 'none' ? '' : v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="none">Not known</SelectItem>{services.map((x) => <SelectItem key={x.name} value={x.name}>{x.name}</SelectItem>)}{form.service && !services.some((x) => x.name === form.service) ? <SelectItem value={form.service}>{form.service}</SelectItem> : null}</SelectContent>
+              </Select>
+            </Field>
+            <Field label="Note" hint="Also added to the lead's notes."><Textarea rows={3} value={form.note || ''} onChange={(e) => setForm({ ...form, note: e.target.value })} /></Field>
+            {chat?.edited_at ? <p className="text-[11px] text-slate-500">Last corrected {fmtAgo(chat.edited_at)}{chat.edited_by ? ` by ${chat.edited_by}` : ''}.</p> : null}
+          </div>
+          <div className="min-w-0">
+            <p className="mb-2 text-xs font-semibold text-slate-700 dark:text-slate-200">Conversation</p>
+            <div className="max-h-[420px] space-y-2 overflow-y-auto rounded-xl bg-[#ECE5DD] p-3 dark:bg-[#0B141A]">
+              {msgs === null ? <Loader2 className="mx-auto my-6 h-5 w-5 animate-spin text-slate-400" /> : !msgs.length ? <p className="py-6 text-center text-xs text-slate-500">No messages saved for this chat.</p> : msgs.map((m, i) => (
+                <div key={i} className={`max-w-[88%] whitespace-pre-wrap break-words rounded-lg p-2 text-[12px] leading-snug shadow-sm ${m.direction === 'in' ? 'bg-white text-slate-900 dark:bg-[#202C33] dark:text-slate-100' : 'ml-auto bg-[#DCF8C6] text-slate-900'}`}>
+                  <p className="mb-0.5 text-[10px] font-semibold text-slate-500">{by[m.by] || 'Team'} · {fmtAgo(m.at)}</p>
+                  {m.filename ? <p className="mb-1 flex items-center gap-1 text-[11px]"><FileText className="h-3 w-3 text-rose-600" />{m.filename}</p> : null}
+                  {String(m.body || '').replace(/\*(.+?)\*/g, '$1')}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={save} disabled={saving} className="bg-emerald-600 hover:bg-emerald-700">{saving ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Save className="mr-1.5 h-4 w-4" />}Save</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ChatsPanel({ services }) {
   const [filter, setFilter] = useState('all');
   const [rows, setRows] = useState(null);
+  const [editing, setEditing] = useState(null);
   const load = useCallback(() => {
     cp.chats(filter).then((d) => setRows(d.chats || [])).catch((e) => { setRows([]); toast.error(engagexError(e)); });
   }, [filter]);
@@ -164,7 +260,7 @@ function ChatsPanel() {
     try { await fn(id); toast.success(msg); load(); } catch (e) { toast.error(engagexError(e)); }
   };
   return (
-    <ExCard icon={Inbox} title="Chats ChatPilot answered" description="Who wrote, where the conversation is, and the lead it created. Pause a chat to answer it yourself from WhatsApp Hub."
+    <ExCard icon={Inbox} title="Chats ChatPilot answered" description="Who wrote, the details they gave, and the lead it created. Edit a record to correct it; pause a chat to answer it yourself from WhatsApp Hub."
       actions={<>
         <Select value={filter} onValueChange={setFilter}><SelectTrigger className="h-8 w-[180px] text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All chats</SelectItem><SelectItem value="handoff">Waiting for the team</SelectItem><SelectItem value="paused">Paused or stopped</SelectItem></SelectContent></Select>
         <Button size="sm" variant="outline" onClick={load}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh</Button>
@@ -178,12 +274,13 @@ function ChatsPanel() {
                 const off = c.paused || c.stopped;
                 return (
                   <tr key={c.id} className="border-t border-slate-100 align-top dark:border-slate-700/70">
-                    <td className="px-4 py-3"><p className="font-semibold text-slate-800 dark:text-slate-100">{c.name || 'Unknown'}</p><p className="text-xs text-slate-500">+{c.phone}</p></td>
+                    <td className="px-4 py-3"><p className="font-semibold text-slate-800 dark:text-slate-100">{c.name || 'Unknown'}</p><p className="text-xs text-slate-500">+{c.phone}</p>{c.mobile && c.mobile !== c.phone ? <p className="text-[11px] text-slate-500">Call: +{c.mobile}</p> : null}{c.email ? <p className="truncate text-[11px] text-slate-500">{c.email}</p> : null}</td>
                     <td className="px-4 py-3 text-xs">{c.service || '—'}{c.checklists?.length ? <p className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">Checklist sent</p> : null}</td>
                     <td className="px-4 py-3"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${c.step === 'handoff' ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-200' : off ? 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'}`}>{c.paused ? 'Paused' : STEP_LABEL[c.step] || c.step}</span></td>
                     <td className="max-w-[260px] px-4 py-3 text-xs text-slate-600 dark:text-slate-300"><p className="line-clamp-2">{c.last_text}</p><p className="mt-0.5 text-[11px] text-slate-400">{fmtAgo(c.last_in_at)}</p></td>
                     <td className="px-4 py-3 text-xs">{c.lead_id ? <Link to="/leads" className="font-semibold text-emerald-700 hover:underline dark:text-emerald-300">In LeadSense</Link> : '—'}{c.quotation_no ? <p className="mt-0.5"><Link to="/quotations" className="text-indigo-600 hover:underline dark:text-indigo-300">{c.quotation_no}</Link></p> : null}</td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
+                      <Button size="sm" variant="outline" onClick={() => setEditing(c)}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>
                       {off || c.step === 'handoff'
                         ? <Button size="sm" variant="outline" onClick={() => act(cp.resume, c.id, 'ChatPilot will answer this chat again.')}><Play className="mr-1 h-3.5 w-3.5" />Resume</Button>
                         : <Button size="sm" variant="outline" onClick={() => act(cp.pause, c.id, 'ChatPilot is paused for this chat.')}><Pause className="mr-1 h-3.5 w-3.5" />Pause</Button>}
@@ -195,6 +292,7 @@ function ChatsPanel() {
           </table>
         </div>
       )}
+      <EditChatDialog chat={editing} services={services} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />
     </ExCard>
   );
 }
@@ -254,6 +352,19 @@ export default function EngageXChatPilot() {
   const counts = stats?.counts || {};
   const chosen = useMemo(() => sessions.filter((x) => s?.session_ids?.includes(x.session_id)), [sessions, s]);
   const pricedCount = (s?.services || []).filter((x) => x.enabled && x.price > 0).length;
+  const messageGroups = useMemo(() => {
+    const named = new Set(MESSAGE_GROUPS.flatMap((g) => g.fields.map((f) => f.key)));
+    const extra = Object.keys(data?.defaults?.messages || {}).filter((k) => !named.has(k)).map((k) => ({ key: k, label: k.replace(/_/g, ' '), tags: [] }));
+    return extra.length ? [...MESSAGE_GROUPS, { title: 'Other', fields: extra }] : MESSAGE_GROUPS;
+  }, [data]);
+  const setDetail = (i, patch) => setS((prev) => ({ ...prev, details: prev.details.map((d, j) => (j === i ? { ...d, ...patch } : d)) }));
+  const moveDetail = (i, dir) => setS((prev) => {
+    const list = [...prev.details];
+    const j = i + dir;
+    if (j < 0 || j >= list.length) return prev;
+    [list[i], list[j]] = [list[j], list[i]];
+    return { ...prev, details: list };
+  });
 
   if (error) return <div className="space-y-5"><PageBanner icon={Bot} eyebrow="EngageX · ChatPilot" title="ChatPilot" subtitle="Automatic WhatsApp replies" /><GuidanceNote tone="warning">{error} <button type="button" className="font-semibold underline" onClick={load}>Retry</button></GuidanceNote></div>;
   if (!s) return <LoadingState label="Loading ChatPilot…" />;
@@ -334,6 +445,35 @@ export default function EngageXChatPilot() {
             </div>
           </ExCard>
 
+          <ExCard icon={IdCard} title="Details to collect" color={BRAND.email} description="What ChatPilot asks for, in this order. Use the arrows to change the order. A required detail cannot be skipped.">
+            <div className="space-y-4">
+              <div className="grid gap-4 md:grid-cols-2">
+                <Field label="When to ask">
+                  <Select value={s.details_when} onValueChange={(v) => set({ details_when: v })} disabled={!canManage}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="start">At the start of every new chat, before anything else</SelectItem><SelectItem value="needed">Only before a quotation or a requirement</SelectItem></SelectContent>
+                  </Select>
+                </Field>
+                <ToggleRow title="Use the WhatsApp profile name" hint="Take the name shown on WhatsApp instead of asking. Profile names are often nicknames." checked={s.use_whatsapp_name} onChange={(v) => set({ use_whatsapp_name: v })} disabled={!canManage} />
+              </div>
+              <ol className="space-y-2">
+                {s.details.map((d, i) => (
+                  <li key={d.key} className={`flex flex-wrap items-center gap-3 rounded-xl border p-3 ${d.enabled ? 'border-slate-200 dark:border-slate-700' : 'border-dashed border-slate-200 opacity-60 dark:border-slate-700'}`}>
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">{i + 1}</span>
+                    <span className="min-w-[130px] flex-1 text-sm font-semibold">{DETAIL_LABEL[d.key]}{d.key === 'name' && s.use_whatsapp_name ? <span className="ml-2 text-[11px] font-normal text-slate-500">(asked only when WhatsApp has no name)</span> : null}{d.key === 'mobile' ? <span className="ml-2 text-[11px] font-normal text-slate-500">(yes = the WhatsApp number)</span> : null}</span>
+                    <label className="flex items-center gap-2 text-xs"><Switch checked={d.enabled} onCheckedChange={(v) => setDetail(i, { enabled: v })} disabled={!canManage} />Ask</label>
+                    <label className="flex items-center gap-2 text-xs"><Checkbox checked={d.required} onCheckedChange={(v) => setDetail(i, { required: !!v })} disabled={!canManage || !d.enabled} />Required</label>
+                    <div className="flex gap-1">
+                      <Button size="icon" variant="ghost" className="h-7 w-7" disabled={!canManage || i === 0} onClick={() => moveDetail(i, -1)} aria-label={`Move ${DETAIL_LABEL[d.key]} up`}><ArrowUp className="h-4 w-4" /></Button>
+                      <Button size="icon" variant="ghost" className="h-7 w-7" disabled={!canManage || i === s.details.length - 1} onClick={() => moveDetail(i, 1)} aria-label={`Move ${DETAIL_LABEL[d.key]} down`}><ArrowDown className="h-4 w-4" /></Button>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <p className="text-xs text-slate-500 dark:text-slate-400">The questions themselves are on the Messages tab. Everything a person gives here is saved on the chat and on their lead, and can be corrected on the Chats tab.</p>
+            </div>
+          </ExCard>
+
           <ExCard icon={FileText} title="Quotations and leads" color={BRAND.amber} description="A quotation is created in Quotations from the fee you set for the service, then sent here as a PDF.">
             <div className="space-y-4">
               <div className="grid gap-4 md:grid-cols-2">
@@ -348,8 +488,7 @@ export default function EngageXChatPilot() {
                 </Field>
               </div>
               {s.quotation_company_id && !pricedCount ? <GuidanceNote tone="warning">No service has a fee yet, so the team will send every quotation. Set fees under Services &amp; checklists.</GuidanceNote> : null}
-              <div className="grid gap-3 md:grid-cols-3">
-                <ToggleRow title="Ask for e-mail" hint="Before making a quotation (they can reply skip)." checked={s.ask_email} onChange={(v) => set({ ask_email: v })} disabled={!canManage} />
+              <div className="grid gap-3 md:grid-cols-2">
                 <ToggleRow title="Add leads to LeadSense" hint="One lead per phone number; a returning person updates it." checked={s.create_leads} onChange={(v) => set({ create_leads: v })} disabled={!canManage} />
                 <ToggleRow title="Notify Admins" hint="On a new lead, a quotation to check, or a chat for the team." checked={s.notify_team} onChange={(v) => set({ notify_team: v })} disabled={!canManage} />
               </div>
@@ -361,7 +500,7 @@ export default function EngageXChatPilot() {
               {[
                 ['Greets', 'A new chat gets your welcome message and the menu: Documents checklist, Get a quotation, Share your requirement, Talk to our team.'],
                 ['Understands direct questions', '"What documents for GST registration?" gets the checklist straight away; "fees for trademark?" starts the quotation.'],
-                ['Asks only what is missing', 'Which service, the name (unless WhatsApp already gives it), and e-mail for quotations.'],
+                ['Takes the details', s.details_when === 'start' ? `Asks ${s.details.filter((d) => d.enabled).map((d) => DETAIL_LABEL[d.key].toLowerCase()).join(', then ') || 'nothing'} first, then answers what they asked.` : 'Asks which service, then the details on your list, only before a quotation or requirement.'],
                 ['Hands over', '"Call me", "talk to someone", or three messages it cannot follow: the team is told and ChatPilot stays quiet in that chat.'],
               ].map(([t, d], i) => <li key={t} className="flex gap-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900/40"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">{i + 1}</span><div><p className="font-semibold">{t}</p><p className="text-xs text-slate-500 dark:text-slate-400">{d}</p></div></li>)}
             </ol>
@@ -372,16 +511,23 @@ export default function EngageXChatPilot() {
         {/* ── Messages ── */}
         <TabsContent value="messages" className="mt-4">
           <ExCard icon={MessageSquareText} title="Pre-drafted messages" color={BRAND.whatsapp} description="Words in {curly brackets} are filled in for each person. *Stars* make text bold on WhatsApp.">
-            <div className="grid gap-4 lg:grid-cols-2">
-              {MESSAGE_FIELDS.map((f) => (
-                <div key={f.key} className="rounded-xl border border-slate-100 p-3 dark:border-slate-700/70">
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <p className="text-sm font-semibold">{f.label}</p>
-                    {canManage && s.messages[f.key] !== data.defaults.messages[f.key] ? <button type="button" className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-700" onClick={() => setMsg(f.key, data.defaults.messages[f.key])}><RotateCcw className="h-3 w-3" />Default</button> : null}
+            <div className="space-y-6">
+              {messageGroups.map((g) => (
+                <div key={g.title}>
+                  <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">{g.title}</p>
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    {g.fields.map((f) => (
+                      <div key={f.key} className="rounded-xl border border-slate-100 p-3 dark:border-slate-700/70">
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <p className="text-sm font-semibold">{f.label}</p>
+                          {canManage && s.messages[f.key] !== data.defaults.messages[f.key] ? <button type="button" className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-700" onClick={() => setMsg(f.key, data.defaults.messages[f.key])}><RotateCcw className="h-3 w-3" />Default</button> : null}
+                        </div>
+                        {f.hint ? <p className="mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">{f.hint}</p> : null}
+                        <Textarea rows={f.key.startsWith('menu_') || f.key === 'skip_hint' || f.key === 'quote_caption' ? 1 : f.key.startsWith('welcome') || f.key === 'quote_sent' ? 4 : 3} value={s.messages[f.key] ?? ''} onChange={(e) => setMsg(f.key, e.target.value)} disabled={!canManage} className="text-sm" />
+                        {f.tags?.length ? <div className="mt-1.5 flex flex-wrap gap-1">{f.tags.map((t) => <span key={t} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">{t}</span>)}</div> : null}
+                      </div>
+                    ))}
                   </div>
-                  {f.hint ? <p className="mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">{f.hint}</p> : null}
-                  <Textarea rows={f.key === 'welcome' || f.key === 'quote_sent' ? 4 : 3} value={s.messages[f.key] || ''} onChange={(e) => setMsg(f.key, e.target.value)} disabled={!canManage} className="text-sm" />
-                  {f.tags.length ? <div className="mt-1.5 flex flex-wrap gap-1">{f.tags.map((t) => <span key={t} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">{t}</span>)}</div> : null}
                 </div>
               ))}
             </div>
@@ -448,7 +594,7 @@ export default function EngageXChatPilot() {
         </TabsContent>
 
         <TabsContent value="try" className="mt-4"><Simulator settings={s} /></TabsContent>
-        <TabsContent value="chats" className="mt-4"><ChatsPanel /></TabsContent>
+        <TabsContent value="chats" className="mt-4"><ChatsPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
       </Tabs>
 
       {canManage && dirty ? (

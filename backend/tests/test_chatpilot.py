@@ -70,7 +70,13 @@ def scoped(coro_fn):
         reset_authenticated_company(tok)
 
 
+LEGACY = {"details_when": "needed", "use_whatsapp_name": True}     # the first version's flow: details only when needed
+
+
 def setup(**over):
+    if "details" not in over:
+        over = {**LEGACY, **over}
+        over["details"] = [{"key": "name", "required": True}] + ([{"key": "email"}] if over.get("ask_email", True) else [])
     s = cp.clean_settings({"enabled": True, "session_ids": [SESSION], "firm_name": "Shah & Co", "quotation_company_id": CO,
                            "human_pause_hours": 12, **over})
     for sv in s["services"]:
@@ -131,7 +137,7 @@ def test_direct_question_jumps_to_the_checklist(env, fake):
 def test_quotation_is_created_sent_as_pdf_and_moves_the_lead_to_proposal(env, fake):
     setup()
     say("What are your fees for GST registration?")
-    assert fake.last == cp.DEFAULT_MESSAGES["ask_name"]
+    assert fake.last == "May I have your name, please?"
     say("my name is Priya Mehta")
     assert "e-mail" in fake.last
     say("priya@example.com")
@@ -164,8 +170,10 @@ def test_requirement_in_own_words_becomes_a_lead_with_the_note(env, fake):
     say("hi")
     say("3")
     say("I want to start a private limited company with two directors by next month")
-    assert fake.last == cp.DEFAULT_MESSAGES["ask_name"]
+    assert fake.last == "May I have your name, please?"
     say("Kavita Rao")
+    assert "e-mail" in fake.last
+    say("skip")
     assert "noted your requirement" in fake.last
     lead = leads()[0]
     assert "two directors" in lead["notes"] and lead["services"] == ["Company Registration (Pvt. Ltd.)"]
@@ -272,3 +280,91 @@ def test_api_settings_simulator_and_access(env, fake):
     assert api.post(f"{base}/chats/{cid}/resume", headers=staff).status_code == 200
     r = api.get(f"{base}/stats", headers=staff)
     assert r.status_code == 200 and r.json()["counts"]["chat_started"] == 1
+
+
+# ───────────────────────── details sequence and editable records ─────────────────────────
+
+SEQ = [{"key": "name", "required": True}, {"key": "mobile"}, {"key": "email"}]
+
+
+def test_details_are_asked_first_in_the_firms_order(env, fake):
+    setup(details=SEQ, details_when="start")
+    say("hi", name="Rams")                      # the WhatsApp profile name is not used unless chosen
+    assert "few details first" in fake.text[-2][1] and fake.last == "May I have your name, please?"
+    say("Ramesh Shah")
+    assert "best one to call you on" in fake.last and "skip" in fake.last
+    say("98250 99999")
+    assert "e-mail" in fake.last
+    say("not-an-email")
+    assert "doesn't look like an e-mail" in fake.last
+    say("skip")
+    assert "Thank you, Ramesh!" in fake.last and "1️⃣" in fake.last
+    chat = scoped(lambda: cp.db[cp.CHATS].find_one({}, {"_id": 0}))
+    assert chat["name"] == "Ramesh Shah" and chat["mobile"] == "919825099999" and chat["skipped"] == ["email"] and chat["wa_name"] == "Rams"
+
+
+def test_order_and_required_details_can_be_changed(env, fake):
+    setup(details=[{"key": "email", "required": True}, {"key": "name"}, {"key": "mobile", "enabled": False}], details_when="start")
+    say("hello")
+    assert "e-mail" in fake.last and "skip" not in fake.last          # required: no skip offered
+    say("skip")
+    assert "doesn't look like an e-mail" in fake.last
+    say("me@example.com")
+    assert fake.last == "May I have your name, please?" + cp.DEFAULT_MESSAGES["skip_hint"]
+    say("skip")
+    assert "1️⃣" in fake.last                    # mobile is switched off, so the menu comes next
+
+
+def test_a_direct_question_waits_for_the_details_then_is_answered(env, fake):
+    setup(details=SEQ, details_when="start")
+    say("What documents are required for GST registration?")
+    say("Priya Mehta")
+    say("yes")                                   # this WhatsApp number
+    say("priya@example.com")
+    assert "Documents needed for GST Registration" in fake.last
+    lead = leads()[0]
+    assert lead["contact_name"] == "Priya Mehta" and lead["email"] == "priya@example.com" and "alternate_phone" not in lead
+
+
+def test_another_mobile_goes_on_the_lead(env, fake):
+    setup(details=[{"key": "name", "required": True}, {"key": "mobile"}], details_when="needed")
+    say("hi")
+    say("3")
+    say("Need help with GST notice reply for my shop, it is urgent")
+    say("Anil Jain")
+    say("my number is 9426012345")
+    assert "noted your requirement" in fake.last
+    lead = leads()[0]
+    assert lead["alternate_phone"] == "919426012345" and "Mobile to call: +919426012345" in lead["notes"]
+
+
+def test_every_message_is_editable_including_menu_labels(env, fake):
+    msgs = {"menu_quote": "Fee estimate", "welcome_details": "Namaste from {firm_name}!", "ask_name": "Aapka naam?", "skip_hint": ""}
+    setup(details=[{"key": "name"}], details_when="start", messages=msgs)
+    say("hi")
+    assert fake.text[-2][1] == "Namaste from Shah & Co!" and fake.last == "Aapka naam?"
+    say("Ravi")
+    assert "2️⃣ Fee estimate" in fake.last
+    for key in cp.DEFAULT_MESSAGES:
+        assert key in cp.clean_settings({})["messages"]
+
+
+def test_chat_record_can_be_edited_and_the_lead_follows(env, fake):
+    setup()
+    api = TestClient(env[0], raise_server_exceptions=False)
+    staff = headers(env[2], f"{CO}-viewer")
+    say("documents for gst registration", name="Wrong Name")
+    cid = scoped(lambda: cp.db[cp.CHATS].find_one({}, {"_id": 0}))["id"]
+    base = "/api/engagex/whatsapp/chatpilot/chats/"
+    from urllib.parse import quote
+    r = api.patch(base + quote(cid, safe=""), headers=staff, json={"email": "bad"})
+    assert r.status_code == 400
+    r = api.patch(base + quote(cid, safe=""), headers=staff,
+                  json={"name": "Suresh Patel", "mobile": "98250 55555", "email": "suresh@example.com", "service": "Trademark Registration", "note": "Prefers calls after 6"})
+    assert r.status_code == 200, r.text
+    assert r.json()["lead_updated"] and r.json()["chat"]["mobile"] == "919825055555"
+    lead = leads()[0]
+    assert lead["contact_name"] == "Suresh Patel" and lead["email"] == "suresh@example.com" and lead["alternate_phone"] == "919825055555"
+    assert "Trademark Registration" in lead["services"] and "Prefers calls after 6" in lead["notes"]
+    r = api.get(base + quote(cid, safe="") + "/messages", headers=staff)
+    assert r.status_code == 200 and any(m["by"] == "chatpilot" for m in r.json()["messages"])

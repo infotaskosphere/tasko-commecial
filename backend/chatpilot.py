@@ -44,6 +44,9 @@ PAGE_FLAG = "can_view_engagex_whatsapp"
 MAX_PER_HOUR = 14              # automatic messages per chat per hour (stops loops with other bots)
 SIM_PREFIX = "sim:"
 
+DETAIL_KEYS = ("name", "mobile", "email")
+YES_WORDS = {"yes", "y", "yes same", "same", "same number", "this", "this one", "this number", "ok", "okay", "haan", "ha", "han", "ji",
+             "yes this", "correct", "right"}
 MENU_ITEMS = [("checklist", "Documents checklist for a service"), ("quote", "Get a quotation"),
               ("requirement", "Share your requirement"), ("team", "Talk to our team")]
 NUM_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
@@ -52,8 +55,21 @@ DEFAULT_MESSAGES: Dict[str, str] = {
     "welcome": "Hello{name_part}! 👋 Welcome to *{firm_name}*.\nI'm the automatic assistant and can help you right away.\n\n{menu}",
     "menu": "Please reply with a number:\n{menu_items}",
     "pick_service": "Which service is this for? Please reply with the number:\n{services_list}",
-    "ask_name": "May I have your name, please?",
-    "ask_email": "Thank you, {name}. Your e-mail address, so we can also send it there? (Reply *skip* to continue without it.)",
+    "welcome_details": "Hello! 👋 Welcome to *{firm_name}*.\nTo help you quickly, I'll take a few details first.",
+    "ask_name": "May I have your name, please?{skip_hint}",
+    "ask_mobile": "Thank you, {name}. Is this WhatsApp number the best one to call you on? Reply *yes*, or type another mobile number.{skip_hint}",
+    "ask_email": "Thank you, {name}. Your e-mail address, please?{skip_hint}",
+    "invalid_name": "Sorry, I didn't get your name. Please type your name.{skip_hint}",
+    "invalid_mobile": "That doesn't look like a mobile number. Please type the 10-digit number, or reply *yes* to use this WhatsApp number.{skip_hint}",
+    "invalid_email": "That doesn't look like an e-mail address (like name@example.com). Please type it again.{skip_hint}",
+    "skip_hint": "\n(Reply *skip* to continue without it.)",
+    "details_done": "Thank you, {name}! 🙏\n\n{menu}",
+    "menu_checklist": "Documents checklist for a service",
+    "menu_quote": "Get a quotation",
+    "menu_requirement": "Share your requirement",
+    "menu_team": "Talk to our team",
+    "checklist_empty": "Our team will tell you the documents for your case.",
+    "quote_caption": "Quotation {quotation_no} - {service}",
     "ask_requirement": "Please type your requirement in one message - what you need, and any deadline. Our team will read it.",
     "checklist_header": "📋 *Documents needed for {service}*",
     "checklist_footer": "You can send these on this chat or by e-mail.\nReply *2* for a quotation or *4* to talk to our team.",
@@ -73,7 +89,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "firm_name": "",
     "quotation_company_id": "",       # Quotations company profile the quotation is issued from
     "quote_mode": "send",             # send (PDF goes out at once) | review (draft for the team, then they send it)
-    "ask_email": True,
+    "ask_email": True,                # kept for older saved settings; the details list below decides now
+    "details": [],                    # the details to collect, in order: [{key: name|mobile|email, enabled, required}]
+    "details_when": "start",          # start (before anything else) | needed (only before a quotation or requirement)
+    "use_whatsapp_name": False,       # True: take the WhatsApp profile name instead of asking for the name
     "create_leads": True,
     "notify_team": True,
     "human_pause_hours": 12,          # stay quiet in a chat for this long after someone from the team replied
@@ -189,13 +208,27 @@ def clean_settings(raw: Optional[dict]) -> dict:
     """Merge a saved or posted settings document with the defaults and keep every value in range."""
     s = copy.deepcopy(DEFAULT_SETTINGS)
     raw = dict(raw or {})
-    for k in ("enabled", "ask_email", "create_leads", "notify_team"):
+    for k in ("enabled", "ask_email", "create_leads", "notify_team", "use_whatsapp_name"):
         if k in raw:
             s[k] = bool(raw[k])
     s["session_ids"] = [str(x)[:80] for x in (raw.get("session_ids") or []) if str(x).strip()][:10]
     s["answer"] = raw.get("answer") if raw.get("answer") in ("everyone", "new_only") else "everyone"
     s["quote_mode"] = raw.get("quote_mode") if raw.get("quote_mode") in ("send", "review") else "send"
     s["firm_name"] = str(raw.get("firm_name") or "").strip()[:120]
+    s["details_when"] = raw.get("details_when") if raw.get("details_when") in ("start", "needed") else "start"
+    details, seen_keys = [], set()
+    for d in raw.get("details") or []:
+        key = str((d or {}).get("key") or "")
+        if key in DETAIL_KEYS and key not in seen_keys:
+            seen_keys.add(key)
+            details.append({"key": key, "enabled": d.get("enabled", True) is not False, "required": bool(d.get("required"))})
+    if not details:      # older settings: name, then mobile, then e-mail (e-mail as the old "Ask for e-mail" switch said)
+        details = [{"key": "name", "enabled": True, "required": True}, {"key": "mobile", "enabled": True, "required": False},
+                   {"key": "email", "enabled": s["ask_email"], "required": False}]
+    for key in DETAIL_KEYS:
+        if key not in {d["key"] for d in details}:
+            details.append({"key": key, "enabled": False, "required": False})
+    s["details"] = details
     s["quotation_company_id"] = str(raw.get("quotation_company_id") or "").strip()[:80]
     for k, lo, hi, dflt in (("human_pause_hours", 0, 168, 12), ("restart_hours", 1, 720, 24)):
         try:
@@ -205,8 +238,8 @@ def clean_settings(raw: Optional[dict]) -> dict:
     s["blocked_numbers"] = sorted({phone10(x) for x in (raw.get("blocked_numbers") or []) if phone10(x)})[:500]
     msgs = dict(DEFAULT_MESSAGES)
     for k, v in (raw.get("messages") or {}).items():
-        if k in msgs and str(v or "").strip():
-            msgs[k] = str(v)[:2000]
+        if k in msgs and (str(v or "").strip() or k == "skip_hint"):      # the "reply skip" line may be left empty
+            msgs[k] = str(v or "")[:2000]
     s["messages"] = msgs
     services = []
     seen = set()
@@ -273,9 +306,12 @@ def find_faq(text: str, s: dict) -> Optional[dict]:
     return None
 
 
+def menu_items_text(s: dict) -> str:
+    return "\n".join(f"{NUM_EMOJI[i]} {s['messages'].get('menu_' + key) or label}" for i, (key, label) in enumerate(MENU_ITEMS))
+
+
 def menu_text(s: dict) -> str:
-    items = "\n".join(f"{NUM_EMOJI[i]} {label}" for i, (_, label) in enumerate(MENU_ITEMS))
-    return fill(s["messages"]["menu"], menu_items=items)
+    return fill(s["messages"]["menu"], menu_items=menu_items_text(s))
 
 
 def services_text(s: dict) -> str:
@@ -388,6 +424,12 @@ async def _find_lead(chat: dict):
     return None
 
 
+def _alt_mobile(chat: dict) -> str:
+    """The mobile number the person gave, when it is not the WhatsApp number they wrote from."""
+    m = chat.get("mobile") or ""
+    return m if m and phone10(m) != phone10(chat.get("phone")) else ""
+
+
 async def save_lead(chat: dict, s: dict, out: Outbox, note: str = "", **flags) -> Optional[str]:
     """Create the person's lead in LeadSense, or update the one already there for this phone number."""
     if not s.get("create_leads"):
@@ -407,6 +449,9 @@ async def save_lead(chat: dict, s: dict, out: Outbox, note: str = "", **flags) -
             upd["contact_name"] = name
         if chat.get("email") and not existing.get("email"):
             upd["email"] = chat["email"]
+        if _alt_mobile(chat) and existing.get("alternate_phone") != _alt_mobile(chat):
+            upd["alternate_phone"] = _alt_mobile(chat)
+            stamp = (stamp + "\n" if stamp else "") + f"Mobile to call: +{_alt_mobile(chat)}"
         push = {}
         if service:
             push["services"] = service
@@ -431,6 +476,9 @@ async def save_lead(chat: dict, s: dict, out: Outbox, note: str = "", **flags) -
         "whatsapp_sender_phone": chat.get("phone"), "whatsapp_sender_name": name or None,
         "whatsapp_original_message": (chat.get("first_message") or "")[:1000] or None, **flags,
     }
+    if _alt_mobile(chat):
+        doc["alternate_phone"] = _alt_mobile(chat)
+        doc["notes"] = ((doc["notes"] or "") + f"\nMobile to call: +{_alt_mobile(chat)}").strip()
     res = await db.leads.insert_one(doc)
     chat["lead_id"] = str(res.inserted_id)
     await _event(chat, "lead_created", lead_id=chat["lead_id"])
@@ -484,7 +532,7 @@ async def make_quotation(chat: dict, s: dict, sv: dict, out: Outbox) -> str:
     q = {
         "id": str(uuid.uuid4()), "quotation_no": await qm._next_qtn_number(company_id=company_id), "date": date.today().isoformat(),
         "company_id": company_id, "lead_id": lead_id, "client_id": None, "client_name": chat.get("name") or chat.get("phone") or "Client",
-        "client_address": "", "client_email": chat.get("email") or "", "client_phone": chat.get("phone") or "", "service": sv["name"],
+        "client_address": "", "client_email": chat.get("email") or "", "client_phone": chat.get("mobile") or chat.get("phone") or "", "service": sv["name"],
         "subject": f"Quotation for {sv['name']}", "scope_of_work": [], "items": [item.model_dump()], "gst_rate": gst,
         "payment_terms": "", "timeline": "", "validity_days": 30, "advance_terms": "", "extra_terms": [], "notes": "",
         "extra_checklist_items": [], "attach_checklist": True, "status": "draft" if review else "sent",
@@ -507,24 +555,80 @@ async def make_quotation(chat: dict, s: dict, sv: dict, out: Outbox) -> str:
         return "quote_review"
     pdf = await asyncio.to_thread(lambda: qm._build_quotation_pdf(q, company).getvalue())
     safe_no = re.sub(r"[^A-Za-z0-9_-]+", "-", q["quotation_no"])
-    await out.document(pdf, f"Quotation_{safe_no}.pdf", f"Quotation {q['quotation_no']} - {sv['name']}")
+    await out.document(pdf, f"Quotation_{safe_no}.pdf", _say(s, chat, "quote_caption", quotation_no=q["quotation_no"]))
     return "quote_sent"
 
 
 # ── the conversation ──────────────────────────────────────────────────────
+
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def parse_detail(key: str, raw: str, chat: dict) -> str:
+    """The value of a name / mobile / e-mail answer, or "" when the answer is not one."""
+    t = norm(raw)
+    if key == "name":
+        return real_name(re.sub(r"(?i)^(my name is|i am|i'm|this is|mera naam|naam|name)\s*[:\-]?\s+", "", raw).strip(" .,!"))
+    if key == "email":
+        m = EMAIL_RE.search(raw)
+        return m.group(0).lower() if m else ""
+    if key == "mobile":
+        if t in YES_WORDS and chat.get("phone"):
+            return chat["phone"]
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        if digits.startswith("00"):
+            digits = digits[2:]
+        if len(digits) == 11 and digits.startswith("0"):
+            digits = digits[1:]
+        if len(digits) == 10 and digits[0] in "6789":
+            return "91" + digits
+        if 11 <= len(digits) <= 13:
+            return digits
+        return ""
+    return ""
+
 
 def _say(s: dict, chat: dict, key: str, **extra) -> str:
     name = chat.get("name") or ""
     first = name.split(" ")[0] if name else ""
     return fill(s["messages"].get(key) or DEFAULT_MESSAGES[key], firm_name=s.get("firm_name") or "our office",
                 name=first or "there", name_part=(" " + first) if first else "", menu=menu_text(s),
-                menu_items="\n".join(f"{NUM_EMOJI[i]} {label}" for i, (_, label) in enumerate(MENU_ITEMS)),
+                menu_items=menu_items_text(s),
                 services_list=services_text(s), service=chat.get("service") or "", total=chat.get("quote_total") or "",
                 validity_days=30, **extra)
 
 
+def next_detail(chat: dict, s: dict, purpose: str) -> Optional[dict]:
+    """The next detail (name / mobile / e-mail, in the firm's order) still to ask for this purpose, if any."""
+    if s["details_when"] == "needed" and purpose not in ("quote", "requirement"):
+        return None
+    for d in s["details"]:
+        if d["enabled"] and not chat.get(d["key"]) and d["key"] not in (chat.get("skipped") or []):
+            return d
+    return None
+
+
+async def _ask_detail(chat: dict, s: dict, out: Outbox, d: dict, purpose: str, key: Optional[str] = None) -> None:
+    chat["step"], chat["purpose"], chat["asking"] = "ask_detail", purpose, d["key"]
+    hint = "" if d.get("required") else s["messages"].get("skip_hint", DEFAULT_MESSAGES["skip_hint"])
+    await out.text(_say(s, chat, key or f"ask_{d['key']}", skip_hint=hint))
+
+
 async def _ask_for(chat: dict, s: dict, out: Outbox, purpose: str) -> None:
-    """Move the flow on to what it still needs for `purpose` (checklist | quote | requirement), or finish it."""
+    """Move the flow on to what it still needs for `purpose` (menu | checklist | quote | requirement | team), or finish it."""
+    if s["details_when"] == "start":         # the firm's details first, in its order, then whatever was asked for
+        d = next_detail(chat, s, purpose)
+        if d:
+            await _ask_detail(chat, s, out, d, purpose)
+            return
+    chat["asking"] = None
+    if purpose == "menu":
+        chat["step"], chat["purpose"] = "idle", None
+        await out.text(_say(s, chat, "details_done"))
+        return
+    if purpose == "team":
+        await _handoff(chat, s, out, "Asked to talk to the team.")
+        return
     svc = next((x for x in enabled_services(s) if x["name"] == chat.get("service")), None)
     if purpose in ("checklist", "quote") and not svc:
         chat["step"], chat["purpose"] = "pick_service", purpose
@@ -533,7 +637,7 @@ async def _ask_for(chat: dict, s: dict, out: Outbox, purpose: str) -> None:
     if purpose == "checklist":
         docs = svc.get("checklist") or []
         body = _say(s, chat, "checklist_header") + "\n\n" + ("\n".join(f"{i + 1}. {d}" for i, d in enumerate(docs))
-                                                          or "Our team will tell you the documents for your case.")
+                                                          or _say(s, chat, "checklist_empty"))
         await out.text(body + "\n\n" + _say(s, chat, "checklist_footer"))
         chat["step"], chat["purpose"] = "idle", None
         chat["checklists"] = sorted(set((chat.get("checklists") or []) + [svc["name"]]))
@@ -544,15 +648,11 @@ async def _ask_for(chat: dict, s: dict, out: Outbox, purpose: str) -> None:
         chat["step"], chat["purpose"] = "ask_requirement", purpose
         await out.text(_say(s, chat, "ask_requirement"))
         return
-    if not chat.get("name"):
-        chat["step"], chat["purpose"] = "ask_name", purpose
-        await out.text(_say(s, chat, "ask_name"))
+    d = next_detail(chat, s, purpose)
+    if d:
+        await _ask_detail(chat, s, out, d, purpose)
         return
     if purpose == "quote":
-        if s.get("ask_email") and not chat.get("email") and not chat.get("email_skipped"):
-            chat["step"], chat["purpose"] = "ask_email", purpose
-            await out.text(_say(s, chat, "ask_email"))
-            return
         key = await make_quotation(chat, s, svc, out)
         await out.text(_say(s, chat, key))
         chat["step"], chat["purpose"] = "idle", None
@@ -590,6 +690,9 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         return
 
     step = chat.get("step") or "new"
+    if step in ("ask_name", "ask_email"):          # chats saved before the details sequence existed
+        chat["asking"], step = step[4:], "ask_detail"
+        chat["step"] = step
     last = _parse_dt(chat.get("last_in_at"))
     if step not in ("new", "handoff") and last and now() - last > timedelta(hours=s["restart_hours"]):
         step = chat["step"] = "new"
@@ -599,27 +702,20 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         else:
             return                      # the team has it; stay quiet
 
-    # Free-text answers first: a name, an e-mail or a requirement is taken as typed.
-    if step == "ask_name":
-        if t in ("menu", "start") or pick_number(raw, 4):
-            pass
+    # Free-text answers first: a name, a mobile number, an e-mail or a requirement is taken as typed.
+    if step == "ask_detail" and chat.get("asking") in DETAIL_KEYS:
+        key = chat["asking"]
+        d = next((x for x in s["details"] if x["key"] == key), {"key": key, "required": False})
+        value = parse_detail(key, raw, chat)
+        if value:
+            chat[key] = value
+        elif t in SKIP_WORDS and not d.get("required"):
+            chat["skipped"] = sorted(set((chat.get("skipped") or []) + [key]))
         else:
-            name = real_name(re.sub(r"(?i)^(my name is|i am|i'm|this is|mera naam|naam)\s+", "", raw).strip(" .,!"))
-            if name:
-                chat["name"] = name
-                await _ask_for(chat, s, out, chat.get("purpose") or "requirement")
-                return
-            await out.text(_say(s, chat, "ask_name"))
+            await _ask_detail(chat, s, out, d, chat.get("purpose") or "menu", key=f"invalid_{key}")
             return
-    if step == "ask_email":
-        m = re.search(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", raw)
-        if m:
-            chat["email"] = m.group(0).lower()
-        elif t in SKIP_WORDS or len(t.split()) <= 3:
-            chat["email_skipped"] = True
-        if m or chat.get("email_skipped"):
-            await _ask_for(chat, s, out, chat.get("purpose") or "quote")
-            return
+        await _ask_for(chat, s, out, chat.get("purpose") or "menu")
+        return
     if step == "ask_requirement" and t not in ("menu", "start"):
         chat["requirement"] = raw[:1500]
         sv = find_service(raw, s)
@@ -638,13 +734,32 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
     # A brand-new chat (or one coming back after a long gap) is greeted first, unless it already says what it wants.
     sv = find_service(raw, s)
     wants_quote, wants_list, wants_team = hit(raw, QUOTE_WORDS), hit(raw, CHECKLIST_WORDS), hit(raw, TEAM_WORDS)
+    if step == "new" and s["details_when"] == "start" and next_detail(chat, s, "menu"):
+        # A new chat: welcome, then the firm's details in order, then what the person asked for (or the menu).
+        if sv:
+            chat["service"] = sv["name"]
+        if wants_team and not (wants_quote or wants_list):
+            purpose = "team"
+        elif wants_quote or wants_list:
+            purpose = "quote" if wants_quote else "checklist"
+        elif sv:
+            purpose = "checklist"
+        elif len(t.split()) >= 6 and not find_faq(raw, s):
+            purpose, chat["requirement"] = "requirement", raw[:1500]
+        else:
+            purpose = "menu"
+        chat["welcomed"], chat["misses"] = True, 0
+        await _event(chat, "chat_started")
+        await out.text(_say(s, chat, "welcome_details"))
+        await _ask_for(chat, s, out, purpose)
+        return
     if step in ("idle", "menu", "pick_service"):
         n = pick_number(raw, len(MENU_ITEMS))
         if n:
             choice = MENU_ITEMS[n - 1][0]
             chat["misses"] = 0
             if choice == "team":
-                await _handoff(chat, s, out, "Asked to talk to the team.")
+                await _ask_for(chat, s, out, "team")
             else:
                 if choice == "requirement":
                     chat["requirement"] = None
@@ -656,7 +771,10 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         chat["service"] = sv["name"]
     if wants_team and not (wants_quote or wants_list):
         chat["misses"] = 0
-        await _handoff(chat, s, out, f"Asked to talk to the team: \"{raw[:200]}\"")
+        if next_detail(chat, s, "team"):
+            await _ask_for(chat, s, out, "team")
+        else:
+            await _handoff(chat, s, out, f"Asked to talk to the team: \"{raw[:200]}\"")
         return
     if wants_quote or wants_list:
         chat["misses"] = 0
@@ -733,10 +851,10 @@ async def handle_message(*, session_id: str, jid: str, message_id: str, text: st
     if not chat:
         if s["answer"] == "new_only" and await _is_client(phone):
             return None
-        chat = {"id": chat_id, "session_id": session_id, "jid": jid, "phone": phone, "step": "new", "created_at": iso(),
-                "name": real_name(sender_name, phone)}
-    elif not chat.get("name"):
-        chat["name"] = real_name(sender_name, phone)
+        chat = {"id": chat_id, "session_id": session_id, "jid": jid, "phone": phone, "step": "new", "created_at": iso()}
+    chat["wa_name"] = real_name(sender_name, phone) or chat.get("wa_name")
+    if s["use_whatsapp_name"] and not chat.get("name") and chat.get("wa_name"):
+        chat["name"] = chat["wa_name"]
     hour_ago = now() - timedelta(hours=1)
     recent = [x for x in chat.get("sent_times") or [] if (_parse_dt(x) or hour_ago) > hour_ago]
     if len(recent) >= MAX_PER_HOUR:
@@ -857,6 +975,95 @@ async def stats(days: int = Query(30, ge=1, le=365), current_user: User = Depend
     return {"days": days, "counts": out}
 
 
+class ChatEdit(BaseModel):
+    name: Optional[str] = Field(None, max_length=60)
+    mobile: Optional[str] = Field(None, max_length=20)
+    email: Optional[str] = Field(None, max_length=120)
+    service: Optional[str] = Field(None, max_length=100)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+@router.patch("/chats/{chat_id:path}")
+async def edit_chat(chat_id: str, body: ChatEdit, current_user: User = Depends(get_current_user)):
+    """Correct what ChatPilot saved for a chat. The lead in LeadSense, and a quotation still in draft, follow."""
+    _need_view(current_user)
+    chat = await db[CHATS].find_one({"id": chat_id, "sim": {"$ne": True}}, {"_id": 0})
+    if not chat:
+        raise HTTPException(404, "Chat not found")
+    upd: Dict[str, Any] = {}
+    fields = body.model_dump(exclude_unset=True)
+    if "name" in fields:
+        name = real_name(fields["name"]) if (fields["name"] or "").strip() else ""
+        if (fields["name"] or "").strip() and not name:
+            raise HTTPException(400, "Please type a real name.")
+        upd["name"] = name or None
+    if "mobile" in fields:
+        mob = parse_detail("mobile", fields["mobile"] or "", chat) if (fields["mobile"] or "").strip() else ""
+        if (fields["mobile"] or "").strip() and not mob:
+            raise HTTPException(400, "That mobile number does not look right.")
+        upd["mobile"] = mob or None
+    if "email" in fields:
+        em = parse_detail("email", fields["email"] or "", chat) if (fields["email"] or "").strip() else ""
+        if (fields["email"] or "").strip() and not em:
+            raise HTTPException(400, "That e-mail address does not look right.")
+        upd["email"] = em or None
+    if "service" in fields:
+        upd["service"] = " ".join((fields["service"] or "").split())[:100] or None
+    if "note" in fields:
+        upd["note"] = (fields["note"] or "").strip()[:2000] or None
+    upd.update({"edited_at": iso(), "edited_by": getattr(current_user, "full_name", None) or current_user.id, "updated_at": iso()})
+    await db[CHATS].update_one({"id": chat_id}, {"$set": upd})
+    chat.update(upd)
+
+    lead_updated = False
+    if chat.get("lead_id"):
+        lead = await _find_lead(chat)
+        if lead:
+            lset: Dict[str, Any] = {"updated_at": now()}
+            if "name" in upd and upd["name"]:
+                lset["contact_name"] = upd["name"]
+                if not lead.get("company_name") or str(lead.get("company_name")).startswith("WhatsApp enquiry"):
+                    lset["company_name"] = upd["name"]
+            if "email" in upd:
+                lset["email"] = upd["email"]
+            if "mobile" in upd:
+                lset["alternate_phone"] = _alt_mobile(chat) or None
+            if upd.get("note"):
+                lset["notes"] = ((lead.get("notes") or "") + f"\n[{datetime.now().strftime('%d %b %Y %H:%M')}] Note: {upd['note']}").strip()[-6000:]
+            ops: Dict[str, Any] = {"$set": lset}
+            if upd.get("service"):
+                ops["$addToSet"] = {"services": upd["service"]}
+            await db.leads.update_one({"_id": lead["_id"]}, ops)
+            lead_updated = True
+    if chat.get("quotation_id"):
+        qset = {k: v for k, v in (("client_name", upd.get("name")), ("client_email", upd.get("email")),
+                                  ("client_phone", upd.get("mobile"))) if k and v}
+        if qset:
+            await db.quotations.update_one({"id": chat["quotation_id"], "status": "draft"}, {"$set": {**qset, "updated_at": iso()}})
+    out = await db[CHATS].find_one({"id": chat_id}, {"_id": 0, "seen_ids": 0, "sent_times": 0})
+    return {"chat": out, "lead_updated": lead_updated}
+
+
+@router.get("/chats/{chat_id:path}/messages")
+async def chat_messages(chat_id: str, current_user: User = Depends(get_current_user)):
+    """The conversation as WhatsApp Hub has it: what the person wrote and what ChatPilot or the team replied."""
+    _need_view(current_user)
+    chat = await db[CHATS].find_one({"id": chat_id, "sim": {"$ne": True}}, {"_id": 0, "jid": 1, "session_id": 1})
+    if not chat:
+        raise HTTPException(404, "Chat not found")
+    rows = await db["whatsapp_hub_messages"].find(
+        {"jid": chat["jid"], "session_id": chat["session_id"]},
+        {"_id": 0, "direction": 1, "body": 1, "timestamp": 1, "sent_by": 1, "filename": 1, "media_type": 1},
+    ).sort("timestamp", -1).to_list(150)
+    items = []
+    for r in reversed(rows):
+        ts = r.get("timestamp")
+        items.append({"direction": r.get("direction"), "body": r.get("body"), "filename": r.get("filename"),
+                      "by": "person" if r.get("direction") == "in" else (r.get("sent_by") or "team"),
+                      "at": ts.isoformat() if hasattr(ts, "isoformat") else ts})
+    return {"messages": items}
+
+
 @router.post("/chats/{chat_id:path}/pause")
 async def pause_chat(chat_id: str, current_user: User = Depends(get_current_user)):
     _need_view(current_user)
@@ -886,12 +1093,14 @@ async def simulate(body: SimBody, current_user: User = Depends(get_current_user)
     chat_id = f"{SIM_PREFIX}{current_user.id}"
     chat = None if body.reset else await db[CHATS].find_one({"id": chat_id}, {"_id": 0})
     if not chat:
-        chat = {"id": chat_id, "sim": True, "session_id": "simulator", "jid": "simulator", "phone": "9800000000", "step": "new",
-                "name": real_name(body.name or "")}
+        chat = {"id": chat_id, "sim": True, "session_id": "simulator", "jid": "simulator", "phone": "919800000000", "step": "new",
+                "wa_name": real_name(body.name or "")}
+        if s["use_whatsapp_name"] and chat["wa_name"]:
+            chat["name"] = chat["wa_name"]
     out = Outbox("simulator", "simulator", simulate=True)
     if body.text.strip():
         await converse(chat, s, body.text, out)
         chat["last_in_at"] = iso()
     await db[CHATS].update_one({"id": chat_id}, {"$set": chat}, upsert=True)
     return {"replies": out.sent, "actions": out.actions, "step": chat.get("step"),
-            "known": {k: chat.get(k) for k in ("name", "service", "email")}}
+            "known": {k: chat.get(k) for k in ("name", "mobile", "service", "email")}}
