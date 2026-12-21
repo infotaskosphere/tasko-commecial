@@ -42,7 +42,7 @@ ONLINE_WITHIN = timedelta(seconds=60)        # the agent asks every 15 seconds
 REDELIVER_AFTER = timedelta(minutes=3)       # handed out but no answer: hand it out again
 LOCAL_FETCH_TTL = timedelta(days=3)          # computer off for longer: give the request back to staff
 MAX_INDEX_FILES = 20000                        # files in one request (the app sends big folders in parts)
-TOTAL_INDEX_FILES = 200000                     # files kept for one computer
+TOTAL_INDEX_FILES = 20000                      # files kept for one computer (a small database fills up: 147,000 names took ~60 MB)
 MAX_INDEX_FOLDERS = 30000
 FOLDERS_SHOWN = 1000
 MAX_FOLDER_DEPTH = 3                          # sub-folders offered as a client's folder
@@ -464,6 +464,8 @@ async def agent_index_changes(request: Request, body: IndexChangesIn, current_us
     ids = list(gone | {r["id"] for r in rows})
     for i in range(0, len(ids), 1000):
         await db.depot_local_files.delete_many({"agent_id": body.agent_id, "id": {"$in": ids[i:i + 1000]}})
+    have = await db.depot_local_files.count_documents({"agent_id": body.agent_id})
+    rows = rows[: max(0, TOTAL_INDEX_FILES - have)]
     for i in range(0, len(rows), 1000):
         await db.depot_local_files.insert_many([dict(r) for r in rows[i:i + 1000]])
     if body.folders is not None:
