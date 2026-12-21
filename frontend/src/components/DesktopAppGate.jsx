@@ -17,7 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import api, { getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { AGENT_DOWNLOAD_URL, agentWeb, autoConnectThisComputer, setAgentEnabledInThisBrowser } from '@/lib/desktopAgent';
+import { AGENT_DOWNLOAD_URL, agentWeb, autoConnectThisComputer, localAccessBlocked, setAgentEnabledInThisBrowser } from '@/lib/desktopAgent';
 
 export const WELCOME_AFTER_GATE_KEY = 'ts_welcome_after_desktop_app';
 
@@ -174,6 +174,7 @@ export default function DesktopAppGate() {
   const [gate, setGate] = useState(null);
   const [phase, setPhase] = useState('ask');          // ask | waiting | setup
   const [setupFor, setSetupFor] = useState(null);     // machine name once connected here
+  const [blocked, setBlocked] = useState(false);      // the browser refuses to let OneNexa reach the app
   const timer = useRef(null);
   const uid = user?.id;
 
@@ -197,6 +198,7 @@ export default function DesktopAppGate() {
       timer.current = setInterval(async () => {
         // The app may have just been installed: connect it to this account (no sign-in on the desktop needed).
         autoConnectThisComputer(api, { force: true }).catch(() => {});
+        localAccessBlocked().then(setBlocked).catch(() => {});
         const n = await check();
         if (n && (n.connected || !n.required)) {
           clearInterval(timer.current);
@@ -262,6 +264,16 @@ export default function DesktopAppGate() {
                   <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">2</span><span>Click it in your browser's downloads. It installs by itself in about 10 seconds.</span></li>
                   <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-200">3</span><span>If the browser asks to let this site reach this device, choose <b>Allow</b>.</span></li>
                 </ol>
+                {blocked ? (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-[13px] leading-relaxed text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200" role="alert">
+                    <b>Your browser is blocking OneNexa from reaching the app on this computer.</b>
+                    <ol className="m-0 mt-1.5 list-decimal pl-5">
+                      <li>Click the icon at the left of the address bar (next to onenexa.in), then <b>Site settings</b>.</li>
+                      <li>Set <b>Local network access</b> (or <b>Apps on device</b>) to <b>Allow</b>.</li>
+                      <li>Come back to this tab and reload it.</li>
+                    </ol>
+                  </div>
+                ) : null}
                 <p className="m-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                   <b>"Windows protected your PC"?</b> Click <b>More info</b>, then <b>Run anyway</b>.
                 </p>

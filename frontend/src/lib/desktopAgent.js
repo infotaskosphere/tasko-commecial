@@ -146,3 +146,17 @@ export async function agentWeb(path, body) {
   if (!res.ok || data.ok === false) throw new Error(data.error || 'The Taskosphere app on this computer did not answer.');
   return data;
 }
+
+/** Chrome and Edge ask before a website may reach apps on this computer ("local network access"). True once the
+ *  person (or a policy) has said no, so the pop-up can say how to allow it. False when allowed, asked or unknown. */
+export async function localAccessBlocked() {
+  if (typeof navigator === 'undefined' || !navigator.permissions?.query) return false;
+  for (const name of ['loopback-network', 'local-network-access', 'local-network']) {
+    try {
+      const st = await navigator.permissions.query({ name });
+      if (st?.state === 'denied') return true;
+      if (st?.state) return false;
+    } catch { /* this browser doesn't know that name */ }
+  }
+  return false;
+}
