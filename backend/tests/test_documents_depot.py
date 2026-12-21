@@ -396,3 +396,29 @@ def test_the_whatsapp_webhook_hands_group_messages_to_the_depot_inside_the_right
         reset_authenticated_company(tok)
     assert got and got["status"] == "pending" and got["sender_phone"] == "9825011111"
     assert run(env[1].depot_requests.find_one({"message_id": "web1"}))["company_id"] == CO
+
+
+# ───────────────────────── learning ─────────────────────────
+
+def test_the_file_the_team_picked_is_suggested_next_time(api, env, fake):
+    run(env[1].assistant_learning.delete_many({}))
+    r = feed("need PAN card copy", mid="learn1")
+    assert r["suggested_file_id"] is None and len(r["candidates"]) == 2            # two PAN files: unclear
+    assert api.post(f"/api/documents-depot/requests/{r['id']}/send", json={"file_id": "f_pan2"}, headers=H(env, "viewer")).status_code == 200
+    r2 = feed("need the PAN card copy please", mid="learn2")                      # same request, a little different
+    assert r2["suggested_file_id"] == "f_pan2" and r2["candidates"][0]["learned"] is True
+    learned = api.get("/api/documents-depot/learning", headers=H(env, "viewer")).json()
+    row = learned["files"][0]
+    assert row["meaning"]["file_id"] == "f_pan2" and row["client_name"] == "Sharma Traders Pvt Ltd"
+    assert api.delete(f"/api/documents-depot/learning/{row['id']}", headers=H(env, "viewer")).status_code == 200
+    r3 = feed("need PAN card copy", mid="learn3")
+    assert r3["suggested_file_id"] is None
+
+
+def test_a_message_marked_not_a_request_is_not_picked_up_again(api, env, fake):
+    run(env[1].assistant_learning.delete_many({}))
+    r = feed("send me the PAN card joke you told", mid="nr1")
+    assert r and r["status"] == "pending"
+    assert api.post(f"/api/documents-depot/requests/{r['id']}/ignore", json={"not_request": True}, headers=H(env, "viewer")).status_code == 200
+    assert feed("send me the PAN card joke you told", mid="nr2") is None
+    assert feed("need PAN card copy", mid="nr3") is not None                      # real requests still come in

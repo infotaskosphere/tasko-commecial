@@ -71,3 +71,13 @@ test("a message of a type we do not know is stored with a clear line, and says w
   assert.deepEqual(c.unknown, ["someNewKindOfMessage"]);
   assert.match(c.text, /cannot be shown/);
 });
+
+test("a reply carries the text it quotes, and a shared contact its number", () => {
+  const { contextOf } = require("./message_content");
+  const reply = { extendedTextMessage: { text: "Ramesh Shah", contextInfo: { stanzaId: "ABC", quotedMessage: { conversation: "May I have your name, please?" } } } };
+  assert.deepEqual(contextOf(reply), { quotedText: "May I have your name, please?", quotedId: "ABC", forwarded: false });
+  assert.equal(contextOf({ extendedTextMessage: { text: "x@y.com", contextInfo: { isForwarded: true } } }).forwarded, true);
+  assert.deepEqual(contextOf({ conversation: "hi" }), { quotedText: null, quotedId: null, forwarded: false });
+  const card = { contactMessage: { displayName: "Anupama", vcard: "BEGIN:VCARD\nFN:Anupama\nTEL;type=CELL;waid=918209062932:+91 82090 62932\nEND:VCARD" } };
+  assert.equal(classify(card).text, "👤 Contact: Anupama +91 82090 62932");
+});

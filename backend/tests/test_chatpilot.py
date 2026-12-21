@@ -74,6 +74,7 @@ LEGACY = {"details_when": "needed", "use_whatsapp_name": True}     # the first v
 
 
 def setup(**over):
+    over.setdefault("details_together", False)
     if "details" not in over:
         over = {**LEGACY, **over}
         over["details"] = [{"key": "name", "required": True}] + ([{"key": "email"}] if over.get("ask_email", True) else [])
@@ -122,7 +123,7 @@ def test_greeting_menu_and_documents_checklist_creates_a_lead(env, fake):
     assert "Which service" in fake.last and "Trademark Registration" in fake.last
     n = [sv["name"] for sv in cp.enabled_services(cp.clean_settings({}))].index("Trademark Registration") + 1
     say(str(n))
-    assert "Documents needed for Trademark Registration" in fake.last and "Reply *2* for a quotation" in fake.last
+    assert "Documents needed for Trademark Registration" in fake.last and "What next? Reply with a number" in fake.last and "2️⃣ Get a quotation" in fake.last
     rows = leads()
     assert len(rows) == 1 and rows[0]["phone"] == "919825012345" and rows[0]["contact_name"] == "Ramesh Shah"
     assert rows[0]["services"] == ["Trademark Registration"] and rows[0]["checklist_sent"] is True and rows[0]["source"] == "whatsapp_chatpilot"
@@ -223,7 +224,7 @@ def test_three_misunderstood_messages_go_to_the_team(env, fake):
     say("hi")
     say("hmm")
     say("ok?")
-    assert fake.last == cp.DEFAULT_MESSAGES["not_understood"]
+    assert fake.last.startswith(cp.DEFAULT_MESSAGES["not_understood"]) and "1️⃣" in fake.last
     say("ugh")
     assert fake.last == cp.DEFAULT_MESSAGES["handoff"]
 
@@ -231,7 +232,7 @@ def test_three_misunderstood_messages_go_to_the_team(env, fake):
 def test_own_questions_are_answered(env, fake):
     setup(faqs=[{"question": "Office timings", "keywords": ["timing", "timings", "office hours"], "answer": "{firm_name} is open 10 to 7."}])
     say("what are your office timings")
-    assert fake.last == "Shah & Co is open 10 to 7."
+    assert fake.last.startswith("Shah & Co is open 10 to 7.") and "What next" in fake.last
 
 
 def test_settings_are_cleaned():
@@ -389,7 +390,7 @@ def test_known_numbers_only_get_answers_to_document_or_quotation_requests(env, f
         say("1")
         assert fake.text == []                                                    # no menu either
         say("please send documents required for gst registration")
-        assert "Documents needed for GST Registration" in fake.last and "Reply *2*" not in fake.last   # no details asked, no menu footer
+        assert "Documents needed for GST Registration" in fake.last and "What next" not in fake.last   # no details asked, no options
         say("what is the fee for gst registration")
         assert fake.media and "Hitesh" in fake.last
         q = scoped(lambda: cp.db.quotations.find_one({}, {"_id": 0}))
@@ -460,3 +461,119 @@ def test_hub_reply_shortcut_and_staff_send_checklist(env, fake):
     r = api.post(url, headers=staff, json={"session_id": SESSION, "to": "98250 77777", "service": "GST Registration", "note": "Hello Mr. Shah,"})
     assert r.status_code == 200, r.text
     assert fake.text[-1][0] == "919825077777@s.whatsapp.net" and fake.text[-1][1].startswith("Hello Mr. Shah,")
+
+
+
+# ───────────────────────── understanding answers, owner alerts, learning ─────────────────────────
+
+def chat_doc(jid=JID):
+    return scoped(lambda: cp.db[cp.CHATS].find_one({"id": f"{SESSION}|{jid}"}, {"_id": 0}))
+
+
+def test_the_real_conversation_from_the_phone_is_understood(env, fake):
+    """Asked for the name, the person sent a contact number, then a forwarded e-mail, then the clinic's name."""
+    setup(details=[{"key": "name", "required": True}, {"key": "email", "required": True}], details_when="start")
+    say("Mobile and email needed")
+    assert fake.last == "May I have your name, please?"
+    say("Contact : +91 8209062932")
+    c = chat_doc()
+    assert c["mobile"] == "918209062932" and not c.get("name")
+    assert fake.last == "May I have your name, please?"                # asks again for the name, not "didn't get"
+    say("Dranupama.co.in@gmail.com")
+    c = chat_doc()
+    assert c["email"] == "dranupama.co.in@gmail.com" and not c.get("name")   # an e-mail is never taken as the name
+    assert fake.last == "May I have your name, please?"
+    say("Dr Anupama Medical Aesthetic Clinic")
+    c = chat_doc()
+    assert c["name"] == "Dr Anupama Medical Aesthetic Clinic"
+    assert "1️⃣" in fake.last                                          # all details in: the menu, no e-mail error
+
+
+def test_a_business_name_sent_when_the_email_was_asked_is_kept_as_the_name(env, fake):
+    setup(details=[{"key": "email", "required": True}, {"key": "name"}], details_when="start")
+    say("hi")
+    say("Dr Anupama Medical Aesthetic Clinic")
+    assert chat_doc()["name"] == "Dr Anupama Medical Aesthetic Clinic" and "e-mail" in fake.last
+
+
+def test_name_and_email_in_one_message(env, fake):
+    setup(details=[{"key": "name", "required": True}, {"key": "email"}], details_when="start", details_together=True)
+    say("hi")
+    assert "name and e-mail in one message" in fake.last and "Name: Ramesh Shah" in fake.last
+    say("Name: Priya Mehta\nEmail: priya@example.com")
+    c = chat_doc()
+    assert c["name"] == "Priya Mehta" and c["email"] == "priya@example.com" and "1️⃣" in fake.last
+    setup(details=[{"key": "name", "required": True}, {"key": "email"}], details_when="start", details_together=True)
+    say("hi")
+    say("priya@example.com Priya Mehta")                               # any order, no labels
+    c = chat_doc()
+    assert c["name"] == "Priya Mehta" and c["email"] == "priya@example.com"
+
+
+def test_please_call_me_while_asked_for_email_hands_over_and_alerts_the_owner(env, fake, monkeypatch):
+    import backend.whatsapp_integration as wi
+
+    async def sessions():
+        return [{"id": SESSION, "phoneNumber": "919016621382"}]
+    monkeypatch.setattr(wi, "_get_cached_sessions", sessions)
+    setup(details=[{"key": "name", "required": True}, {"key": "email", "required": True}], details_when="start",
+          alert_numbers=["98250 00999"])
+    say("hi")
+    say("Ramesh Shah")
+    assert "e-mail" in fake.last
+    say("Please call me")
+    sent_to = [to for to, _ in fake.text]
+    assert "919016621382@s.whatsapp.net" in sent_to and "919825000999@s.whatsapp.net" in sent_to   # self-message + alert number
+    alert = next(m for to, m in fake.text if to == "919016621382@s.whatsapp.net")
+    assert "please call" in alert and "Ramesh Shah" in alert and "+919825012345" in alert and "Please call me" in alert
+    assert any(m == cp.DEFAULT_MESSAGES["handoff"] for to, m in fake.text if to == JID)
+    assert chat_doc()["step"] == "handoff"
+
+
+def test_a_reply_quoting_an_earlier_question_answers_it(env, fake):
+    setup(details=[{"key": "name", "required": True}, {"key": "email"}], details_when="start")
+    say("hi")
+    name_q = fake.last
+    say("Ravi Kumar")
+    assert "e-mail" in fake.last
+    # they quote the name question to correct their name
+    scoped(lambda: cp.handle_message(session_id=SESSION, jid=JID, message_id="q1", text="Ravindra Kumar", quoted_text=name_q))
+    assert chat_doc()["name"] == "Ravi Kumar"          # name already there: a correction is made on the Chats tab
+    say("ravi@example.com")
+    assert chat_doc()["email"] == "ravi@example.com"
+
+
+def test_learns_a_wording_after_the_person_rephrases(env, fake):
+    setup(details=[], details_when="needed")
+    scoped(lambda: cp.db.assistant_learning.delete_many({}))
+    say("hi")
+    say("paperwork for my small unit")              # not understood
+    assert fake.last.startswith(cp.DEFAULT_MESSAGES["not_understood"])
+    say("documents for msme registration")
+    assert "Documents needed for MSME / Udyam Registration" in fake.last
+    learned = scoped(lambda: cp.db.assistant_learning.find_one({"scope": "chatpilot"}, {"_id": 0}))
+    assert learned["meaning"] == {"intent": "checklist", "service": "MSME / Udyam Registration"} and learned["source"] == "auto"
+    # someone else writes the same thing: understood the first time
+    say("paperwork for my small unit", jid="919700000001@s.whatsapp.net")
+    assert "Documents needed for MSME / Udyam Registration" in fake.last
+
+
+def test_team_teaching_from_the_page(env, fake):
+    setup(details=[], details_when="needed")
+    scoped(lambda: cp.db.assistant_learning.delete_many({}))
+    api = TestClient(env[0], raise_server_exceptions=False)
+    staff = headers(env[2], f"{CO}-viewer")
+    base = "/api/engagex/whatsapp/chatpilot/learning"
+    say("hi")
+    say("bhav kya hai")
+    r = api.get(base, headers=staff)
+    assert r.status_code == 200 and any(u["text"] == "bhav kya hai" for u in r.json()["unknown"])
+    r = api.post(base, headers=staff, json={"phrase": "bhav kya hai", "meaning": {"intent": "quote"}})
+    assert r.status_code == 200, r.text
+    assert api.post(base, headers=staff, json={"phrase": "x y z", "meaning": {"intent": "nonsense"}}).status_code == 400
+    say("bhav kya hai")
+    assert "Which service" in fake.last
+    lid = api.get(base, headers=staff).json()["learned"][0]["id"]
+    assert all(u["text"] != "bhav kya hai" for u in api.get(base, headers=staff).json()["unknown"])
+    assert api.delete(f"{base}/{lid}", headers=staff).status_code == 200
+    assert api.get(base, headers=staff).json()["learned"] == []

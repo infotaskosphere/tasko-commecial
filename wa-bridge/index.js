@@ -41,7 +41,7 @@ const { lidPairFromContact, lidPairsFromMappings, memberJid } = require("./lid_h
 const { createQueue } = require("./push_queue");
 const { listPersistedSessions } = require("./session_dirs");
 const nameStore = require("./name_store");
-const { classify } = require("./message_content");
+const { classify, contextOf } = require("./message_content");
 const { profilePicture } = require("./profile_picture");
 
 // Big pushes to the backend (chat history, groups, contact names) go through this queue, one at a time with a short
@@ -636,6 +636,7 @@ async function notifyHubIncoming(sessionId, sessionLabel, msg) {
       filename:      mediaInfo?.filename || null,
       file_size:     mediaInfo?.size  || null,
       timestamp:     tsOf(msg),
+      ...(() => { const c = contextOf(msg.message); return { quoted_text: c.quotedText, quoted_id: c.quotedId, forwarded: c.forwarded }; })(),
     };
 
     await webhookPost(

@@ -633,6 +633,13 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
     rules = await load_rules()
     if not looks_like_request(text, rules):
         return None
+    from backend import assistant_learning as al
+
+    try:
+        if await al.recall("depot_not_request", text, min_sim=0.9):
+            return None             # the team marked this wording "not a document request" before
+    except Exception:
+        logger.warning("documents depot: could not read what was learned", exc_info=True)
 
     client = await db.clients.find_one({"id": link["client_id"]}, {"_id": 0}) or {}
     client_name = (client.get("company_name") or client.get("name") or link.get("client_name") or "").strip()
@@ -642,6 +649,7 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
     req_tier = strictest(*[t["tier"] for t in types]) if types else ("admin" if rules["safety"].get("unlisted") == "admin" else "approve")
 
     cands: List[dict] = []
+    all_files: List[dict] = []
     folder_id = client.get("drive_folder_id")
     note = None
     if link.get("source") == "local":
@@ -650,6 +658,7 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
 
         try:
             tree = await local.local_tree(link)
+            all_files = tree["files"]
             cands = rank_files(tree["files"], types, toks, period, rules, await hidden_ids_for(link["client_id"]))
         except local.LocalUnavailable as exc:
             note = exc.note
@@ -658,10 +667,34 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
     else:
         try:
             tree = await get_tree(folder_id)
+            all_files = tree["files"]
             cands = rank_files(tree["files"], types, toks, period, rules, await hidden_ids_for(link["client_id"]))
         except Exception as exc:
             logger.warning("documents depot: could not read the Drive folder: %s", exc)
             note = "drive_error"
+
+    # The team answered this same request for this client before with a file: that file comes first.
+    learned = None
+    if all_files:
+        try:
+            learned = await al.recall("depot", text, key=link["client_id"], min_sim=0.8)
+        except Exception:
+            learned = None
+    if learned:
+        fid = (learned.get("meaning") or {}).get("file_id")
+        f = next((x for x in all_files if x.get("id") == fid), None)
+        if f:
+            hidden = await hidden_ids_for(link["client_id"])
+            ft, why = file_tier(f, rules, hidden)
+            top_score = (cands[0]["score"] if cands else MIN_SCORE) + CLEAR_GAP + 1
+            cands = [c for c in cands if c["file_id"] != fid]
+            cands.insert(0, {"file_id": f["id"], "name": f["name"], "path": "/".join(f.get("path") or []), "mime": f.get("mimeType"),
+                             "size": int(f["size"]) if str(f.get("size") or "").isdigit() else None, "score": top_score,
+                             "tier": strictest(ft, req_tier), "why": why, "learned": True,
+                             "learned_times": int(learned.get("confirmations") or 1)})
+            cands = cands[:5]
+        else:
+            learned = None
 
     suggested = None
     if cands and (len(cands) == 1 or cands[0]["score"] - cands[1]["score"] >= CLEAR_GAP):
@@ -679,7 +712,11 @@ async def handle_group_message(*, session_id: str, jid: str, message_id: str, se
     }
 
     one_clear = len(cands) == 1 and len(types) == 1
-    auto_ok = bool(one_clear and note is None and cands[0]["tier"] == "auto" and req_tier == "auto" and not admin_only)
+    # Sent by the team for this same request at least twice: as clear as a single match.
+    learned_clear = bool(cands and cands[0].get("learned") and cands[0].get("learned_times", 1) >= 2)
+    auto_ok = bool((one_clear or learned_clear) and note is None and cands[0]["tier"] == "auto" and req_tier == "auto" and not admin_only)
+    if learned_clear:
+        req["learned"] = True
 
     guide = await load_guide()
     if guide.get("after_hours") and not in_office(guide):
@@ -1326,15 +1363,32 @@ class SendIn(BaseModel):
 async def send_request(request_id: str, body: SendIn, current_user: User = Depends(get_current_user)):
     r = await _get_req(request_id)
     done = await _send_file(r, body.file_id, current_user)
+    try:            # remember: this request, for this client, is answered with this file
+        from backend import assistant_learning as al
+
+        sf = done.get("sent_file") or {}
+        await al.learn("depot", r.get("text") or "", {"file_id": body.file_id, "name": sf.get("name")}, key=r.get("client_id"),
+                       source="team", by=current_user.full_name or current_user.email)
+    except Exception:
+        logger.warning("documents depot: could not learn from the sent file", exc_info=True)
     out = {"ok": True, **{k: done[k] for k in ("status", "handled_at")}}
     if "computer_online" in done:                     # a file being fetched from the office computer
         out["computer_online"] = done["computer_online"]
     return out
 
 
+class IgnoreIn(BaseModel):
+    not_request: bool = False           # "this is not a document request": learned, so it is not picked up again
+
+
 @router.post("/requests/{request_id}/ignore")
-async def ignore_request(request_id: str, current_user: User = Depends(get_current_user)):
+async def ignore_request(request_id: str, body: Optional[IgnoreIn] = None, current_user: User = Depends(get_current_user)):
     r = await _get_req(request_id)
+    if body and body.not_request:
+        from backend import assistant_learning as al
+
+        await al.learn("depot_not_request", r.get("text") or "", {"not_request": True}, source="team",
+                       by=current_user.full_name or current_user.email)
     if r.get("fetching"):
         from backend import documents_depot_local as local
 
@@ -1342,6 +1396,29 @@ async def ignore_request(request_id: str, current_user: User = Depends(get_curre
     await db.depot_requests.update_one({"id": request_id}, {"$set": {"status": "ignored", "fetching": None, "handled_at": now_iso(), "handled_by": current_user.id,
                                                                      "handled_by_name": current_user.full_name or current_user.email}})
     await audit("ignored", r, current_user)
+    return {"ok": True}
+
+
+@router.get("/learning")
+async def depot_learning(current_user: User = Depends(get_current_user)):
+    """What Documents Depot learned from the team: files sent for a request, and messages that are not requests."""
+    from backend import assistant_learning as al
+
+    files = await al.list_learned("depot")
+    ignored = await al.list_learned("depot_not_request")
+    names = {c["id"]: c.get("company_name") or c.get("name") for c in
+             await db.clients.find({"id": {"$in": list({f.get("key") for f in files if f.get("key")})}}, {"_id": 0, "id": 1, "company_name": 1, "name": 1}).to_list(500)}
+    for f in files:
+        f["client_name"] = names.get(f.get("key"))
+    return {"files": files, "not_requests": ignored}
+
+
+@router.delete("/learning/{learning_id}")
+async def depot_unlearn(learning_id: str, current_user: User = Depends(get_current_user)):
+    from backend import assistant_learning as al
+
+    if not (await al.forget(learning_id, scope="depot") or await al.forget(learning_id, scope="depot_not_request")):
+        raise HTTPException(404, "Not found")
     return {"ok": True}
 
 

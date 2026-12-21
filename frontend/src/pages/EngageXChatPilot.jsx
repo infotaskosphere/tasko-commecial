@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDown, ArrowUp, ArrowUpToLine, Bot, Hash, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
+  ArrowDown, ArrowUp, ArrowUpToLine, BellRing, Bot, Brain, Hash, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
   Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, Save, Send, Smartphone, Sparkles, Trash2, UserPlus, Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -30,6 +30,9 @@ const cp = {
   stats: () => api.get(`${BASE}/stats`, { timeout: 45000 }).then((r) => r.data),
   edit: (id, body) => api.patch(`${BASE}/chats/${encodeURIComponent(id)}`, body, { timeout: 45000 }).then((r) => r.data),
   messages: (id) => api.get(`${BASE}/chats/${encodeURIComponent(id)}/messages`, { timeout: 45000 }).then((r) => r.data),
+  learning: () => api.get(`${BASE}/learning`, { timeout: 45000 }).then((r) => r.data),
+  teach: (body) => api.post(`${BASE}/learning`, body).then((r) => r.data),
+  unlearn: (id) => api.delete(`${BASE}/learning/${encodeURIComponent(id)}`).then((r) => r.data),
   sendChecklist: (body) => api.post(`${BASE}/send-checklist`, body, { timeout: 60000 }).then((r) => r.data),
   pause: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/pause`).then((r) => r.data),
   resume: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/resume`).then((r) => r.data),
@@ -44,12 +47,14 @@ const MESSAGE_GROUPS = [
     { key: 'welcome_details', label: 'Welcome (details asked first)', hint: 'First reply when details are asked at the start. The first question follows it.', tags: ['{firm_name}'] },
     { key: 'details_done', label: 'After the details', hint: 'Sent once the details are in, when nothing else was asked yet.', tags: ['{name}', '{menu}'] },
     { key: 'menu', label: 'Menu', hint: 'Shown with the welcome and when someone types MENU.', tags: ['{menu_items}'] },
+    { key: 'quick_options', label: 'Options after an answer', hint: 'Added under every automatic answer when "End answers with options" is on.', tags: ['{menu_items}'] },
     { key: 'menu_checklist', label: 'Menu option 1', tags: [] },
     { key: 'menu_quote', label: 'Menu option 2', tags: [] },
     { key: 'menu_requirement', label: 'Menu option 3', tags: [] },
     { key: 'menu_team', label: 'Menu option 4', tags: [] },
   ] },
   { title: 'Details (name, mobile, e-mail)', fields: [
+    { key: 'ask_details_together', label: 'Ask for the details in one message', hint: 'When "Ask in one message" is on and two or more details are missing.', tags: ['{details_list}', '{details_example}', '{skip_hint}'] },
     { key: 'ask_name', label: 'Ask for the name', tags: ['{skip_hint}'] },
     { key: 'ask_mobile', label: 'Ask for the mobile number', hint: 'They can reply yes to use the WhatsApp number they wrote from.', tags: ['{name}', '{skip_hint}'] },
     { key: 'ask_email', label: 'Ask for the e-mail', tags: ['{name}', '{skip_hint}'] },
@@ -74,6 +79,7 @@ const MESSAGE_GROUPS = [
     { key: 'ask_requirement', label: 'Ask for the requirement', tags: [] },
     { key: 'requirement_thanks', label: 'Requirement noted', tags: ['{name}'] },
     { key: 'handoff', label: 'Passed to the team', hint: 'After this, ChatPilot stays quiet in that chat.', tags: ['{name}'] },
+    { key: 'owner_alert', label: 'Call alert to you', hint: 'Sent to your own WhatsApp (and alert numbers) when someone asks to be called.', tags: ['{person}', '{call_number}', '{details}', '{reason}', '{last_message}'] },
     { key: 'not_understood', label: "Didn't understand", hint: 'After three of these in a row the chat goes to the team.', tags: [] },
     { key: 'stopped', label: 'After STOP', tags: [] },
   ] },
@@ -174,7 +180,7 @@ function Simulator({ settings }) {
         <div>
           <p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Try these</p>
           <div className="flex flex-wrap gap-2">
-            {['Hi', 'Ramesh Shah', 'yes', 'skip', '1', '#gst', '#checklist', 'What documents are required for GST registration?', 'What are your fees for trademark registration?', 'I want to start a private limited company with my brother next month', 'Please call me', 'MENU', 'STOP'].map((s) => (
+            {['Hi', 'Name: Priya Mehta, priya@example.com', 'Ramesh Shah', 'yes', 'skip', '1', '#gst', '#checklist', 'What documents are required for GST registration?', 'What are your fees for trademark registration?', 'I want to start a private limited company with my brother next month', 'Please call me', 'MENU', 'STOP'].map((s) => (
               <button key={s} type="button" disabled={busy} onClick={() => send(s)} className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-700 hover:border-emerald-400 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">{s}</button>
             ))}
           </div>
@@ -250,6 +256,86 @@ function EditChatDialog({ chat, services, onClose, onSaved }) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const INTENT_LABEL = {
+  checklist: 'Documents checklist', quote: 'Quotation', requirement: 'A requirement (save as a lead)', team: 'Talk to the team (alert me)',
+  menu: 'A greeting (show the menu)', answer: 'Reply with my answer', ignore: 'Ignore it (no reply)',
+};
+
+function TeachRow({ item, services, onDone }) {
+  const [intent, setIntent] = useState('');
+  const [service, setService] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [busy, setBusy] = useState(false);
+  const teach = async () => {
+    setBusy(true);
+    try {
+      await cp.teach({ phrase: item.text, meaning: { intent, service: service || undefined, answer: answer || undefined } });
+      toast.success('Learned. ChatPilot will understand this from the next message.');
+      onDone();
+    } catch (e) {
+      toast.error(engagexError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="grid gap-3 rounded-xl border border-slate-200 p-3 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:items-start dark:border-slate-700">
+      <div className="min-w-0"><p className="break-words text-sm font-semibold">“{item.text}”</p><p className="mt-0.5 text-[11px] text-slate-500">{item.count > 1 ? `${item.count} times · ` : ''}{fmtAgo(item.last_at)}{item.from ? ` · ${item.from}` : ''}</p></div>
+      <Select value={intent || 'none'} onValueChange={(v) => setIntent(v === 'none' ? '' : v)}>
+        <SelectTrigger><SelectValue placeholder="This means…" /></SelectTrigger>
+        <SelectContent><SelectItem value="none" disabled>This means…</SelectItem>{Object.entries(INTENT_LABEL).map(([k, l]) => <SelectItem key={k} value={k}>{l}</SelectItem>)}</SelectContent>
+      </Select>
+      {intent === 'checklist' || intent === 'quote' ? (
+        <Select value={service || 'none'} onValueChange={(v) => setService(v === 'none' ? '' : v)}>
+          <SelectTrigger><SelectValue placeholder="For which service" /></SelectTrigger>
+          <SelectContent><SelectItem value="none">Ask them which service</SelectItem>{services.map((x) => <SelectItem key={x.name} value={x.name}>{x.name}</SelectItem>)}</SelectContent>
+        </Select>
+      ) : intent === 'answer' ? <Textarea rows={2} value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" /> : <div />}
+      <Button size="sm" onClick={teach} disabled={busy || !intent || (intent === 'answer' && !answer.trim())} className="bg-indigo-600 hover:bg-indigo-700">{busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Brain className="mr-1.5 h-3.5 w-3.5" />}Teach</Button>
+    </div>
+  );
+}
+
+function LearningPanel({ services }) {
+  const [data, setData] = useState(null);
+  const load = useCallback(() => { cp.learning().then(setData).catch((e) => { setData({ learned: [], unknown: [] }); toast.error(engagexError(e)); }); }, []);
+  useEffect(() => { load(); }, [load]);
+  const forget = async (id) => {
+    try { await cp.unlearn(id); toast.success('Removed.'); load(); } catch (e) { toast.error(engagexError(e)); }
+  };
+  if (!data) return <LoadingState label="Loading what ChatPilot learned…" />;
+  return (
+    <div className="space-y-5">
+      <ExCard icon={HelpCircle} title="Messages ChatPilot did not understand" color={BRAND.amber} description="Tell ChatPilot what each one means. It uses it from the next message on - for anyone who writes the same thing, even worded a little differently."
+        actions={<Button size="sm" variant="outline" onClick={load}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh</Button>}>
+        {!data.unknown.length ? <EmptyState icon={CheckCircle2} title="Nothing to teach" hint="Every recent message was understood." /> : (
+          <div className="space-y-2">{data.unknown.map((u) => <TeachRow key={u.text} item={u} services={services} onDone={load} />)}</div>
+        )}
+      </ExCard>
+      <ExCard icon={Brain} title="What ChatPilot has learned" color={BRAND.email} description="Taught by your team, or learned when someone rephrased a message ChatPilot did not understand. Remove anything that is wrong.">
+        {!data.learned.length ? <EmptyState icon={Brain} title="Nothing learned yet" hint="It learns as people write in, and from what you teach above." /> : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="text-left text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="py-2 pr-3">Message</th><th className="py-2 pr-3">Means</th><th className="py-2 pr-3">How</th><th className="py-2 pr-3">Used</th><th /></tr></thead>
+              <tbody>
+                {data.learned.map((l) => (
+                  <tr key={l.id} className="border-t border-slate-100 align-top dark:border-slate-700/70">
+                    <td className="max-w-[300px] py-2.5 pr-3"><p className="break-words">“{l.phrase}”</p></td>
+                    <td className="py-2.5 pr-3 text-xs">{INTENT_LABEL[l.meaning?.intent] || l.meaning?.intent}{l.meaning?.service ? ` · ${l.meaning.service}` : ''}{l.meaning?.answer ? <p className="mt-0.5 line-clamp-2 text-slate-500">{l.meaning.answer}</p> : null}</td>
+                    <td className="py-2.5 pr-3"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${l.source === 'team' ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'}`}>{l.source === 'team' ? `Taught${l.by ? ` by ${l.by}` : ''}` : 'Learned from a chat'}</span></td>
+                    <td className="py-2.5 pr-3 text-xs text-slate-500">{l.hits || 0}×</td>
+                    <td className="py-2.5 text-right"><Button size="icon" variant="ghost" className="text-rose-600" onClick={() => forget(l.id)} aria-label="Remove"><Trash2 className="h-4 w-4" /></Button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </ExCard>
+    </div>
   );
 }
 
@@ -454,6 +540,7 @@ export default function EngageXChatPilot() {
           <TabsTrigger value="messages"><MessageSquareText className="mr-1.5 h-4 w-4" />Messages</TabsTrigger>
           <TabsTrigger value="services"><ListChecks className="mr-1.5 h-4 w-4" />Services &amp; checklists</TabsTrigger>
           <TabsTrigger value="faqs"><HelpCircle className="mr-1.5 h-4 w-4" />Common questions</TabsTrigger>
+          <TabsTrigger value="learning"><Brain className="mr-1.5 h-4 w-4" />Learning</TabsTrigger>
           <TabsTrigger value="try"><Sparkles className="mr-1.5 h-4 w-4" />Try it</TabsTrigger>
           <TabsTrigger value="chats"><Inbox className="mr-1.5 h-4 w-4" />Chats</TabsTrigger>
         </TabsList>
@@ -515,6 +602,8 @@ export default function EngageXChatPilot() {
                   </Select>
                 </Field>
                 <ToggleRow title="Use the WhatsApp profile name" hint="Take the name shown on WhatsApp instead of asking. Profile names are often nicknames." checked={s.use_whatsapp_name} onChange={(v) => set({ use_whatsapp_name: v })} disabled={!canManage} />
+                <ToggleRow title="Ask in one message" hint="Ask for all missing details together (Name: … E-mail: …). Whatever they send is read, in any order." checked={s.details_together} onChange={(v) => set({ details_together: v })} disabled={!canManage} />
+                <ToggleRow title="End answers with options" hint="Every automatic answer ends with the numbered options, so there is always a reply to tap." checked={s.show_options} onChange={(v) => set({ show_options: v })} disabled={!canManage} />
               </div>
               <ol className="space-y-2">
                 {s.details.map((d, i) => (
@@ -534,6 +623,15 @@ export default function EngageXChatPilot() {
             </div>
           </ExCard>
 
+          <ExCard icon={BellRing} title="Call alerts" color={BRAND.danger} description="When someone writes &quot;please call me&quot; (or ChatPilot passes the chat to the team), you get a WhatsApp message with their name and number.">
+            <div className="grid gap-4 md:grid-cols-2">
+              <ToggleRow title="Message my own WhatsApp" hint="Sent from the ChatPilot number to itself (WhatsApp's &quot;message yourself&quot;)." checked={s.alert_self} onChange={(v) => set({ alert_self: v })} disabled={!canManage} />
+              <Field label="Also alert these numbers" hint="Up to 5, one per line - e.g. the partner's or manager's mobile.">
+                <Textarea rows={3} value={(s.alert_numbers || []).join('\n')} onChange={(e) => set({ alert_numbers: e.target.value.split('\n') })} onBlur={(e) => set({ alert_numbers: linesToList(e.target.value) })} disabled={!canManage} placeholder="98250 12345" />
+              </Field>
+            </div>
+          </ExCard>
+
           <ExCard icon={FileText} title="Quotations and leads" color={BRAND.amber} description="A quotation is created in Quotations from the fee you set for the service, then sent here as a PDF.">
             <div className="space-y-4">
               <div className="grid gap-4 md:grid-cols-2">
@@ -548,7 +646,8 @@ export default function EngageXChatPilot() {
                 </Field>
               </div>
               {s.quotation_company_id && !pricedCount ? <GuidanceNote tone="warning">No service has a fee yet, so the team will send every quotation. Set fees under Services &amp; checklists.</GuidanceNote> : null}
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className="grid gap-3 md:grid-cols-3">
+                <ToggleRow title="Learn from conversations" hint="When someone rephrases after ChatPilot did not understand, the first wording is learned. See the Learning tab." checked={s.learning} onChange={(v) => set({ learning: v })} disabled={!canManage} />
                 <ToggleRow title="Add leads to LeadSense" hint="One lead per phone number; a returning person updates it." checked={s.create_leads} onChange={(v) => set({ create_leads: v })} disabled={!canManage} />
                 <ToggleRow title="Notify Admins" hint="On a new lead, a quotation to check, or a chat for the team." checked={s.notify_team} onChange={(v) => set({ notify_team: v })} disabled={!canManage} />
               </div>
@@ -666,6 +765,7 @@ export default function EngageXChatPilot() {
           </ExCard>
         </TabsContent>
 
+        <TabsContent value="learning" className="mt-4"><LearningPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
         <TabsContent value="try" className="mt-4"><Simulator settings={s} /></TabsContent>
         <TabsContent value="chats" className="mt-4 space-y-5"><SendChecklistCard services={(s.services || []).filter((x) => x.enabled)} sessions={sessions.filter((x) => x.connected)} defaultSession={s.session_ids[0]} /><ChatsPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
       </Tabs>

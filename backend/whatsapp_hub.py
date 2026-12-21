@@ -1154,7 +1154,8 @@ async def hub_incoming_message(request: Request):
             from backend.chatpilot import schedule_message
 
             schedule_message(session_id=session_id, jid=jid, message_id=msg_id, text=body,
-                             sender_phone=sender_phone, sender_name=payload.get("contact_name"))
+                             sender_phone=sender_phone, sender_name=payload.get("contact_name"),
+                             quoted_text=payload.get("quoted_text"))
         except Exception:
             logger.warning("ChatPilot hook failed without affecting the webhook", exc_info=True)
 

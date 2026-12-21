@@ -73,6 +73,8 @@ DEFAULT_MESSAGES: Dict[str, str] = {
     "invalid_mobile": "That doesn't look like a mobile number. Please type the 10-digit number, or reply *yes* to use this WhatsApp number.{skip_hint}",
     "invalid_email": "That doesn't look like an e-mail address (like name@example.com). Please type it again.{skip_hint}",
     "skip_hint": "\n(Reply *skip* to continue without it.)",
+    "ask_details_together": "To help you quickly, please send your {details_list} in one message.\nFor example:\n{details_example}{skip_hint}",
+    "owner_alert": "📞 *ChatPilot: please call*\n*{person}*  {call_number}\n{details}Why: {reason}\nTheir last message: \"{last_message}\"",
     "details_done": "Thank you, {name}! 🙏\n\n{menu}",
     "menu_checklist": "Documents checklist for a service",
     "menu_quote": "Get a quotation",
@@ -82,13 +84,14 @@ DEFAULT_MESSAGES: Dict[str, str] = {
     "quote_caption": "Quotation {quotation_no} - {service}",
     "ask_requirement": "Please type your requirement in one message - what you need, and any deadline. Our team will read it.",
     "checklist_header": "📋 *Documents needed for {service}*",
-    "checklist_footer": "You can send these on this chat or by e-mail.\nReply *2* for a quotation or *4* to talk to our team.",
+    "checklist_footer": "You can send these on this chat or by e-mail.",
+    "quick_options": "What next? Reply with a number:\n{menu_items}",
     "quote_sent": "Here is your quotation for *{service}*, {name}. 📄\nTotal: *{total}*. It is valid for {validity_days} days.\nReply *4* if you would like to talk to our team.",
     "quote_review": "Thank you, {name}. Our team is preparing your quotation for *{service}* and will send it here shortly.",
     "quote_no_price": "Thank you, {name}. The fee for *{service}* depends on your case, so our team will send you a quotation here shortly.",
     "requirement_thanks": "Thank you, {name}! 🙏 We have noted your requirement and our team will get back to you shortly.",
     "handoff": "Sure - our team has been told and will reply to you here shortly. 🙏",
-    "not_understood": "Sorry, I didn't get that. Reply *MENU* to see the options, or *4* to talk to our team.",
+    "not_understood": "Sorry, I didn't get that.",
     "stopped": "Okay, you won't get automatic replies on this chat any more. Our team can still reply to you here.",
 }
 
@@ -103,6 +106,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "details": [],                    # the details to collect, in order: [{key: name|mobile|email, enabled, required}]
     "details_when": "start",          # start (before anything else) | needed (only before a quotation or requirement)
     "use_whatsapp_name": False,       # True: take the WhatsApp profile name instead of asking for the name
+    "details_together": True,         # ask for the missing details in one message ("Name: … E-mail: …")
+    "alert_self": True,               # "please call me": message the firm's own WhatsApp number (message yourself)
+    "alert_numbers": [],              # and these numbers too
+    "learning": True,                 # learn from rephrased messages and from the team's teaching
+    "show_options": True,             # end every automatic answer with the numbered options
     "create_leads": True,
     "notify_team": True,
     "human_pause_hours": 12,          # stay quiet in a chat for this long after someone from the team replied
@@ -197,9 +205,23 @@ def real_name(name: Any, phone: str = "") -> str:
     n = " ".join(str(name or "").split()).strip()
     if not n or len(n) > 60 or phone10(n) or (phone and phone10(n) == phone10(phone)):
         return ""
+    if "@" in n or "http" in n.lower() or "www." in n.lower() or sum(ch.isdigit() for ch in n) >= 3:
+        return ""                       # an e-mail, a link or a number is never a name
     if not re.search(r"[A-Za-z\u0900-\u097f\u0a80-\u0aff]", n):
         return ""
     return n[:60]
+
+
+def _full_number(value: Any) -> str:
+    """A mobile number as WhatsApp wants it (country code, digits only), or "" when it is not one."""
+    d = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if d.startswith("00"):
+        d = d[2:]
+    if len(d) == 11 and d.startswith("0"):
+        d = d[1:]
+    if len(d) == 10 and d[0] in "6789":
+        return "91" + d
+    return d if 11 <= len(d) <= 13 else ""
 
 
 def default_services() -> List[dict]:
@@ -219,7 +241,8 @@ def clean_settings(raw: Optional[dict]) -> dict:
     """Merge a saved or posted settings document with the defaults and keep every value in range."""
     s = copy.deepcopy(DEFAULT_SETTINGS)
     raw = dict(raw or {})
-    for k in ("enabled", "ask_email", "create_leads", "notify_team", "use_whatsapp_name"):
+    for k in ("enabled", "ask_email", "create_leads", "notify_team", "use_whatsapp_name", "details_together", "alert_self", "learning",
+              "show_options"):
         if k in raw:
             s[k] = bool(raw[k])
     s["session_ids"] = [str(x)[:80] for x in (raw.get("session_ids") or []) if str(x).strip()][:10]
@@ -247,6 +270,7 @@ def clean_settings(raw: Optional[dict]) -> dict:
         except Exception:
             s[k] = dflt
     s["blocked_numbers"] = sorted({phone10(x) for x in (raw.get("blocked_numbers") or []) if phone10(x)})[:500]
+    s["alert_numbers"] = [n for n in dict.fromkeys(_full_number(x) for x in (raw.get("alert_numbers") or [])) if n][:5]
     msgs = dict(DEFAULT_MESSAGES)
     for k, v in (raw.get("messages") or {}).items():
         if k in msgs and (str(v or "").strip() or k == "skip_hint"):      # the "reply skip" line may be left empty
@@ -637,17 +661,141 @@ def parse_detail(key: str, raw: str, chat: dict) -> str:
     if key == "mobile":
         if t in YES_WORDS and chat.get("phone"):
             return chat["phone"]
-        digits = "".join(ch for ch in raw if ch.isdigit())
-        if digits.startswith("00"):
-            digits = digits[2:]
-        if len(digits) == 11 and digits.startswith("0"):
-            digits = digits[1:]
-        if len(digits) == 10 and digits[0] in "6789":
-            return "91" + digits
-        if 11 <= len(digits) <= 13:
-            return digits
-        return ""
+        for chunk in PHONE_RE.findall(raw):
+            n = _full_number(chunk)
+            if n:
+                return n
+        return _full_number(raw) if not re.search(r"[A-Za-z]{3,}", raw) else ""
     return ""
+
+
+PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,17}\d")
+LABEL_RE = re.compile(r"(?i)\b(full name|name|naam|contact(?: no| number| details)?|mobile(?: no| number)?|mob(?: no)?|phone(?: no| number)?|"
+                      r"ph(?: no)?|cell|whatsapp(?: no)?|number|no|e-?mail(?: id| address)?|mail(?: id)?|email id|id|forwarded)\b\s*[:=\-]?\s*")
+INTRO_RE = re.compile(r"(?i)^(hi|hello|hey|ok|okay|sure|yes|ji)?[\s,.!]*(my name is|i am|i'm|this is|mera naam|naam|it's|its)\s+")
+
+
+NOT_NAME_WORDS = {"need", "needed", "required", "require", "want", "send", "share", "please", "help", "information", "info",
+                  "details", "detail", "know", "kindly", "can", "could", "what", "how", "when", "where", "why", "is", "are", "was",
+                  "will", "would", "should", "have", "has", "do", "does", "did", "the", "you", "your", "me", "it", "this", "that",
+                  "kya", "hai", "hain", "kaise", "kab", "kaha", "chahiye", "bhejo", "karo", "nahi", "haan", "not", "no", "done",
+                  "received", "got", "sent", "ok", "okay", "thanks", "thank", "sorry", "wait", "later", "tomorrow", "today", "now"}
+
+
+def name_marked(raw: str) -> bool:
+    """The message says it is a name: "Name: …", "My name is …", "I am …"."""
+    return bool(re.search(r"(?im)^\s*(full name|name|naam)\s*[:=\-]", raw) or INTRO_RE.search(raw.strip()))
+
+
+def name_candidate(raw: str) -> str:
+    """What is left of a message once e-mails, numbers and labels are taken out, if it reads like a name."""
+    rest = EMAIL_RE.sub(" ", raw)
+    rest = PHONE_RE.sub(" ", rest)
+    rest = re.sub(r"👤", " ", rest)
+    lines = [ln for ln in re.split(r"[\n;|]+", rest) if ln.strip()]
+    labelled = [ln for ln in lines if re.match(r"(?i)\s*(full name|name|naam)\s*[:=\-]", ln)]
+    rest = labelled[0] if labelled else " ".join(lines)
+    rest = INTRO_RE.sub("", rest.strip())
+    rest = LABEL_RE.sub(" ", rest)
+    rest = re.sub(r"[\s,.:;!*_~\-]+", " ", rest).strip()
+    t = norm(rest)
+    if not t or t in YES_WORDS or t in SKIP_WORDS or t in GREET_WORDS or t in STOP_WORDS or len(t.split()) > 8:
+        return ""
+    if hit(rest, QUOTE_WORDS) or hit(rest, CHECKLIST_WORDS) or hit(rest, TEAM_WORDS) or hit(rest, ["thank", "thanks", "thank you", "ok", "okay"]):
+        return ""
+    if any(w in NOT_NAME_WORDS for w in t.split()) or t.endswith("?") or "?" in rest:
+        return ""                       # reads like a sentence, not a name
+    return real_name(rest)
+
+
+def absorb_details(chat: dict, raw: str, asking: List[str]) -> List[str]:
+    """Take every detail a message holds, whichever was asked: an e-mail, a mobile number and a name, labelled or not,
+    forwarded or typed, in any order. Returns the details it filled."""
+    got: List[str] = []
+    m = EMAIL_RE.search(raw)
+    if m and not chat.get("email"):
+        chat["email"] = m.group(0).lower().strip(".")
+        got.append("email")
+    if not chat.get("mobile"):
+        if "mobile" in asking and norm(raw) in YES_WORDS and chat.get("phone"):
+            chat["mobile"] = chat["phone"]
+            got.append("mobile")
+        else:
+            for chunk in PHONE_RE.findall(EMAIL_RE.sub(" ", raw)):
+                n = _full_number(chunk)
+                if n:
+                    chat["mobile"] = n
+                    got.append("mobile")
+                    break
+    if not chat.get("name"):
+        n = name_candidate(raw)
+        # A name is taken when it was asked for; when another detail was asked and the message plainly is a name
+        # ("Dr Anupama Medical Clinic" sent while the e-mail was asked); or when the message says it is a name.
+        # Nothing is taken as a name from a message that was not answering a question unless it says so.
+        if n and ("name" in asking or (asking and (len(n.split()) >= 2 or got)) or name_marked(raw)):
+            chat["name"] = n
+            got.append("name")
+    return got
+
+
+def keyword_meaning(raw: str, s: dict) -> Optional[dict]:
+    """What a message asks for, from its words: talk to the team, a quotation or a documents checklist."""
+    sv = find_service(raw, s)
+    q, li, tm = hit(raw, QUOTE_WORDS), hit(raw, CHECKLIST_WORDS), hit(raw, TEAM_WORDS)
+    if tm and not (q or li):
+        return {"intent": "team", "service": sv["name"] if sv else None}
+    if q or li:
+        return {"intent": "quote" if q else "checklist", "service": sv["name"] if sv else None}
+    return None
+
+
+async def learned_meaning(raw: str, s: dict) -> Optional[dict]:
+    """What the team (or earlier conversations) taught ChatPilot this wording means."""
+    if not s.get("learning", True):
+        return None
+    try:
+        from backend import assistant_learning as al
+
+        row = await al.recall("chatpilot", raw)
+    except Exception:
+        logger.warning("chatpilot: could not read what was learned", exc_info=True)
+        return None
+    if not row:
+        return None
+    meaning = dict(row.get("meaning") or {})
+    if meaning.get("service") and not any(x["name"] == meaning["service"] for x in enabled_services(s)):
+        meaning["service"] = None
+    meaning["learned_id"] = row.get("id")
+    return meaning if meaning.get("intent") in LEARN_INTENTS else None
+
+
+LEARN_INTENTS = ("checklist", "quote", "requirement", "team", "menu", "answer", "ignore")
+
+
+async def _auto_learn(chat: dict, s: dict, meaning: dict) -> None:
+    """The person rephrased after "didn't understand" and the new wording was understood: learn the first wording."""
+    miss = chat.get("last_miss") or {}
+    chat["last_miss"] = None
+    if chat.get("sim") or not s.get("learning", True) or not miss.get("text") or meaning.get("learned_id"):
+        return
+    at = _parse_dt(miss.get("at"))
+    if not at or now() - at > timedelta(minutes=10):
+        return
+    try:
+        from backend import assistant_learning as al
+
+        m = {k: meaning.get(k) for k in ("intent", "service") if meaning.get(k)}
+        await al.learn("chatpilot", miss["text"], m, source="auto")
+        await _event(chat, "learned", phrase=miss["text"][:300], intent=m.get("intent"), service=m.get("service"))
+    except Exception:
+        logger.warning("chatpilot: could not learn", exc_info=True)
+
+
+def _with_options(s: dict, chat: dict, text: str) -> str:
+    """An answer, then the numbered options, so the person always has a reply to tap (not for known numbers)."""
+    if not s.get("show_options", True) or chat.get("known"):
+        return text
+    return (text + "\n\n" + _say(s, chat, "quick_options")).strip()
 
 
 def _say(s: dict, chat: dict, key: str, **extra) -> str:
@@ -672,10 +820,53 @@ def next_detail(chat: dict, s: dict, purpose: str) -> Optional[dict]:
     return None
 
 
+DETAIL_WORDS = {"name": "name", "mobile": "mobile number", "email": "e-mail"}
+DETAIL_EXAMPLE = {"name": "Name: Ramesh Shah", "mobile": "Mobile: 98250 12345", "email": "E-mail: ramesh@example.com"}
+
+
+def _missing_details(chat: dict, s: dict, purpose: str) -> List[dict]:
+    first = next_detail(chat, s, purpose)
+    if not first:
+        return []
+    return [d for d in s["details"] if d["enabled"] and not chat.get(d["key"]) and d["key"] not in (chat.get("skipped") or [])]
+
+
 async def _ask_detail(chat: dict, s: dict, out: Outbox, d: dict, purpose: str, key: Optional[str] = None) -> None:
-    chat["step"], chat["purpose"], chat["asking"] = "ask_detail", purpose, d["key"]
+    missing = _missing_details(chat, s, purpose)
+    if key is None and s.get("details_together") and len(missing) >= 2 and not chat.get("together_asked"):
+        keys = [x["key"] for x in missing]
+        words = [DETAIL_WORDS[k] for k in keys]
+        listed = words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+        hint = "" if any(x.get("required") for x in missing) else s["messages"].get("skip_hint", DEFAULT_MESSAGES["skip_hint"])
+        chat["step"], chat["purpose"], chat["asking"], chat["asking_list"] = "ask_detail", purpose, "together", keys
+        chat["together_asked"] = True
+        text = _say(s, chat, "ask_details_together", details_list=listed, details_example="\n".join(DETAIL_EXAMPLE[k] for k in keys), skip_hint=hint)
+        _remember_question(chat, "together", purpose, text)
+        await out.text(text)
+        return
+    chat["step"], chat["purpose"], chat["asking"], chat["asking_list"] = "ask_detail", purpose, d["key"], [d["key"]]
     hint = "" if d.get("required") else s["messages"].get("skip_hint", DEFAULT_MESSAGES["skip_hint"])
-    await out.text(_say(s, chat, key or f"ask_{d['key']}", skip_hint=hint))
+    text = _say(s, chat, key or f"ask_{d['key']}", skip_hint=hint)
+    _remember_question(chat, d["key"], purpose, text)
+    await out.text(text)
+
+
+def _remember_question(chat: dict, asking: str, purpose: Optional[str], text: str) -> None:
+    """Keep the last questions sent, so a WhatsApp reply that quotes one of them is understood as its answer."""
+    chat["asked"] = ([*(chat.get("asked") or []), {"asking": asking, "purpose": purpose, "text": text[:400]}])[-8:]
+
+
+def _quoted_question(chat: dict, quoted: Optional[str]) -> Optional[dict]:
+    if not quoted:
+        return None
+    from backend.assistant_learning import similarity
+
+    best, score = None, 0.0
+    for q in chat.get("asked") or []:
+        sc = similarity(quoted, q.get("text"))
+        if sc > score:
+            best, score = q, sc
+    return best if score >= 0.7 else None
 
 
 async def _ask_for(chat: dict, s: dict, out: Outbox, purpose: str) -> None:
@@ -696,10 +887,12 @@ async def _ask_for(chat: dict, s: dict, out: Outbox, purpose: str) -> None:
     svc = next((x for x in enabled_services(s) if x["name"] == chat.get("service")), None)
     if purpose in ("checklist", "quote") and not svc:
         chat["step"], chat["purpose"] = "pick_service", purpose
-        await out.text(_say(s, chat, "pick_service"))
+        text = _say(s, chat, "pick_service")
+        _remember_question(chat, "service", purpose, text)
+        await out.text(text)
         return
     if purpose == "checklist":
-        await out.text(checklist_text(s, chat, svc, footer=not chat.get("known")))
+        await out.text(_with_options(s, chat, checklist_text(s, chat, svc, footer=not chat.get("known"))))
         chat["step"], chat["purpose"], chat["direct"] = "idle", None, False
         chat["checklists"] = sorted(set((chat.get("checklists") or []) + [svc["name"]]))
         await _event(chat, "checklist_sent", service=svc["name"])
@@ -715,13 +908,13 @@ async def _ask_for(chat: dict, s: dict, out: Outbox, purpose: str) -> None:
         return
     if purpose == "quote":
         key = await make_quotation(chat, s, svc, out)
-        await out.text(_say(s, chat, key))
+        await out.text(_with_options(s, chat, _say(s, chat, key)))
         chat["step"], chat["purpose"], chat["direct"] = "idle", None, False
         return
     if purpose == "requirement":
         await save_lead(chat, s, out, note=f"Requirement: {chat.get('requirement')}")
         await _event(chat, "requirement", text=(chat.get("requirement") or "")[:500])
-        await out.text(_say(s, chat, "requirement_thanks"))
+        await out.text(_with_options(s, chat, _say(s, chat, "requirement_thanks")))
         chat["step"], chat["purpose"], chat["requirement"] = "idle", None, None
         return
 
@@ -734,6 +927,41 @@ async def _handoff(chat: dict, s: dict, out: Outbox, why: str) -> None:
     if not chat.get("sim"):
         await _notify(s, "WhatsApp chat needs a reply", f"{chat.get('name') or chat.get('phone')}: {why} Reply from WhatsApp Hub.")
     await out.text(_say(s, chat, "handoff"))
+    await _alert_owner(chat, s, out, why)
+
+
+async def _alert_owner(chat: dict, s: dict, out: Outbox, why: str) -> None:
+    """Message the firm on WhatsApp - its own number (message yourself) and any alert numbers - to call the person."""
+    targets: List[str] = list(s.get("alert_numbers") or [])
+    if s.get("alert_self") and not chat.get("sim"):
+        try:
+            from backend.whatsapp_integration import _get_cached_sessions
+
+            for x in await _get_cached_sessions():
+                if (x.get("id") or x.get("sessionId")) == chat.get("session_id"):
+                    own = _full_number(x.get("phoneNumber") or x.get("phone") or "")
+                    if own:
+                        targets.insert(0, own)
+        except Exception:
+            logger.warning("chatpilot: could not find this WhatsApp number's own phone", exc_info=True)
+    targets = [t for t in dict.fromkeys(targets) if t and phone10(t) != phone10(chat.get("phone"))]
+    call = chat.get("mobile") or chat.get("phone") or ""
+    details = "".join(f"{label}: {v}\n" for label, v in (
+        ("WhatsApp", f"+{chat['phone']}" if chat.get("phone") and chat.get("phone") != call else None),
+        ("E-mail", chat.get("email")), ("Service", chat.get("service"))) if v)
+    text = _say(s, chat, "owner_alert", person=chat.get("name") or chat.get("wa_name") or "Unknown", call_number=f"+{call}" if call else "",
+                details=details, reason=why.replace("\"", "'")[:200], last_message=(chat.get("last_text_now") or "")[:200])
+    if chat.get("sim"):
+        out.actions.append("Would message you on WhatsApp: please call " + (chat.get("name") or "this person") + (f" on +{call}" if call else ""))
+        return
+    from backend.whatsapp_integration import _bridge_post
+
+    for t in targets:
+        try:
+            await _bridge_post("/send", {"to": f"{t}@s.whatsapp.net", "message": text, "sessionId": chat.get("session_id")})
+            await _event(chat, "owner_alerted", to=t)
+        except Exception:
+            logger.warning("chatpilot: could not send the call alert", exc_info=True)
 
 
 async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
@@ -776,68 +1004,124 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         else:
             return                      # the team has it; stay quiet
 
-    # Free-text answers first: a name, a mobile number, an e-mail or a requirement is taken as typed.
-    if step == "ask_detail" and chat.get("asking") in DETAIL_KEYS:
-        key = chat["asking"]
-        d = next((x for x in s["details"] if x["key"] == key), {"key": key, "required": False})
-        value = parse_detail(key, raw, chat)
-        if value:
-            chat[key] = value
-        elif t in SKIP_WORDS and not d.get("required"):
-            chat["skipped"] = sorted(set((chat.get("skipped") or []) + [key]))
+    chat["last_text_now"] = raw[:300]
+
+    # A WhatsApp reply that quotes one of ChatPilot's questions answers that question, whatever came since.
+    qq = _quoted_question(chat, chat.pop("_quoted", None))
+    if qq and step not in ("handoff",):
+        if qq["asking"] == "service":
+            step, chat["step"], chat["purpose"] = "pick_service", "pick_service", qq.get("purpose") or "checklist"
         else:
-            await _ask_detail(chat, s, out, d, chat.get("purpose") or "menu", key=f"invalid_{key}")
+            step, chat["step"] = "ask_detail", "ask_detail"
+            chat["asking"], chat["purpose"] = qq["asking"], qq.get("purpose") or chat.get("purpose") or "menu"
+            chat["asking_list"] = list(DETAIL_KEYS) if qq["asking"] == "together" else [qq["asking"]]
+
+    # Answers to a details question: whatever the message holds is taken (see absorb_details). A message that is not
+    # a detail is read for what it asks ("please call me", "fees?") instead of being called a wrong e-mail.
+    if step == "ask_detail" and chat.get("asking"):
+        asking = chat.get("asking_list") or [chat["asking"]]
+        got = absorb_details(chat, raw, asking)
+        if got:
+            chat["detail_misses"] = 0
+            await _ask_for(chat, s, out, chat.get("purpose") or "menu")
             return
-        await _ask_for(chat, s, out, chat.get("purpose") or "menu")
+        meaning = await learned_meaning(raw, s) or keyword_meaning(raw, s)
+        if meaning and meaning["intent"] == "ignore":
+            return
+        if meaning and meaning["intent"] == "team":
+            await _handoff(chat, s, out, f"Asked to talk to the team: \"{raw[:200]}\"")
+            return
+        if meaning and meaning["intent"] in ("quote", "checklist"):
+            if meaning.get("service"):
+                chat["service"] = meaning["service"]
+            await _ask_for(chat, s, out, meaning["intent"])
+            return
+        if meaning and meaning["intent"] == "answer":
+            await out.text(fill(meaning.get("answer") or "", firm_name=s.get("firm_name") or "our office"))
+            await _ask_for(chat, s, out, chat.get("purpose") or "menu")
+            return
+        asked = [d for d in s["details"] if d["key"] in asking]
+        optional = all(not d.get("required") for d in asked)
+        if t in SKIP_WORDS:
+            if optional:
+                chat["skipped"] = sorted(set((chat.get("skipped") or []) + [d["key"] for d in asked]))
+                await _ask_for(chat, s, out, chat.get("purpose") or "menu")
+                return
+        chat["detail_misses"] = int(chat.get("detail_misses") or 0) + 1
+        if chat["detail_misses"] >= 3:
+            chat["detail_misses"] = 0
+            await _handoff(chat, s, out, f"Could not take the details: \"{raw[:200]}\"")
+            return
+        if chat["detail_misses"] >= 2 and optional:      # don't keep asking for something they need not give
+            chat["skipped"] = sorted(set((chat.get("skipped") or []) + [d["key"] for d in asked]))
+            chat["detail_misses"] = 0
+            await _ask_for(chat, s, out, chat.get("purpose") or "menu")
+            return
+        first = next((d for d in s["details"] if d["key"] in asking and not chat.get(d["key"])), None) or {"key": "name"}
+        await _ask_detail(chat, s, out, first, chat.get("purpose") or "menu", key=f"invalid_{first['key']}")
         return
     if step == "ask_requirement" and t not in ("menu", "start"):
+        meaning = keyword_meaning(raw, s)
+        if meaning and meaning["intent"] == "team" and len(t.split()) <= 6:
+            await _handoff(chat, s, out, f"Asked to talk to the team: \"{raw[:200]}\"")
+            return
         chat["requirement"] = raw[:1500]
         sv = find_service(raw, s)
         if sv and not chat.get("service"):
             chat["service"] = sv["name"]
+        absorb_details(chat, raw, [])
         await _ask_for(chat, s, out, "requirement")
         return
     if step == "pick_service":
         n = pick_number(raw, len(enabled_services(s)))
         sv = enabled_services(s)[n - 1] if n else find_service(raw, s)
+        if not sv:
+            lm = await learned_meaning(raw, s)
+            if lm and lm.get("service"):
+                sv = next((x for x in enabled_services(s) if x["name"] == lm["service"]), None)
         if sv:
             chat["service"] = sv["name"]
+            await _auto_learn(chat, s, {"intent": chat.get("purpose") or "checklist", "service": sv["name"]})
             await _ask_for(chat, s, out, chat.get("purpose") or "checklist")
             return
 
-    # A brand-new chat (or one coming back after a long gap) is greeted first, unless it already says what it wants.
     sv = find_service(raw, s)
-    wants_quote, wants_list, wants_team = hit(raw, QUOTE_WORDS), hit(raw, CHECKLIST_WORDS), hit(raw, TEAM_WORDS)
+    meaning = await learned_meaning(raw, s) or keyword_meaning(raw, s)
     if chat.get("known"):
         # A known number (client or team): no greeting, menu or "didn't understand". Only a request for documents or a
         # quotation is answered; everything else is left for the team.
-        if not (wants_quote or wants_list):
+        if not meaning or meaning["intent"] not in ("quote", "checklist"):
             if step == "new":
                 chat["step"] = "idle"
             return
-        if sv:
-            chat["service"] = sv["name"]
+        if meaning.get("service") or sv:
+            chat["service"] = meaning.get("service") or sv["name"]
         chat["misses"] = 0
-        await _event(chat, "known_request", request="quote" if wants_quote else "checklist")
-        await _ask_for(chat, s, out, "quote" if wants_quote else "checklist")
+        await _event(chat, "known_request", request=meaning["intent"])
+        await _ask_for(chat, s, out, meaning["intent"])
+        return
+    if meaning and meaning["intent"] == "ignore":
         return
     if step == "new" and s["details_when"] == "start" and next_detail(chat, s, "menu"):
         # A new chat: welcome, then the firm's details in order, then what the person asked for (or the menu).
-        if sv:
+        absorb_details(chat, raw, [])
+        if meaning and meaning.get("service"):
+            chat["service"] = meaning["service"]
+        elif sv:
             chat["service"] = sv["name"]
-        if wants_team and not (wants_quote or wants_list):
-            purpose = "team"
-        elif wants_quote or wants_list:
-            purpose = "quote" if wants_quote else "checklist"
+        if meaning and meaning["intent"] in ("team", "quote", "checklist", "menu"):
+            purpose = meaning["intent"]
         elif sv:
             purpose = "checklist"
-        elif len(t.split()) >= 6 and not find_faq(raw, s):
+        elif (meaning and meaning["intent"] == "requirement") or (len(t.split()) >= 6 and not find_faq(raw, s)):
             purpose, chat["requirement"] = "requirement", raw[:1500]
         else:
             purpose = "menu"
         chat["welcomed"], chat["misses"] = True, 0
         await _event(chat, "chat_started")
         await out.text(_say(s, chat, "welcome_details"))
+        if meaning and meaning["intent"] == "answer":
+            await out.text(fill(meaning.get("answer") or "", firm_name=s.get("firm_name") or "our office"))
         await _ask_for(chat, s, out, purpose)
         return
     if step in ("idle", "menu", "pick_service"):
@@ -845,6 +1129,7 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         if n:
             choice = MENU_ITEMS[n - 1][0]
             chat["misses"] = 0
+            await _auto_learn(chat, s, {"intent": choice})
             if choice == "team":
                 await _ask_for(chat, s, out, "team")
             else:
@@ -854,26 +1139,14 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
                     chat["service"] = None      # picked from the menu: ask which service, don't reuse an old one
                 await _ask_for(chat, s, out, choice)
             return
-    if sv:
-        chat["service"] = sv["name"]
-    if wants_team and not (wants_quote or wants_list):
-        chat["misses"] = 0
-        if next_detail(chat, s, "team"):
-            await _ask_for(chat, s, out, "team")
-        else:
-            await _handoff(chat, s, out, f"Asked to talk to the team: \"{raw[:200]}\"")
-        return
-    if wants_quote or wants_list:
-        chat["misses"] = 0
-        if step == "new":
-            chat["greeted"] = True
-        await _ask_for(chat, s, out, "quote" if wants_quote else "checklist")
+    if meaning:
+        await _perform(chat, s, out, meaning, raw, step)
         return
     faq = find_faq(raw, s)
     if faq:
         chat["misses"] = 0
         await _event(chat, "faq", question=faq.get("question"))
-        await out.text(fill(faq["answer"], firm_name=s.get("firm_name") or "our office"))
+        await out.text(_with_options(s, chat, fill(faq["answer"], firm_name=s.get("firm_name") or "our office")))
         if step == "new":
             chat["step"] = "idle"
         return
@@ -886,7 +1159,10 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
             await _event(chat, "chat_started")
         return
     if sv:          # named a service without saying what for: offer its checklist
-        await _ask_for(chat, s, out, "checklist")
+        await _perform(chat, s, out, {"intent": "checklist", "service": sv["name"]}, raw, step)
+        return
+    if absorb_details(chat, raw, []):            # details sent without being asked: keep them, say thanks
+        await out.text(_say(s, chat, "details_done"))
         return
     if len(t.split()) >= 6:     # a longer message is most likely a requirement in their own words
         chat["requirement"] = raw[:1500]
@@ -896,10 +1172,39 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         await out.text(_say(s, chat, "pick_service"))
         return
     chat["misses"] = int(chat.get("misses") or 0) + 1
+    chat["last_miss"] = {"text": raw[:500], "at": iso()}
+    await _event(chat, "not_understood", text=raw[:500])
     if chat["misses"] >= 3:
         await _handoff(chat, s, out, f"ChatPilot could not understand: \"{raw[:200]}\"")
         return
-    await out.text(_say(s, chat, "not_understood"))
+    await out.text(_with_options(s, chat, _say(s, chat, "not_understood")))
+
+
+async def _perform(chat: dict, s: dict, out: Outbox, meaning: dict, raw: str, step: str) -> None:
+    """Do what a message was understood to ask for."""
+    intent = meaning["intent"]
+    if meaning.get("service"):
+        chat["service"] = meaning["service"]
+    chat["misses"] = 0
+    await _auto_learn(chat, s, meaning)
+    if intent == "team":
+        if next_detail(chat, s, "team") and s["details_when"] == "start":
+            await _ask_for(chat, s, out, "team")
+        else:
+            await _handoff(chat, s, out, f"Asked to talk to the team: \"{raw[:200]}\"")
+    elif intent in ("quote", "checklist"):
+        await _ask_for(chat, s, out, intent)
+    elif intent == "requirement":
+        chat["requirement"] = raw[:1500]
+        await _ask_for(chat, s, out, "requirement")
+    elif intent == "menu":
+        chat["step"], chat["purpose"] = "idle", None
+        await out.text(_say(s, chat, "welcome") if step == "new" else menu_text(s))
+        chat["welcomed"] = True
+    elif intent == "answer":
+        await out.text(_with_options(s, chat, fill(meaning.get("answer") or "", firm_name=s.get("firm_name") or "our office")))
+        if step == "new":
+            chat["step"] = "idle"
 
 
 # ── receiving a message ───────────────────────────────────────────────────
@@ -917,7 +1222,7 @@ async def _safe_handle(**kw) -> None:
 
 
 async def handle_message(*, session_id: str, jid: str, message_id: str, text: str, sender_phone: Optional[str] = None,
-                         sender_name: Optional[str] = None) -> Optional[dict]:
+                         sender_name: Optional[str] = None, quoted_text: Optional[str] = None) -> Optional[dict]:
     if not jid or jid.endswith("@g.us") or jid.endswith("@broadcast") or jid.endswith("@newsletter") or not str(text or "").strip():
         return None
     s = await load_settings()
@@ -954,6 +1259,7 @@ async def handle_message(*, session_id: str, jid: str, message_id: str, text: st
     if len(recent) >= MAX_PER_HOUR:
         return None
     out = Outbox(session_id, jid)
+    chat["_quoted"] = quoted_text
     try:
         await converse(chat, s, text, out)
     finally:
@@ -963,6 +1269,7 @@ async def handle_message(*, session_id: str, jid: str, message_id: str, text: st
         chat["seen_ids"] = ([*(chat.get("seen_ids") or []), message_id] if message_id else chat.get("seen_ids") or [])[-30:]
         chat["sent_times"] = (recent + [iso() for _ in out.sent])[-MAX_PER_HOUR * 2:]
         chat["replies"] = int(chat.get("replies") or 0) + len(out.sent)
+        chat.pop("_quoted", None)
         await db[CHATS].update_one({"id": chat_id}, {"$set": chat}, upsert=True)
     return {"chat": chat, "sent": out.sent}
 
@@ -1119,6 +1426,69 @@ async def send_checklist(body: SendChecklistBody, current_user: User = Depends(g
     await db[EVENTS].insert_one({"id": uuid.uuid4().hex, "chat_id": f"{session_id}|{jid}", "kind": "checklist_sent", "at": iso(),
                                  "phone": digits, "service": svc["name"], "by": current_user.id})
     return {"ok": True, "to": digits, "service": svc["name"]}
+
+
+class TeachBody(BaseModel):
+    phrase: str = Field(..., min_length=1, max_length=600)
+    meaning: Dict[str, Any]
+
+
+@router.get("/learning")
+async def get_learning(current_user: User = Depends(get_current_user)):
+    """What ChatPilot has learned, and the recent messages it did not understand (to teach it)."""
+    _need_view(current_user)
+    from backend import assistant_learning as al
+
+    learned = await al.list_learned("chatpilot")
+    taught = {r["norm"] for r in learned}
+    since = iso(now() - timedelta(days=60))
+    rows = await db[EVENTS].find({"kind": "not_understood", "at": {"$gte": since}}, {"_id": 0, "text": 1, "at": 1, "phone": 1, "name": 1}) \
+        .sort("at", -1).to_list(500)
+    unknown: Dict[str, dict] = {}
+    for r in rows:
+        n = al.norm(r.get("text"))
+        if not n or n in taught or any(al.similarity(n, x) >= 0.82 for x in taught):
+            continue
+        u = unknown.setdefault(n, {"text": r.get("text"), "count": 0, "last_at": r.get("at"), "from": r.get("name") or r.get("phone")})
+        u["count"] += 1
+    return {"learned": learned, "unknown": list(unknown.values())[:100], "intents": list(LEARN_INTENTS)}
+
+
+@router.post("/learning")
+async def teach(body: TeachBody, current_user: User = Depends(get_current_user)):
+    """Teach ChatPilot what a wording means. It is used from the next message on."""
+    _need_view(current_user)
+    from backend import assistant_learning as al
+
+    m = body.meaning or {}
+    intent = m.get("intent")
+    if intent not in LEARN_INTENTS:
+        raise HTTPException(400, "Choose what the message means.")
+    meaning: Dict[str, Any] = {"intent": intent}
+    if intent in ("checklist", "quote") and m.get("service"):
+        s = await load_settings()
+        if not any(x["name"] == m["service"] for x in s["services"]):
+            raise HTTPException(400, "That service is not in the list.")
+        meaning["service"] = m["service"]
+    if intent == "answer":
+        ans = str(m.get("answer") or "").strip()
+        if not ans:
+            raise HTTPException(400, "Write the answer to send.")
+        meaning["answer"] = ans[:1500]
+    row = await al.learn("chatpilot", body.phrase, meaning, source="team", by=getattr(current_user, "full_name", None) or current_user.id)
+    if not row:
+        raise HTTPException(400, "That message is too long or empty.")
+    return {"learned": row}
+
+
+@router.delete("/learning/{learning_id}")
+async def unlearn(learning_id: str, current_user: User = Depends(get_current_user)):
+    _need_view(current_user)
+    from backend import assistant_learning as al
+
+    if not await al.forget(learning_id, scope="chatpilot"):
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
 
 
 class ChatEdit(BaseModel):

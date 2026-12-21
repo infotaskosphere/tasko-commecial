@@ -72,7 +72,10 @@ function describeOther(m) {
       ? `\nhttps://maps.google.com/?q=${loc.degreesLatitude},${loc.degreesLongitude}` : "";
     return `📍 ${m.liveLocationMessage ? "Live location" : "Location"}${where ? ": " + where : ""}${link}`;
   }
-  if (m.contactMessage) return `👤 Contact: ${clean(m.contactMessage.displayName) || "shared contact"}`;
+  if (m.contactMessage) {
+    const tel = (String(m.contactMessage.vcard || "").match(/TEL[^:]*:([+\d][\d\s-]{6,})/i) || [])[1];
+    return `👤 Contact: ${clean(m.contactMessage.displayName) || "shared contact"}${tel ? ` ${tel.trim()}` : ""}`;
+  }
   if (m.contactsArrayMessage) {
     const names = (m.contactsArrayMessage.contacts || []).map((c) => clean(c.displayName)).filter(Boolean);
     return `👤 Contacts: ${names.join(", ") || clean(m.contactsArrayMessage.displayName) || "shared contacts"}`;
@@ -123,4 +126,21 @@ function classify(message) {
   return { skip: false, viewOnce: false, mediaType: null, mediaMsg: null, unknown: keys, text: "[This type of message cannot be shown in the Hub]" };
 }
 
-module.exports = { classify, unwrap };
+/** The message a reply quotes ("reply to" in WhatsApp), and whether it was forwarded. */
+function contextOf(message) {
+  const { content: m } = unwrap(message);
+  if (!m || typeof m !== "object") return { quotedText: null, quotedId: null, forwarded: false };
+  let ctx = null;
+  for (const v of Object.values(m)) {
+    if (v && typeof v === "object" && v.contextInfo) { ctx = v.contextInfo; break; }
+  }
+  if (!ctx) return { quotedText: null, quotedId: null, forwarded: false };
+  let quotedText = null;
+  if (ctx.quotedMessage) {
+    const q = unwrap(ctx.quotedMessage).content || {};
+    quotedText = textOf(q) || clean(Object.values(q).find((x) => x && typeof x === "object" && x.caption)?.caption) || null;
+  }
+  return { quotedText: quotedText ? quotedText.slice(0, 1000) : null, quotedId: ctx.stanzaId || null, forwarded: !!ctx.isForwarded };
+}
+
+module.exports = { classify, unwrap, contextOf };

@@ -139,7 +139,7 @@ function ReqCard({ r, isAdmin, onDone, onFind }) {
               c.locked
                 ? <FileRow key={c.file_id || Math.random()} name="Admin-only file" meta="Only an Admin can choose this" locked />
                 : <FileRow key={c.file_id} name={c.name} path={c.path} meta={size(c.size)} onPick={() => setSel(c.file_id)} radio={sel === c.file_id} picked={sel === c.file_id}
-                    tone={c.tier === 'admin' ? 'red' : 'green'} chip={c.file_id === r.suggested_file_id ? 'Best match' : c.tier === 'admin' ? 'Admin only' : undefined} />
+                    tone={c.tier === 'admin' ? 'red' : 'green'} chip={c.learned ? `Learned${c.learned_times > 1 ? ` · sent ${c.learned_times}×` : ''}` : c.file_id === r.suggested_file_id ? 'Best match' : c.tier === 'admin' ? 'Admin only' : undefined} />
             ))}
             {shown.length > 1 && !sel && <p className="text-xs text-slate-500">More than one file fits. Choose the right one.</p>}
           </div>
@@ -167,6 +167,7 @@ function ReqCard({ r, isAdmin, onDone, onFind }) {
             <Btn icon={Search} disabled={!!busy} onClick={() => onFind(r, (f) => { setExtra(f); setSel(f.file_id); })}>{shown.length ? 'Choose another file' : 'Pick a file from Drive'}</Btn>
             {!r.replied_at && <Btn disabled={!!busy} busy={busy === 'reply'} onClick={() => act('reply', () => send('post', `/requests/${r.id}/reply`, {}), 'Reply sent to the group.')}>Reply: we will share it shortly</Btn>}
             <Btn busy={busy === 'ignore'} disabled={!!busy} onClick={() => act('ignore', () => send('post', `/requests/${r.id}/ignore`))}>Ignore</Btn>
+            <Btn busy={busy === 'notreq'} disabled={!!busy} onClick={() => act('notreq', () => send('post', `/requests/${r.id}/ignore`, { not_request: true }), 'Learned: messages like this will not be picked up again.')}>Not a request</Btn>
           </>
         )}
       </div>
