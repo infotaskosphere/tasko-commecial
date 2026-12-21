@@ -437,7 +437,8 @@ public static class TsTok {
       return list.ToArray();
     }
     IntPtr p;                                              // a classic CSP: CRYPT_VERIFYCONTEXT | CRYPT_SILENT
-    if (!CryptAcquireContextW(out p, null, provider, provType, 0xF0000040)) return null;
+    if (!CryptAcquireContextW(out p, null, provider, provType, 0xF0000040)
+        && !CryptAcquireContextW(out p, null, provider, provType, 0xF0000000)) return null;   // some CSPs refuse SILENT
     try {
       byte[] data = new byte[1024];
       uint flags = 1;                                      // CRYPT_FIRST, then CRYPT_NEXT
@@ -459,6 +460,7 @@ $software = @('Microsoft Software Key Storage Provider','Microsoft Enhanced Cryp
   'Microsoft Enhanced DSS and Diffie-Hellman Cryptographic Provider','Microsoft Platform Crypto Provider')
 $asked = @{}
 $out = @()
+$seenProv = @{}
 $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', 'CurrentUser')
 $store.Open('ReadOnly')
 foreach ($c in $store.Certificates) {
@@ -468,10 +470,13 @@ foreach ($c in $store.Certificates) {
   $key = $k[1] + '|' + $k[2]
   if (-not $asked.ContainsKey($key)) { $asked[$key] = [TsTok]::Containers($k[1], [uint32]$k[2]) }
   $have = $asked[$key]
+  if (-not $seenProv.ContainsKey($key)) { $seenProv[$key] = [PSCustomObject]@{ provider = $k[1]; type = $k[2]; asked = ($have -ne $null); containers = $(if ($have -eq $null) { -1 } else { @($have).Count }); certs = 0; matched = 0 } }
+  $seenProv[$key].certs++
   if ($have -eq $null) { continue }
   $match = $false
   foreach ($n in $have) { if ($n -eq $k[0] -or $n.EndsWith('\' + $k[0]) -or $k[0].EndsWith('\' + $n)) { $match = $true; break } }
   if (-not $match) { continue }
+  $seenProv[$key].matched++
   $out += [PSCustomObject]@{
     subject = $c.Subject; issuer = $c.Issuer; serialNumber = $c.SerialNumber
     notBefore = $c.NotBefore.ToString('yyyy-MM-dd'); notAfter = $c.NotAfter.ToString('yyyy-MM-dd')
@@ -479,7 +484,9 @@ foreach ($c in $store.Certificates) {
   }
 }
 $store.Close()
-if ($out.Count -gt 0) { $out | ConvertTo-Json -Compress -Depth 3 } else { Write-Output '[]' }
+# The certificates, and which token providers could be asked (no names, keys or numbers): this tells why a token
+# that is plugged in was not found.
+[PSCustomObject]@{ certs = @($out); providers = @($seenProv.Values) } | ConvertTo-Json -Compress -Depth 4
 `;
 
 // ── Temp file paths ───────────────────────────────────────────────────────────
@@ -519,6 +526,20 @@ function writePsFiles() {
   try { fs.writeFileSync(PS_FILE_SCINFO, '\uFEFF' + PS_SCINFO,         'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_PRESENT, '\uFEFF' + PS_TOKEN_PRESENT,  'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_ON_TOKEN, '\uFEFF' + PS_ON_TOKEN,  'utf8'); } catch {}
+}
+
+let lastProbe = null;                // which token providers answered (for "why isn't my token found")
+
+/** The on-token script answers { certs, providers }. */
+function runOnToken() {
+  try {
+    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', PS_FILE_ON_TOKEN],
+      { timeout: 20000, windowsHide: true }).toString().trim();
+    const o = JSON.parse(out || '{}');
+    if (Array.isArray(o)) return o;                       // an older script answered a plain list
+    lastProbe = { at: new Date().toISOString(), providers: [].concat(o.providers || []) };
+    return [].concat(o.certs || []);
+  } catch { return []; }
 }
 
 function runPs(file, timeoutMs = 10000) {
@@ -586,8 +607,17 @@ function parseCertutilText(out, source) {
 function parseDistinguishedName(dn) {
   if (!dn) return {};
   const fields = {};
-  // Try structured DN first
-  const parts = dn.split(/,\s*(?=[A-Z]{1,15}=)/);
+  // Split on the commas between attributes: not inside "quoted" values, and before a key such as E=, Phone=,
+  // PostalCode= or OID.2.5.4.65= (keys of any case; Indian DSCs use several mixed-case ones).
+  const parts = [];
+  let cur = '', quoted = false;
+  for (let i = 0; i < dn.length; i++) {
+    const ch = dn[i];
+    if (ch === '"') quoted = !quoted;
+    if ((ch === ',' || ch === '+') && !quoted && /^\s*[A-Za-z][A-Za-z0-9.]{0,40}=/.test(dn.slice(i + 1))) { parts.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur) parts.push(cur);
   for (const part of parts) {
     const eq  = part.indexOf('=');
     if (eq === -1) continue;
@@ -625,6 +655,11 @@ function parseCertEntry(entry) {
   const ou    = subj.OU  || '';
   const loc   = subj.L   || '';
   const st    = subj.ST  || subj.S || '';
+  // Indian DSCs (CCA rules) keep the mobile number only as a SHA-256 hash: it can't be read back, but a typed number
+  // can be checked against it.
+  const phoneHash = (subj.PHONE || subj.TELEPHONENUMBER || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+  const postal = subj.POSTALCODE || subj['OID.2.5.4.17'] || '';
+  const title  = subj.T || subj.TITLE || '';
 
   // Extract PAN from CN — common in Indian DSCs: "ABCDE1234F-FIRSTNAME LASTNAME"
   let name = cn;
@@ -652,6 +687,9 @@ function parseCertEntry(entry) {
     state:          st || null,
     locality:       loc || null,
     pan:            pan || null,
+    phone_hash:     phoneHash.length === 64 ? phoneHash : null,
+    postal_code:    postal || null,
+    title:          title || null,
     serial_number:  entry.serialNumber || null,
     issue_date:     normDate(entry.notBefore),
     expiry_date:    normDate(entry.notAfter),
@@ -1142,7 +1180,7 @@ function pollCertStore() {
     // Ask the token itself which certificate is on it (on plugging in, then every 30 seconds in case it is swapped).
     if (!state.cert || Date.now() - lastOnTokenAt > ON_TOKEN_EVERY_MS) {
       lastOnTokenAt = Date.now();
-      const onToken = deduplicateCerts(runPs(PS_FILE_ON_TOKEN, 20000)).filter(isDscCandidate);
+      const onToken = deduplicateCerts(runOnToken()).filter(isDscCandidate);
       if (onToken.length) {
         state.certs = certsPerPerson(onToken);
         const best = selectBestCert(onToken);
@@ -1255,6 +1293,7 @@ function getStatus() {
   return {
     plugged:    state.plugged,
     cert:       state.cert,
+    probe:      lastProbe,
     certs:      state.plugged ? ((state.certs && state.certs.length) ? state.certs : (state.cert ? [state.cert] : [])) : [],
     reader:     state.reader,
     insertedAt: state.insertedAt,
@@ -1284,6 +1323,8 @@ function getAutofillFields() {
       pan:            cert.pan            || '',
       read_method:    cert.read_method    || '',
       uncertain:      !!cert.uncertain,
+      phone_hash:     cert.phone_hash     || '',
+      postal_code:    cert.postal_code    || '',
     },
   };
 }
@@ -1292,11 +1333,11 @@ function getAutofillFields() {
 function readFromToken() {
   if (process.platform !== 'win32') return null;
   writePsFiles();
-  const onToken = deduplicateCerts(runPs(PS_FILE_ON_TOKEN, 20000)).filter(isDscCandidate);
+  const onToken = deduplicateCerts(runOnToken()).filter(isDscCandidate);
   if (!onToken.length) return null;
   const parsed = parseCertEntry(selectBestCert(onToken));
   return parsed.holder_name ? { ...parsed, uncertain: false, read_method: 'agent-on-token' } : null;
 }
 
 module.exports = { startWatcher, getStatus, getAutofillFields, readFromToken, _isDscCandidate: isDscCandidate, _tokenPresentScript: () => PS_TOKEN_PRESENT,
-  _onTokenScript: () => PS_ON_TOKEN, _onTokenFile: () => PS_FILE_ON_TOKEN, _writePsFiles: writePsFiles, _runPs: runPs };
+  _onTokenScript: () => PS_ON_TOKEN, _onTokenFile: () => PS_FILE_ON_TOKEN, _writePsFiles: writePsFiles, _runPs: runPs, _parseCertEntry: parseCertEntry };

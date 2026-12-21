@@ -187,6 +187,7 @@ class AgentDscPayload(BaseModel):
     plugged: bool = False
     cert: Optional[Dict[str, Any]] = None
     certs: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=20)   # every DSC plugged in (several tokens)
+    probe: Optional[Dict[str, Any]] = None             # which token providers answered (to see why a token is missed)
     reader: Optional[str] = None
     connected_at: Optional[str] = None
     disconnected_at: Optional[str] = None
@@ -519,6 +520,7 @@ async def push_dsc(
                     "dsc_cert": payload.cert,
                     "dsc_certs": payload.certs if payload.certs is not None else ([payload.cert] if payload.plugged and payload.cert else []),
                     "dsc_reader": payload.reader,
+                    "dsc_probe": payload.probe,
                     "dsc_updated_at": now,
                 }
             },

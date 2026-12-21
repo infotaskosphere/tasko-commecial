@@ -61,3 +61,17 @@ test('a token is noticed by its name or as an inserted smart card, not only by a
   assert.match(s, /m-\?token/);
   assert.match(s, /-notmatch '\(\?i\)reader'/);          // a card reader with nothing in it is not a token
 });
+
+test('an Indian DSC subject is read field by field: e-mail alone, mobile kept as its hash', () => {
+  const crypto = require('crypto');
+  const hash = crypto.createHash('sha256').update('9876543210').digest('hex');
+  const c = w._parseCertEntry({
+    subject: `CN=PRIYA PATEL, E=PRIYA@EXAMPLE.COM, Phone=${hash}, OID.2.5.4.65=7f32bb69367ca8ae, PostalCode=380015, S=Gujarat, C=IN`,
+    issuer: 'CN=PROXKey CA 2024, O=Proxkey', serialNumber: '72D8A1', notBefore: '2026-03-07', notAfter: '2029-03-07',
+  });
+  assert.equal(c.holder_name, 'PRIYA PATEL');
+  assert.equal(c.email, 'PRIYA@EXAMPLE.COM');            // before: "PRIYA@EXAMPLE.COM, Phone=..., OID..."
+  assert.equal(c.phone_hash, hash);
+  assert.equal(c.postal_code, '380015');
+  assert.equal(c.state, 'Gujarat');
+});

@@ -62,6 +62,31 @@ function dscAlreadyAdded(cert, list) {
   return (list || []).some((d) => (serial && normSerial(d.serial_number) === serial)
     || (name && expiry && normName(d.holder_name) === name && String(d.expiry_date || '').slice(0, 10) === expiry));
 }
+// The certificate's e-mail (the field once read with the next ones stuck to it: "a@b.com, Phone=...").
+const certEmail = (c) => (String(c?.email || '').match(/[^\s@,]+@[^\s@,]+\.[A-Za-z]{2,}/) || [''])[0].toLowerCase();
+// Indian DSCs keep the mobile number only as a SHA-256 hash: check a typed number against it.
+async function mobileMatchesHash(mobile, hash) {
+  const d = String(mobile || '').replace(/\D/g, '').slice(-10);
+  if (d.length !== 10 || !hash || !window.crypto?.subtle) return null;
+  for (const v of [d, `91${d}`, `+91${d}`, `0${d}`]) {
+    const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
+    if ([...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('') === hash) return true;
+  }
+  return false;
+}
+/** Every DSC plugged into this computer now: from the app directly, or from OneNexa when the browser can't reach it. */
+async function loadPluggedCerts() {
+  let d = null;
+  try {
+    const r = await fetch(`${DSC_AGENT_ENDPOINT}/dsc-status`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+    if (r.ok) d = await r.json();
+  } catch { /* blocked or not running */ }
+  if (!d?.plugged) {
+    try { d = (await api.get('/desktop/my-dsc', { _silent: true, timeout: 8000 })).data; } catch { /* nothing */ }
+  }
+  if (!d?.plugged) return [];
+  return ((d.certs && d.certs.length) ? d.certs : (d.cert ? [d.cert] : [])).filter((c) => c?.holder_name);
+}
 const agentCertKey = (c) => (c ? `agent:${normSerial(c.serial_number) || `${normName(c.holder_name)}|${String(c.expiry_date || '').slice(0, 10)}`}` : '');
 function agentCertSeen(c) {
   try { return JSON.parse(localStorage.getItem(USB_SEEN_KEY) || '[]').includes(agentCertKey(c)); } catch { return false; }
@@ -403,6 +428,15 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
   });
 
   const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
+  const [plugged,    setPlugged]    = useState([]);      // every DSC plugged in now (several tokens: choose whose)
+  const [phoneHash,  setPhoneHash]  = useState(null);    // the certificate's mobile, as a hash
+  const [mobileOk,   setMobileOk]   = useState(null);    // the typed mobile matches the certificate: true / false / null
+  useEffect(() => { let live = true; loadPluggedCerts().then((l) => { if (live) setPlugged(l); }); return () => { live = false; }; }, []);
+  useEffect(() => {
+    let live = true;
+    mobileMatchesHash(form.mobile, phoneHash).then((v) => { if (live) setMobileOk(v); }).catch(() => {});
+    return () => { live = false; };
+  }, [form.mobile, phoneHash]);
 
   // "Other" entity type → user types a custom entity name.
   const isOtherEntity = form.entity_type === 'other';
@@ -440,8 +474,10 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
 
   // ── v5: Apply structured autofill from /dsc-autofill (direct field mapping) ──
   const applyAutofill = (fields) => {
+    setPhoneHash(fields.phone_hash || null);
     setForm(prev => ({
       ...prev,
+      email:           certEmail(fields) || prev.email,
       holder_name:     fields.holder_name     || prev.holder_name,
       serial_number:   fields.serial_number   || prev.serial_number,
       issue_date:      fields.issue_date      || prev.issue_date,
@@ -451,7 +487,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
       notes: [
         prev.notes,
         fields.issuer ? `Issuer: ${fields.issuer}` : null,
-        fields.email  ? `Email: ${fields.email}`   : null,
+        
         fields.pan    ? `PAN: ${fields.pan}`        : null,
       ].filter(Boolean).join('\n'),
     }));
@@ -465,9 +501,12 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
     if (agentCert?.holder_name) { applyCert(agentCert); setAutoFillDone(true); }
   }, [agentCert]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const applyCert = (cert) => {
+  const applyCert = (cert, { replace = false } = {}) => {
+    setPhoneHash(cert.phone_hash || null);
     setForm(prev => ({
       ...prev,
+      ...(replace ? { mobile: '', notes: '' } : {}),
+      email:           certEmail(cert) || (replace ? '' : prev.email),
       holder_name:     cert.holder_name                             || prev.holder_name,
       serial_number:   cert.serial_number                           || prev.serial_number,
       issue_date:      cert.issue_date                              || prev.issue_date,
@@ -475,9 +514,9 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
       associated_with: cert.associated_with || cert.organization    || prev.associated_with,
       dsc_type:        cert.dsc_type                                || prev.dsc_type,
       notes: [
-        prev.notes,
+        replace ? null : prev.notes,
         cert.issuer ? `Issuer: ${cert.issuer}` : null,
-        cert.email  ? `Email: ${cert.email}`   : null,
+        
         cert.pan    ? `PAN: ${cert.pan}`        : null,
       ].filter(Boolean).join('\n'),
     }));
@@ -984,6 +1023,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
                 {/* Holder Name — spans 2 cols */}
                 <div style={{ gridColumn: 'span 2' }}>
                   <label style={labelStyle}>Holder Name <span style={{ color: '#ef4444' }}>*</span></label>
+                  <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     style={{ ...inputStyle, fontSize: 13, fontWeight: 600, background: certFetched && form.holder_name ? (isDark ? 'rgba(16,185,129,0.08)' : '#f0fdf4') : inputBg, borderColor: certFetched && form.holder_name ? '#10b981' : inputBdr }}
                     placeholder="e.g. Rajesh Kumar Sharma"
@@ -991,6 +1031,25 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
                     onChange={e => set('holder_name', e.target.value)}
                     autoFocus={!certFetched}
                   />
+                  {plugged.length > 1 && (
+                    <select
+                      aria-label="Choose which plugged-in DSC to add"
+                      title="Several DSCs are plugged in: choose whose to add"
+                      style={{ ...inputStyle, width: 'auto', maxWidth: 220, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}
+                      value={Math.max(0, plugged.findIndex((c) => c.holder_name === form.holder_name && (!c.serial_number || c.serial_number === form.serial_number)))}
+                      onChange={(e) => { const c = plugged[Number(e.target.value)]; if (c) { applyCert(c, { replace: true }); setAutoFillDone(true); } }}
+                    >
+                      {plugged.map((c, i) => (
+                        <option key={`${c.serial_number || c.holder_name}-${i}`} value={i}>
+                          {c.holder_name}{c.expiry_date ? ` · to ${String(c.expiry_date).slice(0, 10)}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  </div>
+                  {plugged.length > 1 && (
+                    <p style={{ margin: '3px 0 0', fontSize: 10, color: labelClr }}>{plugged.length} DSCs are plugged in. Choose whose to add; add the next one after saving.</p>
+                  )}
                 </div>
                 <div>
                   <label style={labelStyle}>DSC Type</label>
@@ -1138,6 +1197,9 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
                   {form.mobile && form.mobile.replace(/\D/g,'').length < 10 && (
                     <p style={{ margin: '3px 0 0', fontSize: 10, color: '#f97316' }}>Enter a valid 10-digit number</p>
                   )}
+                  {mobileOk === true && <p style={{ margin: '3px 0 0', fontSize: 10, color: '#10b981', fontWeight: 700 }}>✓ Matches the mobile number in the certificate</p>}
+                  {mobileOk === false && <p style={{ margin: '3px 0 0', fontSize: 10, color: '#f97316' }}>Not the mobile number in the certificate (the certificate keeps it in coded form, so it can't be filled in)</p>}
+                  {phoneHash && !form.mobile && <p style={{ margin: '3px 0 0', fontSize: 10, color: labelClr }}>Type the holder's mobile: it will be checked against the certificate.</p>}
                   <p style={{ margin: '3px 0 0', fontSize: 10, color: labelClr }}>Used to send WhatsApp alerts directly</p>
                 </div>
                 <div>
