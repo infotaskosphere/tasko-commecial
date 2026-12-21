@@ -48,4 +48,26 @@ function request(method, path, body, token, opts = {}) {
   });
 }
 
-module.exports = { post, get, request, setOnUnauthorized };
+/** A file download: resolves { status, headers, data } with the raw bytes. */
+function getBinary(path, token, opts = {}) {
+  return new Promise((resolve, reject) => {
+    let baseUrl = config.BACKEND_URL;
+    if (!baseUrl.startsWith('http')) baseUrl = 'https://' + baseUrl;
+    const url = new URL(path, baseUrl);
+    const isHttps = url.protocol === 'https:';
+    const req = (isHttps ? https : http).request({
+      hostname: url.hostname, port: url.port || (isHttps ? 443 : 80), path: url.pathname + (url.search || ''), method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }, (res) => {
+      if (res.statusCode === 401 && token && onUnauthorized) { try { onUnauthorized(); } catch {} }
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.setTimeout(opts.timeoutMs || 120000, () => { req.destroy(new Error('Request timeout')); });
+    req.end();
+  });
+}
+
+module.exports = { post, get, request, getBinary, setOnUnauthorized };

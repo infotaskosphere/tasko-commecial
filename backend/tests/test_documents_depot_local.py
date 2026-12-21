@@ -365,3 +365,54 @@ def test_only_changed_files_are_sent_after_the_whole_list(api, env):
                     headers=AG(env)).json()["want_index"] is True
     assert api.post("/api/desktop/depot-share/index-changes", json={"agent_id": AGENT, "folder_label": "E:\\Other"},
                     headers=AG(env)).json()["want_index"] is True
+
+
+def test_whatsapp_media_moves_to_the_office_computer_and_comes_back_when_opened(api, env):
+    """The database is small: WhatsApp photos go to the office computer, and are removed from the database only once
+    the computer has an exact copy. Opening one later asks the computer to send it up."""
+    import hashlib
+    from backend import file_store, whatsapp_hub
+
+    share(api, env)
+    api.put("/api/documents-depot/local", json={"agent_id": AGENT}, headers=H(env))
+    data = b"\x89PNG photo from the client"
+    name = "wa_local_session__MSGPHOTO1.png"
+    tok = set_authenticated_company(CO)
+    try:
+        run(file_store.put_file(data, name=name, content_type="image/png", company_id=CO, kind="wa_media", session_id=SESSION, message_id="MSGPHOTO1"))
+        run(env[1].whatsapp_hub_messages.insert_one({"company_id": CO, "session_id": SESSION, "message_id": "MSGPHOTO1",
+                                                    "media_ref": {"name": name, "mime": "image/png", "size": len(data)}}))
+    finally:
+        reset_authenticated_company(tok)
+    out = poll(api, env).json()
+    assert [m["name"] for m in out.get("media_out", [])] == [name]
+    # Only the office computer may take it.
+    assert api.get(f"/api/desktop/depot-share/media/{name}?agent_id={STAFF_AGENT}", headers=H(env, "viewer")).status_code in (403, 404)
+    got = api.get(f"/api/desktop/depot-share/media/{name}?agent_id={AGENT}", headers=AG(env))
+    assert got.status_code == 200 and got.content == data
+    sha = hashlib.sha256(data).hexdigest()
+    # A damaged copy is refused and nothing is removed.
+    bad = api.post(f"/api/desktop/depot-share/media/{name}/kept", json={"agent_id": AGENT, "sha256": "0" * 64}, headers=AG(env))
+    assert bad.status_code == 409
+    ok = api.post(f"/api/desktop/depot-share/media/{name}/kept", json={"agent_id": AGENT, "sha256": sha}, headers=AG(env))
+    assert ok.status_code == 200 and ok.json()["removed"] is True
+    assert poll(api, env).json()["media_out"] == []
+    msg = run(env[1].whatsapp_hub_messages.find_one({"message_id": "MSGPHOTO1"}))
+    assert msg["media_ref"]["where"] == "computer"
+    # Someone opens the photo: the computer is asked, sends it up, and it is shown.
+    tok = set_authenticated_company(CO)
+    try:
+        assert run(file_store.get_file(name, company_id=CO, kind="wa_media")) is None
+        from backend.dependencies import db as tdb
+        run(tdb.wa_media_requests.update_one({"name": name}, {"$set": {"name": name, "status": "waiting"}}, upsert=True))
+    finally:
+        reset_authenticated_company(tok)
+    assert poll(api, env).json()["media_in"] == [name]
+    import base64
+    up = api.post(f"/api/desktop/depot-share/media/{name}/upload", json={"agent_id": AGENT, "data_b64": base64.b64encode(data).decode(),
+                                                                       "content_type": "image/png"}, headers=AG(env))
+    assert up.status_code == 200, up.text
+    run(env[1].whatsapp_sessions.update_one({"session_id": SESSION}, {"$set": {"session_id": SESSION, "company_id": CO}}, upsert=True))
+    url = whatsapp_hub._signed_media_url(SESSION, name)
+    shown = api.get("/api" + url)
+    assert shown.status_code == 200 and shown.content == data

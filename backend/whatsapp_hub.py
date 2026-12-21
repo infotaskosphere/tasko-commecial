@@ -989,6 +989,12 @@ async def _prune_media(company_id: Optional[str], force: bool = False) -> int:
     try:
         from backend import file_store
         cutoff = datetime.now(timezone.utc) - timedelta(days=_KEEP_MEDIA_DAYS)
+        try:                                   # an office computer keeps them: never remove a file it has not copied yet
+            from backend.documents_depot_local import selected_computer
+            if await selected_computer():
+                cutoff = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        except Exception:
+            pass
         names = await file_store.prune_files(_MEDIA_KIND, company_id=company_id or None, older_than=cutoff, max_total_bytes=_MEDIA_TOTAL_CAP)
         for i in range(0, len(names), 500):
             await _db()["whatsapp_hub_messages"].update_many(
@@ -1030,6 +1036,10 @@ async def hub_media(name: str, s: str, e: int, sig: str):
     company_id = await _scope_webhook_to_session_company(s)
     from backend import file_store
     found = await file_store.get_file(name, company_id=company_id or None, kind=_MEDIA_KIND)
+    if not found:
+        # Moved to the office computer: it sends the file up when asked.
+        from backend.documents_depot_local import media_from_computer
+        found = await media_from_computer(name, company_id or None)
     if not found:
         raise HTTPException(404, "Not found")
     data, meta = found

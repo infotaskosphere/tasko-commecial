@@ -23,6 +23,7 @@ import hashlib
 import logging
 import mimetypes
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -354,8 +355,155 @@ async def agent_poll(request: Request, agent_id: str = Query(...), sharing: int 
     for r in rows:
         await db.depot_local_fetches.update_one({"id": r["id"]}, {"$set": {"status": "delivered", "delivered_at": now}})
     want_index = bool(sharing) and not (comp or {}).get("last_index_at")
-    return {"success": True, "fetches": [{"id": r["id"], "rel": r["rel"], "max_bytes": r["max_bytes"]} for r in rows], "want_index": want_index,
-            "share_allowed": True}
+    out = {"success": True, "fetches": [{"id": r["id"], "rel": r["rel"], "max_bytes": r["max_bytes"]} for r in rows], "want_index": want_index,
+           "share_allowed": True}
+    if await _is_media_computer(agent_id):
+        out.update(await _media_work(agent_id, _company_of(current_user)))
+    return out
+
+
+# ── WhatsApp media kept on the office computer ─────────────────────────────
+# The database is small (512 MB on the free plan) and WhatsApp photos and files took most of it. The office computer
+# (the one chosen in Documents Depot) keeps them instead: it copies each file down, and only once it has confirmed an
+# exact copy (same SHA-256) is the database's copy removed. Opening an older photo in OneNexa asks that computer to send
+# it up again; that copy is kept for a day.
+MEDIA_KIND = "wa_media"
+MEDIA_CACHE_KIND = "wa_media_cache"
+MEDIA_BATCH = 5
+MEDIA_CACHE_DAYS = 1
+MEDIA_CACHE_CAP = 40 * 1024 * 1024
+
+
+def _company_of(user: User) -> Optional[str]:
+    return str(getattr(user, "company_id", "") or "") or None
+
+
+async def _is_media_computer(agent_id: str) -> bool:
+    comp = await selected_computer()
+    return bool(comp and comp.get("agent_id") == agent_id and comp.get("owner_is_admin"))
+
+
+async def _media_work(agent_id: str, company_id: Optional[str]) -> dict:
+    from backend import file_store
+    try:
+        out = [{"name": f["name"], "size": f["length"]}
+               for f in await file_store.list_files(MEDIA_KIND, company_id=company_id, limit=MEDIA_BATCH, skip_meta={"avatar": True})]
+    except Exception:
+        logger.warning("WA media: could not list files to move", exc_info=True)
+        out = []
+    wanted = await db.wa_media_requests.find({"status": "waiting"}, {"_id": 0, "name": 1}).to_list(10)
+    return {"media_out": out, "media_in": [w["name"] for w in wanted]}
+
+
+async def _media_agent(request: Request, current_user: User, agent_id: str) -> None:
+    await _this_computer(request, current_user, agent_id)
+    if not depot.is_admin(current_user) or not await _is_media_computer(agent_id):
+        raise HTTPException(403, "Only the office computer keeps WhatsApp files.")
+
+
+def _media_name(name: str) -> str:
+    if not re.fullmatch(r"[\w.\-]{1,200}", name or ""):
+        raise HTTPException(404, "Not found")
+    return name
+
+
+@desktop_router.get("/depot-share/media/{name}")
+async def agent_media_get(request: Request, name: str, agent_id: str = Query(...), current_user: User = Depends(get_current_user)):
+    """The office computer copies a WhatsApp file down."""
+    from fastapi.responses import Response
+    from backend import file_store
+    await _media_agent(request, current_user, agent_id)
+    found = await file_store.get_file(_media_name(name), company_id=_company_of(current_user), kind=MEDIA_KIND)
+    if not found:
+        raise HTTPException(404, "Not found")
+    data, meta = found
+    return Response(content=data, media_type="application/octet-stream",
+                    headers={"X-Sha256": hashlib.sha256(data).hexdigest(), "X-Content-Type": str(meta.get("content_type") or "")})
+
+
+class MediaKeptIn(BaseModel):
+    agent_id: str
+    sha256: str = Field(min_length=64, max_length=64)
+
+
+@desktop_router.post("/depot-share/media/{name}/kept")
+async def agent_media_kept(request: Request, name: str, body: MediaKeptIn, current_user: User = Depends(get_current_user)):
+    """The office computer has saved the file: if the copy is exact, remove the database's copy."""
+    from backend import file_store
+    await _media_agent(request, current_user, body.agent_id)
+    company_id = _company_of(current_user)
+    found = await file_store.get_file(_media_name(name), company_id=company_id, kind=MEDIA_KIND)
+    if not found:
+        return {"success": True, "removed": False}
+    data, meta = found
+    if hashlib.sha256(data).hexdigest() != body.sha256.lower():
+        raise HTTPException(409, "The saved copy is not the same file. It stays in the database.")
+    await db.whatsapp_hub_messages.update_many({"media_ref.name": name}, {"$set": {
+        "media_ref.where": "computer", "media_ref.agent_id": body.agent_id, "media_ref.mime": meta.get("content_type"),
+        "media_ref.size": len(data)}})
+    await file_store.delete_files([name], company_id=company_id, kind=MEDIA_KIND)
+    return {"success": True, "removed": True}
+
+
+class MediaUploadIn(BaseModel):
+    agent_id: str
+    data_b64: str = Field(max_length=24 * 1024 * 1024)
+    content_type: str = Field(default="application/octet-stream", max_length=120)
+
+
+@desktop_router.post("/depot-share/media/{name}/upload")
+async def agent_media_upload(request: Request, name: str, body: MediaUploadIn, current_user: User = Depends(get_current_user)):
+    """The office computer sends up a file someone opened in OneNexa: kept for a day."""
+    import base64
+    from backend import file_store
+    await _media_agent(request, current_user, body.agent_id)
+    try:
+        data = base64.b64decode(body.data_b64, validate=True)
+    except Exception:
+        raise HTTPException(400, "Not a file.")
+    company_id = _company_of(current_user)
+    await file_store.put_file(data, name=_media_name(name), content_type=body.content_type, company_id=company_id, kind=MEDIA_CACHE_KIND)
+    await db.wa_media_requests.update_many({"name": name}, {"$set": {"status": "done", "done_at": depot.now_iso()}})
+    try:
+        await file_store.prune_files(MEDIA_CACHE_KIND, company_id=company_id, older_than=_now() - timedelta(days=MEDIA_CACHE_DAYS),
+                                     max_total_bytes=MEDIA_CACHE_CAP)
+    except Exception:
+        pass
+    return {"success": True}
+
+
+class MediaMissingIn(BaseModel):
+    agent_id: str
+
+
+@desktop_router.post("/depot-share/media/{name}/missing")
+async def agent_media_missing(request: Request, name: str, body: MediaMissingIn, current_user: User = Depends(get_current_user)):
+    await _media_agent(request, current_user, body.agent_id)
+    await db.wa_media_requests.update_many({"name": _media_name(name)}, {"$set": {"status": "missing", "done_at": depot.now_iso()}})
+    return {"success": True}
+
+
+async def media_from_computer(name: str, company_id: Optional[str], wait_seconds: float = 30.0) -> Optional[tuple]:
+    """A WhatsApp file kept on the office computer: ask for it and wait (the computer checks every 15 seconds)."""
+    import asyncio
+    from backend import file_store
+    found = await file_store.get_file(name, company_id=company_id, kind=MEDIA_CACHE_KIND)
+    if found:
+        return found
+    msg = await db.whatsapp_hub_messages.find_one({"media_ref.name": name, "media_ref.where": "computer"}, {"_id": 0, "media_ref": 1})
+    if not msg:
+        return None
+    await db.wa_media_requests.update_one({"name": name}, {"$set": {"name": name, "status": "waiting", "asked_at": depot.now_iso()}}, upsert=True)
+    end = time.monotonic() + wait_seconds
+    while time.monotonic() < end:
+        await asyncio.sleep(1.5)
+        found = await file_store.get_file(name, company_id=company_id, kind=MEDIA_CACHE_KIND)
+        if found:
+            return found
+        req = await db.wa_media_requests.find_one({"name": name}, {"_id": 0, "status": 1})
+        if req and req.get("status") == "missing":
+            return None
+    raise HTTPException(503, "This file is kept on the office computer, which did not answer. Make sure it is on, then try again.")
 
 
 class IndexFile(BaseModel):

@@ -188,3 +188,32 @@ test('after the whole list, only new, changed or deleted files are sent', async 
   await share.pushIndex();
   assert.equal(api.calls.filter((c) => c[1] === '/api/desktop/depot-share/index-changes').length, 1);   // nothing changed
 });
+
+test('WhatsApp files are copied to this computer, checked, and sent up when someone opens one', async () => {
+  const crypto = require('crypto');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-media-'));
+  process.env.TASKOSPHERE_AGENT_MEDIA_DIR = dir;
+  const photo = Buffer.from('\x89PNG a client photo');
+  const sha = crypto.createHash('sha256').update(photo).digest('hex');
+  const api = fakeApi();
+  let n = 0;
+  api.get = async (p) => {
+    api.calls.push(['GET', p]);
+    n += 1;
+    if (n === 1) return { success: true, fetches: [], share_allowed: true, media_out: [{ name: 'S__PHOTO1.png', size: photo.length }, { name: '../evil.png' }] };
+    return { success: true, fetches: [], share_allowed: true, media_in: ['S__PHOTO1.png', 'S__GONE.png'] };
+  };
+  api.getBinary = async (p) => { api.calls.push(['BIN', p]); return { status: 200, headers: { 'x-sha256': sha, 'x-content-type': 'image/png' }, data: photo }; };
+  const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'a1', logger: { warn() {} } });
+  await share.poll();
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'S__PHOTO1.png')), photo);
+  const kept = api.calls.find((c) => c[1] === '/api/desktop/depot-share/media/S__PHOTO1.png/kept');
+  assert.equal(kept[2].sha256, sha);                       // the database copy goes only after an exact copy is here
+  assert.ok(!api.calls.some((c) => String(c[1]).includes('evil')));   // a name with a path in it is never used
+  await share.poll();
+  const up = api.calls.find((c) => c[1] === '/api/desktop/depot-share/media/S__PHOTO1.png/upload');
+  assert.equal(Buffer.from(up[2].data_b64, 'base64').toString(), photo.toString());
+  assert.equal(up[2].content_type, 'image/png');
+  assert.ok(api.calls.some((c) => c[1] === '/api/desktop/depot-share/media/S__GONE.png/missing'));
+  delete process.env.TASKOSPHERE_AGENT_MEDIA_DIR;
+});

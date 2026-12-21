@@ -130,3 +130,30 @@ async def prune_files(kind: str, *, company_id: Optional[str], older_than: datet
         else:
             await bucket.delete(ref)
     return [name for name, _ in doomed]
+
+
+async def list_files(kind: str, *, company_id: Optional[str], limit: int = 20, skip_meta: Optional[dict] = None) -> list[dict]:
+    """The oldest files of ``kind`` (name, length, metadata), leaving out those whose metadata has any of ``skip_meta``'s
+    key: value pairs, or whose message_id starts with "avatar:" when ``skip_meta`` asks for avatars={"avatar": True}."""
+    bucket = _bucket()
+    out: list[dict] = []
+    skip_avatars = bool((skip_meta or {}).get("avatar"))
+    if bucket is None:
+        folder = _dev_path("x", company_id, kind).parent
+        for path in sorted(folder.glob("*"), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []:
+            if path.name.endswith(".meta.json") or not path.is_file():
+                continue
+            meta_path = path.with_suffix(path.suffix + ".meta.json")
+            meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+            if skip_avatars and str(meta.get("message_id") or "").startswith("avatar:"):
+                continue
+            out.append({"name": path.name, "length": path.stat().st_size, "metadata": meta})
+            if len(out) >= limit:
+                break
+        return out
+    query: dict[str, Any] = {"metadata.kind": kind, "metadata.company_id": company_id}
+    if skip_avatars:
+        query["metadata.message_id"] = {"$not": {"$regex": "^avatar:"}}
+    async for doc in bucket.find(query).sort("uploadDate", 1).limit(limit):
+        out.append({"name": doc["filename"], "length": int(doc.get("length") or 0), "metadata": dict(doc.get("metadata") or {})})
+    return out

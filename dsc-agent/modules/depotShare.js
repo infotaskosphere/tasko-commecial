@@ -24,6 +24,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const secureStore = require('./secureStore');
 
@@ -119,6 +120,12 @@ function hashList(list) {
   h.update(list.capped ? 'capped' : '');
   return h.digest('hex');
 }
+
+/** Where this computer keeps WhatsApp photos and files: Documents\OneNexa WhatsApp Media. */
+function mediaFolder() {
+  return process.env.TASKOSPHERE_AGENT_MEDIA_DIR || path.join(os.homedir(), 'Documents', 'OneNexa WhatsApp Media');
+}
+function safeMediaName(n) { return /^[\w.\-]{1,200}$/.test(String(n || '')) && !String(n).startsWith('.') ? String(n) : null; }
 
 function create({ apiClient, getToken, agentId, logger = console }) {
   let timers = [];
@@ -245,6 +252,42 @@ function create({ apiClient, getToken, agentId, logger = console }) {
     return true;
   }
 
+  // ── WhatsApp photos and files kept on this computer (the office computer) ──
+  function mediaDir() { return mediaFolder(); }
+  async function keepMedia(res) {
+    const dir = mediaDir();
+    fs.mkdirSync(dir, { recursive: true });
+    for (const m of res.media_out || []) {                 // copy down, check, then OneNexa removes its copy
+      const name = safeMediaName(m.name);
+      if (!name) continue;
+      const r = await apiClient.getBinary(`/api/desktop/depot-share/media/${encodeURIComponent(name)}?agent_id=${encodeURIComponent(agentId)}`, getToken());
+      if (r.status !== 200 || !r.data.length) continue;
+      const sha = crypto.createHash('sha256').update(r.data).digest('hex');
+      if (r.headers['x-sha256'] && r.headers['x-sha256'] !== sha) continue;          // damaged on the way: try again later
+      const file = path.join(dir, name);
+      fs.writeFileSync(file + '.part', r.data);
+      fs.renameSync(file + '.part', file);
+      const again = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+      if (again !== sha) continue;
+      try { fs.writeFileSync(file + '.type', String(r.headers['x-content-type'] || '')); } catch { /* the type is only a hint */ }
+      await apiClient.post(`/api/desktop/depot-share/media/${encodeURIComponent(name)}/kept`, { agent_id: agentId, sha256: sha }, getToken());
+    }
+    for (const raw of res.media_in || []) {                // someone opened an older photo in OneNexa: send it up
+      const name = safeMediaName(raw);
+      if (!name) continue;
+      const file = path.join(dir, name);
+      if (!fs.existsSync(file)) {
+        await apiClient.post(`/api/desktop/depot-share/media/${encodeURIComponent(name)}/missing`, { agent_id: agentId }, getToken());
+        continue;
+      }
+      let type = 'application/octet-stream';
+      try { type = fs.readFileSync(file + '.type', 'utf8').trim() || type; } catch { /* unknown */ }
+      await apiClient.request('POST', `/api/desktop/depot-share/media/${encodeURIComponent(name)}/upload`, {
+        agent_id: agentId, data_b64: fs.readFileSync(file).toString('base64'), content_type: type,
+      }, getToken(), { timeoutMs: 180000 });
+    }
+  }
+
   async function poll() {
     if (!authed() || busy) return;
     busy = true;
@@ -256,6 +299,7 @@ function create({ apiClient, getToken, agentId, logger = console }) {
         try { await serve(f); } catch (e) { logger.warn('[depot-share] Could not send a file:', e.message); }
       }
       if (res && res.want_index) await pushIndex(true);
+      if (res && (res.media_out || res.media_in)) await keepMedia(res).catch((e) => logger.warn('[media] ' + e.message));
     } catch (e) {
       logger.warn('[depot-share] Could not check for file requests:', e.message);
     } finally {
@@ -351,4 +395,4 @@ function mount(app, { port, share }) {
   });
 }
 
-module.exports = { create, mount, listFolder, resolveInside, skipName, renderPage, NOT_ADMIN, _settingsFile: settingsFile };
+module.exports = { create, mount, listFolder, mediaFolder, resolveInside, skipName, renderPage, NOT_ADMIN, _settingsFile: settingsFile };
