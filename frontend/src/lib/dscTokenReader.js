@@ -1,3 +1,4 @@
+import { localAccessBlocked } from './desktopAgent';
 /**
  * dscTokenReader.js  — v2 (Fixed Chrome navigator.smartCard API shapes)
  * ─────────────────────────────────────────────────────────────────────────────
@@ -741,6 +742,13 @@ export async function diagnoseDscReader() {
   add('');
   const agentOk = await checkLocalAgent();
   add(`Local DSC agent (localhost:7432) reachable: ${agentOk}`);
+  if (!agentOk) {
+    let blocked = false;
+    try { blocked = await localAccessBlocked(); } catch { /* unknown */ }
+    add(blocked
+      ? '  -> Your browser is BLOCKING this site from reaching the app on this computer. Click the icon left of the address bar > Site settings > Local network access > Allow, then reload.'
+      : '  -> Check the Taskosphere icon is next to the clock (start Taskosphere Agent from the Start menu if not). If the browser asks to let this site reach apps on this device, choose Allow.');
+  }
 
   add('');
   add(`navigator.usb present: ${'usb' in navigator}`);

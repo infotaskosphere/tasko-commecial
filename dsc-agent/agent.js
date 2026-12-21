@@ -523,12 +523,18 @@ app.get('/dsc-autofill', (req, res) => {
 app.get('/read-dsc', async (req, res) => {
   const pin = (req.query.pin || '').trim();
   if (!pin) return res.status(400).json({ success: false, error: 'PIN is required' });
+  let pcscError = null;
   try {
     const cert = await readCertFromPcSc(pin);
-    res.json({ success: true, cert });
+    if (cert && cert.holder_name) return res.json({ success: true, cert });
   } catch (err) {
-    res.json({ success: false, error: err.message });
+    pcscError = err;
+    if (/PIN|blocked|attempt|Incorrect/i.test(err.message || '')) return res.json({ success: false, error: err.message });
   }
+  // The Windows app has no smart-card library: ask the token which certificate is on it (needs no PIN).
+  const cert = dscWatcher.readFromToken();
+  if (cert) return res.json({ success: true, cert });
+  res.json({ success: false, error: (pcscError && pcscError.message) || 'No certificate could be read from the plugged-in token.' });
 });
 
 // ── Web-app auth (optional, legacy) ──────────────────────────────────────────

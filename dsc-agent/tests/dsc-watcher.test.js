@@ -36,3 +36,21 @@ test('the polling loop never opens a private key or runs certutil -scinfo', () =
   assert.ok(!/PS_FILE_SCINFO|-scinfo/.test(loop.replace(/\/\/.*$/gm, '')));
   assert.ok(!/\$c\.PrivateKey|\$_\.PrivateKey/.test(src.replace(/#.*$/gm, '')));
 });
+
+test('the "which certificate is on the plugged-in token" script runs on Windows and answers a list', { skip: process.platform !== 'win32' }, () => {
+  const w = require('../dscWatcher');
+  w._writePsFiles();
+  const { execFileSync } = require('child_process');
+  const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', w._onTokenFile()],
+    { timeout: 60000, windowsHide: true }).toString().trim();
+  const parsed = JSON.parse(out || '[]');                 // no token on the build machine: an empty list, not an error
+  assert.ok(Array.isArray(parsed) || typeof parsed === 'object');
+});
+
+test('the script asks token providers silently and skips software keys', () => {
+  const s = require('../dscWatcher')._onTokenScript();
+  assert.match(s, /0xF0000040/);                         // CRYPT_VERIFYCONTEXT | CRYPT_SILENT: never a PIN prompt
+  assert.match(s, /NCryptEnumKeys\(h, null, out kn, ref state, 0x40\)/);   // NCRYPT_SILENT_FLAG
+  assert.match(s, /Microsoft Software Key Storage Provider/);
+  assert.doesNotMatch(s, /\$c\.PrivateKey\b/);           // never opens a key (that prompts "insert a smart card")
+});

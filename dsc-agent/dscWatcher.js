@@ -379,11 +379,115 @@ try {
 } catch { Write-Output "[]" }
 `;
 
+// ── PowerShell: the certificates whose key is on a token plugged in now ───────
+// Windows keeps a copy of every DSC certificate that was ever plugged into this computer in the user's store. Each
+// copy names the key container on its token. This asks each token maker's provider which containers are on the
+// tokens plugged in now (silently: no PIN, no prompt), and keeps only those certificates. Software providers (a
+// .pfx installed on the computer) are skipped: their keys are always "there".
+const PS_ON_TOKEN = String.raw`
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class TsTok {
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  static extern bool CryptAcquireContextW(out IntPtr h, string container, string provider, uint type, uint flags);
+  [DllImport("advapi32.dll", SetLastError=true)]
+  static extern bool CryptGetProvParam(IntPtr h, uint param, byte[] data, ref uint len, uint flags);
+  [DllImport("advapi32.dll")] static extern bool CryptReleaseContext(IntPtr h, uint f);
+  [DllImport("ncrypt.dll", CharSet=CharSet.Unicode)] static extern int NCryptOpenStorageProvider(out IntPtr h, string name, uint flags);
+  [DllImport("ncrypt.dll", CharSet=CharSet.Unicode)] static extern int NCryptEnumKeys(IntPtr h, string scope, out IntPtr keyName, ref IntPtr state, uint flags);
+  [DllImport("ncrypt.dll")] static extern int NCryptFreeBuffer(IntPtr p);
+  [DllImport("ncrypt.dll")] static extern int NCryptFreeObject(IntPtr h);
+  [DllImport("crypt32.dll", SetLastError=true)]
+  static extern bool CertGetCertificateContextProperty(IntPtr ctx, uint prop, IntPtr data, ref uint len);
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct KeyProvInfo { public string Container; public string Provider; public uint ProvType; public uint Flags; public uint NParams; public IntPtr Params; public uint KeySpec; }
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct NKeyName { public string Name; public string Alg; public uint KeySpec; public uint Flags; }
+
+  // [container, provider, provType] of a certificate's key, or null.
+  public static string[] KeyOf(IntPtr ctx) {
+    uint len = 0;
+    if (!CertGetCertificateContextProperty(ctx, 2, IntPtr.Zero, ref len) || len == 0) return null;
+    IntPtr buf = Marshal.AllocHGlobal((int)len);
+    try {
+      if (!CertGetCertificateContextProperty(ctx, 2, buf, ref len)) return null;
+      KeyProvInfo k = (KeyProvInfo)Marshal.PtrToStructure(buf, typeof(KeyProvInfo));
+      return new string[] { k.Container ?? "", k.Provider ?? "", k.ProvType.ToString() };
+    } finally { Marshal.FreeHGlobal(buf); }
+  }
+
+  // Key containers on the tokens plugged in now, for one provider. null = the provider could not be asked.
+  public static string[] Containers(string provider, uint provType) {
+    var list = new List<string>();
+    if (provType == 0) {                                   // a CNG key storage provider
+      IntPtr h;
+      if (NCryptOpenStorageProvider(out h, provider, 0) != 0) return null;
+      IntPtr state = IntPtr.Zero, kn;
+      try {
+        while (NCryptEnumKeys(h, null, out kn, ref state, 0x40) == 0) {   // NCRYPT_SILENT_FLAG
+          NKeyName n = (NKeyName)Marshal.PtrToStructure(kn, typeof(NKeyName));
+          if (n.Name != null) list.Add(n.Name);
+          NCryptFreeBuffer(kn);
+        }
+      } finally { if (state != IntPtr.Zero) NCryptFreeBuffer(state); NCryptFreeObject(h); }
+      return list.ToArray();
+    }
+    IntPtr p;                                              // a classic CSP: CRYPT_VERIFYCONTEXT | CRYPT_SILENT
+    if (!CryptAcquireContextW(out p, null, provider, provType, 0xF0000040)) return null;
+    try {
+      byte[] data = new byte[1024];
+      uint flags = 1;                                      // CRYPT_FIRST, then CRYPT_NEXT
+      for (int i = 0; i < 500; i++) {
+        uint len = (uint)data.Length;
+        if (!CryptGetProvParam(p, 2, data, ref len, flags)) break;      // PP_ENUMCONTAINERS
+        int end = Array.IndexOf(data, (byte)0); if (end < 0 || end > (int)len) end = (int)len;
+        list.Add(Encoding.ASCII.GetString(data, 0, end));
+        flags = 2;
+      }
+    } finally { CryptReleaseContext(p, 0); }
+    return list.ToArray();
+  }
+}
+'@ -ErrorAction SilentlyContinue
+
+$software = @('Microsoft Software Key Storage Provider','Microsoft Enhanced Cryptographic Provider v1.0','Microsoft Base Cryptographic Provider v1.0',
+  'Microsoft Strong Cryptographic Provider','Microsoft Enhanced RSA and AES Cryptographic Provider','Microsoft RSA SChannel Cryptographic Provider',
+  'Microsoft Enhanced DSS and Diffie-Hellman Cryptographic Provider','Microsoft Platform Crypto Provider')
+$asked = @{}
+$out = @()
+$store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', 'CurrentUser')
+$store.Open('ReadOnly')
+foreach ($c in $store.Certificates) {
+  if (-not $c.HasPrivateKey) { continue }
+  $k = [TsTok]::KeyOf($c.Handle)
+  if ($k -eq $null -or $software -contains $k[1]) { continue }
+  $key = $k[1] + '|' + $k[2]
+  if (-not $asked.ContainsKey($key)) { $asked[$key] = [TsTok]::Containers($k[1], [uint32]$k[2]) }
+  $have = $asked[$key]
+  if ($have -eq $null) { continue }
+  $match = $false
+  foreach ($n in $have) { if ($n -eq $k[0] -or $n.EndsWith('\' + $k[0]) -or $k[0].EndsWith('\' + $n)) { $match = $true; break } }
+  if (-not $match) { continue }
+  $out += [PSCustomObject]@{
+    subject = $c.Subject; issuer = $c.Issuer; serialNumber = $c.SerialNumber
+    notBefore = $c.NotBefore.ToString('yyyy-MM-dd'); notAfter = $c.NotAfter.ToString('yyyy-MM-dd')
+    thumbprint = $c.Thumbprint; hasPrivateKey = $true; storeSource = 'on-token/' + $k[1]
+  }
+}
+$store.Close()
+if ($out.Count -gt 0) { $out | ConvertTo-Json -Compress -Depth 3 } else { Write-Output '[]' }
+`;
+
 // ── Temp file paths ───────────────────────────────────────────────────────────
 const PS_FILE_MULTI  = path.join(os.tmpdir(), 'ts-dsc-multi.ps1');
 const PS_FILE_CNG    = path.join(os.tmpdir(), 'ts-dsc-cng.ps1');
 const PS_FILE_SCINFO = path.join(os.tmpdir(), 'ts-dsc-scinfo.ps1');
 const PS_FILE_PRESENT = path.join(os.tmpdir(), 'ts-dsc-present.ps1');
+const PS_FILE_ON_TOKEN = path.join(os.tmpdir(), 'ts-dsc-on-token.ps1');
 
 // DSC token makers checked for "is a token plugged in". Chip makers used in ordinary pen drives, hubs and laptops'
 // built-in card readers (NXP 0x1FC9, Alcor 0x058F, OpenMoko 0x1D50, O2Micro 0x0B97, Clay Logic 0x20A0) are left out:
@@ -408,6 +512,7 @@ function writePsFiles() {
   try { fs.writeFileSync(PS_FILE_CNG,    '\uFEFF' + PS_CNG_SMARTCARD,  'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_SCINFO, '\uFEFF' + PS_SCINFO,         'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_PRESENT, '\uFEFF' + PS_TOKEN_PRESENT,  'utf8'); } catch {}
+  try { fs.writeFileSync(PS_FILE_ON_TOKEN, '\uFEFF' + PS_ON_TOKEN,  'utf8'); } catch {}
 }
 
 function runPs(file, timeoutMs = 10000) {
@@ -983,6 +1088,8 @@ function startPcscWatcher() {
 // ── PowerShell polling watcher (primary, no native deps) ─────────────────────
 let prevThumbprints = new Set();
 let psWatchInterval = null;
+let lastOnTokenAt = 0;
+const ON_TOKEN_EVERY_MS = 30 * 1000;
 
 /**
  * A certificate that can be someone's DSC: issued by an Indian DSC authority (eMudhra, Capricorn, Sify, ...),
@@ -1010,7 +1117,27 @@ function pollCertStore() {
     if (runPs(PS_FILE_PRESENT, 8000).length === 0) {
       clearPlugged('no DSC token connected');
       prevThumbprints = new Set();
+      lastOnTokenAt = 0;
       return;
+    }
+    // Ask the token itself which certificate is on it (on plugging in, then every 30 seconds in case it is swapped).
+    if (!state.cert || Date.now() - lastOnTokenAt > ON_TOKEN_EVERY_MS) {
+      lastOnTokenAt = Date.now();
+      const onToken = deduplicateCerts(runPs(PS_FILE_ON_TOKEN, 20000)).filter(isDscCandidate);
+      if (onToken.length) {
+        const best = selectBestCert(onToken);
+        if (!state.cert || state.cert.thumbprint !== best.thumbprint || state.method !== 'on-token') {
+          const parsed = parseCertEntry(best);
+          if (parsed.holder_name) {
+            state.plugged = true; state.cert = { ...parsed, uncertain: false }; state.insertedAt = new Date().toISOString();
+            state.error = null; state.method = 'on-token'; state.reader = best.storeSource;
+            console.log('[dsc] Token detected (read from the token) —', parsed.holder_name, '| expiry:', parsed.expiry_date);
+          }
+        }
+        return;
+      }
+    } else if (state.method === 'on-token') {
+      return;                                   // same token, checked under 30 seconds ago
     }
   }
 
@@ -1043,6 +1170,9 @@ function pollCertStore() {
   }
 
   allCerts = deduplicateCerts(allCerts).filter(isDscCandidate);
+  // The token could not be asked: this is a guess from every certificate kept on this computer. With more than one
+  // person's certificate here it may be the wrong one, so say so (the form asks to check the name and serial).
+  const several = allCerts.filter((c) => c.hasPrivateKey).length > 1;
 
   const currThumbs = new Set(allCerts.map(c => c.thumbprint));
 
@@ -1053,7 +1183,7 @@ function pollCertStore() {
     const parsed = parseCertEntry(best);
     if (parsed.holder_name) {
       state.plugged    = true;
-      state.cert       = parsed;
+      state.cert       = { ...parsed, uncertain: several };
       state.insertedAt = new Date().toISOString();
       state.error      = null;
       state.method     = 'powershell';
@@ -1078,7 +1208,7 @@ function pollCertStore() {
     const parsed = parseCertEntry(best);
     if (parsed.holder_name) {
       state.plugged    = true;
-      state.cert       = parsed;
+      state.cert       = { ...parsed, uncertain: several };
       state.insertedAt = new Date().toISOString();
       state.error      = null;
       state.method     = 'powershell';
@@ -1132,8 +1262,20 @@ function getAutofillFields() {
       email:          cert.email          || '',
       pan:            cert.pan            || '',
       read_method:    cert.read_method    || '',
+      uncertain:      !!cert.uncertain,
     },
   };
 }
 
-module.exports = { startWatcher, getStatus, getAutofillFields, _isDscCandidate: isDscCandidate, _tokenPresentScript: () => PS_TOKEN_PRESENT };
+/** The certificate on the token plugged in now, asked of the token itself (no PIN needed). null if none can be read. */
+function readFromToken() {
+  if (process.platform !== 'win32') return null;
+  writePsFiles();
+  const onToken = deduplicateCerts(runPs(PS_FILE_ON_TOKEN, 20000)).filter(isDscCandidate);
+  if (!onToken.length) return null;
+  const parsed = parseCertEntry(selectBestCert(onToken));
+  return parsed.holder_name ? { ...parsed, uncertain: false, read_method: 'agent-on-token' } : null;
+}
+
+module.exports = { startWatcher, getStatus, getAutofillFields, readFromToken, _isDscCandidate: isDscCandidate, _tokenPresentScript: () => PS_TOKEN_PRESENT,
+  _onTokenScript: () => PS_ON_TOKEN, _onTokenFile: () => PS_FILE_ON_TOKEN, _writePsFiles: writePsFiles, _runPs: runPs };

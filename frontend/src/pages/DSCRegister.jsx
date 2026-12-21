@@ -377,6 +377,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
   const [reading,      setReading]      = useState(false);
   const [readError,    setReadError]    = useState('');
   const [certFetched,  setCertFetched]  = useState(false);
+  const [certGuess,    setCertGuess]    = useState(false);   // the app could not ask the token: maybe another person's DSC
   const certFileRef = useRef(null);
   const [agentAutoFetching, setAgentAutoFetching] = useState(false);
   const [agentConnected,   setAgentConnected]   = useState(false); // v5: agent reachable
@@ -454,6 +455,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
       ].filter(Boolean).join('\n'),
     }));
     setCertFetched(true);
+    setCertGuess(!!fields.uncertain);
   };
 
   // ── Apply parsed cert data to form (legacy /dsc-status path) ─────────────────
@@ -479,6 +481,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
       ].filter(Boolean).join('\n'),
     }));
     setCertFetched(true);
+    setCertGuess(!!cert.uncertain);
   };
 
   // ── 4-Tier certificate reading strategy ──────────────────────────────────────
@@ -805,7 +808,17 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
               )}
 
               {/* ── Auto-fill success banner ── */}
-              {autoFillDone && certFetched && (
+              {certFetched && certGuess && (
+                <div role="alert" style={{
+                  marginBottom: 10, padding: '8px 12px', borderRadius: 8,
+                  background: isDark ? 'rgba(245,158,11,0.12)' : '#fffbeb', border: '1px solid rgba(245,158,11,0.5)',
+                  fontSize: 11, color: isDark ? '#fcd34d' : '#92400e', fontWeight: 600, lineHeight: 1.5,
+                }}>
+                  This computer holds certificates of more than one person, and the token could not be asked which one is on it.
+                  Check the holder name and serial number against the token (for example in its own tool, such as PROXKey or ePass) before saving.
+                </div>
+              )}
+              {autoFillDone && certFetched && !certGuess && (
                 <div style={{
                   marginBottom: 10, padding: '8px 12px',
                   background: isDark ? 'rgba(16,185,129,0.10)' : '#f0fdf4',
@@ -926,7 +939,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
                       </button>
                     </div>
                     <p style={{ margin: '8px 0 2px', fontSize: 9.5, color: isDark ? '#6b7280' : '#9ca3af', lineHeight: 1.5 }}>
-                      💡 <strong>For Windows users:</strong> Run the <code style={{ background: isDark ? '#1e293b' : '#f1f5f9', padding: '1px 3px', borderRadius: 2 }}>dsc-agent</code> locally with <code style={{ background: isDark ? '#1e293b' : '#f1f5f9', padding: '1px 3px', borderRadius: 2 }}>node index.js</code> for automatic reading.
+                      💡 <strong>On Windows:</strong> keep the Taskosphere app running and the token plugged in, then press Fetch Data again. If the token's own tool can't show its certificate, export it as <code style={{ background: isDark ? '#1e293b' : '#f1f5f9', padding: '1px 3px', borderRadius: 2 }}>.cer</code> and upload it.
                     </p>
                     <p style={{ margin: '2px 0 0', fontSize: 9, color: isDark ? '#6b7280' : '#9ca3af' }}>
                       Your private key is never exported — only the public certificate (name, dates, serial).
