@@ -486,7 +486,128 @@ foreach ($c in $store.Certificates) {
 $store.Close()
 # The certificates, and which token providers could be asked (no names, keys or numbers): this tells why a token
 # that is plugged in was not found.
-[PSCustomObject]@{ certs = @($out); providers = @($seenProv.Values) } | ConvertTo-Json -Compress -Depth 4
+[PSCustomObject]@{ compiled = [bool]('TsTok' -as [type]); certs = @($out); providers = @($seenProv.Values) } | ConvertTo-Json -Compress -Depth 4
+`;
+
+// ── PowerShell: read the certificates straight off each plugged token (PKCS#11) ─
+// Some tokens' software (mToken, for one) never copies the certificate into Windows' store, so the store can't show
+// it. Every Indian DSC token ships a PKCS#11 driver; it lists the certificates on the tokens plugged in now, and a
+// certificate is public: no PIN, no login. Each maker's driver sees only its own tokens. Run once as 64-bit and once
+// as 32-bit PowerShell, because some makers install only a 32-bit driver.
+const PS_PKCS11 = String.raw`
+$ErrorActionPreference = 'SilentlyContinue'
+$compiled = $false
+try {
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class TsP11 {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr LoadLibraryW(string path);
+  [DllImport("kernel32.dll", CharSet=CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr h, string name);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FInit(IntPtr a);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FFin(IntPtr a);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FSlots(byte present, [Out] uint[] list, ref uint count);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FOpen(uint slot, uint flags, IntPtr app, IntPtr notify, out uint session);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FClose(uint session);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FFindInit(uint session, IntPtr tmpl, uint count);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FFind(uint session, [Out] uint[] objs, uint max, out uint found);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FFindFinal(uint session);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint FAttr(uint session, uint obj, IntPtr tmpl, uint count);
+  static T F<T>(IntPtr lib, string name) where T : class {
+    IntPtr p = GetProcAddress(lib, name);
+    return p == IntPtr.Zero ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
+  }
+  // CK_ATTRIBUTE with 1-byte packing (PKCS#11 on Windows): type (4) | pValue (pointer) | ulValueLen (4)
+  static int AttrSize() { return 8 + IntPtr.Size; }
+  static IntPtr Attr(uint type, IntPtr value, uint len) {
+    IntPtr a = Marshal.AllocHGlobal(AttrSize());
+    Marshal.WriteInt32(a, 0, (int)type); Marshal.WriteIntPtr(a, 4, value); Marshal.WriteInt32(a, 4 + IntPtr.Size, (int)len);
+    return a;
+  }
+  public static string Status = "";
+  // DER certificates on the tokens plugged in now, read through one PKCS#11 driver.
+  public static List<byte[]> Read(string path) {
+    var certs = new List<byte[]>();
+    IntPtr lib = LoadLibraryW(path);
+    if (lib == IntPtr.Zero) { Status = "not loaded"; return certs; }
+    var init = F<FInit>(lib, "C_Initialize"); var fin = F<FFin>(lib, "C_Finalize");
+    var slots = F<FSlots>(lib, "C_GetSlotList"); var open = F<FOpen>(lib, "C_OpenSession"); var close = F<FClose>(lib, "C_CloseSession");
+    var fi = F<FFindInit>(lib, "C_FindObjectsInit"); var fo = F<FFind>(lib, "C_FindObjects"); var ff = F<FFindFinal>(lib, "C_FindObjectsFinal");
+    var ga = F<FAttr>(lib, "C_GetAttributeValue");
+    if (init == null || slots == null || open == null || fi == null || fo == null || ga == null) { Status = "not a PKCS#11 driver"; return certs; }
+    uint rv = init(IntPtr.Zero);
+    bool ours = rv == 0;
+    if (rv != 0 && rv != 0x191) { Status = "init " + rv.ToString("X"); return certs; }   // 0x191: already initialised
+    try {
+      uint n = 0;
+      if (slots(1, null, ref n) != 0 || n == 0) { Status = "no token"; return certs; }
+      uint[] list = new uint[n];
+      if (slots(1, list, ref n) != 0) { Status = "slots failed"; return certs; }
+      Status = n + " token(s)";
+      for (int i = 0; i < n; i++) {
+        uint s;
+        if (open(list[i], 4, IntPtr.Zero, IntPtr.Zero, out s) != 0) continue;   // CKF_SERIAL_SESSION, read-only, no login
+        IntPtr cls = Marshal.AllocHGlobal(4); Marshal.WriteInt32(cls, 1);         // CKO_CERTIFICATE
+        IntPtr t = Attr(0, cls, 4);                                               // CKA_CLASS
+        try {
+          if (fi(s, t, 1) == 0) {
+            uint[] objs = new uint[32]; uint found;
+            if (fo(s, objs, 32, out found) == 0) {
+              for (int j = 0; j < found; j++) {
+                IntPtr q = Attr(0x11, IntPtr.Zero, 0);                            // CKA_VALUE: first its length
+                try {
+                  if (ga(s, objs[j], q, 1) != 0) continue;
+                  int len = Marshal.ReadInt32(q, 4 + IntPtr.Size);
+                  if (len <= 0 || len > 65536) continue;
+                  IntPtr buf = Marshal.AllocHGlobal(len);
+                  try {
+                    Marshal.WriteIntPtr(q, 4, buf);
+                    if (ga(s, objs[j], q, 1) != 0) continue;
+                    byte[] der = new byte[len]; Marshal.Copy(buf, der, 0, len); certs.Add(der);
+                  } finally { Marshal.FreeHGlobal(buf); }
+                } finally { Marshal.FreeHGlobal(q); }
+              }
+            }
+            if (ff != null) ff(s);
+          }
+        } finally { Marshal.FreeHGlobal(t); Marshal.FreeHGlobal(cls); if (close != null) close(s); }
+      }
+    } finally { if (ours && fin != null) fin(IntPtr.Zero); }
+    return certs;
+  }
+}
+'@
+$compiled = $true
+} catch {}
+
+$sys = [Environment]::SystemDirectory
+$names = @('CryptoIDA_pkcs11.dll','CryptoIDA_pkcs11_x64.dll','mToken_pkcs11.dll','mtoken_csp11.dll','longmai_pkcs11.dll','ShuttleCsp11_3003.dll',
+  'wdpkcs.dll','WDPKCS.dll','SignatureP11.dll','ProxKeyP11.dll','eps2003csp11.dll','eps2003csp11v2.dll','eTPKCS11.dll','IDPrimePKCS11.dll',
+  'TrustKeyP11.dll','HyperPKI_P11.dll','acospkcs11.dll','gclib.dll','opensc-pkcs11.dll')
+$paths = @()
+foreach ($n in $names) { $f = Join-Path $sys $n; if (Test-Path $f) { $paths += $f } }
+Get-ChildItem -Path $sys -Filter '*pkcs11*.dll' -ErrorAction SilentlyContinue | ForEach-Object { if ($paths -notcontains $_.FullName) { $paths += $_.FullName } }
+$out = @(); $libs = @(); $seen = @{}
+if ($compiled) {
+  foreach ($p in $paths) {
+    $ders = [TsP11]::Read($p)
+    $libs += [PSCustomObject]@{ lib = (Split-Path $p -Leaf); bits = ([IntPtr]::Size * 8); status = [TsP11]::Status; certs = @($ders).Count }
+    foreach ($d in $ders) {
+      try {
+        $c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (,[byte[]]$d)
+        if ($seen.ContainsKey($c.Thumbprint)) { continue }
+        $seen[$c.Thumbprint] = $true
+        $out += [PSCustomObject]@{
+          subject = $c.Subject; issuer = $c.Issuer; serialNumber = $c.SerialNumber
+          notBefore = $c.NotBefore.ToString('yyyy-MM-dd'); notAfter = $c.NotAfter.ToString('yyyy-MM-dd')
+          thumbprint = $c.Thumbprint; hasPrivateKey = $true; storeSource = 'pkcs11/' + (Split-Path $p -Leaf)
+        }
+      } catch {}
+    }
+  }
+}
+[PSCustomObject]@{ compiled = $compiled; certs = @($out); libs = @($libs) } | ConvertTo-Json -Compress -Depth 4
 `;
 
 // ── Temp file paths ───────────────────────────────────────────────────────────
@@ -495,6 +616,7 @@ const PS_FILE_CNG    = path.join(os.tmpdir(), 'ts-dsc-cng.ps1');
 const PS_FILE_SCINFO = path.join(os.tmpdir(), 'ts-dsc-scinfo.ps1');
 const PS_FILE_PRESENT = path.join(os.tmpdir(), 'ts-dsc-present.ps1');
 const PS_FILE_ON_TOKEN = path.join(os.tmpdir(), 'ts-dsc-on-token.ps1');
+const PS_FILE_PKCS11 = path.join(os.tmpdir(), 'ts-dsc-pkcs11.ps1');
 
 // DSC token makers checked for "is a token plugged in". Chip makers used in ordinary pen drives, hubs and laptops'
 // built-in card readers (NXP 0x1FC9, Alcor 0x058F, OpenMoko 0x1D50, O2Micro 0x0B97, Clay Logic 0x20A0) are left out:
@@ -526,20 +648,39 @@ function writePsFiles() {
   try { fs.writeFileSync(PS_FILE_SCINFO, '\uFEFF' + PS_SCINFO,         'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_PRESENT, '\uFEFF' + PS_TOKEN_PRESENT,  'utf8'); } catch {}
   try { fs.writeFileSync(PS_FILE_ON_TOKEN, '\uFEFF' + PS_ON_TOKEN,  'utf8'); } catch {}
+  try { fs.writeFileSync(PS_FILE_PKCS11, '\uFEFF' + PS_PKCS11,  'utf8'); } catch {}
 }
 
 let lastProbe = null;                // which token providers answered (for "why isn't my token found")
 
-/** The on-token script answers { certs, providers }. */
-function runOnToken() {
+/** Run a script that answers JSON; null if it failed. */
+function runPsJson(exe, file, timeoutMs) {
   try {
-    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', PS_FILE_ON_TOKEN],
-      { timeout: 20000, windowsHide: true }).toString().trim();
-    const o = JSON.parse(out || '{}');
-    if (Array.isArray(o)) return o;                       // an older script answered a plain list
-    lastProbe = { at: new Date().toISOString(), providers: [].concat(o.providers || []) };
-    return [].concat(o.certs || []);
-  } catch { return []; }
+    const out = execFileSync(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file],
+      { timeout: timeoutMs, windowsHide: true }).toString().trim();
+    return JSON.parse(out || 'null');
+  } catch { return null; }
+}
+
+const PS32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'SysWOW64', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+/** Certificates on the tokens plugged in now: those Windows' store links to a plugged token, and those each token's
+ *  own driver lists (64-bit and 32-bit drivers). */
+function runOnToken() {
+  const certs = [];
+  const probe = { at: new Date().toISOString(), providers: [], pkcs11: [] };
+  const o = runPsJson('powershell', PS_FILE_ON_TOKEN, 20000);
+  if (Array.isArray(o)) certs.push(...o);                 // an older script answered a plain list
+  else if (o) { certs.push(...[].concat(o.certs || [])); probe.providers = [].concat(o.providers || []); }
+  for (const exe of ['powershell', fs.existsSync(PS32) ? PS32 : null].filter(Boolean)) {
+    const r = runPsJson(exe, PS_FILE_PKCS11, 25000);
+    if (!r) { probe.pkcs11.push({ bits: exe === 'powershell' ? 64 : 32, status: 'did not run' }); continue; }
+    if (!r.compiled) probe.pkcs11.push({ bits: exe === 'powershell' ? 64 : 32, status: 'not compiled' });
+    probe.pkcs11.push(...[].concat(r.libs || []));
+    certs.push(...[].concat(r.certs || []));
+  }
+  lastProbe = probe;
+  return certs;
 }
 
 function runPs(file, timeoutMs = 10000) {
@@ -1133,6 +1274,8 @@ function startPcscWatcher() {
 let prevThumbprints = new Set();
 let psWatchInterval = null;
 let lastOnTokenAt = 0;
+let lastUnknownCheckAt = 0;
+const UNKNOWN_EVERY_MS = 60 * 1000;
 const ON_TOKEN_EVERY_MS = 30 * 1000;
 
 /**
@@ -1172,9 +1315,31 @@ function pollCertStore() {
   // token is actually plugged in. This is one small query; the store is read only while a token is present.
   if (process.platform === 'win32' && !state.method?.startsWith('pcsclite')) {
     if (runPs(PS_FILE_PRESENT, 8000).length === 0) {
-      clearPlugged('no DSC token connected');
-      prevThumbprints = new Set();
-      lastOnTokenAt = 0;
+      // Not recognised by its USB id or name: still ask the tokens' own drivers now and then (an mToken can show up
+      // under a name the list doesn't know). Only a certificate actually on a plugged token counts.
+      if (Date.now() - lastUnknownCheckAt > UNKNOWN_EVERY_MS) {
+        lastUnknownCheckAt = Date.now();
+        const onToken = deduplicateCerts(runOnToken()).filter(isDscCandidate);
+        if (onToken.length) {
+          state.certs = certsPerPerson(onToken);
+          const best = selectBestCert(onToken);
+          const parsed = parseCertEntry(best);
+          if (parsed.holder_name) {
+            if (!state.cert || state.cert.thumbprint !== parsed.thumbprint) console.log('[dsc] Token detected (by its driver) —', parsed.holder_name);
+            state.plugged = true; state.cert = { ...parsed, uncertain: false }; state.insertedAt = state.insertedAt || new Date().toISOString();
+            state.error = null; state.method = 'on-token'; state.reader = best.storeSource;
+            lastOnTokenAt = Date.now();
+            return;
+          }
+        }
+        clearPlugged('no DSC token connected');
+        prevThumbprints = new Set();
+        lastOnTokenAt = 0;
+      } else if (state.method !== 'on-token' || Date.now() - lastOnTokenAt > UNKNOWN_EVERY_MS) {
+        clearPlugged('no DSC token connected');
+        prevThumbprints = new Set();
+        lastOnTokenAt = 0;
+      }
       return;
     }
     // Ask the token itself which certificate is on it (on plugging in, then every 30 seconds in case it is swapped).
@@ -1340,4 +1505,5 @@ function readFromToken() {
 }
 
 module.exports = { startWatcher, getStatus, getAutofillFields, readFromToken, _isDscCandidate: isDscCandidate, _tokenPresentScript: () => PS_TOKEN_PRESENT,
-  _onTokenScript: () => PS_ON_TOKEN, _onTokenFile: () => PS_FILE_ON_TOKEN, _writePsFiles: writePsFiles, _runPs: runPs, _parseCertEntry: parseCertEntry };
+  _onTokenScript: () => PS_ON_TOKEN, _onTokenFile: () => PS_FILE_ON_TOKEN, _writePsFiles: writePsFiles, _runPs: runPs, _parseCertEntry: parseCertEntry,
+  _pkcs11Script: () => PS_PKCS11, _pkcs11File: () => PS_FILE_PKCS11 };

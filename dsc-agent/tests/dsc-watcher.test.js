@@ -44,7 +44,22 @@ test('the "which certificate is on the plugged-in token" script runs on Windows 
   const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', w._onTokenFile()],
     { timeout: 60000, windowsHide: true }).toString().trim();
   const parsed = JSON.parse(out || '[]');                 // no token on the build machine: an empty list, not an error
-  assert.ok(Array.isArray(parsed) || typeof parsed === 'object');
+  assert.equal(parsed.compiled, true, out);              // the C# part really compiles on Windows
+  assert.deepEqual([].concat(parsed.certs || []), []);
+});
+
+test('the token-driver (PKCS#11) script compiles and runs on Windows, 64- and 32-bit', { skip: process.platform !== 'win32' }, () => {
+  const w = require('../dscWatcher');
+  w._writePsFiles();
+  const { execFileSync } = require('child_process');
+  const ps32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'SysWOW64', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  for (const exe of ['powershell', fs.existsSync(ps32) ? ps32 : null].filter(Boolean)) {
+    const out = execFileSync(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', w._pkcs11File()],
+      { timeout: 90000, windowsHide: true }).toString().trim();
+    const r = JSON.parse(out);
+    assert.equal(r.compiled, true, exe + ': ' + out);
+    assert.deepEqual([].concat(r.certs || []), []);       // no token on the build machine
+  }
 });
 
 test('the script asks token providers silently and skips software keys', () => {
