@@ -368,3 +368,95 @@ def test_chat_record_can_be_edited_and_the_lead_follows(env, fake):
     assert "Trademark Registration" in lead["services"] and "Prefers calls after 6" in lead["notes"]
     r = api.get(base + quote(cid, safe="") + "/messages", headers=staff)
     assert r.status_code == 200 and any(m["by"] == "chatpilot" for m in r.json()["messages"])
+
+
+# ───────────────────────── known numbers, shortcuts, service order ─────────────────────────
+
+def add_client():
+    scoped(lambda: cp.db.clients.insert_one({"id": "cl1", "company_name": "Patel Traders", "phone": "079 2655 0000",
+                                             "contact_persons": [{"name": "Hitesh Patel", "phone": "+91 98250 12345", "email": "hitesh@patel.in"}]}))
+
+
+def drop_clients():
+    scoped(lambda: cp.db.clients.delete_many({}))
+
+
+def test_known_numbers_only_get_answers_to_document_or_quotation_requests(env, fake):
+    setup(answer="known_on_request", details=SEQ, details_when="start", ask_email=False)
+    add_client()
+    try:
+        assert say("Hi, how are you?")["sent"] == [] and fake.text == []          # no greeting for a known client
+        say("1")
+        assert fake.text == []                                                    # no menu either
+        say("please send documents required for gst registration")
+        assert "Documents needed for GST Registration" in fake.last and "Reply *2*" not in fake.last   # no details asked, no menu footer
+        say("what is the fee for gst registration")
+        assert fake.media and "Hitesh" in fake.last
+        q = scoped(lambda: cp.db.quotations.find_one({}, {"_id": 0}))
+        assert q["client_id"] == "cl1" and q["client_email"] == "hitesh@patel.in"
+        assert leads() == []                                                      # clients are not added as leads
+        n = len(fake.text)
+        say("thanks")
+        assert len(fake.text) == n
+        # an unknown number still gets the full flow
+        say("hi", jid="919999000111@s.whatsapp.net")
+        assert "few details first" in fake.text[-2][1]
+    finally:
+        drop_clients()
+
+
+def test_only_unknown_numbers_mode_never_answers_known_ones_except_a_shortcut(env, fake):
+    setup(answer="new_only")
+    add_client()
+    try:
+        assert say("documents for gst registration") is None
+        say("#gst")
+        assert "Documents needed for GST Registration" in fake.last
+    finally:
+        drop_clients()
+
+
+def test_shortcuts_send_the_checklist_at_once(env, fake):
+    setup(details=SEQ, details_when="start")
+    say("#trademark")
+    assert "Documents needed for Trademark Registration" in fake.last and len(fake.text) == 1   # no welcome, no details
+    say("#checklist")
+    assert "Which service" in fake.last
+    say("1")
+    assert "Documents needed for" in fake.last
+    # a shortcut works even while the team is talking in the chat
+    scoped(lambda: cp.db.whatsapp_hub_messages.insert_one({"jid": JID, "session_id": SESSION, "direction": "out", "body": "hello",
+                                                           "timestamp": datetime.now(timezone.utc)}))
+    assert say("hi") is None
+    say("#dsc")
+    assert "Digital Signature" in fake.last
+
+
+def test_shortcuts_are_cleaned_and_unique():
+    s = cp.clean_settings({"services": [{"name": "A", "shortcut": "GST Reg!"}, {"name": "B", "shortcut": "#gstreg"}, {"name": "C", "shortcut": "#checklist"}]})
+    assert [x["shortcut"] for x in s["services"]] == ["#gstreg", "", ""]
+    assert cp.clean_settings({})["services"][0]["shortcut"] == "#gst"
+
+
+def test_service_order_is_the_order_people_see(env, fake):
+    base = cp.clean_settings({})["services"]
+    reordered = [base[-2], base[0]] + base[1:-2]
+    setup(services=reordered)
+    say("hi")
+    say("1")
+    lines = fake.last.split("\n")
+    assert lines[1] == f"1. {base[-2]['name']}" and lines[2] == f"2. {base[0]['name']}"
+
+
+def test_hub_reply_shortcut_and_staff_send_checklist(env, fake):
+    setup()
+    text = scoped(lambda: cp.expand_shortcut("#gst"))
+    assert text.startswith("📋 *Documents needed for GST Registration*") and "Reply" not in text
+    assert scoped(lambda: cp.expand_shortcut("#gst please")) is None and scoped(lambda: cp.expand_shortcut("hello")) is None
+    api = TestClient(env[0], raise_server_exceptions=False)
+    staff = headers(env[2], f"{CO}-viewer")
+    url = "/api/engagex/whatsapp/chatpilot/send-checklist"
+    assert api.post(url, headers=staff, json={"session_id": SESSION, "to": "123", "service": "GST Registration"}).status_code == 400
+    r = api.post(url, headers=staff, json={"session_id": SESSION, "to": "98250 77777", "service": "GST Registration", "note": "Hello Mr. Shah,"})
+    assert r.status_code == 200, r.text
+    assert fake.text[-1][0] == "919825077777@s.whatsapp.net" and fake.text[-1][1].startswith("Hello Mr. Shah,")

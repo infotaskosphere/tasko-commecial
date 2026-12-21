@@ -1893,6 +1893,14 @@ async def hub_reply(body: HubReply, current_user: User = Depends(get_current_use
         raise HTTPException(422, "Cannot send: @lid JID could not be resolved to a real phone number. Try again after receiving a message from this contact.")
 
     db = _db()
+    try:        # ChatPilot shortcut: a reply that is only "#gst" goes out as that service's documents checklist
+        from backend.chatpilot import expand_shortcut
+
+        expanded = await expand_shortcut(body.message)
+        if expanded:
+            body.message = expanded[:4096]
+    except Exception:
+        logger.warning("ChatPilot shortcut could not be expanded", exc_info=True)
     result = await _bridge_post("/send", {"to": send_jid, "message": body.message, "sessionId": session_id})
     if not result.get("success"):
         raise HTTPException(502, result.get("error", "Bridge send failed"))

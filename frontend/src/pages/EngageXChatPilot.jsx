@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDown, ArrowUp, Bot, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
+  ArrowDown, ArrowUp, ArrowUpToLine, Bot, Hash, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
   Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, Save, Send, Smartphone, Sparkles, Trash2, UserPlus, Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -30,6 +30,7 @@ const cp = {
   stats: () => api.get(`${BASE}/stats`, { timeout: 45000 }).then((r) => r.data),
   edit: (id, body) => api.patch(`${BASE}/chats/${encodeURIComponent(id)}`, body, { timeout: 45000 }).then((r) => r.data),
   messages: (id) => api.get(`${BASE}/chats/${encodeURIComponent(id)}/messages`, { timeout: 45000 }).then((r) => r.data),
+  sendChecklist: (body) => api.post(`${BASE}/send-checklist`, body, { timeout: 60000 }).then((r) => r.data),
   pause: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/pause`).then((r) => r.data),
   resume: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/resume`).then((r) => r.data),
   simulate: (body) => api.post(`${BASE}/simulate`, body, { timeout: 60000 }).then((r) => r.data),
@@ -112,6 +113,7 @@ function ToggleRow({ title, hint, checked, onChange, disabled }) {
 // ═════════════════════════════════════════════════════════════════════════════
 function Simulator({ settings }) {
   const [log, setLog] = useState([]);
+  const [asKnown, setAsKnown] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const endRef = useRef(null);
@@ -125,7 +127,7 @@ function Simulator({ settings }) {
     else setLog([]);
     setText('');
     try {
-      const res = await cp.simulate({ text: msg, reset, settings });
+      const res = await cp.simulate({ text: msg, reset, settings, known: asKnown && settings?.answer !== 'everyone' });
       setLog((l) => [...l, ...res.replies.map((r) => ({ from: 'bot', ...r })), ...res.actions.map((a) => ({ from: 'action', text: a }))]);
     } catch (e) {
       toast.error(engagexError(e));
@@ -165,11 +167,14 @@ function Simulator({ settings }) {
         </div>
       </div>
       <div className="space-y-3">
+        {settings?.answer !== 'everyone' ? (
+          <ToggleRow title="Test as a known client" hint="See what an existing client gets. Changing this starts the test chat over." checked={asKnown} onChange={(v) => { setAsKnown(v); setLog([]); cp.simulate({ text: '', reset: true, settings }).catch(() => {}); }} />
+        ) : null}
         <GuidanceNote>This test chat uses the settings on this page, including changes you have not saved yet. Nothing is sent on WhatsApp, and no lead or quotation is created. Yellow notes show what would happen in a real chat.</GuidanceNote>
         <div>
           <p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Try these</p>
           <div className="flex flex-wrap gap-2">
-            {['Hi', 'Ramesh Shah', 'yes', 'skip', '1', 'What documents are required for GST registration?', 'What are your fees for trademark registration?', 'I want to start a private limited company with my brother next month', 'Please call me', 'MENU', 'STOP'].map((s) => (
+            {['Hi', 'Ramesh Shah', 'yes', 'skip', '1', '#gst', '#checklist', 'What documents are required for GST registration?', 'What are your fees for trademark registration?', 'I want to start a private limited company with my brother next month', 'Please call me', 'MENU', 'STOP'].map((s) => (
               <button key={s} type="button" disabled={busy} onClick={() => send(s)} className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-700 hover:border-emerald-400 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">{s}</button>
             ))}
           </div>
@@ -245,6 +250,45 @@ function EditChatDialog({ chat, services, onClose, onSaved }) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function SendChecklistCard({ services, sessions, defaultSession }) {
+  const [form, setForm] = useState({ session_id: '', to: '', service: '', note: '' });
+  const [busy, setBusy] = useState(false);
+  const sessionId = form.session_id || defaultSession || sessions[0]?.session_id || '';
+  const send = async () => {
+    setBusy(true);
+    try {
+      const r = await cp.sendChecklist({ ...form, session_id: sessionId });
+      toast.success(`Checklist for ${r.service} sent to +${r.to}.`);
+      setForm({ ...form, to: '', note: '' });
+    } catch (e) {
+      toast.error(engagexError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ExCard icon={ClipboardList} title="Send a checklist now" color={BRAND.email} description="A shortcut for the team: send any service's documents checklist to a number at once. In WhatsApp Hub you can also reply with a shortcut such as #gst.">
+      <div className="grid gap-3 md:grid-cols-[1fr_1fr_1.2fr_auto] md:items-end">
+        <Field label="From">
+          <Select value={sessionId || 'none'} onValueChange={(v) => setForm({ ...form, session_id: v })}>
+            <SelectTrigger><SelectValue placeholder="WhatsApp number" /></SelectTrigger>
+            <SelectContent>{sessions.length ? sessions.map((x) => <SelectItem key={x.session_id} value={x.session_id}>{x.label}</SelectItem>) : <SelectItem value="none" disabled>No number connected</SelectItem>}</SelectContent>
+          </Select>
+        </Field>
+        <Field label="To (mobile)"><Input value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value })} placeholder="98250 12345" /></Field>
+        <Field label="Service">
+          <Select value={form.service || 'none'} onValueChange={(v) => setForm({ ...form, service: v === 'none' ? '' : v })}>
+            <SelectTrigger><SelectValue placeholder="Choose a service" /></SelectTrigger>
+            <SelectContent><SelectItem value="none" disabled>Choose a service</SelectItem>{services.map((x) => <SelectItem key={x.name} value={x.name}>{x.name}{x.shortcut ? `  ${x.shortcut}` : ''}</SelectItem>)}</SelectContent>
+          </Select>
+        </Field>
+        <Button onClick={send} disabled={busy || !form.to.trim() || !form.service || !sessionId} className="bg-emerald-600 hover:bg-emerald-700">{busy ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Send className="mr-1.5 h-4 w-4" />}Send</Button>
+        <div className="md:col-span-4"><Field label="Line above the checklist (optional)"><Input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Hello Mr. Shah, as discussed:" /></Field></div>
+      </div>
+    </ExCard>
   );
 }
 
@@ -331,6 +375,13 @@ export default function EngageXChatPilot() {
   const dirty = s && JSON.stringify(s) !== saved;
   const set = (patch) => setS((prev) => ({ ...prev, ...patch }));
   const setMsg = (key, value) => setS((prev) => ({ ...prev, messages: { ...prev.messages, [key]: value } }));
+  const moveService = (i, to) => setS((prev) => {
+    const list = [...prev.services];
+    if (to < 0 || to >= list.length || to === i) return prev;
+    const [item] = list.splice(i, 1);
+    list.splice(to, 0, item);
+    return { ...prev, services: list };
+  });
   const setService = (i, patch) => setS((prev) => ({ ...prev, services: prev.services.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
   const setFaq = (i, patch) => setS((prev) => ({ ...prev, faqs: prev.faqs.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
 
@@ -426,8 +477,17 @@ export default function EngageXChatPilot() {
                 )}
               </Field>
               <div className="grid gap-4 md:grid-cols-2">
-                <Field label="Who gets automatic replies">
-                  <Select value={s.answer} onValueChange={(v) => set({ answer: v })} disabled={!canManage}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="everyone">Everyone who messages</SelectItem><SelectItem value="new_only">Only new people (not existing clients)</SelectItem></SelectContent></Select>
+                <Field label="Who gets automatic replies" hint="Known numbers are your clients (company phone or a contact person) and your team members.">
+                  <Select value={s.answer} onValueChange={(v) => set({ answer: v })} disabled={!canManage}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="everyone">Everyone who messages</SelectItem>
+                      <SelectItem value="known_on_request">Unknown numbers: full ChatPilot · Known: only when they ask for documents or a quotation</SelectItem>
+                      <SelectItem value="new_only">Only unknown numbers (never reply to known numbers)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {s.answer === 'known_on_request' ? <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">A known client gets no greeting or menu. If they ask for documents or a fee, ChatPilot sends the checklist or quotation at once, without asking their details, and no lead is made.</p> : null}
+                  {s.answer === 'new_only' ? <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">Known numbers get nothing automatic, except when they send a checklist shortcut such as #gst.</p> : null}
                 </Field>
                 <Field label="Firm name in messages" hint="Used for {firm_name}.">
                   <Input value={s.firm_name} onChange={(e) => set({ firm_name: e.target.value })} disabled={!canManage} />
@@ -496,11 +556,12 @@ export default function EngageXChatPilot() {
           </ExCard>
 
           <ExCard icon={ListChecks} title="How a conversation goes" color={BRAND.teal}>
-            <ol className="grid gap-3 text-sm md:grid-cols-2">
+            <ol className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">
               {[
                 ['Greets', 'A new chat gets your welcome message and the menu: Documents checklist, Get a quotation, Share your requirement, Talk to our team.'],
                 ['Understands direct questions', '"What documents for GST registration?" gets the checklist straight away; "fees for trademark?" starts the quotation.'],
                 ['Takes the details', s.details_when === 'start' ? `Asks ${s.details.filter((d) => d.enabled).map((d) => DETAIL_LABEL[d.key].toLowerCase()).join(', then ') || 'nothing'} first, then answers what they asked.` : 'Asks which service, then the details on your list, only before a quotation or requirement.'],
+                ['Shortcuts', 'A message that is a checklist shortcut (#gst, #trademark…) gets that checklist at once, from any number. #checklist shows the list.'],
                 ['Hands over', '"Call me", "talk to someone", or three messages it cannot follow: the team is told and ChatPilot stays quiet in that chat.'],
               ].map(([t, d], i) => <li key={t} className="flex gap-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900/40"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">{i + 1}</span><div><p className="font-semibold">{t}</p><p className="text-xs text-slate-500 dark:text-slate-400">{d}</p></div></li>)}
             </ol>
@@ -537,25 +598,37 @@ export default function EngageXChatPilot() {
         {/* ── Services ── */}
         <TabsContent value="services" className="mt-4">
           <ExCard icon={ListChecks} title="Services, fees and document checklists" color={BRAND.email}
-            description="The list people choose from. The checklist is sent as it is written here. A fee above zero lets ChatPilot make the quotation itself (GST is added if your company is registered)."
+            description="The list people choose from, in this order (use the arrows to move a service). The checklist is sent as written here. A fee above zero lets ChatPilot make the quotation itself (GST is added if your company is registered). #checklist on its own shows the list."
             actions={canManage ? <>
               <Button size="sm" variant="outline" onClick={() => set({ services: data.defaults.services })}><RotateCcw className="mr-1.5 h-3.5 w-3.5" />Restore standard list</Button>
-              <Button size="sm" onClick={() => set({ services: [...s.services, { id: `s${Date.now()}`, name: 'New service', enabled: true, price: 0, keywords: [], checklist: [] }] })}><Plus className="mr-1.5 h-3.5 w-3.5" />Add service</Button>
+              <Button size="sm" onClick={() => set({ services: [...s.services, { id: `s${Date.now()}`, name: 'New service', enabled: true, price: 0, keywords: [], checklist: [], shortcut: '' }] })}><Plus className="mr-1.5 h-3.5 w-3.5" />Add service</Button>
             </> : null}>
             <div className="space-y-3">
               {s.services.map((sv, i) => (
                 <details key={sv.id} className="group rounded-xl border border-slate-200 dark:border-slate-700">
                   <summary className="flex cursor-pointer list-none items-center gap-3 p-3">
+                    <span className="w-6 text-center text-xs font-bold text-slate-400">{sv.enabled ? s.services.slice(0, i + 1).filter((x) => x.enabled).length : '–'}</span>
                     <Switch checked={sv.enabled} onCheckedChange={(v) => setService(i, { enabled: v })} disabled={!canManage} onClick={(e) => e.stopPropagation()} />
                     <span className="min-w-0 flex-1 truncate text-sm font-semibold">{sv.name}</span>
+                    {sv.shortcut ? <span className="hidden rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-700 sm:inline dark:bg-indigo-500/15 dark:text-indigo-200">{sv.shortcut}</span> : null}
                     <span className="text-xs text-slate-500">{sv.checklist.length} documents</span>
+                    {canManage ? (
+                      <span className="flex gap-0.5" onClick={(e) => { e.preventDefault(); e.stopPropagation(); }} role="presentation">
+                        <Button type="button" size="icon" variant="ghost" className="h-7 w-7" disabled={i === 0} onClick={() => moveService(i, 0)} aria-label={`Move ${sv.name} to the top`} title="Move to the top"><ArrowUpToLine className="h-4 w-4" /></Button>
+                        <Button type="button" size="icon" variant="ghost" className="h-7 w-7" disabled={i === 0} onClick={() => moveService(i, i - 1)} aria-label={`Move ${sv.name} up`} title="Move up"><ArrowUp className="h-4 w-4" /></Button>
+                        <Button type="button" size="icon" variant="ghost" className="h-7 w-7" disabled={i === s.services.length - 1} onClick={() => moveService(i, i + 1)} aria-label={`Move ${sv.name} down`} title="Move down"><ArrowDown className="h-4 w-4" /></Button>
+                      </span>
+                    ) : null}
                     <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${sv.price > 0 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800'}`}>{sv.price > 0 ? `₹${Number(sv.price).toLocaleString('en-IN')}` : 'No fee set'}</span>
                   </summary>
                   <div className="grid gap-3 border-t border-slate-100 p-3 md:grid-cols-2 dark:border-slate-700/70">
                     <Field label="Service name"><Input value={sv.name} onChange={(e) => setService(i, { name: e.target.value })} disabled={!canManage} /></Field>
                     <Field label="Fee before GST (₹)" hint="0 = the team sends the quotation."><Input type="number" min={0} value={sv.price} onChange={(e) => setService(i, { price: Number(e.target.value) || 0 })} disabled={!canManage} /></Field>
                     <Field label="Words people use for it" hint="Comma separated, e.g. gst number, gstin, new gst."><Input value={(sv.keywords || []).join(', ')} onChange={(e) => setService(i, { keywords: csvToList(e.target.value) })} disabled={!canManage} /></Field>
-                    <div className="flex items-end justify-end">{canManage ? <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => set({ services: s.services.filter((_, j) => j !== i) })}><Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove service</Button> : null}</div>
+                    <Field label="Checklist shortcut" hint="Sent as a message (by a customer, or by you from WhatsApp Hub), it sends this checklist at once.">
+                      <div className="flex items-center gap-2"><Hash className="h-4 w-4 text-slate-400" /><Input value={(sv.shortcut || '').replace(/^#/, '')} onChange={(e) => setService(i, { shortcut: e.target.value ? `#${e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase()}` : '' })} disabled={!canManage} placeholder="gst" /></div>
+                    </Field>
+                    <div className="flex items-end justify-end md:col-span-2">{canManage ? <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => set({ services: s.services.filter((_, j) => j !== i) })}><Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove service</Button> : null}</div>
                     <div className="md:col-span-2"><Field label="Documents checklist" hint="One document per line."><Textarea rows={6} value={sv.checklist.join('\n')} onChange={(e) => setService(i, { checklist: e.target.value.split('\n') })} onBlur={(e) => setService(i, { checklist: linesToList(e.target.value) })} disabled={!canManage} className="text-sm" /></Field></div>
                   </div>
                 </details>
@@ -594,7 +667,7 @@ export default function EngageXChatPilot() {
         </TabsContent>
 
         <TabsContent value="try" className="mt-4"><Simulator settings={s} /></TabsContent>
-        <TabsContent value="chats" className="mt-4"><ChatsPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
+        <TabsContent value="chats" className="mt-4 space-y-5"><SendChecklistCard services={(s.services || []).filter((x) => x.enabled)} sessions={sessions.filter((x) => x.connected)} defaultSession={s.session_ids[0]} /><ChatsPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
       </Tabs>
 
       {canManage && dirty ? (
