@@ -29,6 +29,12 @@ function mockBackend() {
         if (state.claims < state.approveAfter) return json(200, { status: 'pending' });
         return json(200, { status: 'approved', token: 'tsa_device-token', user_id: 'u1', user_name: 'Manthan Desai', device_id: 'd1' });
       }
+      if (req.url === '/api/desktop/signin') {
+        const b = JSON.parse(body || '{}');
+        if (b.password !== 'right') return json(401, { detail: 'The e-mail or password is not correct.' });
+        return json(200, { status: 'signed_in', token: 'tsa_desktop-token', user_id: 'u2', user_name: 'Priya Shah', device_id: 'd2', role: 'user' });
+      }
+      if (req.url === '/api/desktop/setup') return json(200, { role: 'user', role_label: 'User', user_name: 'Priya Shah', offer_drive: false, offer_details: false });
       if (auth === 'Bearer tsa_device-token' && state.rejectDevice) return json(401, { detail: 'Could not validate credentials' });
       return json(200, { ok: true });
     });
@@ -67,6 +73,7 @@ test('pairs once, keeps working after a restart, and asks again when disconnecte
     TASKOSPHERE_FRONTEND_URL: 'https://app.test',
     TASKOSPHERE_AGENT_DATA_DIR: dataDir,
     TASKOSPHERE_AGENT_NO_BROWSER: '1',
+    TASKOSPHERE_AGENT_BROWSER_PAIRING: '1',          // this test covers the browser pairing; the setup window has its own test
     TASKOSPHERE_AGENT_TRAY_KEY: 'k'.repeat(48),
   };
   const trayState = () => fetch('http://127.0.0.1:7432/tray/state?format=lines', { headers: { 'X-Tray-Key': 'k'.repeat(48) } })
@@ -137,4 +144,46 @@ test('pairs once, keeps working after a restart, and asks again when disconnecte
     await stop(agent);
     backend.server.close();
   }
+});
+
+
+test('a fresh install opens the setup window, and signing in there connects the computer', { timeout: 150000 }, async () => {
+  const backend = await mockBackend();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-'));
+  const env = {
+    TASKOSPHERE_BACKEND_URL: `http://127.0.0.1:${backend.port}`,
+    TASKOSPHERE_FRONTEND_URL: 'https://app.test',
+    TASKOSPHERE_AGENT_DATA_DIR: dataDir,
+    TASKOSPHERE_AGENT_NO_BROWSER: '1',
+    TASKOSPHERE_AGENT_SETUP_WINDOW: '1',
+    TASKOSPHERE_AGENT_TRAY_KEY: 'k'.repeat(48),
+  };
+  const credFile = path.join(dataDir, 'credential.json');
+  let agent = startAgent(env);
+  try {
+    const url = await waitFor(() => (agent.output().match(/\[setup\] Would open: (http:\/\/127\.0\.0\.1:\d+\/setup\?k=[\w-]+)/) || [])[1], 60000);
+    assert.equal(backend.calls.filter((c) => c.url === '/api/desktop/pair/start').length, 0);       // no browser pairing
+    const page = await fetch(url).then((r) => r.text());
+    assert.match(page, /Sign in to Taskosphere/);
+    const key = new URL(url).searchParams.get('k');
+    const call = (p, body) => fetch('http://127.0.0.1:7432' + p, { method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', 'X-Setup-Key': key }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+    const bad = await call('/setup/api/signin', { email: 'p@firm.in', password: 'nope' });
+    assert.match(bad.error, /not correct/);
+    const ok = await call('/setup/api/signin', { email: 'p@firm.in', password: 'right' });
+    assert.equal(ok.signed_in, true);
+    await waitFor(() => fs.existsSync(credFile), 60000);
+    const st = await call('/setup/api/state');
+    assert.equal(st.connected, true);
+    assert.equal(st.setup.role, 'user');
+    const sent = JSON.parse(backend.calls.find((c) => c.url === '/api/desktop/signin').body);
+    assert.equal(sent.machine_name, os.hostname());
+  } finally { await stop(agent); }
+
+  // Restart: signed in already, so no window opens.
+  agent = startAgent(env);
+  try {
+    await waitFor(() => /Connected \(device\)/.test(agent.output()), 60000);
+    assert.doesNotMatch(agent.output(), /\[setup\] Would open/);
+  } finally { await stop(agent); backend.server.close(); }
 });

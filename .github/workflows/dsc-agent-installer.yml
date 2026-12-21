@@ -44,7 +44,7 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Agent tests (pairing, saved credential, tray state)
-        run: node --test tests/pairing-flow.test.js
+        run: node --test tests/pairing-flow.test.js tests/setup-window.test.js
 
       - name: Agent tests (Documents Depot folder sharing)
         run: node --test tests/depot-share.test.js

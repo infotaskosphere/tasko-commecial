@@ -146,7 +146,8 @@ const setupWindow = setupWindowModule.create({
   openUrl: (u) => pairing.openUrl(u),
   startBrowserPairing: () => { startPairing({ openBrowser: true }).catch(() => {}); },
 });
-const useSetupWindow = () => process.platform === 'win32' && process.env.TASKOSPHERE_AGENT_BROWSER_PAIRING !== '1';
+const useSetupWindow = () => (process.platform === 'win32' || process.env.TASKOSPHERE_AGENT_SETUP_WINDOW === '1')
+  && process.env.TASKOSPHERE_AGENT_BROWSER_PAIRING !== '1';
 
 /** The person signed in on the app's own window: keep the device credential and start working. */
 function signedInOnDesktop(r) {
