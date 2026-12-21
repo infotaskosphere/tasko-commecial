@@ -1,6 +1,6 @@
 {
   "name": "taskosphere-agent",
-  "version": "4.5.6",
+  "version": "4.5.7",
   "description": "Taskosphere Enterprise Desktop Agent",
   "main": "agent.js",
   "bin": "agent.js",

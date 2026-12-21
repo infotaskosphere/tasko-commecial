@@ -186,6 +186,7 @@ class AgentDscPayload(BaseModel):
     machine_name: str
     plugged: bool = False
     cert: Optional[Dict[str, Any]] = None
+    certs: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=20)   # every DSC plugged in (several tokens)
     reader: Optional[str] = None
     connected_at: Optional[str] = None
     disconnected_at: Optional[str] = None
@@ -466,10 +467,15 @@ async def dsc_now(request: Request, current_user: User = Depends(get_current_use
     if not ids:
         return {"plugged": False, "cert": None, "source": "none"}
     rows = await db.desktop_agents.find({"agent_id": {"$in": ids}, "dsc_plugged": True},
-                                        {"_id": 0, "dsc_cert": 1, "dsc_updated_at": 1, "machine_name": 1}).sort("dsc_updated_at", -1).to_list(1)
-    if not rows or not (rows[0].get("dsc_cert") or {}).get("holder_name"):
-        return {"plugged": False, "cert": None, "source": "server"}
-    return {"plugged": True, "cert": rows[0]["dsc_cert"], "machine_name": rows[0].get("machine_name"), "source": "server"}
+                                        {"_id": 0, "dsc_cert": 1, "dsc_certs": 1, "dsc_updated_at": 1, "machine_name": 1}).sort("dsc_updated_at", -1).to_list(20)
+    certs = []
+    for r in rows:
+        for c in (r.get("dsc_certs") or ([r["dsc_cert"]] if r.get("dsc_cert") else [])):
+            if (c or {}).get("holder_name"):
+                certs.append({**c, "machine_name": r.get("machine_name")})
+    if not certs:
+        return {"plugged": False, "cert": None, "certs": [], "source": "server"}
+    return {"plugged": True, "cert": certs[0], "certs": certs, "machine_name": rows[0].get("machine_name"), "source": "server"}
 
 
 @router.post("/dsc")
@@ -511,6 +517,7 @@ async def push_dsc(
                 "$set": {
                     "dsc_plugged": payload.plugged,
                     "dsc_cert": payload.cert,
+                    "dsc_certs": payload.certs if payload.certs is not None else ([payload.cert] if payload.plugged and payload.cert else []),
                     "dsc_reader": payload.reader,
                     "dsc_updated_at": now,
                 }

@@ -503,6 +503,12 @@ try {
       if ($vids -contains $matches[1].ToUpper()) { $found += [PSCustomObject]@{ vid = $matches[1].ToUpper(); name = [string]$_.Name } }
     }
   }
+  # Any token by its name (mToken, ePass, ProxKey, Watchdata, SafeNet, HyperSecu, TrustKey ...), and any smart card
+  # that is inserted: Windows lists the card itself under "Smart cards" (a reader with no card is not listed there).
+  Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
+    ($_.PNPClass -eq 'SmartCard') -or
+    (([string]$_.Name) -match '(?i)m-?token|cryptoid|epass|proxkey|watchdata|safenet|etoken|hypersecu|trustkey|longmai|feitian|e-?mudhra') -and (([string]$_.Name) -notmatch '(?i)reader')
+  } | ForEach-Object { $found += [PSCustomObject]@{ vid = 'name'; name = [string]$_.Name } }
 } catch {}
 if ($found.Count -gt 0) { $found | ConvertTo-Json -Compress -Depth 2 } else { Write-Output "[]" }
 `.replace('__VIDS__', TOKEN_VIDS.map((v) => "'" + v.toString(16).toUpperCase().padStart(4, '0') + "'").join(','));
@@ -1105,9 +1111,22 @@ function isDscCandidate(c) {
   return true;
 }
 
+/** One certificate per person on the plugged tokens (a token often holds a signing and an encryption certificate of
+ *  the same person, issued together): several tokens plugged in give several people. */
+function certsPerPerson(entries) {
+  const groups = new Map();
+  for (const e of entries) {
+    const p = parseCertEntry(e);
+    if (!p.holder_name) continue;
+    const k = `${p.holder_name.toUpperCase().replace(/\s+/g, ' ').trim()}|${p.expiry_date || ''}`;
+    (groups.get(k) || groups.set(k, []).get(k)).push(e);
+  }
+  return [...groups.values()].map((g) => ({ ...parseCertEntry(selectBestCert(g)), uncertain: false }));
+}
+
 function clearPlugged(reason) {
   if (state.plugged || state.cert) console.log('[dsc] Token removed (' + reason + ')');
-  state.plugged = false; state.cert = null; state.method = null; state.reader = null;
+  state.plugged = false; state.cert = null; state.certs = []; state.method = null; state.reader = null;
 }
 
 function pollCertStore() {
@@ -1125,6 +1144,7 @@ function pollCertStore() {
       lastOnTokenAt = Date.now();
       const onToken = deduplicateCerts(runPs(PS_FILE_ON_TOKEN, 20000)).filter(isDscCandidate);
       if (onToken.length) {
+        state.certs = certsPerPerson(onToken);
         const best = selectBestCert(onToken);
         if (!state.cert || state.cert.thumbprint !== best.thumbprint || state.method !== 'on-token') {
           const parsed = parseCertEntry(best);
@@ -1235,6 +1255,7 @@ function getStatus() {
   return {
     plugged:    state.plugged,
     cert:       state.cert,
+    certs:      state.plugged ? ((state.certs && state.certs.length) ? state.certs : (state.cert ? [state.cert] : [])) : [],
     reader:     state.reader,
     insertedAt: state.insertedAt,
     error:      state.error,

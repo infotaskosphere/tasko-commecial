@@ -1327,9 +1327,11 @@ export default function DSCRegister() {
         }
         // The app also tells OneNexa what is plugged in, so this works when the browser can't reach it directly.
         if (!d) d = (await api.get('/desktop/my-dsc', { _silent: true, timeout: 8000 })).data;
-        const cert = d?.plugged ? d.cert : null;
-        if (!live || !cert?.holder_name) return;
-        if (dscAlreadyAdded(cert, dscList) || agentCertSeen(cert)) return;
+        // Several tokens can be plugged in: offer the first one not in the register yet; after it is saved or
+        // declined, the next check offers the next one.
+        const all = d?.plugged ? ((d.certs && d.certs.length) ? d.certs : (d.cert ? [d.cert] : [])) : [];
+        const cert = all.find((c) => c?.holder_name && !dscAlreadyAdded(c, dscList) && !agentCertSeen(c)) || null;
+        if (!live || !cert) return;
         setAgentCert(cert);
         setUsbDevice(null);
         setUsbPromptOpen(true);

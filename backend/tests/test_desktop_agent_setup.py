@@ -139,6 +139,12 @@ def test_the_dsc_register_sees_a_plugged_dsc_through_onenexa(api, env):
     assert r.status_code == 200, r.text
     now = api.get("/api/desktop/my-dsc", headers=browser).json()
     assert now["plugged"] is True and now["cert"]["holder_name"] == "PRIYA PATEL"
+    # Two tokens plugged in: both people are offered.
+    two = [cert, {"holder_name": "RAMESH SHARMA", "serial_number": "77AA01", "expiry_date": "2028-01-01"}]
+    api.post("/api/desktop/dsc", json={"agent_id": "agent-dsc", "user_id": f"{CO}-viewer", "machine_name": "OFFICE-PC-1",
+                                       "plugged": True, "cert": cert, "certs": two}, headers=dev)
+    got = api.get("/api/desktop/my-dsc", headers=browser).json()
+    assert [c["holder_name"] for c in got["certs"]] == ["PRIYA PATEL", "RAMESH SHARMA"]
     # Another person never sees it.
     assert api.get("/api/desktop/my-dsc", headers=headers(env[2], f"{CO}-admin")).json()["plugged"] is False
     # The computer stopped checking in: no longer shown.

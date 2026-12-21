@@ -54,3 +54,10 @@ test('the script asks token providers silently and skips software keys', () => {
   assert.match(s, /Microsoft Software Key Storage Provider/);
   assert.doesNotMatch(s, /\$c\.PrivateKey\b/);           // never opens a key (that prompts "insert a smart card")
 });
+
+test('a token is noticed by its name or as an inserted smart card, not only by a known maker id', () => {
+  const s = require('../dscWatcher')._tokenPresentScript();
+  assert.match(s, /PNPClass -eq 'SmartCard'/);
+  assert.match(s, /m-\?token/);
+  assert.match(s, /-notmatch '\(\?i\)reader'/);          // a card reader with nothing in it is not a token
+});

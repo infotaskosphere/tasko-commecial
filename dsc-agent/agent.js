@@ -732,12 +732,12 @@ function startAllModules() {
     setInterval(async () => {
       if (!authToken || !authUserId) return;
       const st = dscWatcher.getStatus();
-      const k = st.plugged && st.cert ? `${st.cert.thumbprint || st.cert.serial_number}|${st.cert.uncertain ? 1 : 0}` : 'none';
+      const k = st.plugged && st.certs.length ? st.certs.map((c) => `${c.thumbprint || c.serial_number}|${c.uncertain ? 1 : 0}`).sort().join(',') : 'none';
       if (k === lastDscKey) return;
       try {
         await apiClient.post('/api/desktop/dsc', {
           agent_id: AGENT_ID, user_id: authUserId, machine_name: os.hostname(),
-          plugged: st.plugged, cert: st.cert, reader: st.reader, connected_at: st.insertedAt,
+          plugged: st.plugged, cert: st.cert, certs: st.certs, reader: st.reader, connected_at: st.insertedAt,
         }, authToken);
         lastDscKey = k;
       } catch (e) { console.warn('[dsc] Could not report the DSC:', e.message); }
