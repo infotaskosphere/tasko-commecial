@@ -365,6 +365,12 @@ async def agent_index(request: Request, body: IndexIn, current_user: User = Depe
     await _touch(agent, current_user, sharing=sharing)
     await db.depot_local_computers.update_one({"agent_id": body.agent_id}, {"$set": {
         "folder_label": body.folder_label.strip(), "file_count": len(rows), "capped": bool(body.capped), "last_index_at": depot.now_iso()}})
+    if sharing:
+        # The first computer to share becomes the office computer, so nobody has to choose it by hand.
+        cur = await db.depot_settings.find_one({"id": "local_source"}, {"_id": 0}) or {}
+        if not cur.get("agent_id"):
+            await db.depot_settings.update_one({"id": "local_source"}, {"$set": {
+                "id": "local_source", "agent_id": body.agent_id, "updated_by": current_user.id, "updated_at": depot.now_iso(), "auto": True}}, upsert=True)
     return {"success": True, "files": len(rows), "sharing": sharing}
 
 

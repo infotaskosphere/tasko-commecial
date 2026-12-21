@@ -149,6 +149,8 @@ def test_agent_shares_a_folder_and_bad_paths_are_dropped(api, env):
     assert out == {"success": True, "files": 6, "sharing": True}          # "../" and "C:/" never stored
     rels = {f["rel"] for f in run(env[1].depot_local_files.find({}, {"_id": 0}).to_list(50))}
     assert "../outside.pdf" not in rels and not any(r.startswith("C:") for r in rels)
+    # The first computer to share is chosen as the office computer by itself.
+    assert api.get("/api/documents-depot/local", headers=H(env)).json()["selected_agent_id"] == AGENT
 
 
 def test_only_an_admin_chooses_the_office_computer(api, env):
