@@ -12,7 +12,8 @@
    a User never). ``POST /api/desktop/setup/details`` saves "Complete your details".
 4. The pop-up in the browser closes by itself once ``/desktop/gate`` sees the computer signed in.
 
-Admins control the pop-up in Settings > Desktop Agent: on or off for the firm, and people who are exempt.
+Admins control the pop-up in Settings > Desktop Agent: on or off for the firm, and people who are exempt. Nobody can
+skip it from the pop-up itself.
 """
 from __future__ import annotations
 
@@ -227,7 +228,7 @@ async def gate(request: Request, current_user: User = Depends(get_current_user))
         {"_id": 0, "machine_name": 1})
     required = s["required"] and not exempt and not is_platform_owner(current_user)
     return {"required": required, "connected": bool(device), "machine_name": (device or {}).get("machine_name"),
-            "exempt": exempt, "download_url": DOWNLOAD_URL, "can_skip_today": role_kind(current_user) == "super_admin"}
+            "exempt": exempt, "download_url": DOWNLOAD_URL}
 
 
 class GateSettingsIn(BaseModel):

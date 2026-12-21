@@ -56,7 +56,7 @@ function RequireAppCard() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-semibold">Make the desktop app compulsory</p>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">On a first sign-in from a Windows computer, OneNexa shows “To continue, please download” and opens only once the person has signed in on the desktop app. Phones and Macs are never asked. The Super Admin can skip it for a day.</p>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">On a first sign-in from a Windows computer, OneNexa shows “To continue, please download” and opens only once the person has signed in on the desktop app. Nobody can skip it. Phones and Macs are never asked.</p>
         </div>
         <label className="flex items-center gap-2 text-sm font-semibold">
           <input type="checkbox" className="h-4 w-4" checked={!!s.required} disabled={saving} onChange={(e) => save({ ...s, required: e.target.checked })} />

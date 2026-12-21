@@ -100,7 +100,7 @@ def test_the_pop_up_can_be_switched_off_or_a_person_exempted(api, env):
     api.put("/api/desktop/gate/settings", headers=admin, json={"required": False, "exempt_user_ids": []})
     assert api.get("/api/desktop/gate", headers=staff).json()["required"] is False
     api.put("/api/desktop/gate/settings", headers=admin, json={"required": True, "exempt_user_ids": []})
-    assert api.get("/api/desktop/gate", headers=admin).json()["can_skip_today"] is True       # Super Admin's way out
+    assert "can_skip_today" not in api.get("/api/desktop/gate", headers=admin).json()          # nobody can skip it
 
 
 def test_device_credential_cannot_open_the_browser_side(api, env):
