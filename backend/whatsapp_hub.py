@@ -1147,6 +1147,17 @@ async def hub_incoming_message(request: Request):
         except Exception:
             logger.warning("Documents Depot hook failed without affecting the webhook", exc_info=True)
 
+    # EngageX ChatPilot: automatic question-and-answer replies on the number(s) an Admin chose. One-to-one chats only;
+    # runs in the background and can never break message storage.
+    if not is_group and body.strip() and not payload.get("media_type"):
+        try:
+            from backend.chatpilot import schedule_message
+
+            schedule_message(session_id=session_id, jid=jid, message_id=msg_id, text=body,
+                             sender_phone=sender_phone, sender_name=payload.get("contact_name"))
+        except Exception:
+            logger.warning("ChatPilot hook failed without affecting the webhook", exc_info=True)
+
     contact_name = group_subj if is_group else payload.get("contact_name")
     media_type   = payload.get("media_type")
     existing_contact = await db["whatsapp_hub_contacts"].find_one({"jid": jid}, {"display_name": 1})

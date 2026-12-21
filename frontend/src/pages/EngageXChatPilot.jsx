@@ -1,0 +1,467 @@
+// EngageX · ChatPilot — automatic WhatsApp replies for people who message the firm's chosen number(s):
+// pre-drafted messages, a question-and-answer flow, document checklists, quotations and new leads in LeadSense.
+// Backend: backend/chatpilot.py (/api/engagex/whatsapp/chatpilot).
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Bot, CheckCircle2, ClipboardList, FileText, HelpCircle, Inbox, ListChecks, Loader2, MessageSquareText, Pause, Play, Plus,
+  RefreshCw, RotateCcw, Save, Send, Smartphone, Sparkles, Trash2, UserPlus, Users,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { EmptyState, GuidanceNote, LoadingState, PageBanner } from '@/components/ui/PageKit';
+import api from '@/lib/api';
+import { engagexApi, engagexError } from '@/lib/engagexApi';
+import { normalizeCompanies } from '@/lib/companies';
+import { BRAND, ExCard, fmtAgo } from '@/components/engagex/shared';
+
+const BASE = '/engagex/whatsapp/chatpilot';
+const cp = {
+  settings: () => api.get(`${BASE}/settings`, { timeout: 45000 }).then((r) => r.data),
+  save: (settings) => api.put(`${BASE}/settings`, { settings }, { timeout: 45000 }).then((r) => r.data),
+  chats: (status) => api.get(`${BASE}/chats`, { params: { status }, timeout: 45000 }).then((r) => r.data),
+  stats: () => api.get(`${BASE}/stats`, { timeout: 45000 }).then((r) => r.data),
+  pause: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/pause`).then((r) => r.data),
+  resume: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/resume`).then((r) => r.data),
+  simulate: (body) => api.post(`${BASE}/simulate`, body, { timeout: 60000 }).then((r) => r.data),
+};
+
+// The pre-drafted messages, in the order a conversation meets them.
+const MESSAGE_FIELDS = [
+  { key: 'welcome', label: 'Welcome', hint: 'First reply to a new chat. {menu} adds the menu below.', tags: ['{name_part}', '{firm_name}', '{menu}'] },
+  { key: 'menu', label: 'Menu', hint: 'Shown with the welcome and when someone types MENU.', tags: ['{menu_items}'] },
+  { key: 'pick_service', label: 'Which service?', hint: 'Asked before a checklist or quotation when the service is not clear.', tags: ['{services_list}'] },
+  { key: 'checklist_header', label: 'Checklist heading', hint: 'Sent above the list of documents.', tags: ['{service}'] },
+  { key: 'checklist_footer', label: 'After the checklist', hint: 'Sent below the list of documents.', tags: ['{name}'] },
+  { key: 'ask_name', label: 'Ask for the name', tags: [] },
+  { key: 'ask_email', label: 'Ask for the e-mail', hint: 'Only for quotations, when "Ask for e-mail" is on.', tags: ['{name}'] },
+  { key: 'quote_sent', label: 'Quotation sent', hint: 'Sent with the quotation PDF.', tags: ['{name}', '{service}', '{total}', '{validity_days}'] },
+  { key: 'quote_review', label: 'Quotation being prepared', hint: 'When quotations are checked by the team first.', tags: ['{name}', '{service}'] },
+  { key: 'quote_no_price', label: 'No fixed fee', hint: 'When the service has no fee set, or no company is chosen for quotations.', tags: ['{name}', '{service}'] },
+  { key: 'ask_requirement', label: 'Ask for the requirement', tags: [] },
+  { key: 'requirement_thanks', label: 'Requirement noted', tags: ['{name}'] },
+  { key: 'handoff', label: 'Passed to the team', hint: 'After this, ChatPilot stays quiet in that chat.', tags: ['{name}'] },
+  { key: 'not_understood', label: "Didn't understand", hint: 'After three of these in a row the chat goes to the team.', tags: [] },
+  { key: 'stopped', label: 'After STOP', tags: [] },
+];
+
+const STEP_LABEL = {
+  new: 'Started', idle: 'Answered', menu: 'Menu', pick_service: 'Choosing a service', ask_name: 'Asked for name', ask_email: 'Asked for e-mail',
+  ask_requirement: 'Writing requirement', handoff: 'Waiting for the team', stopped: 'Said STOP',
+};
+
+const linesToList = (text) => String(text || '').split('\n').map((x) => x.trim()).filter(Boolean);
+const csvToList = (text) => String(text || '').split(',').map((x) => x.trim()).filter(Boolean);
+
+function Field({ label, hint, children }) {
+  return (
+    <label className="block min-w-0">
+      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">{label}</span>
+      {hint ? <span className="mt-0.5 block text-[11px] leading-snug text-slate-500 dark:text-slate-400">{hint}</span> : null}
+      <div className="mt-1.5">{children}</div>
+    </label>
+  );
+}
+
+function ToggleRow({ title, hint, checked, onChange, disabled }) {
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-xl border border-slate-100 p-3 dark:border-slate-700/70">
+      <div className="min-w-0"><p className="text-sm font-semibold text-slate-800 dark:text-slate-100">{title}</p>{hint ? <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{hint}</p> : null}</div>
+      <Switch checked={!!checked} onCheckedChange={onChange} disabled={disabled} />
+    </div>
+  );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Try it — the same flow, nothing is sent
+// ═════════════════════════════════════════════════════════════════════════════
+function Simulator({ settings }) {
+  const [log, setLog] = useState([]);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const endRef = useRef(null);
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'nearest' }); }, [log]);
+
+  const send = async (value, reset = false) => {
+    const msg = (value ?? text).trim();
+    if (!msg && !reset) return;
+    setBusy(true);
+    if (msg) setLog((l) => [...(reset ? [] : l), { from: 'them', text: msg }]);
+    else setLog([]);
+    setText('');
+    try {
+      const res = await cp.simulate({ text: msg, reset, settings });
+      setLog((l) => [...l, ...res.replies.map((r) => ({ from: 'bot', ...r })), ...res.actions.map((a) => ({ from: 'action', text: a }))]);
+    } catch (e) {
+      toast.error(engagexError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
+      <div className="mx-auto w-full max-w-[360px] rounded-[2rem] border-[6px] border-slate-800 bg-slate-800 p-1 shadow-xl">
+        <div className="flex h-[560px] flex-col overflow-hidden rounded-[1.5rem] bg-[#ECE5DD] dark:bg-[#0B141A]">
+          <div className="flex items-center gap-2 bg-[#075E54] px-3 py-2.5 text-white">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20"><Bot className="h-4 w-4" /></div>
+            <div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold">{settings?.firm_name || 'Your firm'}</p><p className="text-[10px] text-white/70">ChatPilot · test chat</p></div>
+            <button type="button" onClick={() => send('', true)} className="rounded-md p-1 hover:bg-white/10" title="Start over" aria-label="Start over"><RotateCcw className="h-4 w-4" /></button>
+          </div>
+          <div className="flex-1 space-y-2 overflow-y-auto p-3">
+            {!log.length ? <p className="mx-auto mt-10 max-w-[240px] rounded-lg bg-white/80 p-3 text-center text-[12px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">Type a message the way a customer would, e.g. <b>Hi</b> or <b>documents for GST registration</b>.</p> : null}
+            {log.map((m, i) => (
+              m.from === 'action' ? (
+                <div key={i} className="mx-auto flex max-w-[92%] items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:bg-amber-500/15 dark:text-amber-200"><Sparkles className="mt-0.5 h-3 w-3 shrink-0" />{m.text}</div>
+              ) : (
+                <div key={i} className={`max-w-[85%] whitespace-pre-wrap break-words rounded-lg p-2 text-[12.5px] leading-snug shadow-sm ${m.from === 'them' ? 'ml-auto rounded-tr-none bg-[#DCF8C6] text-slate-900' : 'rounded-tl-none bg-white text-slate-900 dark:bg-[#202C33] dark:text-slate-100'}`}>
+                  {m.type === 'document' ? <div className="mb-1 flex items-center gap-2 rounded-md bg-black/5 p-1.5 dark:bg-white/10"><FileText className="h-4 w-4 text-rose-600" /><span className="truncate text-[11px]">{m.filename}</span></div> : null}
+                  {m.type === 'document' && m.text === '(quotation PDF)' ? null : m.text?.replace(/\*(.+?)\*/g, '$1')}
+                </div>
+              )
+            ))}
+            {busy ? <div className="w-14 rounded-lg bg-white p-2 text-center text-slate-400 dark:bg-[#202C33]"><Loader2 className="mx-auto h-4 w-4 animate-spin" /></div> : null}
+            <div ref={endRef} />
+          </div>
+          <form className="flex items-center gap-2 bg-[#F0F0F0] p-2 dark:bg-[#1F2C34]" onSubmit={(e) => { e.preventDefault(); send(); }}>
+            <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" className="h-9 rounded-full bg-white text-sm dark:bg-[#2A3942]" disabled={busy} />
+            <Button type="submit" size="icon" className="h-9 w-9 shrink-0 rounded-full bg-[#00A884] hover:bg-[#029272]" disabled={busy || !text.trim()} aria-label="Send"><Send className="h-4 w-4" /></Button>
+          </form>
+        </div>
+      </div>
+      <div className="space-y-3">
+        <GuidanceNote>This test chat uses the settings on this page, including changes you have not saved yet. Nothing is sent on WhatsApp, and no lead or quotation is created. Yellow notes show what would happen in a real chat.</GuidanceNote>
+        <div>
+          <p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Try these</p>
+          <div className="flex flex-wrap gap-2">
+            {['Hi', '1', 'What documents are required for GST registration?', 'What are your fees for trademark registration?', 'I want to start a private limited company with my brother next month', 'Please call me', 'MENU', 'STOP'].map((s) => (
+              <button key={s} type="button" disabled={busy} onClick={() => send(s)} className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-700 hover:border-emerald-400 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">{s}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Chats
+// ═════════════════════════════════════════════════════════════════════════════
+function ChatsPanel() {
+  const [filter, setFilter] = useState('all');
+  const [rows, setRows] = useState(null);
+  const load = useCallback(() => {
+    cp.chats(filter).then((d) => setRows(d.chats || [])).catch((e) => { setRows([]); toast.error(engagexError(e)); });
+  }, [filter]);
+  useEffect(() => { setRows(null); load(); }, [load]);
+  const act = async (fn, id, msg) => {
+    try { await fn(id); toast.success(msg); load(); } catch (e) { toast.error(engagexError(e)); }
+  };
+  return (
+    <ExCard icon={Inbox} title="Chats ChatPilot answered" description="Who wrote, where the conversation is, and the lead it created. Pause a chat to answer it yourself from WhatsApp Hub."
+      actions={<>
+        <Select value={filter} onValueChange={setFilter}><SelectTrigger className="h-8 w-[180px] text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All chats</SelectItem><SelectItem value="handoff">Waiting for the team</SelectItem><SelectItem value="paused">Paused or stopped</SelectItem></SelectContent></Select>
+        <Button size="sm" variant="outline" onClick={load}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh</Button>
+      </>} padded={false}>
+      {rows === null ? <div className="p-6"><LoadingState label="Loading chats…" /></div> : !rows.length ? <div className="p-6"><EmptyState icon={MessageSquareText} title="No chats yet" hint="When someone messages a ChatPilot number, the conversation shows here." /></div> : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-sm">
+            <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-500 dark:bg-slate-900/40"><tr><th className="px-4 py-2.5">Person</th><th className="px-4 py-2.5">Service</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5">Last message</th><th className="px-4 py-2.5">Lead / quotation</th><th className="px-4 py-2.5 text-right">Action</th></tr></thead>
+            <tbody>
+              {rows.map((c) => {
+                const off = c.paused || c.stopped;
+                return (
+                  <tr key={c.id} className="border-t border-slate-100 align-top dark:border-slate-700/70">
+                    <td className="px-4 py-3"><p className="font-semibold text-slate-800 dark:text-slate-100">{c.name || 'Unknown'}</p><p className="text-xs text-slate-500">+{c.phone}</p></td>
+                    <td className="px-4 py-3 text-xs">{c.service || '—'}{c.checklists?.length ? <p className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">Checklist sent</p> : null}</td>
+                    <td className="px-4 py-3"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${c.step === 'handoff' ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-200' : off ? 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'}`}>{c.paused ? 'Paused' : STEP_LABEL[c.step] || c.step}</span></td>
+                    <td className="max-w-[260px] px-4 py-3 text-xs text-slate-600 dark:text-slate-300"><p className="line-clamp-2">{c.last_text}</p><p className="mt-0.5 text-[11px] text-slate-400">{fmtAgo(c.last_in_at)}</p></td>
+                    <td className="px-4 py-3 text-xs">{c.lead_id ? <Link to="/leads" className="font-semibold text-emerald-700 hover:underline dark:text-emerald-300">In LeadSense</Link> : '—'}{c.quotation_no ? <p className="mt-0.5"><Link to="/quotations" className="text-indigo-600 hover:underline dark:text-indigo-300">{c.quotation_no}</Link></p> : null}</td>
+                    <td className="px-4 py-3 text-right">
+                      {off || c.step === 'handoff'
+                        ? <Button size="sm" variant="outline" onClick={() => act(cp.resume, c.id, 'ChatPilot will answer this chat again.')}><Play className="mr-1 h-3.5 w-3.5" />Resume</Button>
+                        : <Button size="sm" variant="outline" onClick={() => act(cp.pause, c.id, 'ChatPilot is paused for this chat.')}><Pause className="mr-1 h-3.5 w-3.5" />Pause</Button>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </ExCard>
+  );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Page
+// ═════════════════════════════════════════════════════════════════════════════
+export default function EngageXChatPilot() {
+  const [data, setData] = useState(null);
+  const [s, setS] = useState(null);
+  const [saved, setSaved] = useState('');
+  const [sessions, setSessions] = useState([]);
+  const [companies, setCompanies] = useState([]);
+  const [stats, setStats] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState('setup');
+
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const d = await cp.settings();
+      setData(d);
+      setS(d.settings);
+      setSaved(JSON.stringify(d.settings));
+    } catch (e) {
+      setError(engagexError(e));
+    }
+    engagexApi.whatsappSessions().then((r) => setSessions(r.sessions || [])).catch(() => setSessions([]));
+    api.get('/companies').then((r) => setCompanies(normalizeCompanies(r))).catch(() => setCompanies([]));
+    cp.stats().then(setStats).catch(() => setStats(null));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const canManage = !!data?.can_manage;
+  const dirty = s && JSON.stringify(s) !== saved;
+  const set = (patch) => setS((prev) => ({ ...prev, ...patch }));
+  const setMsg = (key, value) => setS((prev) => ({ ...prev, messages: { ...prev.messages, [key]: value } }));
+  const setService = (i, patch) => setS((prev) => ({ ...prev, services: prev.services.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
+  const setFaq = (i, patch) => setS((prev) => ({ ...prev, faqs: prev.faqs.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
+
+  const save = async () => {
+    if (s.enabled && !s.session_ids.length) { toast.error('Choose at least one WhatsApp number first.'); setTab('setup'); return; }
+    setSaving(true);
+    try {
+      const r = await cp.save(s);
+      setS(r.settings);
+      setSaved(JSON.stringify(r.settings));
+      toast.success(r.settings.enabled ? 'Saved. ChatPilot is answering on the chosen number(s).' : 'Saved. ChatPilot is off.');
+    } catch (e) {
+      toast.error(engagexError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const counts = stats?.counts || {};
+  const chosen = useMemo(() => sessions.filter((x) => s?.session_ids?.includes(x.session_id)), [sessions, s]);
+  const pricedCount = (s?.services || []).filter((x) => x.enabled && x.price > 0).length;
+
+  if (error) return <div className="space-y-5"><PageBanner icon={Bot} eyebrow="EngageX · ChatPilot" title="ChatPilot" subtitle="Automatic WhatsApp replies" /><GuidanceNote tone="warning">{error} <button type="button" className="font-semibold underline" onClick={load}>Retry</button></GuidanceNote></div>;
+  if (!s) return <LoadingState label="Loading ChatPilot…" />;
+
+  return (
+    <div className="w-full min-w-0 space-y-5 pb-24">
+      <PageBanner icon={Bot} eyebrow="EngageX · ChatPilot" title="ChatPilot — WhatsApp automation"
+        subtitle="Answers people who message your chosen WhatsApp number: greets them, asks the right questions, sends the documents checklist and a quotation, and adds them to LeadSense."
+      />
+      <div className={`flex flex-wrap items-center gap-2 rounded-xl border px-4 py-3 text-sm ${s.enabled ? 'border-emerald-200 bg-emerald-50/60 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-200' : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300'}`}>
+        <span className={`h-2.5 w-2.5 rounded-full ${s.enabled ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+        <b>{s.enabled ? 'ChatPilot is on' : 'ChatPilot is off'}</b>
+        <span>{s.enabled ? `Answering on ${chosen.map((x) => x.label).join(', ') || `${s.session_ids.length} number(s)`}.` : 'Nobody gets automatic replies until an Admin switches it on in Setup.'}</span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        {[
+          { icon: MessageSquareText, label: 'Chats started', value: counts.chat_started, color: BRAND.whatsapp },
+          { icon: UserPlus, label: 'New leads', value: counts.lead_created, color: BRAND.teal },
+          { icon: ClipboardList, label: 'Checklists sent', value: counts.checklist_sent, color: BRAND.email },
+          { icon: FileText, label: 'Quotations', value: counts.quotation_created, color: BRAND.amber },
+          { icon: Users, label: 'Waiting for the team', value: counts.waiting, color: BRAND.danger },
+        ].map((k) => (
+          <div key={k.label} className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-sm dark:border-slate-700/80 dark:bg-slate-800/60">
+            <div className="rounded-xl p-2" style={{ background: `${k.color}18` }}><k.icon className="h-5 w-5" style={{ color: k.color }} /></div>
+            <div className="min-w-0"><p className="truncate text-[11px] font-semibold text-slate-500">{k.label} · 30 days</p><p className="text-xl font-bold text-slate-800 dark:text-slate-100">{k.value ?? '—'}</p></div>
+          </div>
+        ))}
+      </div>
+
+      {!canManage ? <GuidanceNote>Only an Admin can change ChatPilot. You can look at the settings, try the flow and manage chats.</GuidanceNote> : null}
+
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+          <TabsTrigger value="setup"><Smartphone className="mr-1.5 h-4 w-4" />Setup</TabsTrigger>
+          <TabsTrigger value="messages"><MessageSquareText className="mr-1.5 h-4 w-4" />Messages</TabsTrigger>
+          <TabsTrigger value="services"><ListChecks className="mr-1.5 h-4 w-4" />Services &amp; checklists</TabsTrigger>
+          <TabsTrigger value="faqs"><HelpCircle className="mr-1.5 h-4 w-4" />Common questions</TabsTrigger>
+          <TabsTrigger value="try"><Sparkles className="mr-1.5 h-4 w-4" />Try it</TabsTrigger>
+          <TabsTrigger value="chats"><Inbox className="mr-1.5 h-4 w-4" />Chats</TabsTrigger>
+        </TabsList>
+
+        {/* ── Setup ── */}
+        <TabsContent value="setup" className="mt-4 space-y-5">
+          <ExCard icon={Bot} title="Switch on" color={BRAND.whatsapp} description="ChatPilot only answers one-to-one chats on the numbers you choose. Groups are never answered.">
+            <div className="space-y-4">
+              <ToggleRow title={s.enabled ? 'ChatPilot is on' : 'ChatPilot is off'} hint="When it is off, nobody gets an automatic reply." checked={s.enabled} onChange={(v) => set({ enabled: v })} disabled={!canManage} />
+              <Field label="Answer on these WhatsApp numbers" hint="Numbers are connected in EngageX › WhatsApp Hub.">
+                {!sessions.length ? <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500 dark:bg-slate-900/40">No WhatsApp number is connected yet. <Link to="/engagex/whatsapp" className="font-semibold text-emerald-700 underline">Connect one in WhatsApp Hub</Link>.</p> : (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {sessions.map((x) => (
+                      <label key={x.session_id} className="flex cursor-pointer items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                        <Checkbox checked={s.session_ids.includes(x.session_id)} disabled={!canManage}
+                          onCheckedChange={(v) => set({ session_ids: v ? [...s.session_ids, x.session_id] : s.session_ids.filter((y) => y !== x.session_id) })} />
+                        <div className="min-w-0"><p className="truncate text-sm font-semibold">{x.label}</p><p className="text-xs text-slate-500">{x.phone ? `+${x.phone}` : x.session_id} · {x.connected ? <span className="text-emerald-600">connected</span> : <span className="text-rose-600">not connected</span>}</p></div>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </Field>
+              <div className="grid gap-4 md:grid-cols-2">
+                <Field label="Who gets automatic replies">
+                  <Select value={s.answer} onValueChange={(v) => set({ answer: v })} disabled={!canManage}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="everyone">Everyone who messages</SelectItem><SelectItem value="new_only">Only new people (not existing clients)</SelectItem></SelectContent></Select>
+                </Field>
+                <Field label="Firm name in messages" hint="Used for {firm_name}.">
+                  <Input value={s.firm_name} onChange={(e) => set({ firm_name: e.target.value })} disabled={!canManage} />
+                </Field>
+                <Field label="Stay quiet after a team reply (hours)" hint="When someone replies to the chat from WhatsApp Hub, ChatPilot stops answering it for this long.">
+                  <Input type="number" min={0} max={168} value={s.human_pause_hours} onChange={(e) => set({ human_pause_hours: Number(e.target.value) })} disabled={!canManage} />
+                </Field>
+                <Field label="Start over after silence (hours)" hint="A person writing again after this gap gets the welcome again.">
+                  <Input type="number" min={1} max={720} value={s.restart_hours} onChange={(e) => set({ restart_hours: Number(e.target.value) })} disabled={!canManage} />
+                </Field>
+              </div>
+              <Field label="Never answer these numbers" hint="One per line, e.g. staff, family or vendors.">
+                <Textarea rows={3} value={(s.blocked_numbers || []).join('\n')} onChange={(e) => set({ blocked_numbers: linesToList(e.target.value) })} disabled={!canManage} placeholder="98250 12345" />
+              </Field>
+            </div>
+          </ExCard>
+
+          <ExCard icon={FileText} title="Quotations and leads" color={BRAND.amber} description="A quotation is created in Quotations from the fee you set for the service, then sent here as a PDF.">
+            <div className="space-y-4">
+              <div className="grid gap-4 md:grid-cols-2">
+                <Field label="Issue quotations from" hint="The company profile (letterhead, GST, bank) used in Quotations.">
+                  <Select value={s.quotation_company_id || 'none'} onValueChange={(v) => set({ quotation_company_id: v === 'none' ? '' : v })} disabled={!canManage}>
+                    <SelectTrigger><SelectValue placeholder="Choose a company" /></SelectTrigger>
+                    <SelectContent><SelectItem value="none">No company: the team sends quotations</SelectItem>{companies.map((c) => <SelectItem key={c.id} value={c.id}>{c.name || c.company_name}</SelectItem>)}</SelectContent>
+                  </Select>
+                </Field>
+                <Field label="When a quotation is ready">
+                  <Select value={s.quote_mode} onValueChange={(v) => set({ quote_mode: v })} disabled={!canManage}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="send">Send the PDF on WhatsApp at once</SelectItem><SelectItem value="review">Keep it as a draft for the team to check and send</SelectItem></SelectContent></Select>
+                </Field>
+              </div>
+              {s.quotation_company_id && !pricedCount ? <GuidanceNote tone="warning">No service has a fee yet, so the team will send every quotation. Set fees under Services &amp; checklists.</GuidanceNote> : null}
+              <div className="grid gap-3 md:grid-cols-3">
+                <ToggleRow title="Ask for e-mail" hint="Before making a quotation (they can reply skip)." checked={s.ask_email} onChange={(v) => set({ ask_email: v })} disabled={!canManage} />
+                <ToggleRow title="Add leads to LeadSense" hint="One lead per phone number; a returning person updates it." checked={s.create_leads} onChange={(v) => set({ create_leads: v })} disabled={!canManage} />
+                <ToggleRow title="Notify Admins" hint="On a new lead, a quotation to check, or a chat for the team." checked={s.notify_team} onChange={(v) => set({ notify_team: v })} disabled={!canManage} />
+              </div>
+            </div>
+          </ExCard>
+
+          <ExCard icon={ListChecks} title="How a conversation goes" color={BRAND.teal}>
+            <ol className="grid gap-3 text-sm md:grid-cols-2">
+              {[
+                ['Greets', 'A new chat gets your welcome message and the menu: Documents checklist, Get a quotation, Share your requirement, Talk to our team.'],
+                ['Understands direct questions', '"What documents for GST registration?" gets the checklist straight away; "fees for trademark?" starts the quotation.'],
+                ['Asks only what is missing', 'Which service, the name (unless WhatsApp already gives it), and e-mail for quotations.'],
+                ['Hands over', '"Call me", "talk to someone", or three messages it cannot follow: the team is told and ChatPilot stays quiet in that chat.'],
+              ].map(([t, d], i) => <li key={t} className="flex gap-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900/40"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">{i + 1}</span><div><p className="font-semibold">{t}</p><p className="text-xs text-slate-500 dark:text-slate-400">{d}</p></div></li>)}
+            </ol>
+            {chosen.length ? <p className="mt-3 text-xs text-slate-500">Answering on: {chosen.map((x) => x.label).join(', ')}.</p> : null}
+          </ExCard>
+        </TabsContent>
+
+        {/* ── Messages ── */}
+        <TabsContent value="messages" className="mt-4">
+          <ExCard icon={MessageSquareText} title="Pre-drafted messages" color={BRAND.whatsapp} description="Words in {curly brackets} are filled in for each person. *Stars* make text bold on WhatsApp.">
+            <div className="grid gap-4 lg:grid-cols-2">
+              {MESSAGE_FIELDS.map((f) => (
+                <div key={f.key} className="rounded-xl border border-slate-100 p-3 dark:border-slate-700/70">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <p className="text-sm font-semibold">{f.label}</p>
+                    {canManage && s.messages[f.key] !== data.defaults.messages[f.key] ? <button type="button" className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-700" onClick={() => setMsg(f.key, data.defaults.messages[f.key])}><RotateCcw className="h-3 w-3" />Default</button> : null}
+                  </div>
+                  {f.hint ? <p className="mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">{f.hint}</p> : null}
+                  <Textarea rows={f.key === 'welcome' || f.key === 'quote_sent' ? 4 : 3} value={s.messages[f.key] || ''} onChange={(e) => setMsg(f.key, e.target.value)} disabled={!canManage} className="text-sm" />
+                  {f.tags.length ? <div className="mt-1.5 flex flex-wrap gap-1">{f.tags.map((t) => <span key={t} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">{t}</span>)}</div> : null}
+                </div>
+              ))}
+            </div>
+          </ExCard>
+        </TabsContent>
+
+        {/* ── Services ── */}
+        <TabsContent value="services" className="mt-4">
+          <ExCard icon={ListChecks} title="Services, fees and document checklists" color={BRAND.email}
+            description="The list people choose from. The checklist is sent as it is written here. A fee above zero lets ChatPilot make the quotation itself (GST is added if your company is registered)."
+            actions={canManage ? <>
+              <Button size="sm" variant="outline" onClick={() => set({ services: data.defaults.services })}><RotateCcw className="mr-1.5 h-3.5 w-3.5" />Restore standard list</Button>
+              <Button size="sm" onClick={() => set({ services: [...s.services, { id: `s${Date.now()}`, name: 'New service', enabled: true, price: 0, keywords: [], checklist: [] }] })}><Plus className="mr-1.5 h-3.5 w-3.5" />Add service</Button>
+            </> : null}>
+            <div className="space-y-3">
+              {s.services.map((sv, i) => (
+                <details key={sv.id} className="group rounded-xl border border-slate-200 dark:border-slate-700">
+                  <summary className="flex cursor-pointer list-none items-center gap-3 p-3">
+                    <Switch checked={sv.enabled} onCheckedChange={(v) => setService(i, { enabled: v })} disabled={!canManage} onClick={(e) => e.stopPropagation()} />
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold">{sv.name}</span>
+                    <span className="text-xs text-slate-500">{sv.checklist.length} documents</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${sv.price > 0 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800'}`}>{sv.price > 0 ? `₹${Number(sv.price).toLocaleString('en-IN')}` : 'No fee set'}</span>
+                  </summary>
+                  <div className="grid gap-3 border-t border-slate-100 p-3 md:grid-cols-2 dark:border-slate-700/70">
+                    <Field label="Service name"><Input value={sv.name} onChange={(e) => setService(i, { name: e.target.value })} disabled={!canManage} /></Field>
+                    <Field label="Fee before GST (₹)" hint="0 = the team sends the quotation."><Input type="number" min={0} value={sv.price} onChange={(e) => setService(i, { price: Number(e.target.value) || 0 })} disabled={!canManage} /></Field>
+                    <Field label="Words people use for it" hint="Comma separated, e.g. gst number, gstin, new gst."><Input value={(sv.keywords || []).join(', ')} onChange={(e) => setService(i, { keywords: csvToList(e.target.value) })} disabled={!canManage} /></Field>
+                    <div className="flex items-end justify-end">{canManage ? <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => set({ services: s.services.filter((_, j) => j !== i) })}><Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove service</Button> : null}</div>
+                    <div className="md:col-span-2"><Field label="Documents checklist" hint="One document per line."><Textarea rows={6} value={sv.checklist.join('\n')} onChange={(e) => setService(i, { checklist: e.target.value.split('\n') })} onBlur={(e) => setService(i, { checklist: linesToList(e.target.value) })} disabled={!canManage} className="text-sm" /></Field></div>
+                  </div>
+                </details>
+              ))}
+            </div>
+          </ExCard>
+        </TabsContent>
+
+        {/* ── FAQs ── */}
+        <TabsContent value="faqs" className="mt-4">
+          <ExCard icon={HelpCircle} title="Common questions" color={BRAND.teal} description="Your own answers to questions people often ask (office timings, location, payment). ChatPilot replies when a message contains one of the words."
+            actions={canManage ? <Button size="sm" onClick={() => set({ faqs: [...s.faqs, { id: `f${Date.now()}`, question: '', keywords: [], answer: '' }] })}><Plus className="mr-1.5 h-3.5 w-3.5" />Add question</Button> : null}>
+            {!s.faqs.length ? (
+              <div className="space-y-3">
+                <EmptyState icon={HelpCircle} title="No questions yet" hint="Add the questions people ask most, with your firm's real answers." />
+                {canManage ? <div className="flex flex-wrap justify-center gap-2">{[['Office timings', 'timing, timings, office hours, open, close'], ['Office address', 'address, location, where, office'], ['Payment methods', 'payment, pay, upi, bank details, gpay']].map(([q, k]) => (
+                  <button key={q} type="button" className="rounded-full border border-dashed border-slate-300 px-3 py-1 text-xs text-slate-600 hover:border-emerald-400 dark:border-slate-600 dark:text-slate-300" onClick={() => set({ faqs: [...s.faqs, { id: `f${Date.now()}`, question: q, keywords: csvToList(k), answer: '' }] })}>+ {q}</button>
+                ))}</div> : null}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {s.faqs.map((f, i) => (
+                  <div key={f.id} className="grid gap-3 rounded-xl border border-slate-200 p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] dark:border-slate-700">
+                    <div className="space-y-2">
+                      <Field label="Question"><Input value={f.question} onChange={(e) => setFaq(i, { question: e.target.value })} disabled={!canManage} /></Field>
+                      <Field label="Words that trigger it" hint="Comma separated."><Input value={(f.keywords || []).join(', ')} onChange={(e) => setFaq(i, { keywords: csvToList(e.target.value) })} disabled={!canManage} /></Field>
+                    </div>
+                    <Field label="Answer"><Textarea rows={4} value={f.answer} onChange={(e) => setFaq(i, { answer: e.target.value })} disabled={!canManage} placeholder="Write your firm's real answer" /></Field>
+                    {canManage ? <Button size="icon" variant="ghost" className="text-rose-600" onClick={() => set({ faqs: s.faqs.filter((_, j) => j !== i) })} aria-label="Remove question"><Trash2 className="h-4 w-4" /></Button> : null}
+                  </div>
+                ))}
+                {s.faqs.some((f) => !f.answer.trim()) ? <p className="text-xs text-amber-700 dark:text-amber-300">Questions without an answer are not saved.</p> : null}
+              </div>
+            )}
+          </ExCard>
+        </TabsContent>
+
+        <TabsContent value="try" className="mt-4"><Simulator settings={s} /></TabsContent>
+        <TabsContent value="chats" className="mt-4"><ChatsPanel /></TabsContent>
+      </Tabs>
+
+      {canManage && dirty ? (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-lg backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+            <p className="text-sm text-slate-600 dark:text-slate-300"><CheckCircle2 className="mr-1.5 inline h-4 w-4 text-amber-500" />You have unsaved ChatPilot changes.</p>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setS(JSON.parse(saved))}>Discard</Button>
+              <Button onClick={save} disabled={saving} className="bg-emerald-600 hover:bg-emerald-700">{saving ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Save className="mr-1.5 h-4 w-4" />}Save</Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

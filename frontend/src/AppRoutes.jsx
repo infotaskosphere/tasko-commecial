@@ -97,6 +97,7 @@ const SecuritySessions = lazy(() => import('./pages/SecuritySessions.jsx'));
 const EngageXDashboard = lazy(() => import('./pages/EngageXDashboard.jsx'));
 const EngageXWhatsAppHub = lazy(() => import('./pages/EngageXWhatsAppHubV2.jsx'));
 const EngageXMailMaster = lazy(() => import('./pages/EngageXMailMaster.jsx'));
+const EngageXChatPilot = lazy(() => import('./pages/EngageXChatPilot.jsx'));
 const MeetrixDashboard = lazy(() => import('./pages/meetrix/MeetrixDashboard.jsx'));
 const MeetrixStudio = lazy(() => import('./pages/meetrix/MeetrixStudio.jsx'));
 const MeetrixMeetings = lazy(() => import('./pages/meetrix/MeetrixMeetings.jsx'));
@@ -380,6 +381,7 @@ export default function AppRoutes() {
           <Route path="/engagex" element={<EngageXGate><EngageXDashboard /></EngageXGate>} />
           <Route path="/engagex/whatsapp" element={<EngageXGate><EngageXWhatsAppHub /></EngageXGate>} />
           <Route path="/engagex/mailmaster" element={<EngageXGate><EngageXMailMaster /></EngageXGate>} />
+          <Route path="/engagex/chatpilot" element={<EngageXGate><EngageXChatPilot /></EngageXGate>} />
           <Route path="/meetrix" element={<MeetrixGate><MeetrixDashboard /></MeetrixGate>} />
           <Route path="/meetrix/studio" element={<MeetrixGate><MeetrixStudio /></MeetrixGate>} />
           <Route path="/meetrix/meetings" element={<MeetrixGate><MeetrixMeetings /></MeetrixGate>} />

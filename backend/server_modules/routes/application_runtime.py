@@ -28,6 +28,7 @@ from backend.databridge import router as databridge_router
 from backend.databridge_bank import router as databridge_bank_router
 from backend.client_portal_autoconnect import router as portal_autoconnect_router
 from backend.documents_depot import router as documents_depot_router
+from backend.chatpilot import router as chatpilot_router
 from backend.client_activity import router as client_activity_router
 from backend.client_portal import router as client_portal_router
 from backend.compliance import create_compliance_indexes
@@ -782,6 +783,7 @@ api_router.include_router(quotation_router)
 api_router.include_router(purchases_router)
 api_router.include_router(databridge_router)        # CompliGenie > Databridge: invoices and bank statements to Tally files or Finix entries
 api_router.include_router(databridge_bank_router)
+api_router.include_router(chatpilot_router)              # EngageX > ChatPilot: WhatsApp question-and-answer auto replies
 api_router.include_router(documents_depot_router)        # ClientSync > Documents Depot: WhatsApp group requests answered from the client's Drive folder
 api_router.include_router(portal_autoconnect_router)   # Client Portal > Smart Connect > Auto-connect all clients
 api_router.include_router(telegram_router)
