@@ -344,3 +344,24 @@ def test_a_big_folder_comes_in_parts_and_every_client_folder_shows(api, env):
     assert out["total"] == 1502 and len(out["items"]) == 1000
     found = api.get("/api/documents-depot/local/folders", params={"q": "zeta"}, headers=H(env)).json()["items"]
     assert [f["folder"] for f in found] == ["Zeta Traders", "Zeta Traders/GST"]
+
+
+def test_only_changed_files_are_sent_after_the_whole_list(api, env):
+    """A big folder is sent whole once; after that, a new or deleted file sends just that file (sending 147,000 files
+    every few minutes slowed the server for everyone)."""
+    share(api, env)
+    before = run(env[1].depot_local_computers.find_one({"agent_id": AGENT}))["file_count"]
+    new = {"rel": "Sharma Traders/GST/new-return.pdf", "size": 5, "mtime": "2026-12-21T00:00:00Z"}
+    gone = run(env[1].depot_local_files.find_one({"agent_id": AGENT}))["rel"]
+    r = api.post("/api/desktop/depot-share/index-changes", json={"agent_id": AGENT, "folder_label": "D:\\Clients", "upsert": [new],
+                                                                 "remove": [gone], "expect_count": before}, headers=AG(env))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["changed"] == 1 and out["removed"] == 1 and out["files"] == before and out["want_index"] is False
+    rels = {f["rel"] for f in run(env[1].depot_local_files.find({"agent_id": AGENT}, {"_id": 0}).to_list(100))}
+    assert new["rel"] in rels and gone not in rels
+    # Counts that disagree, or another folder: the app is asked for the whole list once.
+    assert api.post("/api/desktop/depot-share/index-changes", json={"agent_id": AGENT, "folder_label": "D:\\Clients", "expect_count": before + 9},
+                    headers=AG(env)).json()["want_index"] is True
+    assert api.post("/api/desktop/depot-share/index-changes", json={"agent_id": AGENT, "folder_label": "E:\\Other"},
+                    headers=AG(env)).json()["want_index"] is True

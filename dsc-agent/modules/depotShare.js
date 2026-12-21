@@ -174,6 +174,13 @@ function create({ apiClient, getToken, agentId, logger = console }) {
     const list = folder ? listFolder(folder) : { files: [], folders: [], capped: false };
     const hash = hashList(list) + '|' + list.folders.length + '|' + folder;
     if (!force && hash === lastHash && Date.now() - lastSentAt < INDEX_RESEND_EVERY_MS) return null;
+    // Only what changed, once OneNexa has the whole list: a big folder (150,000 files) is not sent again for one new file.
+    if (!force && sent && sent.folder === folder && folder) {
+      const res = await sendChanges(list, folder);
+      if (res && res.success && !res.want_index) { lastHash = hash; lastSentAt = Date.now(); return res; }
+      if (res && !res.success) return res;
+      // OneNexa's count differs from ours: send the whole list once below.
+    }
     const parts = Math.max(1, Math.ceil(list.files.length / PART_FILES));
     let res = null;
     for (let part = 0; part < parts; part++) {
@@ -183,7 +190,37 @@ function create({ apiClient, getToken, agentId, logger = console }) {
       }, getToken(), { timeoutMs: 120000 });
       if (!res || !res.success) return res;
     }
-    if (res && res.success) { lastHash = hash; lastSentAt = Date.now(); }
+    if (res && res.success) { lastHash = hash; lastSentAt = Date.now(); remember(list, folder); }
+    return res;
+  }
+
+  /** What OneNexa has now (in memory only: after a restart the whole list goes once). */
+  let sent = null;
+  const key = (f) => `${f.size}\t${f.mtime}`;
+  const foldersKey = (list) => list.folders.map((d) => `${d.rel}\t${d.files}`).join('\n');
+  function remember(list, folder) {
+    sent = { folder, files: new Map(list.files.map((f) => [f.rel, key(f)])), folders: foldersKey(list) };
+  }
+
+  async function sendChanges(list, folder) {
+    const now = new Map(list.files.map((f) => [f.rel, f]));
+    const upsert = list.files.filter((f) => sent.files.get(f.rel) !== key(f));
+    const remove = [...sent.files.keys()].filter((rel) => !now.has(rel));
+    const fk = foldersKey(list);
+    const parts = Math.max(1, Math.ceil(Math.max(upsert.length, remove.length) / PART_FILES));
+    let res = null;
+    for (let part = 0; part < parts; part++) {
+      const last = part === parts - 1;
+      res = await apiClient.request('POST', '/api/desktop/depot-share/index-changes', {
+        agent_id: agentId, folder_label: folder, capped: list.capped,
+        upsert: upsert.slice(part * PART_FILES, (part + 1) * PART_FILES),
+        remove: remove.slice(part * PART_FILES, (part + 1) * PART_FILES),
+        folders: last && fk !== sent.folders ? list.folders : null,
+        expect_count: last ? list.files.length : null,
+      }, getToken(), { timeoutMs: 120000 });
+      if (!res || !res.success) return res;
+    }
+    remember(list, folder);
     return res;
   }
 

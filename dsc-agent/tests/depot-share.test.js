@@ -167,3 +167,24 @@ test('every client folder is listed even past the file limit', () => {
   assert.equal(by['Zeta Traders/GST'], 4);
   assert.equal(by['Empty Client'], 0);
 });
+
+test('after the whole list, only new, changed or deleted files are sent', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-chg-'));
+  const add = (rel) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), 'x'); };
+  for (let i = 0; i < 30; i++) add(`Client ${i}/GST/f.pdf`);
+  const api = fakeApi();
+  const share = depotShare.create({ apiClient: api, getToken: () => 'tok', agentId: 'a1', logger: { warn() {} } });
+  await share.setFolder(dir);
+  assert.equal(api.calls.filter((c) => c[1] === '/api/desktop/depot-share/index').length, 1);
+  add('Client 3/GST/new.pdf');
+  fs.rmSync(path.join(dir, 'Client 7/GST/f.pdf'));
+  await share.pushIndex();
+  const chg = api.calls.filter((c) => c[1] === '/api/desktop/depot-share/index-changes');
+  assert.equal(chg.length, 1);
+  assert.deepEqual(chg[0][2].upsert.map((f) => f.rel), ['Client 3/GST/new.pdf']);
+  assert.deepEqual(chg[0][2].remove, ['Client 7/GST/f.pdf']);
+  assert.equal(chg[0][2].expect_count, 30);
+  assert.equal(api.calls.filter((c) => c[1] === '/api/desktop/depot-share/index').length, 1);   // not sent whole again
+  await share.pushIndex();
+  assert.equal(api.calls.filter((c) => c[1] === '/api/desktop/depot-share/index-changes').length, 1);   // nothing changed
+});

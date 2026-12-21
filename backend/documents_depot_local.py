@@ -75,6 +75,27 @@ def is_online(computer: Optional[dict]) -> bool:
     return bool(seen and _now() - seen <= ONLINE_WITHIN)
 
 
+_INDEXED: set = set()
+
+
+async def _ensure_indexes() -> None:
+    """Lookups by computer and path (a firm's list can hold 150,000 files): once per firm's database per process."""
+    try:
+        from backend.tenant_runtime import authenticated_tenant_database_name
+        key = authenticated_tenant_database_name() or "-"
+    except Exception:
+        key = "-"
+    if key in _INDEXED:
+        return
+    try:
+        await db.depot_local_files.create_index([("agent_id", 1), ("rel", 1)])
+        await db.depot_local_files.create_index([("agent_id", 1), ("id", 1)])
+        await db.depot_local_folders.create_index([("agent_id", 1), ("folder", 1)])
+        _INDEXED.add(key)
+    except Exception as exc:                       # never block the request on it
+        logger.warning("depot local indexes: %s", exc)
+
+
 def file_id_for(agent_id: str, rel: str) -> str:
     return "local:" + hashlib.sha1(f"{agent_id}\n{rel}".encode("utf-8")).hexdigest()[:32]
 
@@ -361,6 +382,7 @@ class IndexIn(BaseModel):
 @desktop_router.post("/depot-share/index")
 async def agent_index(request: Request, body: IndexIn, current_user: User = Depends(get_current_user)):
     """The agent sends the list of files in its shared folder (names only). An empty folder label = sharing stopped."""
+    await _ensure_indexes()
     agent = await _this_computer(request, current_user, body.agent_id)
     sharing = bool(body.folder_label.strip())
     if not depot.is_admin(current_user):
@@ -406,6 +428,60 @@ async def agent_index(request: Request, body: IndexIn, current_user: User = Depe
             await db.depot_settings.update_one({"id": "local_source"}, {"$set": {
                 "id": "local_source", "agent_id": body.agent_id, "updated_by": current_user.id, "updated_at": depot.now_iso(), "auto": True}}, upsert=True)
     return {"success": True, "files": len(rows), "sharing": sharing}
+
+
+class IndexChangesIn(BaseModel):
+    agent_id: str
+    folder_label: str = Field(default="", max_length=400)
+    capped: bool = False
+    upsert: List[IndexFile] = Field(default_factory=list, max_length=MAX_INDEX_FILES)
+    remove: List[str] = Field(default_factory=list, max_length=MAX_INDEX_FILES)
+    folders: Optional[List[IndexFolder]] = Field(default=None, max_length=MAX_INDEX_FOLDERS)
+    expect_count: Optional[int] = None
+
+
+@desktop_router.post("/depot-share/index-changes")
+async def agent_index_changes(request: Request, body: IndexChangesIn, current_user: User = Depends(get_current_user)):
+    """Only what changed in the shared folder since the whole list was sent, so a big folder isn't sent again for one
+    new file. Answers want_index when the counts no longer agree: the app then sends the whole list once."""
+    await _ensure_indexes()
+    agent = await _this_computer(request, current_user, body.agent_id)
+    if not depot.is_admin(current_user):
+        await _stop_sharing(body.agent_id)
+        raise HTTPException(403, NOT_ADMIN)
+    comp = await db.depot_local_computers.find_one({"agent_id": body.agent_id}, {"_id": 0})
+    if not comp or not comp.get("sharing") or (comp.get("folder_label") or "") != body.folder_label.strip():
+        return {"success": True, "want_index": True}
+    gone = {file_id_for(body.agent_id, r) for r in (_clean_rel(x) for x in body.remove) if r}
+    rows, seen = [], set()
+    for f in body.upsert:
+        rel = _clean_rel(f.rel)
+        if not rel or rel in seen:
+            continue
+        seen.add(rel)
+        rows.append({"id": file_id_for(body.agent_id, rel), "agent_id": body.agent_id, "rel": rel, "name": rel.rsplit("/", 1)[-1],
+                     "size": f.size, "mtime": f.mtime})
+    ids = list(gone | {r["id"] for r in rows})
+    for i in range(0, len(ids), 1000):
+        await db.depot_local_files.delete_many({"agent_id": body.agent_id, "id": {"$in": ids[i:i + 1000]}})
+    for i in range(0, len(rows), 1000):
+        await db.depot_local_files.insert_many([dict(r) for r in rows[i:i + 1000]])
+    if body.folders is not None:
+        await db.depot_local_folders.delete_many({"agent_id": body.agent_id})
+        folders, fseen = [], set()
+        for d in body.folders:
+            rel = _clean_rel(d.rel)
+            if rel and rel not in fseen and rel.count("/") < MAX_FOLDER_DEPTH:
+                fseen.add(rel)
+                folders.append({"agent_id": body.agent_id, "folder": rel, "files": d.files})
+        for i in range(0, len(folders), 1000):
+            await db.depot_local_folders.insert_many([dict(r) for r in folders[i:i + 1000]])
+    await _touch(agent, current_user, sharing=True)
+    count = await db.depot_local_files.count_documents({"agent_id": body.agent_id})
+    await db.depot_local_computers.update_one({"agent_id": body.agent_id}, {"$set": {
+        "file_count": count, "capped": bool(body.capped), "last_index_at": depot.now_iso()}})
+    want = body.expect_count is not None and min(body.expect_count, TOTAL_INDEX_FILES) != count
+    return {"success": True, "files": count, "changed": len(rows), "removed": len(gone), "want_index": want}
 
 
 class UploadIn(BaseModel):
