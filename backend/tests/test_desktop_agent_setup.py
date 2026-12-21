@@ -106,3 +106,15 @@ def test_the_pop_up_can_be_switched_off_or_a_person_exempted(api, env):
 def test_device_credential_cannot_open_the_browser_side(api, env):
     us = signin(api, f"{CO}-viewer@{CO}.test", agent="agent-us").json()
     assert api.get("/api/desktop/gate", headers={"Authorization": f"Bearer {us['token']}"}).status_code in (401, 403)
+
+
+def test_an_app_that_stopped_reporting_no_longer_counts(api, env):
+    """Uninstalled or not running: the pop-up comes back within minutes, not days."""
+    from datetime import datetime, timedelta, timezone
+
+    browser = headers(env[2], f"{CO}-viewer")
+    signin(api, f"{CO}-viewer@{CO}.test", agent="agent-old")
+    assert api.get("/api/desktop/gate", headers=browser).json()["connected"] is True
+    old = datetime.now(timezone.utc) - timedelta(minutes=30)
+    run(env[1].desktop_agent_devices.update_many({"user_id": f"{CO}-viewer"}, {"$set": {"last_seen_at": old}}))
+    assert api.get("/api/desktop/gate", headers=browser).json()["connected"] is False

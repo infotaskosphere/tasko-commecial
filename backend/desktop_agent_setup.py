@@ -34,7 +34,9 @@ from backend.platform_owner import is_platform_owner
 logger = logging.getLogger(__name__)
 
 SETTINGS = "desktop_agent_settings"          # one document per company: {company_id, required, exempt_user_ids}
-SEEN_FOR_GATE = timedelta(days=14)           # an app that reported within this time counts as set up
+# A running app checks in every 30 seconds, so "set up" means it was heard from in the last few minutes: an app that
+# was uninstalled or stopped stops counting almost at once (the pop-up comes back), and one that is running never waits.
+SEEN_FOR_GATE = timedelta(minutes=10)
 DOWNLOAD_URL = "https://github.com/infotaskosphere/tasko-commecial/releases/latest/download/TaskosphereAgentSetup.exe"
 
 
@@ -221,7 +223,7 @@ async def gate(request: Request, current_user: User = Depends(get_current_user))
     since = pairing._now() - SEEN_FOR_GATE
     raw = pairing._raw_db()
     device = await raw[pairing.DEVICES].find_one(
-        {"user_id": str(current_user.id), "status": "active", "$or": [{"last_seen_at": {"$gte": since}}, {"created_at": {"$gte": since}}]},
+        {"user_id": str(current_user.id), "status": "active", "last_seen_at": {"$gte": since}},
         {"_id": 0, "machine_name": 1})
     required = s["required"] and not exempt and not is_platform_owner(current_user)
     return {"required": required, "connected": bool(device), "machine_name": (device or {}).get("machine_name"),
