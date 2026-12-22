@@ -1,0 +1,26 @@
+# OneNexa (Taskosphere) — notes for anyone changing this code
+
+## Where pushes go
+Push straight to `feature/master-console` (Railway deploys it to onenexa.in). Do not create other branches.
+
+## Direction: the web app becomes desktop software
+The next phase moves the whole web application into computer software (the Windows app in `dsc-agent/` grows into
+it). Every change from now on should make that move easier, not harder:
+
+- **Data that belongs to one office lives on that office's computer.** WhatsApp photos and files are already kept by
+  the office computer (`Documents\OneNexa WhatsApp Media`); WhatsApp chat history and the Documents Depot file list
+  are next. Shared records (tasks, DSC Register, Document Register, clients, accounting) stay in MongoDB for now.
+- **Logic the computer can do, the computer does.** The desktop app is the source of truth for what happens on that
+  computer (DSCs plugged in, the shared folder, when it was turned on); the server records it and sends alerts.
+- **Keep features self-contained.** One module per feature on each side (e.g. `backend/desktop_power_alerts.py` with
+  `dsc-agent/modules/powerEvents.js`), plain JSON over `/api/desktop/...`, settings as one document per firm, no
+  browser-only tricks. Such a module can later run inside the desktop software unchanged.
+- **Mind the database size.** The Atlas free plan holds 512 MB in all. Never store large or ever-growing data
+  (files, file lists, logs) in MongoDB without a cap; prefer the office computer.
+- **No new desktop windows for setup.** First-run setup happens in OneNexa's own pop-up (`DesktopAppGate.jsx`).
+
+## Checks before pushing
+- Backend: `ENV_MODE=development python3 -m pytest -q -p no:cacheprovider -W ignore`
+- Desktop app: `cd dsc-agent && node --test tests/*.test.js` (Windows-only tests run in the installer workflow)
+- A change to the desktop app bumps `dsc-agent/package.json` (and both version lines in `package-lock.json`) so the
+  installer is rebuilt and published as `agent-v<version>`.

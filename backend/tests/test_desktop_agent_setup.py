@@ -151,3 +151,68 @@ def test_the_dsc_register_sees_a_plugged_dsc_through_onenexa(api, env):
     old = datetime.now(timezone.utc) - timedelta(minutes=30)
     run(env[1].desktop_agent_devices.update_many({"agent_id": "agent-dsc"}, {"$set": {"last_seen_at": old}}))
     assert api.get("/api/desktop/my-dsc", headers=browser).json()["plugged"] is False
+
+
+def test_computer_turned_on_alerts_reach_the_super_admin_and_the_numbers_set(api, env, monkeypatch):
+    """The desktop app says when its computer was switched on; OneNexa records it once and e-mails and WhatsApps the
+    Super Admin and the people an Admin set."""
+    from datetime import datetime, timedelta, timezone
+    from backend import desktop_power_alerts as pa
+
+    admin, staff = headers(env[2], f"{CO}-admin"), headers(env[2], f"{CO}-viewer")
+    assert api.get("/api/desktop/power-alerts/settings", headers=staff).status_code == 403
+    d = api.get("/api/desktop/power-alerts/settings", headers=admin).json()
+    assert d["enabled"] is True and d["notify_super_admin"] is True and d["on_wake"] is False
+    assert api.put("/api/desktop/power-alerts/settings", headers=admin, json={**d, "emails": ["not-an-email"]}).status_code == 400
+    s = api.put("/api/desktop/power-alerts/settings", headers=admin,
+                json={**d, "emails": ["Partner@Firm.in"], "phones": ["98250 12345"]}).json()
+    assert s["emails"] == ["partner@firm.in"] and s["phones"] == ["919825012345"]
+
+    us = signin(api, f"{CO}-viewer@{CO}.test", agent="agent-pc1").json()
+    dev = {"Authorization": f"Bearer {us['token']}"}
+    sent = []
+    async def fake_alert(company_id, ev, settings):
+        sent.append(ev)
+        return {"email": [], "whatsapp": []}
+    monkeypatch.setattr(pa, "send_alert", fake_alert)
+    boot = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+    r = api.post("/api/desktop/power-event", headers=dev, json={"agent_id": "agent-pc1", "kind": "boot", "at": boot, "machine_name": "RECEPTION-PC"})
+    assert r.status_code == 200 and r.json()["alert"] is True, r.text
+    # The app restarting, or a retry, reports the same start again: one event, one alert.
+    again = api.post("/api/desktop/power-event", headers=dev, json={"agent_id": "agent-pc1", "kind": "boot", "at": boot})
+    assert again.json().get("duplicate") is True
+    # Waking from sleep is recorded but not alerted unless asked for.
+    w = api.post("/api/desktop/power-event", headers=dev, json={"agent_id": "agent-pc1", "kind": "wake", "at": datetime.now(timezone.utc).isoformat()})
+    assert w.json()["alert"] is False
+    events = api.get("/api/desktop/power-events", headers=admin).json()["items"]
+    assert [e["kind"] for e in events] == ["wake", "boot"] and events[1]["machine_name"]   # the name OneNexa knows the computer by
+    # An impossible time is refused.
+    assert api.post("/api/desktop/power-event", headers=dev, json={"agent_id": "agent-pc1", "kind": "boot",
+                                                                  "at": "2020-01-01T00:00:00Z"}).status_code == 400
+
+
+def test_power_alert_text_and_recipients(env, monkeypatch):
+    """The alert goes to the Super Admin's own e-mail and mobile first, then the extra ones; by e-mail and WhatsApp."""
+    from backend import desktop_power_alerts as pa
+    from backend.server_modules.routes import email_service_routes as mail
+    import backend.whatsapp_integration as wa
+
+    mails, msgs = [], []
+    async def fake_mail(to, subject, body):
+        mails.append((to, subject, body))
+    async def fake_post(path, payload):
+        msgs.append(payload)
+    async def fake_session(company_id):
+        return "sess-1"
+    monkeypatch.setattr(mail, "send_email", fake_mail)
+    monkeypatch.setattr(wa, "_bridge_post", fake_post)
+    monkeypatch.setattr(pa, "_firm_whatsapp_session", fake_session)
+    async def recips(company_id, s):
+        return ["owner@firm.in", "partner@firm.in"], ["919825012345"]
+    monkeypatch.setattr(pa, "_recipients", recips)
+    ev = {"kind": "boot", "at": "2026-12-22T03:42:00+00:00", "machine_name": "RECEPTION-PC", "user_name": "Riya Shah"}
+    out = run(pa.send_alert(CO, ev, {"by_email": True, "by_whatsapp": True}))
+    assert out == {"email": ["owner@firm.in", "partner@firm.in"], "whatsapp": ["919825012345"]}
+    assert "RECEPTION-PC (Riya Shah) was turned on at 09:12 AM, Tue 22 Dec 2026" in msgs[0]["message"]
+    assert msgs[0]["to"] == "919825012345@s.whatsapp.net" and msgs[0]["sessionId"] == "sess-1"
+    assert mails[0][1] == "RECEPTION-PC was turned on"

@@ -726,6 +726,16 @@ function startAllModules() {
   // 2. DSC watcher
   try {
     dscWatcher.startWatcher();
+    // "This computer was turned on" alerts: OneNexa sends the e-mail and WhatsApp.
+    require('./modules/powerEvents').create({
+      agentId: AGENT_ID,
+      ready: () => !!(authToken && authUserId),
+      send: async (ev) => {
+        const res = await apiClient.post('/api/desktop/power-event', ev, authToken);
+        // Accepted, or refused for good (a time OneNexa finds impossible): either way it is done.
+        return !!(res && (res.success || res.detail));
+      },
+    }).start();
     // Tell OneNexa as soon as a DSC is plugged in or pulled out (not only at the next sync): the DSC Register reads it
     // from there when the browser may not reach this app directly.
     let lastDscKey = null;

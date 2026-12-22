@@ -1218,3 +1218,5 @@ from backend import desktop_agent_pairing as _desktop_agent_pairing  # noqa: E40
 from backend import desktop_agent_control as _desktop_agent_control  # noqa: E402,F401
 # First run: sign in on the desktop, the window for each role, and the browser's "please download" pop-up.
 from backend import desktop_agent_setup as _desktop_agent_setup  # noqa: E402,F401
+# 'This computer was turned on' alerts by e-mail and WhatsApp.
+from backend import desktop_power_alerts as _desktop_power_alerts  # noqa: E402,F401

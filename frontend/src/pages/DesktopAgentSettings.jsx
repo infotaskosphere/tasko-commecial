@@ -85,6 +85,92 @@ function RequireAppCard() {
   );
 }
 
+function listText(v) { return (v || []).join(', '); }
+function splitList(v) { return String(v || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean); }
+
+function PowerAlertsCard() {
+  const [s, setS] = useState(null);
+  const [emails, setEmails] = useState('');
+  const [phones, setPhones] = useState('');
+  const [events, setEvents] = useState([]);
+  const [busy, setBusy] = useState('');
+  useEffect(() => {
+    api.get('/desktop/power-alerts/settings').then((r) => { setS(r.data); setEmails(listText(r.data.emails)); setPhones(listText(r.data.phones)); })
+      .catch(() => setS(false));
+    api.get('/desktop/power-events', { params: { days: 7 } }).then((r) => setEvents(r.data?.items || [])).catch(() => setEvents([]));
+  }, []);
+  if (s === false || s === null) return null;
+  const save = async (next) => {
+    setBusy('save');
+    try {
+      const r = await api.put('/desktop/power-alerts/settings', { ...next, emails: splitList(emails), phones: splitList(phones) });
+      setS(r.data); setEmails(listText(r.data.emails)); setPhones(listText(r.data.phones));
+      toast.success('Saved.');
+    } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(''); }
+  };
+  const test = async () => {
+    setBusy('test');
+    try {
+      const r = await api.post('/desktop/power-alerts/test');
+      const n = (r.data.sent.email || []).length + (r.data.sent.whatsapp || []).length;
+      toast.success(`Test alert sent to ${n} recipient${n === 1 ? '' : 's'}.`);
+    } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(''); }
+  };
+  const fmt = (iso) => { try { return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { return iso; } };
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold">Alert when a computer is turned on</p>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">The desktop app reports the time each computer was switched on. OneNexa sends an e-mail and a WhatsApp message (from the firm's number in WhatsApp Hub).</p>
+        </div>
+        <label className="flex items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" className="h-4 w-4" checked={!!s.enabled} disabled={!!busy} onChange={(e) => save({ ...s, enabled: e.target.checked })} />
+          {s.enabled ? 'On' : 'Off'}
+        </label>
+      </div>
+      {s.enabled ? (
+        <div className="mt-4 grid gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" className="h-4 w-4" checked={!!s.notify_super_admin} disabled={!!busy} onChange={(e) => save({ ...s, notify_super_admin: e.target.checked })} />
+            Send to the Super Admin's own e-mail and mobile
+          </label>
+          <label className="grid gap-1 text-sm font-medium">Also e-mail
+            <input className="h-9 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-900" placeholder="partner@firm.in, office@firm.in"
+              value={emails} onChange={(e) => setEmails(e.target.value)} />
+          </label>
+          <label className="grid gap-1 text-sm font-medium">Also WhatsApp
+            <input className="h-9 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-900" placeholder="98250 12345, 99090 11111"
+              value={phones} onChange={(e) => setPhones(e.target.value)} />
+          </label>
+          <div className="flex flex-wrap gap-4 text-sm">
+            <label className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4" checked={!!s.by_email} onChange={(e) => setS({ ...s, by_email: e.target.checked })} />By e-mail</label>
+            <label className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4" checked={!!s.by_whatsapp} onChange={(e) => setS({ ...s, by_whatsapp: e.target.checked })} />By WhatsApp</label>
+            <label className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4" checked={!!s.on_wake} onChange={(e) => setS({ ...s, on_wake: e.target.checked })} />Also when it wakes from sleep</label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!!busy} onClick={() => save(s)} className="rounded-md bg-blue-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60">{busy === 'save' ? 'Saving…' : 'Save'}</button>
+            <button type="button" disabled={!!busy} onClick={test} className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold dark:border-slate-600">{busy === 'test' ? 'Sending…' : 'Send a test alert'}</button>
+          </div>
+        </div>
+      ) : null}
+      <div className="mt-5">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Last 7 days</p>
+        {events.length ? (
+          <ul className="mt-2 grid gap-1 text-sm">
+            {events.slice(0, 30).map((e) => (
+              <li key={e.id} className="flex flex-wrap justify-between gap-2 border-b border-slate-100 py-1 dark:border-slate-800">
+                <span><b>{e.machine_name || 'Computer'}</b>{e.user_name ? ` · ${e.user_name}` : ''} — {e.kind === 'wake' ? 'woke from sleep' : 'turned on'}</span>
+                <span className="text-slate-500">{fmt(e.at)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="mt-2 text-sm text-slate-500">No computer has reported being turned on yet (desktop app 4.6.1 or newer).</p>}
+      </div>
+    </div>
+  );
+}
+
 function Step({ n, title, children, done }) {
   return (
     <div className="flex gap-3">
@@ -297,6 +383,7 @@ export default function DesktopAgentSettings() {
       </div>
 
       {devices.isAdmin ? <RequireAppCard /> : null}
+      {devices.isAdmin ? <PowerAlertsCard /> : null}
       {devices.isAdmin ? <AgentAdminPanel devices={devices.items} /> : null}
 
       <GuidanceNote icon={Monitor}>
