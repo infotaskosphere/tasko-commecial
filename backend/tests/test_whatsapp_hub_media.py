@@ -229,3 +229,23 @@ def test_old_files_and_files_over_the_cap_are_removed_and_their_messages_say_so(
     (m2,) = thread(api, env, 52)
     assert m0["media_note"] == "removed" and m0["media_url"] is None
     assert m2["media_note"] is None and m2["media_url"].startswith("/whatsapp/hub/media/")
+
+
+def test_nothing_is_trimmed_while_an_office_computer_keeps_the_files(api, env, monkeypatch):
+    """With an office computer, files leave the database only once it has copied them: never by age or the size cap."""
+    from backend import documents_depot_local as local, whatsapp_hub as hub
+    from backend.tenant_runtime import reset_authenticated_company, set_authenticated_company
+
+    async def office():
+        return {"agent_id": "office", "owner_is_admin": True}
+
+    monkeypatch.setattr(local, "selected_computer", office)
+    monkeypatch.setattr(hub, "_MEDIA_TOTAL_CAP", 1)
+    receive(api, 70, "k0", media_type="image", media_b64=b64(PNG + b"x" * 3000), media_mime="image/png")
+    tok = set_authenticated_company(CO)
+    try:
+        assert run(hub._prune_media(CO, force=True)) == 0
+    finally:
+        reset_authenticated_company(tok)
+    (m,) = thread(api, env, 70)
+    assert m["media_note"] is None

@@ -989,12 +989,16 @@ async def _prune_media(company_id: Optional[str], force: bool = False) -> int:
     try:
         from backend import file_store
         cutoff = datetime.now(timezone.utc) - timedelta(days=_KEEP_MEDIA_DAYS)
-        try:                                   # an office computer keeps them: never remove a file it has not copied yet
+        # An office computer keeps them: it copies every file down and only then is the database's copy removed.
+        # Nothing is trimmed here then, not by age and not by the size cap, or files it has not copied yet are lost.
+        # If the check itself fails, nothing is trimmed either.
+        try:
             from backend.documents_depot_local import selected_computer
             if await selected_computer():
-                cutoff = datetime(2000, 1, 1, tzinfo=timezone.utc)
+                return 0
         except Exception:
-            pass
+            logger.warning("WA Hub: could not check for an office computer; not trimming kept files", exc_info=True)
+            return 0
         names = await file_store.prune_files(_MEDIA_KIND, company_id=company_id or None, older_than=cutoff, max_total_bytes=_MEDIA_TOTAL_CAP)
         for i in range(0, len(names), 500):
             await _db()["whatsapp_hub_messages"].update_many(
