@@ -166,6 +166,7 @@ function signedInOnDesktop(r) {
 // Embedded: running inside the OneNexa computer software, which has its own window and tray, connects this agent
 // with the person's sign-in, and updates the whole software at once.
 const EMBEDDED = process.env.TASKOSPHERE_AGENT_EMBEDDED === '1';
+const FULL_SYNC_EVERY_MS = 10 * 60 * 1000;
 
 function askToConnect({ open }) {
   if (EMBEDDED) {                     // the software approves the code with the person's sign-in: no browser
@@ -764,6 +765,11 @@ function startAllModules() {
   } catch (e) {
     console.warn('[agent] DSC watcher could not start:', e.message);
   }
+
+  // Send the full report (active and idle time, apps, websites, productivity) every 10 minutes, not only when
+  // someone presses Sync: the Activity Tracker reads it.
+  setTimeout(() => { syncAll().catch((e) => console.warn('[agent] Timed sync failed:', e.message)); }, 90 * 1000).unref();
+  setInterval(() => { syncAll().catch((e) => console.warn('[agent] Timed sync failed:', e.message)); }, FULL_SYNC_EVERY_MS).unref();
 
   // 3. Activity tracker
   try {

@@ -262,12 +262,18 @@ export default function Reports({ actionsTarget = null }) {
 
   const fetchAll = async (ref=false) => {
     ref ? setRefreshing(true) : setLoading(true);
-    // NOTE: /tasks capped to the 500 most-recently-created tasks (stop-gap for load
-    // time). For firms with very high task volume this can undercount efficiency
-    // stats for long-tenured staff — a true paginated/aggregated backend endpoint
-    // would be the correct long-term fix.
+    // Every task, 500 a page: the report counted only the newest 500 before.
+    const allTasks = async () => {
+      const first = (await api.get('/tasks', { params: { page: 1, page_size: 500 } })).data;
+      if (Array.isArray(first)) return { data: first };
+      const out = [...(first?.tasks || [])];
+      for (let p = 2; p <= Math.min(first?.total_pages || 1, 40); p++) {
+        out.push(...(((await api.get('/tasks', { params: { page: p, page_size: 500 } })).data?.tasks) || []));
+      }
+      return { data: out };
+    };
     const [r1,r2,r3,r4] = await Promise.allSettled([
-      api.get('/tasks', { params: { page: 1, page_size: 500 } }),
+      allTasks(),
       api.get('/dashboard/stats'),
       api.get('/attendance/history'),
       (isAdmin || hasCrossVisReports) ? api.get('/users') : Promise.resolve({data:[]}),

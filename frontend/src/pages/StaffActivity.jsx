@@ -208,6 +208,12 @@ const StaffCard = ({ staff, selected, onClick, data, dark }) => {
 // ══════════════════════════════════════════════════════════════════════════════
 // MAIN
 // ══════════════════════════════════════════════════════════════════════════════
+/** YYYY-MM-DD of a date in this computer's time zone. */
+function localDay(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export default function StaffActivity({ embedded = false }) {
   const { user } = useAuth();
   const dark = useDark();
@@ -222,7 +228,7 @@ export default function StaffActivity({ embedded = false }) {
   const [rawActivity, setRawActivity] = useState([]);
   const [loading,     setLoading]     = useState(true);
   const [loadingUser, setLoadingUser] = useState(false);
-  const [selDate,     setSelDate]     = useState(() => new Date().toISOString().slice(0, 10));
+  const [selDate,     setSelDate]     = useState(() => localDay(new Date()));
   const [search,      setSearch]      = useState('');
   const [activeTab,   setActiveTab]   = useState('session');
   const [refreshing,  setRefreshing]  = useState(false);
@@ -259,11 +265,11 @@ export default function StaffActivity({ embedded = false }) {
     if (!uid) return;
     setLoadingUser(true);
     try {
-      const res = await api.get('/activity/user/' + uid, { params: { limit: 500 } });
+      const res = await api.get('/activity/user/' + uid, { params: { limit: 1000, date_from: selDate, date_to: selDate + 'T23:59:59' } });
       setRawActivity(res.data || []);
     } catch { setRawActivity([]); }
     finally { setLoadingUser(false); }
-  }, []);
+  }, [selDate]);
 
   // ── Desktop Agent data fetch (for the selected staff member) ───────────────
   const fetchDesktopAgent = useCallback(async (uid) => {
@@ -313,7 +319,7 @@ export default function StaffActivity({ embedded = false }) {
     })();
   }, [selDate]);
 
-  useEffect(() => { if (selectedId) fetchUserActivity(selectedId); }, [selectedId]);
+  useEffect(() => { if (selectedId) fetchUserActivity(selectedId); }, [selectedId, fetchUserActivity]);
   useEffect(() => { if (selectedId) fetchDesktopAgent(selectedId); }, [selectedId]);
 
   // Checked after every hook above, so React sees the same hooks on each render.
@@ -330,7 +336,7 @@ export default function StaffActivity({ embedded = false }) {
   const handleRefresh = async () => {
     setRefreshing(true);
     await fetchSummaries();
-    if (selectedId) await fetchUserActivity(selectedId);
+    if (selectedId) await Promise.all([fetchUserActivity(selectedId), fetchDesktopAgent(selectedId)]);
     setRefreshing(false);
     toast.success('Refreshed');
   };
@@ -339,9 +345,13 @@ export default function StaffActivity({ embedded = false }) {
   const selectedStaff = staffList.find(s => (s.id || s._id) === selectedId);
   const summary = actData[selectedId] || {};
 
+  // The day in this computer's time, not UTC (an event at 2 am in India is on that day, not the day before).
   const todayEvents = rawActivity.filter(a => {
     const ts = a.timestamp || a.date || '';
-    return !selDate || ts.startsWith(selDate);
+    if (!selDate) return true;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts === selDate;
+    const d = new Date(ts);
+    return Number.isNaN(d.getTime()) ? String(ts).startsWith(selDate) : localDay(d) === selDate;
   });
 
   // SESSION

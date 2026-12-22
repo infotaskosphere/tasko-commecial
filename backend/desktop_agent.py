@@ -308,11 +308,13 @@ async def agent_heartbeat(
                     "updated_at": now,
                     **({"user_id": payload.user_id} if payload.user_id else {}),
                 },
+                # user_id only when $set does not already write it (both at once is refused by MongoDB:
+                # "Updating the path 'user_id' would create a conflict", which failed every heartbeat).
                 "$setOnInsert": {
                     "created_at": now,
                     "agent_id": payload.agent_id,
                     "company_id": company_id,
-                    "user_id": payload.user_id or current_user.id,
+                    **({} if payload.user_id else {"user_id": current_user.id}),
                 },
             },
             upsert=True,

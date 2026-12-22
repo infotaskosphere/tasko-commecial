@@ -385,126 +385,33 @@ async def get_activity_summary(
     date_to: Optional[str] = None,
     current_user: User = Depends(check_permission("can_view_staff_activity")),
 ):
+    """Totals per person (active and idle time, apps, websites, productivity) from everything that records activity:
+    the web app, the desktop agent and older records. See backend/activity_feed.py."""
     # PERMISSION MATRIX:
     # Admin   → all activity
     # Manager → own activity only + explicitly granted via view_other_activity list
     # Staff   → own activity only + explicitly granted via view_other_activity list
-    # (Manager does NOT get automatic team access — must be granted by admin)
+    from backend.activity_feed import summaries
     from backend.dependencies import activity_visible_ids
 
-    query = {}
     visible_ids = activity_visible_ids(current_user)  # None = everyone (admin, or granted "Everyone")
-    if visible_ids is None:
-        if user_id:
-            query["user_id"] = user_id
-    elif user_id:
-        if user_id not in visible_ids:
-            raise HTTPException(
-                status_code=403,
-                detail="Not authorised to view this user's activity",
-            )
-        query["user_id"] = user_id
+    if user_id:
+        if visible_ids is not None and user_id not in visible_ids:
+            raise HTTPException(status_code=403, detail="Not authorised to view this user's activity")
+        ids = [user_id]
     else:
-        query["user_id"] = {"$in": visible_ids}
-    if date_from or date_to:
-        query["timestamp"] = {}
-    if date_from:
-        try:
-            query["timestamp"]["$gte"] = datetime.fromisoformat(date_from)
-        except Exception:
-            pass
-    if date_to:
-        try:
-            query["timestamp"]["$lte"] = datetime.fromisoformat(date_to)
-        except Exception:
-            pass
-    # PERF: tight projection + 5 000-record cap.  The aggregation below only
-    # reads six fields per document; fetching the full document (~20 fields
-    # including raw page-title strings) wastes bandwidth and memory.
-    activities = await db.staff_activity.find(query, {
-        "_id": 0,
-        "user_id": 1, "duration_seconds": 1, "app_name": 1,
-        "category": 1, "website": 1, "idle": 1,
-    }).sort("timestamp", -1).limit(5000).to_list(5000)
-    user_summary = {}
-    for activity in activities:
-        uid = activity.get("user_id")
-        if not uid:
-            continue
-        duration = activity.get("duration_seconds") or 0
-        app_name = activity.get("app_name", "Unknown App")
-        category = activity.get("category", "other")
-        website = activity.get("website")
-        idle = activity.get("idle", False)
-        if uid not in user_summary:
-            user_summary[uid] = {
-                "user_id": uid,
-                "total_duration": 0,
-                "active_duration": 0,
-                "idle_duration": 0,
-                "apps": {},
-                "websites": {},
-                "categories": {},
-            }
-        user_summary[uid]["total_duration"] += duration
-        if idle:
-            user_summary[uid]["idle_duration"] += duration
-        else:
-            user_summary[uid]["active_duration"] += duration
-        if app_name not in user_summary[uid]["apps"]:
-            user_summary[uid]["apps"][app_name] = {"count": 0, "duration": 0}
-        user_summary[uid]["apps"][app_name]["count"] += 1
-        user_summary[uid]["apps"][app_name]["duration"] += duration
-        if website:
-            if website not in user_summary[uid]["websites"]:
-                user_summary[uid]["websites"][website] = 0
-            user_summary[uid]["websites"][website] += duration
-        if category not in user_summary[uid]["categories"]:
-            user_summary[uid]["categories"][category] = 0
-        user_summary[uid]["categories"][category] += duration
-    users = await db.users.find({}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0}).to_list(200)
-    user_map = {
-        u.get("id"): u.get("full_name", "Unknown") for u in users if u.get("id")
-    }
+        ids = None if visible_ids is None else list(visible_ids)
+    per = await summaries(ids, date_from=date_from, date_to=date_to)
+    users = await db.users.find({}, {"_id": 0, "id": 1, "full_name": 1}).to_list(2000)
+    user_map = {u.get("id"): u.get("full_name", "Unknown") for u in users if u.get("id")}
     result = []
-    for uid, data in user_summary.items():
-        data["user_name"] = user_map.get(uid, "Unknown")
-        data["apps_list"] = sorted(
-            [{"name": k, **v} for k, v in data["apps"].items()],
-            key=lambda x: x["duration"],
-            reverse=True,
-        )
-        productive_duration = data["categories"].get("productivity", 0)
-        total_duration = data["total_duration"]
-        data["productivity_percent"] = (
-            (productive_duration / total_duration) * 100 if total_duration > 0 else 0
-        )
+    for uid, data in per.items():
+        if uid not in user_map:
+            continue                       # not a person of this firm (an old or foreign id)
+        data["user_name"] = user_map[uid]
+        data["intensityMap"] = {"duration": data["total_duration"], "productivity_percent": data["productivity_percent"]}
+        data["toolChainData"] = {"user_id": uid, "top_apps": data["apps_list"][:3]}
         result.append(data)
-
-    intensity_map = {}
-    radar_metrics = {}
-    tool_chain_data = []
-    for item in result:
-        uid = item["user_id"]
-        intensity_map[uid] = {
-            "duration": item["total_duration"],
-            "productivity_percent": item["productivity_percent"],
-        }
-        radar_metrics[uid] = {
-            "productivity": item["productivity_percent"],
-            "attendance": 75,
-            "task_completion": 80,
-        }
-        tool_chain_data.append(
-            {"user_id": uid, "top_apps": item.get("apps_list", [])[:3]}
-        )
-    for item in result:
-        uid = item["user_id"]
-        item["intensityMap"] = intensity_map.get(uid, {})
-        item["radarMetrics"] = radar_metrics.get(uid, {})
-        item["toolChainData"] = next(
-            (t for t in tool_chain_data if t["user_id"] == uid), {}
-        )
     return result
 
 
@@ -512,6 +419,8 @@ async def get_activity_summary(
 async def get_user_activity(
     user_id: str,
     limit: int = 100,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     current_user: User = Depends(check_permission("can_view_staff_activity")),
 ):
     # PERMISSION MATRIX:
@@ -525,12 +434,10 @@ async def get_user_activity(
             status_code=403,
             detail="You are not authorised to view this user's activity",
         )
-    activities = (
-        await db.staff_activity.find({"user_id": user_id}, {"_id": 0})
-        .sort("timestamp", -1)
-        .to_list(limit)
-    )
-    return activities
+    from backend.activity_feed import events
+
+    return await events(user_id, date_from=date_from, date_to=date_to, limit=min(max(limit, 1), 2000),
+                        company_id=str(getattr(current_user, "company_id", "") or "") or None)
 
 
 # TASK REMINDER ROUTES
