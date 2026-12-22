@@ -1869,7 +1869,7 @@ async def hub_conversation(
     if not newer_only:
         msgs.reverse()
 
-    # Messages older than 30 days are kept on the office computer (backend/desktop_wa_archive.py). Scrolling up past
+    # Messages older than 7 days are kept on the office computer (backend/desktop_wa_archive.py). Scrolling up past
     # the database's oldest message asks that computer for the older ones.
     older_on_computer = False
     if not newer_only:

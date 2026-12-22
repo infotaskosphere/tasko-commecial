@@ -1,7 +1,7 @@
 """WhatsApp chat history kept on the office computer.
 
 The database is small (512 MB on the Atlas free plan) and WhatsApp messages only ever grow. Messages older than
-30 days move to the office computer (the one chosen in Documents Depot, the same one that keeps WhatsApp photos):
+7 days move to the office computer (the one chosen in Documents Depot, the same one that keeps WhatsApp photos):
 
 1. The computer asks for a batch of old messages (`GET /desktop/wa-archive/batch`) and appends them to its own files.
 2. It reads its files back and reports the messages it has really kept (`POST /desktop/wa-archive/kept`). Only those
@@ -33,7 +33,7 @@ from backend.models import User
 
 logger = logging.getLogger(__name__)
 
-KEEP_DAYS = 30                 # the last 30 days stay in the database
+KEEP_DAYS = 7                  # the last 7 days stay in the database
 BATCH = 300
 ANSWER_CAP = 500
 REQUEST_KEEP = timedelta(hours=1)

@@ -8,7 +8,7 @@ The next phase moves the whole web application into computer software (the Windo
 it). Every change from now on should make that move easier, not harder:
 
 - **Data that belongs to one office lives on that office's computer.** WhatsApp photos and files are already kept by
-  the office computer (`Documents\OneNexa WhatsApp Media`); WhatsApp chat history older than 30 days is kept there too
+  the office computer (`Documents\OneNexa WhatsApp Media`); WhatsApp chat history older than 7 days is kept there too
   (`backend/desktop_wa_archive.py` with `dsc-agent/modules/waArchive.js`); the Documents Depot file list is next. Shared records (tasks, DSC Register, Document Register, clients, accounting) stay in MongoDB for now.
 - **Logic the computer can do, the computer does.** The desktop app is the source of truth for what happens on that
   computer (DSCs plugged in, the shared folder, when it was turned on); the server records it and sends alerts.

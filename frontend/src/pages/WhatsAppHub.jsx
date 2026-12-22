@@ -1721,7 +1721,7 @@ export default function WhatsAppHub() {
         const { data } = await api.get(`/whatsapp/hub/conversations/${encodeURIComponent(activeJid)}?limit=200&before=${before}`);
         const more = data.messages || [];
         setThread(prev => mergeMessages(prev, more));
-        // Messages older than 30 days come from the office computer (it may take a few seconds).
+        // Messages older than 7 days come from the office computer (it may take a few seconds).
         setHasMore(more.length >= 200 || !!data.older_on_computer);
       } catch (err) {
         toast.error(err?.response?.status === 503 ? (err.response.data?.detail || 'The office computer did not answer.') : 'Could not load more messages');

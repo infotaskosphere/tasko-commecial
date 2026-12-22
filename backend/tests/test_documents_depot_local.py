@@ -418,7 +418,7 @@ def test_whatsapp_media_moves_to_the_office_computer_and_comes_back_when_opened(
     assert shown.status_code == 200 and shown.content == data
 
 
-def test_whatsapp_chats_older_than_30_days_move_to_the_office_computer_and_come_back(api, env):
+def test_whatsapp_chats_older_than_7_days_move_to_the_office_computer_and_come_back(api, env):
     """Old messages leave the database only once the office computer confirms it kept them; scrolling up asks for them."""
     import asyncio
     from bson import ObjectId
@@ -427,13 +427,14 @@ def test_whatsapp_chats_older_than_30_days_move_to_the_office_computer_and_come_
     share(api, env)
     api.put("/api/documents-depot/local", json={"agent_id": AGENT}, headers=H(env))
     jid = "919800000001@s.whatsapp.net"
-    old = datetime.now(timezone.utc) - timedelta(days=45)
+    old = datetime.now(timezone.utc) - timedelta(days=8)
     o1, o2, star, new = ObjectId(), ObjectId(), ObjectId(), ObjectId()
     run(env[1].whatsapp_hub_messages.insert_many([
         {"_id": o1, "company_id": CO, "jid": jid, "body": "old one", "timestamp": old, "direction": "in"},
         {"_id": o2, "company_id": CO, "jid": jid, "body": "old two", "timestamp": old + timedelta(minutes=1), "direction": "out"},
         {"_id": star, "company_id": CO, "jid": jid, "body": "starred", "timestamp": old, "starred": True},
         {"_id": new, "company_id": CO, "jid": jid, "body": "today", "timestamp": datetime.now(timezone.utc)},
+        {"_id": ObjectId(), "company_id": CO, "jid": jid, "body": "six days ago", "timestamp": datetime.now(timezone.utc) - timedelta(days=6)},
     ]))
     # Only the office computer may take them.
     assert api.get(f"/api/desktop/wa-archive/batch?agent_id={STAFF_AGENT}", headers=H(env, "viewer")).status_code in (403, 404)
@@ -442,7 +443,7 @@ def test_whatsapp_chats_older_than_30_days_move_to_the_office_computer_and_come_
     kept = api.post("/api/desktop/wa-archive/kept", json={"agent_id": AGENT, "ids": [str(o1)]}, headers=AG(env)).json()
     assert kept["removed"] == 1
     left = {m["body"] for m in run(env[1].whatsapp_hub_messages.find({"jid": jid}).to_list(10))}
-    assert left == {"old two", "starred", "today"}                                    # only what the computer confirmed
+    assert left == {"old two", "starred", "today", "six days ago"}                                    # only what the computer confirmed
     tok = set_authenticated_company(CO)
     try:
         assert run(wa.has_older(jid))
