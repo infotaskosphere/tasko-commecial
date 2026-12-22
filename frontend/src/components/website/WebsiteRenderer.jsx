@@ -293,7 +293,7 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
   return (
     <SectionTextContext.Provider value={{ styles: h.textStyles || {}, sectionId: "header" }}>
     <header
-      className={`${h.sticky ? "sticky top-0" : ""} z-40 border-b border-slate-200/80 bg-white/95 shadow-[0_1px_18px_rgba(15,23,42,.04)] backdrop-blur-xl ${
+      className={`${h.sticky ? "sticky top-0" : "relative"} z-40 border-b border-slate-200/80 bg-white/95 shadow-[0_1px_18px_rgba(15,23,42,.04)] backdrop-blur-xl ${
         editor ? "cursor-pointer transition hover:border-blue-400" : ""
       }`}
       onClick={(e) => {
