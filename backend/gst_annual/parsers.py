@@ -513,8 +513,119 @@ def map_columns(headers: List[Any]) -> Dict[str, int]:
     return out
 
 
+def _pdf_tables(content: bytes, max_pages: int = 400) -> List[Tuple[str, List[List[Any]]]]:
+    """The table of a PDF register, all pages joined, the page header repeated on later pages left out."""
+    try:
+        import pdfplumber
+    except ImportError:
+        return []
+    rows: List[List[Any]] = []
+    head: Optional[List[Any]] = None
+    try:
+        with pdfplumber.open(io.BytesIO(content)) as pdf:
+            for page in pdf.pages[:max_pages]:
+                found = page.extract_tables() or []
+                if not found:
+                    t = page.extract_table({"vertical_strategy": "text", "horizontal_strategy": "text"})
+                    found = [t] if t else []
+                for t in found:
+                    for r in t:
+                        cells = [(c.strip() if isinstance(c, str) else c) for c in r]
+                        if not any(cells):
+                            continue
+                        if head is None and len(map_columns(cells)) >= 2:
+                            head = cells
+                        elif head is not None and cells == head:
+                            continue
+                        rows.append(cells)
+    except Exception:
+        return []
+    return [("PDF", rows)] if head is not None else []
+
+
+def _xml_sheets(content: bytes) -> List[Tuple[str, List[List[Any]]]]:
+    """Registers saved as XML: Excel's "XML Spreadsheet 2003" (what Tally's Export → Excel (XML) gives), or Tally's own
+    report XML (Export → XML), where each line of the report is a run of tags."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError:
+        text = content.decode("utf-8", errors="replace")
+        text = re.sub(r"&#(?:x[0-8bcef]|[0-8]|1[0-9]|2[0-9]|3[01]);", "", text)  # control characters Tally writes
+        root = ET.fromstring(text.encode("utf-8"))
+    local = lambda t: t.rsplit("}", 1)[-1]  # noqa: E731
+    if local(root.tag) == "Workbook":                                     # SpreadsheetML
+        out = []
+        for ws in root.iter():
+            if local(ws.tag) != "Worksheet":
+                continue
+            name = next((v for k, v in ws.attrib.items() if local(k) == "Name"), "Sheet")
+            rows = []
+            for row in ws.iter():
+                if local(row.tag) != "Row":
+                    continue
+                cells: List[Any] = []
+                for cell in row:
+                    if local(cell.tag) != "Cell":
+                        continue
+                    idx = next((v for k, v in cell.attrib.items() if local(k) == "Index"), None)
+                    if idx:
+                        while len(cells) < int(idx) - 1:
+                            cells.append(None)
+                    data = next((d for d in cell if local(d.tag) == "Data"), None)
+                    val: Any = "".join(data.itertext()).strip() if data is not None else None
+                    typ = next((v for k, v in data.attrib.items() if local(k) == "Type"), "") if data is not None else ""
+                    if typ == "Number" and val not in (None, ""):
+                        try:
+                            val = float(val)
+                        except ValueError:
+                            pass
+                    cells.append(val if val != "" else None)
+                    across = next((v for k, v in cell.attrib.items() if local(k) == "MergeAcross"), None)
+                    for _ in range(int(across or 0)):
+                        cells.append(None)
+                rows.append(cells)
+            out.append((name, rows))
+        return out
+    # Tally report XML: leaf tags under one parent, a new line each time the first tag of a line comes again
+    best: Tuple[int, Any] = (0, None)
+    for el in root.iter():
+        kids = [k for k in el if len(k) == 0]
+        if len(kids) > best[0]:
+            best = (len(kids), el)
+    if best[1] is None:
+        return []
+    leaves = [k for k in best[1] if len(k) == 0]
+    records: List[Dict[str, str]] = []
+    cur: Dict[str, str] = {}
+    first = leaves[0].tag if leaves else None
+    for k in leaves:
+        if k.tag == first and cur:
+            records.append(cur)
+            cur = {}
+        cur[k.tag] = (k.text or "").strip()
+    if cur:
+        records.append(cur)
+    tags: List[str] = []
+    for r in records:
+        tags.extend(t for t in r if t not in tags)
+    header = [TALLY_XML_TAGS.get(t.upper(), re.sub(r"^DSP", "", t, flags=re.I).replace("_", " ").title()) for t in tags]
+    return [("XML", [header] + [[r.get(t) or None for t in tags] for r in records])]
+
+
+# Tally's report tags, as the column names the register reader knows
+TALLY_XML_TAGS = {
+    "DSPVCHDATE": "Date", "DSPVCHLEDACCOUNT": "Particulars", "DSPVCHTYPE": "Voucher Type", "DSPVCHNUMBER": "Voucher No.",
+    "DSPVCHDRAMT": "Debit", "DSPVCHCRAMT": "Credit", "DSPVCHNARR": "Narration", "DSPVCHGSTIN": "GSTIN/UIN",
+    "DSPVCHPARTYGSTIN": "GSTIN/UIN", "DSPVCHREFNO": "Supplier Invoice No.", "DSPVCHSUPPLIERINVNO": "Supplier Invoice No.",
+    "DSPVCHAMT": "Value", "DSPVCHVALUE": "Value", "DSPVCHGROSSAMT": "Gross Total",
+}
+
+
 def _sheets(content: bytes, filename: str) -> List[Tuple[str, List[List[Any]]]]:
     name = filename.lower()
+    if name.endswith(".xml") or content.lstrip()[:5] in (b"<?xml", b"<ENVE", b"<Work"):
+        return _xml_sheets(content)
     if name.endswith(".csv") or name.endswith(".txt"):
         text = content.decode("utf-8-sig", errors="replace")
         return [("CSV", [row for row in csv.reader(io.StringIO(text))])]
@@ -790,8 +901,20 @@ def parse_trial_balance(rows: List[List[Any]], hi: int, unit: float = 1.0) -> Li
     ci_grp = find("group", "under", "head", "schedule")
     ci_dr, ci_cr = find("debit", "dr"), find("credit", "cr")
     ci_amt = find("closing", "balance", "amount")
+    first = hi + 1
+    if ci_dr is None and ci_cr is None:
+        # Tally's Excel export: "Particulars | Closing Balance" with "Debit | Credit" on the row below (or above)
+        for j in (hi + 1, hi + 2, hi - 1):
+            if 0 <= j < len(rows) and rows[j]:
+                sub = [_norm_h(c) for c in rows[j]]
+                dr_i = next((i for i, h in enumerate(sub) if h in ("debit", "dr", "dr.", "debit balance")), None)
+                cr_i = next((i for i, h in enumerate(sub) if h in ("credit", "cr", "cr.", "credit balance")), None)
+                if dr_i is not None and cr_i is not None:
+                    ci_dr, ci_cr = dr_i, cr_i
+                    first = max(first, j + 1)
+                    break
     out = []
-    for r in rows[hi + 1:]:
+    for r in rows[first:]:
         if not r or ci_led is None or ci_led >= len(r) or not r[ci_led]:
             continue
         name = str(r[ci_led]).strip()
@@ -809,7 +932,46 @@ def parse_trial_balance(rows: List[List[Any]], hi: int, unit: float = 1.0) -> Li
         dr, cr = dr * unit, cr * unit
         out.append({"ledger": name, "group": str(r[ci_grp]).strip() if ci_grp is not None and ci_grp < len(r) and r[ci_grp] else "",
                     "debit": r2(dr), "credit": r2(cr), "net": r2(dr - cr)})
-    return out
+    return _drop_group_totals(out)
+
+
+# Tally's own groups. A detailed trial balance exported to Excel lists these with their total, followed by their
+# ledgers: counting both would double every figure.
+TALLY_GROUPS = {
+    "capital account", "reserves & surplus", "current liabilities", "duties & taxes", "provisions", "sundry creditors",
+    "loans (liability)", "bank od a/c", "bank od accounts", "secured loans", "unsecured loans", "current assets",
+    "bank accounts", "cash-in-hand", "cash in hand", "deposits (asset)", "loans & advances (asset)", "stock-in-hand",
+    "stock in hand", "sundry debtors", "fixed assets", "investments", "misc. expenses (asset)", "suspense a/c",
+    "sales accounts", "purchase accounts", "direct incomes", "direct expenses", "indirect incomes", "indirect expenses",
+    "branch / divisions", "opening stock", "closing stock",
+}
+
+
+def _drop_group_totals(ledgers: List[dict]) -> List[dict]:
+    """Leave out a Tally group line (by name) that has no amount, or whose following lines add up to its amount; those
+    lines get the group's name. Worked from the bottom up, so a sub-group is settled before the group holding it."""
+    rows = list(ledgers)
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        if row["ledger"].strip().lower() not in TALLY_GROUPS:
+            continue
+        if not (row["debit"] or row["credit"]):
+            if i + 1 < len(rows) and rows[i + 1]["ledger"].strip().lower() not in TALLY_GROUPS:
+                for x in rows[i + 1:]:
+                    if x["ledger"].strip().lower() in TALLY_GROUPS:
+                        break
+                    x["group"] = x.get("group") or row["ledger"]
+            del rows[i]
+            continue
+        run = 0.0
+        for j in range(i + 1, len(rows)):
+            run += rows[j]["net"]
+            if j > i and abs(run - row["net"]) <= 0.5 and run:
+                for x in rows[i + 1:j + 1]:
+                    x["group"] = x.get("group") or row["ledger"]
+                del rows[i]
+                break
+    return rows
 
 
 def _is_tally_ledger_report(rows: List[List[Any]], hi: int) -> bool:
@@ -906,7 +1068,8 @@ def tb_sales(ledgers: List[dict]) -> Optional[float]:
         name = f"{row.get('ledger', '')} {row.get('group', '')}".lower()
         if any(w in name for w in ("sales", "revenue from operations", "income from services", "service income",
                                    "professional fees received", "fees received", "turnover")) \
-                and "purchase" not in name and "return" not in name:
+                and "purchase" not in name:
+            # a "Sales Return" ledger has a debit balance: it reduces turnover (GSTR-9C Table 5A)
             rev += float(row.get("credit") or 0) - float(row.get("debit") or 0)
             hit = True
     return r2(rev) if hit else None
@@ -1351,47 +1514,53 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth
                 if not p["records"]:
                     doc["warnings"].append("No invoices found in this GSTR-2B workbook.")
             else:
-                for sheet, rows in sheets:
-                    hi, cols = _header_row(rows)
-                    kind = _pick(hint, _classify_sheet(sheet, rows, hi, cols))
-                    if kind == "UNKNOWN":
-                        continue
-                    if kind in REGISTERS or kind == "GSTR2B_EXCEL":
-                        kind_for_rows = "PURCHASE_REGISTER" if kind == "GSTR2B_EXCEL" else BOOK_OF.get(kind, kind)
-                        recs = parse_register(rows, hi, cols, kind_for_rows)
-                        if kind in BOOK_OF:
-                            recs = as_returns(recs)
-                        if kind == "GSTR2B_EXCEL":
-                            for rec in recs:
-                                rec["src"] = "gstr2b"
-                        doc["records"].extend(recs)
-                        doc["doc_type"] = kind
-                        doc["meta"].setdefault("columns", {}).update({f: str(rows[hi][i]) for f, i in cols.items()})
-                    elif kind == "TRIAL_BALANCE":
-                        doc["doc_type"] = kind
-                        unit = unit_choice or sheet_unit(rows, hi)
-                        doc["meta"]["ledgers"] = parse_trial_balance(rows, hi, unit or 1.0)
-                        doc["meta"]["unit_source"] = ("chosen by you" if unit_choice else "declared in the sheet heading" if unit
-                                                      else "no unit line found, taken as rupees")
-                        doc["meta"]["sales"] = tb_sales(doc["meta"]["ledgers"])
-                        if unit and unit != 1.0:
-                            doc["meta"]["unit"] = unit
-                            doc["warnings"].append(f"Amounts in this trial balance are in {_UNIT_NAMES.get(unit, unit)}: every figure was "
-                                                   f"multiplied by {int(unit):,} to give rupees.")
-                    elif kind == "FIXED_ASSET_REGISTER":
-                        doc["doc_type"] = kind
-                        unit = unit_choice or sheet_unit(rows, hi)
-                        doc["meta"]["assets"] = parse_fixed_assets(rows, hi, unit or 1.0)
-                        if unit and unit != 1.0:
-                            doc["meta"]["unit"] = unit
-                            doc["warnings"].append(f"Costs in this fixed asset register are in {_UNIT_NAMES.get(unit, unit)}: every figure was "
-                                                   f"multiplied by {int(unit):,} to give rupees.")
+                _read_sheets(doc, sheets, hint, unit_choice)
                 if doc["doc_type"] == "UNKNOWN":
                     doc["warnings"].append("Could not recognise the columns. Choose the document type and upload again.")
     except Exception as exc:  # a bad file never stops the others
         doc["warnings"].append(f"Could not read this file: {exc}")
     doc["label"] = doc.get("label") or DOC_LABELS.get(doc["doc_type"], doc["doc_type"])
     return [doc]
+
+
+def _read_sheets(doc: Dict[str, Any], sheets: List[Tuple[str, List[List[Any]]]], hint: Optional[str],
+                 unit_choice: Optional[float]) -> None:
+    """Registers, trial balances and fixed asset registers from table rows (Excel, CSV, XML, or tables in a PDF)."""
+    for sheet, rows in sheets:
+        hi, cols = _header_row(rows)
+        kind = _pick(hint, _classify_sheet(sheet, rows, hi, cols))
+        if kind == "UNKNOWN":
+            continue
+        if kind in REGISTERS or kind == "GSTR2B_EXCEL":
+            kind_for_rows = "PURCHASE_REGISTER" if kind == "GSTR2B_EXCEL" else BOOK_OF.get(kind, kind)
+            recs = parse_register(rows, hi, cols, kind_for_rows)
+            if kind in BOOK_OF:
+                recs = as_returns(recs)
+            if kind == "GSTR2B_EXCEL":
+                for rec in recs:
+                    rec["src"] = "gstr2b"
+            doc["records"].extend(recs)
+            doc["doc_type"] = kind
+            doc["meta"].setdefault("columns", {}).update({f: str(rows[hi][i]) for f, i in cols.items()})
+        elif kind == "TRIAL_BALANCE":
+            doc["doc_type"] = kind
+            unit = unit_choice or sheet_unit(rows, hi)
+            doc["meta"]["ledgers"] = parse_trial_balance(rows, hi, unit or 1.0)
+            doc["meta"]["unit_source"] = ("chosen by you" if unit_choice else "declared in the sheet heading" if unit
+                                          else "no unit line found, taken as rupees")
+            doc["meta"]["sales"] = tb_sales(doc["meta"]["ledgers"])
+            if unit and unit != 1.0:
+                doc["meta"]["unit"] = unit
+                doc["warnings"].append(f"Amounts in this trial balance are in {_UNIT_NAMES.get(unit, unit)}: every figure was "
+                                       f"multiplied by {int(unit):,} to give rupees.")
+        elif kind == "FIXED_ASSET_REGISTER":
+            doc["doc_type"] = kind
+            unit = unit_choice or sheet_unit(rows, hi)
+            doc["meta"]["assets"] = parse_fixed_assets(rows, hi, unit or 1.0)
+            if unit and unit != 1.0:
+                doc["meta"]["unit"] = unit
+                doc["warnings"].append(f"Costs in this fixed asset register are in {_UNIT_NAMES.get(unit, unit)}: every figure was "
+                                       f"multiplied by {int(unit):,} to give rupees.")
 
 
 def _parse_pdf(doc: Dict[str, Any], content: bytes, hint: Optional[str], PF: Any, unit: Optional[float] = None) -> None:
@@ -1432,7 +1601,13 @@ def _parse_pdf(doc: Dict[str, Any], content: bytes, hint: Optional[str], PF: Any
             doc["meta"] = parse_financials_pdf(content, unit)
             doc["warnings"].extend(doc["meta"].pop("warnings", []) or [])
         else:
-            doc["warnings"].append("This PDF is not a GSTR-1, GSTR-3B or GSTR-2B from the GST portal, or audited financial "
-                                   "statements. Upload the portal PDF/JSON for returns.")
+            # a register or fixed asset register printed to PDF (Tally, Busy): read its table
+            tables = _pdf_tables(content)
+            if tables:
+                _read_sheets(doc, tables, hint, unit)
+            if doc["doc_type"] == "UNKNOWN":
+                doc["warnings"].append("This PDF is not a GSTR-1, GSTR-3B or GSTR-2B from the GST portal, audited financial "
+                                       "statements, or a register whose columns could be read. Upload registers as Excel "
+                                       "if you can (Tally: Export → Excel).")
     if doc["doc_type"] != "UNKNOWN" and doc["meta"].get("gstin") and not gstin_ok(doc["meta"]["gstin"]):
         doc["meta"].pop("gstin", None)
