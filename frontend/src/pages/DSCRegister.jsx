@@ -17,6 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import api from '@/lib/api';
 import { toast } from 'sonner';
+
 import {
   Plus, Edit, Trash2, AlertCircle, ArrowDownCircle, ArrowUpCircle,
   History, Search, ArrowUpDown, Printer, CheckSquare, Square,
@@ -40,6 +41,33 @@ import {
   readCertFromLocalAgent,
   diagnoseDscReader,
 } from '@/lib/dscTokenReader';
+
+/**
+ * Add a DSC, checking the register first. Returns { data, renewed } or null when the person chose not to save.
+ * - Already in the register (same certificate): asks whether to add a separate entry anyway.
+ * - The holder has an expired DSC: asks whether to update that record with the new certificate (renewal), which
+ *   keeps its IN/OUT history.
+ */
+async function addDscChecked(payload) {
+  try {
+    const res = await api.post('/dsc', payload);
+    return { data: res.data, renewed: false };
+  } catch (err) {
+    if (err?.response?.status !== 409) throw err;
+    const d = err.response.data?.detail;
+    if (d && typeof d === 'object' && d.kind === 'renewal') {
+      if (window.confirm(`${d.message}\n\nUpdate that record with this new DSC? Its IN/OUT history is kept and the old certificate's details are saved under previous certificates.\n\nOK: update the expired record\nCancel: other choices`)) {
+        const res = await api.post(`/dsc/${d.renew_id}/renew`, payload);
+        return { data: res.data, renewed: true };
+      }
+      if (!window.confirm('Add it as a separate new entry instead (the expired one stays as it is)?')) return null;
+    } else if (!window.confirm(`${d || 'This DSC is already in the register.'}\n\nAdd it anyway as a separate entry?`)) {
+      return null;
+    }
+    const res = await api.post('/dsc', payload, { params: { allow_duplicate: true } });
+    return { data: res.data, renewed: false };
+  }
+}
 
 const DSC_AGENT_ENDPOINT = (import.meta.env?.VITE_DSC_AGENT_URL || 'http://127.0.0.1:7432').replace(/\/+$/, '');
 
@@ -666,18 +694,11 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
         expiry_date:     new Date(form.expiry_date).toISOString(),
         notes:           form.notes,
       };
-      let res;
-      try {
-        res = await api.post('/dsc', payload);
-      } catch (err) {
-        // Already in the register: say so, and add it only if the person really means a second entry
-        if (err?.response?.status !== 409) throw err;
-        if (!window.confirm(`${err.response.data?.detail || 'This DSC is already in the register.'}\n\nAdd it anyway as a separate entry?`)) {
-          toast.info('Not added: this DSC is already in the register.');
-          setSaving(false);
-          return;
-        }
-        res = await api.post('/dsc', payload, { params: { allow_duplicate: true } });
+      const res = await addDscChecked(payload);
+      if (!res) {
+        toast.info('Not saved.');
+        setSaving(false);
+        return;
       }
       const newId = res.data?.id || res.data?.data?.id;
 
@@ -691,7 +712,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
       }
 
       setSaved(true);
-      toast.success(`DSC for "${form.holder_name}" added & marked IN ✓`);
+      toast.success(res.renewed ? `DSC for "${form.holder_name}" renewed in its existing record & marked IN ✓` : `DSC for "${form.holder_name}" added & marked IN ✓`);
       setTimeout(() => { onSaved(); }, 1200);
     } catch (err) {
       toast.error(err?.response?.data?.detail || 'Failed to save DSC');
@@ -1852,19 +1873,25 @@ export default function DSCRegister() {
         issue_date:      new Date(formData.issue_date).toISOString(),
         expiry_date:     new Date(formData.expiry_date).toISOString(),
       };
-      const send = (params) => (editingDSC ? api.put(`/dsc/${editingDSC.id}`, dscData, { params }) : api.post('/dsc', dscData, { params }));
-      try {
-        await send({});
-      } catch (err) {
-        // Already in the register: stop, unless the person really means a second entry
-        if (err?.response?.status !== 409) throw err;
-        if (!window.confirm(`${err.response.data?.detail || 'This DSC is already in the register.'}\n\nSave it anyway as a separate entry?`)) {
-          toast.info('Not saved: this DSC is already in the register.');
-          return;
+      let renewed = false;
+      if (editingDSC) {
+        try {
+          await api.put(`/dsc/${editingDSC.id}`, dscData);
+        } catch (err) {
+          // edited into a copy of another DSC: stop, unless the person really means it
+          if (err?.response?.status !== 409) throw err;
+          if (!window.confirm(`${err.response.data?.detail || 'This DSC is already in the register.'}\n\nSave it anyway?`)) {
+            toast.info('Not saved.');
+            return;
+          }
+          await api.put(`/dsc/${editingDSC.id}`, dscData, { params: { allow_duplicate: true } });
         }
-        await send({ allow_duplicate: true });
+      } else {
+        const res = await addDscChecked(dscData);
+        if (!res) { toast.info('Not saved.'); return; }
+        renewed = res.renewed;
       }
-      toast.success(editingDSC ? 'DSC updated successfully!' : 'DSC added successfully!');
+      toast.success(editingDSC ? 'DSC updated successfully!' : renewed ? 'Expired DSC updated with the new certificate!' : 'DSC added successfully!');
       setDialogOpen(false);
       resetForm();
       fetchDSC();

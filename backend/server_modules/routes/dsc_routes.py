@@ -517,6 +517,28 @@ async def find_duplicate_dsc(holder_name, serial_number, expiry_date, exclude_id
     return None
 
 
+async def find_expired_to_renew(holder_name, serial_number, expiry_date) -> Optional[dict]:
+    """The holder's expired DSC that a newly issued one replaces: same holder, already expired, the new one expiring
+    later, and not the same serial number. The latest-expiring of them when there are several."""
+    name, serial, day = _dsc_name_key(holder_name), _dsc_serial_key(serial_number), _dsc_day(expiry_date)
+    today = datetime.now(IST).date()
+    best = None
+    if not name:
+        return None
+    async for d in db.dsc_register.find({}, {"_id": 0, "id": 1, "holder_name": 1, "serial_number": 1, "expiry_date": 1,
+                                             "associated_with": 1, "dsc_type": 1}):
+        if _dsc_name_key(d.get("holder_name")) != name:
+            continue
+        old_day = _dsc_day(d.get("expiry_date"))
+        if not old_day or old_day >= today or (day and day <= old_day):
+            continue
+        if serial and serial == _dsc_serial_key(d.get("serial_number")):
+            continue
+        if best is None or old_day > _dsc_day(best.get("expiry_date")):
+            best = d
+    return best
+
+
 def _duplicate_message(d: dict) -> str:
     day = _dsc_day(d.get("expiry_date"))
     where = f" ({d['associated_with']})" if d.get("associated_with") else ""
@@ -535,6 +557,15 @@ async def create_dsc(
         dup = await find_duplicate_dsc(dsc_data.holder_name, dsc_data.serial_number, dsc_data.expiry_date)
         if dup:
             raise HTTPException(status_code=409, detail=_duplicate_message(dup), headers={"X-Duplicate-Of": str(dup.get("id") or "")})
+        old = await find_expired_to_renew(dsc_data.holder_name, dsc_data.serial_number, dsc_data.expiry_date)
+        if old:
+            day = _dsc_day(old.get("expiry_date"))
+            where = f" ({old['associated_with']})" if old.get("associated_with") else ""
+            raise HTTPException(status_code=409, detail={
+                "kind": "renewal", "renew_id": old.get("id"),
+                "message": f"{old.get('holder_name')}{where} already has a DSC in the register that expired on "
+                           f"{day.strftime('%d %b %Y') if day else 'an earlier date'}.",
+            })
     try:
         now = datetime.now(timezone.utc)
         dsc = DSC(
@@ -703,6 +734,35 @@ async def delete_dsc(
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="DSC not found")
     return {"message": "DSC deleted successfully"}
+
+
+class DSCRenewal(DSCCreate):
+    mobile: Optional[str] = None
+    email: Optional[str] = None
+
+
+_RENEW_FIELDS = ("holder_name", "dsc_type", "dsc_password", "serial_number", "associated_with", "entity_type",
+                 "issue_date", "expiry_date", "notes", "mobile", "email")
+
+
+@api_router.post("/dsc/{dsc_id}/renew")
+async def renew_dsc(dsc_id: str, dsc_data: DSCRenewal, current_user: User = Depends(check_permission("can_edit_dsc"))):
+    """An expired DSC replaced by a new one: the record is updated with the new certificate's details. Its IN/OUT
+    history stays; the old certificate's serial number, type and dates are kept under "renewals"."""
+    existing = await db.dsc_register.find_one({"id": dsc_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="DSC not found")
+    new = dsc_data.model_dump()
+    new["issue_date"] = _to_iso(new["issue_date"])
+    new["expiry_date"] = _to_iso(new["expiry_date"])
+    update = {k: new[k] for k in _RENEW_FIELDS if new.get(k) not in (None, "") or k in ("serial_number", "dsc_password")}
+    previous = {"serial_number": existing.get("serial_number"), "dsc_type": existing.get("dsc_type"),
+                "issue_date": existing.get("issue_date"), "expiry_date": existing.get("expiry_date"),
+                "renewed_at": datetime.now(timezone.utc).isoformat(), "renewed_by": current_user.full_name}
+    update["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.dsc_register.update_one({"id": dsc_id}, {"$set": update, "$push": {"renewals": previous}})
+    await create_audit_log(current_user, action="RENEW_DSC", module="dsc", record_id=dsc_id, old_data=existing, new_data=update)
+    return await db.dsc_register.find_one({"id": dsc_id}, {"_id": 0})
 
 
 @api_router.post("/dsc/{dsc_id}/movement")

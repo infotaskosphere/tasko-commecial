@@ -71,3 +71,25 @@ def test_editing_a_dsc_is_not_blocked_by_an_old_duplicate(api, env):
     renewed = next(r for r in rows if str(r.get("expiry_date", "")).startswith("2029"))
     clash = dict(edit, expiry_date=one["expiry_date"])
     assert api.put(f"/api/dsc/{renewed['id']}", json=clash, headers=H(env)).status_code == 409
+
+
+def test_a_new_dsc_for_a_holder_whose_dsc_expired_updates_that_record(api, env):
+    old = api.post("/api/dsc", json=body(holder_name="KIRAN PATEL", serial_number="OLD1", issue_date="2022-01-01T00:00:00Z",
+                                         expiry_date="2024-01-01T00:00:00Z"), headers=H(env)).json()
+    api.post(f"/api/dsc/{old['id']}/movement", json={"movement_type": "OUT", "person_name": "Kiran"}, headers=H(env))
+    new = body(holder_name="Kiran Patel", serial_number="NEW9", issue_date="2026-12-01T00:00:00Z", expiry_date="2028-12-01T00:00:00Z")
+    offer = api.post("/api/dsc", json=new, headers=H(env))
+    assert offer.status_code == 409
+    d = offer.json()["detail"]
+    assert d["kind"] == "renewal" and d["renew_id"] == old["id"] and "expired on 01 Jan 2024" in d["message"]
+    done = api.post(f"/api/dsc/{old['id']}/renew", json=new, headers=H(env))
+    assert done.status_code == 200, done.text
+    rec = done.json()
+    assert rec["serial_number"] == "NEW9" and rec["expiry_date"].startswith("2028-12-01")
+    assert rec["renewals"][0]["serial_number"] == "OLD1" and rec["renewals"][0]["expiry_date"].startswith("2024-01-01")
+    assert len(rec["movement_log"]) == 1 and rec["current_status"] == "OUT"       # its IN/OUT history is kept
+    # once renewed, the same new DSC is a duplicate, not another renewal
+    assert isinstance(api.post("/api/dsc", json=new, headers=H(env)).json()["detail"], str)
+    # or the person adds it as a separate entry
+    assert api.post("/api/dsc", json=dict(new, serial_number="NEW10", expiry_date="2030-01-01T00:00:00Z"),
+                    params={"allow_duplicate": "true"}, headers=H(env)).status_code == 200
