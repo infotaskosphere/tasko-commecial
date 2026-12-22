@@ -237,7 +237,7 @@ export default function DesktopAppGate() {
     ? `${setupFor} is connected to your account. One last step.`
     : phase === 'waiting'
       ? 'Taskosphere is downloading. This window moves on by itself as soon as the app is installed.'
-      : 'Your firm needs the Taskosphere desktop app on this computer. Download it and open the file: it installs and connects by itself.';
+      : 'Your firm needs the OneNexa desktop app on this computer. Download it and open the file: it installs and connects by itself.';
 
   return (
     <Dialog open={open} onOpenChange={() => {}}>
@@ -253,7 +253,7 @@ export default function DesktopAppGate() {
               <div className="flex items-center gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
                 <img src="/taskosphere-app.png" alt="" className="h-12 w-12 flex-none object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 <div className="min-w-0 text-sm">
-                  <p className="font-semibold text-slate-900 dark:text-white">Taskosphere for Windows</p>
+                  <p className="font-semibold text-slate-900 dark:text-white">OneNexa desktop app for Windows</p>
                   <p className="text-slate-500 dark:text-slate-400">Windows 10 or 11 · no administrator rights needed · once per computer</p>
                 </div>
               </div>
@@ -286,7 +286,7 @@ export default function DesktopAppGate() {
             <DialogFooter className="sm:justify-between">
               <Button variant="ghost" onClick={() => logout()}>Sign out</Button>
               <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800">
-                <Download className="mr-2 h-4 w-4" />{phase === 'ask' ? 'Download Taskosphere' : 'Download again'}
+                <Download className="mr-2 h-4 w-4" />{phase === 'ask' ? 'Download OneNexa' : 'Download again'}
               </Button>
             </DialogFooter>
           </>

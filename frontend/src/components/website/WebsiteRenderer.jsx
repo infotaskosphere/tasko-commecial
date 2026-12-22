@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import DownloadMenu from "@/components/website/DownloadMenu";
 import { ensureFonts, fontStack, fontsUsedBy, textStyleCss } from "./fonts";
 import { Link } from "react-router-dom";
 import {
@@ -287,6 +288,8 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
         destination: p.id === "home" ? "/" : `#page-${p.id}`
       }));
 
+  const contactAt = menuItems.slice(0, 7).findIndex((it) => /contact/i.test(String(it?.label || "")));
+
   return (
     <SectionTextContext.Provider value={{ styles: h.textStyles || {}, sectionId: "header" }}>
     <header
@@ -333,8 +336,9 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
         </div>
 
         <nav className="hidden min-w-0 flex-1 items-center justify-center gap-1 md:flex">
-          <div className="flex min-w-0 max-w-[min(62vw,720px)] items-center gap-1 overflow-hidden">
+          <div className="flex min-w-0 max-w-[min(62vw,720px)] items-center gap-1">
             {menuItems.slice(0, 7).map((item, idx) => (
+              <React.Fragment key={idx}>
               <SmartLink
                 key={idx}
                 inert={!!editor}
@@ -343,7 +347,11 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
               >
                 <T text={item.label} fieldKey={`nav:${idx}`} sectionId="header" editor={editor} onEditText={onEditText} />
               </SmartLink>
+              {/* "Download" right after "Contact" (or at the end when there is no Contact item) */}
+              {(contactAt === idx) ? <DownloadMenu inert={!!editor} /> : null}
+              </React.Fragment>
             ))}
+            {contactAt === -1 ? <DownloadMenu inert={!!editor} /> : null}
           </div>
         </nav>
 

@@ -1,4 +1,5 @@
 import React from "react";
+import DownloadMenu from "@/components/website/DownloadMenu";
 import { Link } from "react-router-dom";
 import { ArrowRight, BarChart3, Bell, CalendarDays, Check, CircleDollarSign, ClipboardList, Home as HomeIcon, Search, Settings, ShieldCheck, Sparkles, TrendingUp, UserRound, Users, Zap } from "lucide-react";
 
@@ -50,6 +51,7 @@ export default function ModernOneNexaHome() {
             <a href="#why" className="text-sm font-semibold text-slate-600 hover:text-slate-950">Why OneNexa</a>
             <a href="#pricing" className="text-sm font-semibold text-slate-600 hover:text-slate-950">Pricing</a>
             <a href="#faq" className="text-sm font-semibold text-slate-600 hover:text-slate-950">FAQs</a>
+            <DownloadMenu />
           </nav>
           <Link to="/login" className="shrink-0 rounded-xl bg-[#102A56] px-5 py-3 text-sm font-bold text-white shadow-[0_10px_24px_rgba(16,42,86,.18)] transition hover:-translate-y-0.5 hover:bg-[#0b2144]">Sign in</Link>
         </div>
