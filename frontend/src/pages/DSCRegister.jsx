@@ -666,7 +666,19 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
         expiry_date:     new Date(form.expiry_date).toISOString(),
         notes:           form.notes,
       };
-      const res = await api.post('/dsc', payload);
+      let res;
+      try {
+        res = await api.post('/dsc', payload);
+      } catch (err) {
+        // Already in the register: say so, and add it only if the person really means a second entry
+        if (err?.response?.status !== 409) throw err;
+        if (!window.confirm(`${err.response.data?.detail || 'This DSC is already in the register.'}\n\nAdd it anyway as a separate entry?`)) {
+          toast.info('Not added: this DSC is already in the register.');
+          setSaving(false);
+          return;
+        }
+        res = await api.post('/dsc', payload, { params: { allow_duplicate: true } });
+      }
       const newId = res.data?.id || res.data?.data?.id;
 
       // Auto-mark as IN immediately
@@ -1840,13 +1852,19 @@ export default function DSCRegister() {
         issue_date:      new Date(formData.issue_date).toISOString(),
         expiry_date:     new Date(formData.expiry_date).toISOString(),
       };
-      if (editingDSC) {
-        await api.put(`/dsc/${editingDSC.id}`, dscData);
-        toast.success('DSC updated successfully!');
-      } else {
-        await api.post('/dsc', dscData);
-        toast.success('DSC added successfully!');
+      const send = (params) => (editingDSC ? api.put(`/dsc/${editingDSC.id}`, dscData, { params }) : api.post('/dsc', dscData, { params }));
+      try {
+        await send({});
+      } catch (err) {
+        // Already in the register: stop, unless the person really means a second entry
+        if (err?.response?.status !== 409) throw err;
+        if (!window.confirm(`${err.response.data?.detail || 'This DSC is already in the register.'}\n\nSave it anyway as a separate entry?`)) {
+          toast.info('Not saved: this DSC is already in the register.');
+          return;
+        }
+        await send({ allow_duplicate: true });
       }
+      toast.success(editingDSC ? 'DSC updated successfully!' : 'DSC added successfully!');
       setDialogOpen(false);
       resetForm();
       fetchDSC();

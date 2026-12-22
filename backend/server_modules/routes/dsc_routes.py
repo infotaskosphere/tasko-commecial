@@ -467,11 +467,74 @@ async def read_dsc_certificate(
     )
 
 
+_NAME_PREFIX = re.compile(r"^(MR|MRS|MS|MISS|DR|SHRI|SMT|KUM|CA|CS|ADV)\.?\s+")
+
+
+def _dsc_name_key(name: Optional[str]) -> str:
+    """A holder name for comparing: capitals, letters only, single spaces, no Mr / Ms / Dr / Shri in front."""
+    n = re.sub(r"[^A-Z ]", " ", str(name or "").upper())
+    n = re.sub(r"\s+", " ", n).strip()
+    while _NAME_PREFIX.match(n):
+        n = _NAME_PREFIX.sub("", n, count=1).strip()
+    return n
+
+
+def _dsc_serial_key(serial: Optional[str]) -> str:
+    return re.sub(r"[^0-9A-Z]", "", str(serial or "").upper()).lstrip("0")
+
+
+def _dsc_day(value) -> Optional[date]:
+    """The expiry as a calendar day in India (the form sends midnight IST, stored as UTC the evening before)."""
+    if not value:
+        return None
+    try:
+        d = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            return date.fromisoformat(str(value)[:10])
+        except ValueError:
+            return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.astimezone(IST).date()
+
+
+async def find_duplicate_dsc(holder_name, serial_number, expiry_date, exclude_id: Optional[str] = None) -> Optional[dict]:
+    """A DSC already in the register that is the same certificate: the same serial number, or (when the serial
+    numbers do not tell them apart) the same holder with the same expiry date."""
+    name, serial, day = _dsc_name_key(holder_name), _dsc_serial_key(serial_number), _dsc_day(expiry_date)
+    async for d in db.dsc_register.find({}, {"_id": 0, "id": 1, "holder_name": 1, "serial_number": 1, "expiry_date": 1,
+                                             "associated_with": 1, "current_status": 1}):
+        if exclude_id and d.get("id") == exclude_id:
+            continue
+        other_serial = _dsc_serial_key(d.get("serial_number"))
+        if serial and other_serial:
+            if serial == other_serial:
+                return d
+            continue                                   # two different tokens of the same person
+        if name and name == _dsc_name_key(d.get("holder_name")) and day and day == _dsc_day(d.get("expiry_date")):
+            return d
+    return None
+
+
+def _duplicate_message(d: dict) -> str:
+    day = _dsc_day(d.get("expiry_date"))
+    where = f" ({d['associated_with']})" if d.get("associated_with") else ""
+    return (f"This DSC is already in the register: {d.get('holder_name')}{where}"
+            f"{(', expiring ' + day.strftime('%d %b %Y')) if day else ''}. "
+            "It was not added again.")
+
+
 @api_router.post("/dsc", response_model=DSC)
 async def create_dsc(
     dsc_data: DSCCreate,
+    allow_duplicate: bool = Query(False),
     current_user: User = Depends(check_module_permission("dsc_register", "create")),
 ):
+    if not allow_duplicate:
+        dup = await find_duplicate_dsc(dsc_data.holder_name, dsc_data.serial_number, dsc_data.expiry_date)
+        if dup:
+            raise HTTPException(status_code=409, detail=_duplicate_message(dup), headers={"X-Duplicate-Of": str(dup.get("id") or "")})
     try:
         now = datetime.now(timezone.utc)
         dsc = DSC(
@@ -577,11 +640,20 @@ async def get_dsc_list(
 async def update_dsc(
     dsc_id: str,
     dsc_data: DSCCreate,
+    allow_duplicate: bool = Query(False),
     current_user: User = Depends(check_permission("can_edit_dsc")),
 ):
     existing = await db.dsc_register.find_one({"id": dsc_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="DSC not found")
+    same_identity = (_dsc_name_key(existing.get("holder_name")) == _dsc_name_key(dsc_data.holder_name)
+                     and _dsc_serial_key(existing.get("serial_number")) == _dsc_serial_key(dsc_data.serial_number)
+                     and _dsc_day(existing.get("expiry_date")) == _dsc_day(dsc_data.expiry_date))
+    if not allow_duplicate and not same_identity:        # notes, status, password edits are never blocked
+        dup = await find_duplicate_dsc(dsc_data.holder_name, dsc_data.serial_number, dsc_data.expiry_date, exclude_id=dsc_id)
+        if dup:
+            raise HTTPException(status_code=409, detail=_duplicate_message(dup).replace("It was not added again.", "The change was not saved."),
+                                headers={"X-Duplicate-Of": str(dup.get("id") or "")})
 
     update_data = dsc_data.model_dump()
     update_data["issue_date"] = _to_iso(update_data["issue_date"])
