@@ -416,3 +416,55 @@ def test_whatsapp_media_moves_to_the_office_computer_and_comes_back_when_opened(
     url = whatsapp_hub._signed_media_url(SESSION, name)
     shown = api.get("/api" + url)
     assert shown.status_code == 200 and shown.content == data
+
+
+def test_whatsapp_chats_older_than_30_days_move_to_the_office_computer_and_come_back(api, env):
+    """Old messages leave the database only once the office computer confirms it kept them; scrolling up asks for them."""
+    import asyncio
+    from bson import ObjectId
+    from backend import desktop_wa_archive as wa
+
+    share(api, env)
+    api.put("/api/documents-depot/local", json={"agent_id": AGENT}, headers=H(env))
+    jid = "919800000001@s.whatsapp.net"
+    old = datetime.now(timezone.utc) - timedelta(days=45)
+    o1, o2, star, new = ObjectId(), ObjectId(), ObjectId(), ObjectId()
+    run(env[1].whatsapp_hub_messages.insert_many([
+        {"_id": o1, "company_id": CO, "jid": jid, "body": "old one", "timestamp": old, "direction": "in"},
+        {"_id": o2, "company_id": CO, "jid": jid, "body": "old two", "timestamp": old + timedelta(minutes=1), "direction": "out"},
+        {"_id": star, "company_id": CO, "jid": jid, "body": "starred", "timestamp": old, "starred": True},
+        {"_id": new, "company_id": CO, "jid": jid, "body": "today", "timestamp": datetime.now(timezone.utc)},
+    ]))
+    # Only the office computer may take them.
+    assert api.get(f"/api/desktop/wa-archive/batch?agent_id={STAFF_AGENT}", headers=H(env, "viewer")).status_code in (403, 404)
+    batch = api.get(f"/api/desktop/wa-archive/batch?agent_id={AGENT}", headers=AG(env)).json()
+    assert [m["body"] for m in batch["messages"]] == ["old one", "old two"]          # not starred, not recent
+    kept = api.post("/api/desktop/wa-archive/kept", json={"agent_id": AGENT, "ids": [str(o1)]}, headers=AG(env)).json()
+    assert kept["removed"] == 1
+    left = {m["body"] for m in run(env[1].whatsapp_hub_messages.find({"jid": jid}).to_list(10))}
+    assert left == {"old two", "starred", "today"}                                    # only what the computer confirmed
+    tok = set_authenticated_company(CO)
+    try:
+        assert run(wa.has_older(jid))
+
+        async def computer_answers():
+            for _ in range(20):
+                await asyncio.sleep(0.3)
+                ask = await env[1].wa_chat_requests.find_one({"status": "waiting"})
+                if ask:
+                    await env[1].wa_chat_requests.update_one({"id": ask["id"]}, {"$set": {"status": "done", "more": False, "messages": [
+                        {"_id": str(o1), "jid": jid, "body": "old one", "timestamp": old.isoformat()}]}})
+                    return
+
+        async def both():
+            return await asyncio.gather(wa.older_from_computer(jid, str(o2), 50, wait_seconds=8), computer_answers())
+
+        msgs, more = run(both())[0]
+        assert [m["body"] for m in msgs] == ["old one"] and more is False
+        assert isinstance(msgs[0]["_id"], ObjectId) and msgs[0]["timestamp"].year == old.year
+        run(wa.forget_chat(jid))                                                       # chat deleted: the computer is told
+        assert not run(wa.has_older(jid))
+    finally:
+        reset_authenticated_company(tok)
+    work = api.get(f"/api/desktop/wa-archive/work?agent_id={AGENT}", headers=AG(env)).json()
+    assert work["forget"] == [jid]

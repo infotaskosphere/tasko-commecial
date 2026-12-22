@@ -128,6 +128,8 @@ const control = controlModule.create({
 
 // Documents Depot: send client files from a folder on this computer (chosen here, never by the server).
 const depotShare = depotShareModule.create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+// WhatsApp chat history older than 30 days, kept on the office computer (Documents\OneNexa WhatsApp Chats).
+const waArchive = require('./modules/waArchive').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
 
 // First run: the app's own window (sign in, then the next step for the person's role). Windows only; elsewhere the
 // browser pairing is used as before.
@@ -193,6 +195,7 @@ function applyAuth(token, userId, source) {
   autoUpdater.setAuth(token);
   try { control.start(); } catch (e) { console.warn('[agent] Control channel could not start:', e.message); }
   try { depotShare.start(); } catch (e) { console.warn('[agent] Documents Depot folder sharing could not start:', e.message); }
+  try { waArchive.start(); } catch (e) { console.warn('[agent] WhatsApp chat keeping could not start:', e.message); }
 
   if (!monitoringStarted) {
     monitoringStarted = true;

@@ -66,7 +66,7 @@ TENANT_COLLECTIONS = {
     "databridge_documents", "databridge_files", "databridge_statements", "databridge_bank_lines", "databridge_batches",
     "databridge_rules", "databridge_settings", "databridge_ledgers", "databridge_clients",
     "depot_groups", "depot_hidden_groups", "depot_settings", "depot_requests", "depot_audit",
-    "depot_local_computers", "depot_local_files", "depot_local_folders", "depot_local_fetches", "wa_media_requests", "desktop_power_events",
+    "depot_local_computers", "depot_local_files", "depot_local_folders", "depot_local_fetches", "wa_media_requests", "desktop_power_events", "wa_chat_archive", "wa_chat_requests", "wa_chat_forget",
     "chatpilot_settings", "chatpilot_chats", "chatpilot_events", "assistant_learning",
     "gst_reconciliation_history", "gst_reconciliation_sessions", "gst_returns", "gst_annual_returns", "gst_annual_docs", "gst_annual_records", "gst_annual_audit", "gst_vendor_contacts", "gst_vendor_followups", "gst_annual_batches", "gst_portal_inbox", "gst_gsp_sessions", "gst_gsp_jobs", "gst_einvoice_docs", "gst_einvoice_batches", "gst_einvoice_settings", "gst_gstin_monitor", "gst_einvoice_parties",
     "gst_compliances", "gst_compliance", "gst_audit", "gst_portal_snapshots", "gst_portal_registrations",

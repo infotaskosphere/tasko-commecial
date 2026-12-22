@@ -1869,6 +1869,18 @@ async def hub_conversation(
     if not newer_only:
         msgs.reverse()
 
+    # Messages older than 30 days are kept on the office computer (backend/desktop_wa_archive.py). Scrolling up past
+    # the database's oldest message asks that computer for the older ones.
+    older_on_computer = False
+    if not newer_only:
+        from backend import desktop_wa_archive as wa_archive
+        if len(msgs) < limit and await wa_archive.has_older(contact_jid):
+            older_on_computer = True
+            if before:
+                start = str(msgs[0]["_id"]) if msgs else before
+                older, older_on_computer = await wa_archive.older_from_computer(contact_jid, start, limit - len(msgs))
+                msgs = older + msgs
+
     logger.info("WA Hub conversation: jid=%s messages_found=%d%s", contact_jid, len(msgs), " (newer only)" if newer_only else "")
 
     shown = _safe(contact) if contact else None
@@ -1883,6 +1895,7 @@ async def hub_conversation(
         "contact":  shown,
         "is_group": bool(contact and contact.get("is_group")),
         "messages": [_format_message(m) for m in msgs],
+        "older_on_computer": older_on_computer,
     }
 
 
@@ -2050,6 +2063,11 @@ async def hub_delete_conversation(contact_jid: str, current_user: User = Depends
         raise HTTPException(403, "No access")
     db = _db()
     await db["whatsapp_hub_messages"].delete_many({"jid": contact_jid})
+    try:
+        from backend import desktop_wa_archive as wa_archive
+        await wa_archive.forget_chat(contact_jid)          # and the office computer's copy of its older messages
+    except Exception:
+        logger.warning("WA Hub: could not ask the office computer to delete its copy of %s", contact_jid, exc_info=True)
     await db["whatsapp_hub_contacts"].delete_one({"jid": contact_jid})
     return {"ok": True}
 

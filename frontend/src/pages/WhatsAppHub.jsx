@@ -1507,7 +1507,7 @@ export default function WhatsAppHub() {
       if (activeJidRef.current !== jid) return;         // another chat was opened while this one was loading
       const got = data.messages || [];
       if (got.length) setThread(prev => mergeMessages(prev, got));
-      if (!lastId && empty) setHasMore(got.length >= 200);
+      if (!lastId && empty) setHasMore(got.length >= 200 || !!data.older_on_computer);
       // Only replace the header details when they changed, so the page does not redraw for nothing.
       if (data.contact) setContact(prev => (JSON.stringify(prev) === JSON.stringify(data.contact) ? prev : data.contact));
     } catch (err) {
@@ -1721,9 +1721,10 @@ export default function WhatsAppHub() {
         const { data } = await api.get(`/whatsapp/hub/conversations/${encodeURIComponent(activeJid)}?limit=200&before=${before}`);
         const more = data.messages || [];
         setThread(prev => mergeMessages(prev, more));
-        setHasMore(more.length >= 200);
+        // Messages older than 30 days come from the office computer (it may take a few seconds).
+        setHasMore(more.length >= 200 || !!data.older_on_computer);
       } catch (err) {
-        toast.error('Could not load more messages');
+        toast.error(err?.response?.status === 503 ? (err.response.data?.detail || 'The office computer did not answer.') : 'Could not load more messages');
       } finally {
         setLoadingMore(false);
       }
