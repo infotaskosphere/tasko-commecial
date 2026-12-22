@@ -156,7 +156,7 @@ function launch(port) {
  * Show the tray icon. `getState()` returns what the icon shows; `onCommand(cmd)`
  * runs menu actions. Registers the two /tray routes on the agent's express app.
  */
-function create({ app, port, getState, onCommand }) {
+function create({ app, port, getState, onCommand, noIcon = false }) {
   const authorised = (req) => {
     const given = String(req.headers['x-tray-key'] || '');
     return given.length === key.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key));
@@ -178,6 +178,7 @@ function create({ app, port, getState, onCommand }) {
     res.json({ ok: true });
     setImmediate(() => { try { onCommand(cmd); } catch (e) { console.error('[tray] Command failed:', e.message); } });
   });
+  if (noIcon) return;                 // inside the OneNexa software: its own tray shows the agent's state
   if (process.platform !== 'win32') {
     console.log('[tray] No tray icon outside Windows; agent runs in the background.');
     return;

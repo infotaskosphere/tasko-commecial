@@ -204,3 +204,19 @@ test("the agent's own Documents Depot page can save (browsers send the agent's o
     assert.equal((await evil.json()).ok, false);
   } finally { await stop(agent); backend.server.close(); }
 });
+
+test('inside the OneNexa software (embedded): no browser, no own tray, a code is ready for the software to approve', { timeout: 150000 }, async () => {
+  const backend = await mockBackend();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsa-emb-'));
+  const env = { TASKOSPHERE_BACKEND_URL: `http://127.0.0.1:${backend.port}`, TASKOSPHERE_FRONTEND_URL: 'https://app.test',
+                TASKOSPHERE_AGENT_DATA_DIR: dataDir, TASKOSPHERE_AGENT_EMBEDDED: '1', TASKOSPHERE_AGENT_TRAY_KEY: 'k'.repeat(48) };
+  const agent = startAgent(env);
+  try {
+    await waitFor(() => backend.calls.some((c) => /pair\/start/.test(c.url)), 60000);
+    const r = await fetch('http://127.0.0.1:7432/pair/pending', { headers: { Origin: 'https://onenexa.in' } });
+    const body = await r.json();
+    assert.ok(body.code, JSON.stringify(body));
+    assert.doesNotMatch(agent.output(), /Would open/);           // never opens a browser
+    assert.doesNotMatch(agent.output(), /\[tray\] (Started|Launch)/);
+  } finally { await stop(agent); backend.server.close(); }
+});

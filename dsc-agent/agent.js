@@ -163,7 +163,15 @@ function signedInOnDesktop(r) {
 }
 
 /** Not connected yet: the app's window on Windows, the browser pairing elsewhere. */
+// Embedded: running inside the OneNexa computer software, which has its own window and tray, connects this agent
+// with the person's sign-in, and updates the whole software at once.
+const EMBEDDED = process.env.TASKOSPHERE_AGENT_EMBEDDED === '1';
+
 function askToConnect({ open }) {
+  if (EMBEDDED) {                     // the software approves the code with the person's sign-in: no browser
+    startPairing({ openBrowser: false }).catch(() => {});
+    return;
+  }
   if (useSetupWindow()) {
     // Set up inside OneNexa: open it, and its pop-up connects this computer and shows the next step.
     startPairing({ openBrowser: false }).catch(() => {});
@@ -198,7 +206,7 @@ function applyAuth(token, userId, source) {
       console.warn('[agent] Notification receiver could not start:', e.message);
     }
     try {
-      autoUpdater.start(3600000); // check every hour
+      if (!EMBEDDED) autoUpdater.start(3600000); // check every hour (inside the software, the software updates)
     } catch (e) {
       console.warn('[agent] Auto updater could not start:', e.message);
     }
@@ -306,7 +314,7 @@ function onCredentialRejected() {
   connection.userName = null;
   notify('Taskosphere Agent was disconnected', 'This computer is no longer connected to Taskosphere. Open OneNexa to connect it again.');
   // No window on the desktop: get a code ready, so OneNexa's pop-up reconnects this computer by itself.
-  if (useSetupWindow()) startPairing({ openBrowser: false }).catch(() => {});
+  if (EMBEDDED || useSetupWindow()) startPairing({ openBrowser: false }).catch(() => {});
 }
 
 // ── Sync orchestrator ────────────────────────────────────────────────────────
@@ -794,7 +802,8 @@ function startAllModules() {
 
   // 10. System tray
   try {
-    tray.create({ app, port: PORT, getState: trayState, onCommand: trayCommand });
+    if (EMBEDDED) tray.create({ app, port: PORT, getState: trayState, onCommand: trayCommand, noIcon: true });
+    else tray.create({ app, port: PORT, getState: trayState, onCommand: trayCommand });
   } catch (e) {
     console.warn('[agent] System tray could not start:', e.message);
   }
@@ -816,7 +825,7 @@ function startAllModules() {
   // The browser opens by itself at most twice a day; after that the tray
   // balloon offers to connect instead of opening tabs at every Windows login.
   if (!connectFromSavedCredential()) {
-    if (useSetupWindow()) {
+    if (EMBEDDED || useSetupWindow()) {
       // Straight after installing: no window on the desktop. OneNexa (open in the browser, showing "please download")
       // connects this computer by itself and shows the next step in its own pop-up. The tray's "Connect to
       // Taskosphere" still opens the app's sign-in window, for a computer where the browser can't do it.
