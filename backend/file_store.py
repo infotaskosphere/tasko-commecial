@@ -33,6 +33,16 @@ def _raw_database():
     return raw if raw is not None else dep._raw_db
 
 
+_GRIDOUT_ATTR = {"_id": "_id", "filename": "filename", "length": "length", "metadata": "metadata", "uploadDate": "upload_date"}
+
+
+def _f(doc: Any, key: str) -> Any:
+    """A field of a GridFS file entry: the bucket's find() gives GridOut objects (attributes), not dictionaries."""
+    if isinstance(doc, dict):
+        return doc.get(key)
+    return getattr(doc, _GRIDOUT_ATTR.get(key, key), None)
+
+
 def _bucket() -> Optional[AsyncIOMotorGridFSBucket]:
     raw = _raw_database()
     if not isinstance(raw, AsyncIOMotorDatabase):
@@ -76,8 +86,8 @@ async def get_file(name: str, *, company_id: Optional[str], kind: str) -> Option
         return path.read_bytes(), meta
     query: dict[str, Any] = {"filename": name, "metadata.kind": kind, "metadata.company_id": company_id}
     async for doc in bucket.find(query).sort("uploadDate", -1).limit(1):
-        stream = await bucket.open_download_stream(doc["_id"])
-        return await stream.read(), dict(doc.get("metadata") or {})
+        stream = await bucket.open_download_stream(_f(doc, "_id"))
+        return await stream.read(), dict(_f(doc, "metadata") or {})
     return None
 
 
@@ -93,7 +103,7 @@ async def delete_files(names: list[str], *, company_id: Optional[str], kind: str
                 removed += 1
         return removed
     async for doc in bucket.find({"filename": {"$in": list(names)}, "metadata.kind": kind, "metadata.company_id": company_id}):
-        await bucket.delete(doc["_id"])
+        await bucket.delete(_f(doc, "_id"))
         removed += 1
     return removed
 
@@ -114,8 +124,8 @@ async def prune_files(kind: str, *, company_id: Optional[str], older_than: datet
     else:
         cursor = bucket.find({"metadata.kind": kind, "metadata.company_id": company_id}, no_cursor_timeout=False)
         async for doc in cursor:
-            up = doc.get("uploadDate") or datetime.now(timezone.utc)
-            rows.append((up if up.tzinfo else up.replace(tzinfo=timezone.utc), int(doc.get("length") or 0), doc["filename"], doc["_id"]))
+            up = _f(doc, "uploadDate") or datetime.now(timezone.utc)
+            rows.append((up if up.tzinfo else up.replace(tzinfo=timezone.utc), int(_f(doc, "length") or 0), _f(doc, "filename"), _f(doc, "_id")))
     rows.sort(key=lambda r: r[0])                          # oldest first
     total = sum(r[1] for r in rows)
     doomed = []
@@ -155,5 +165,5 @@ async def list_files(kind: str, *, company_id: Optional[str], limit: int = 20, s
     if skip_avatars:
         query["metadata.message_id"] = {"$not": {"$regex": "^avatar:"}}
     async for doc in bucket.find(query).sort("uploadDate", 1).limit(limit):
-        out.append({"name": doc["filename"], "length": int(doc.get("length") or 0), "metadata": dict(doc.get("metadata") or {})})
+        out.append({"name": _f(doc, "filename"), "length": int(_f(doc, "length") or 0), "metadata": dict(_f(doc, "metadata") or {})})
     return out

@@ -133,7 +133,8 @@ async def board_rows(batch: dict) -> List[dict]:
             "client_id": r.get("client_id"), "status": r.get("status"), "assignee_id": r.get("assignee_id"),
             "assignee_name": r.get("assignee_name"), "purged": bool(r.get("purged_at")), "updated_at": r.get("updated_at"),
             "coverage": {"gstr1": len(c.get("GSTR1_JSON", ())), "gstr3b": len(c.get("GSTR3B_JSON", ())), "gstr2b": len(c.get("GSTR2B_JSON", ())),
-                         "sales": "SALES_REGISTER" in c, "purchases": "PURCHASE_REGISTER" in c, "tb": "TRIAL_BALANCE" in c,
+                         "sales": "SALES_REGISTER" in c, "purchases": "PURCHASE_REGISTER" in c,
+                         "sales_returns": "SALES_RETURN_REGISTER" in c, "purchase_returns": "PURCHASE_RETURN_REGISTER" in c, "tb": "TRIAL_BALANCE" in c,
                          "far": "FIXED_ASSET_REGISTER" in c, "fs": "AUDITED_FINANCIALS_PDF" in c},
             "snapshot": snap or None,
         })

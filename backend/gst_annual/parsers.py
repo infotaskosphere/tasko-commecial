@@ -32,12 +32,13 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 DOC_TYPES = [
     "GSTR1_JSON", "GSTR3B_JSON", "GSTR2B_JSON", "GSTR2B_EXCEL", "SALES_REGISTER", "PURCHASE_REGISTER",
-    "TRIAL_BALANCE", "FIXED_ASSET_REGISTER", "AUDITED_FINANCIALS_PDF", "SYS_GSTR9_JSON", "GSTR2B_PDF", "UNKNOWN",
+    "SALES_RETURN_REGISTER", "PURCHASE_RETURN_REGISTER", "TRIAL_BALANCE", "FIXED_ASSET_REGISTER", "AUDITED_FINANCIALS_PDF", "SYS_GSTR9_JSON", "GSTR2B_PDF", "UNKNOWN",
 ]
 DOC_LABELS = {
     "GSTR1_JSON": "GSTR-1 (portal JSON)", "GSTR3B_JSON": "GSTR-3B (portal JSON)", "GSTR2B_JSON": "GSTR-2B (portal JSON)",
     "GSTR2B_EXCEL": "GSTR-2B (portal Excel)", "SALES_REGISTER": "Sales register (books)",
-    "PURCHASE_REGISTER": "Purchase register (books)", "TRIAL_BALANCE": "Trial balance",
+    "PURCHASE_REGISTER": "Purchase register (books)", "SALES_RETURN_REGISTER": "Sales returns / credit notes (books)",
+    "PURCHASE_RETURN_REGISTER": "Purchase returns / debit notes (books)", "TRIAL_BALANCE": "Trial balance",
     "FIXED_ASSET_REGISTER": "Fixed asset register", "AUDITED_FINANCIALS_PDF": "Audited financial statements",
     "SYS_GSTR9_JSON": "System-computed GSTR-9", "GSTR2B_PDF": "GSTR-2B (PDF summary)", "UNKNOWN": "Not recognised",
 }
@@ -554,7 +555,11 @@ def _classify_sheet(sheet_name: str, rows: List[List[Any]], hi: int, cols: Dict[
     if "inv_no" in cols or "txval" in cols:
         s = sum(h in blob for h in SALES_HINTS)
         p = sum(h in blob for h in PURCHASE_HINTS)
-        return "PURCHASE_REGISTER" if p > s else "SALES_REGISTER"
+        base = "PURCHASE_REGISTER" if p > s else "SALES_REGISTER"
+        title = f"{sheet_name.lower()} {top}"
+        if _RETURNS_TITLE.search(title):
+            return RETURN_OF[base]  # "Sales Return Register", "Purchase Returns" sheet
+        return base
     return "UNKNOWN"
 
 
@@ -563,11 +568,20 @@ _TYPE_WORDS = [
 ]
 
 
+_RETURNS_TITLE = re.compile(r"\b(sales|purchases?|goods)\s+returns?\b|\breturns?\s+(inward|outward|register)\b|\brejections?\s+(in|out)\b"
+                           r"|\b(credit|debit)\s+notes?\s+(register|issued|received)\b")
+
+
+def _is_return(v: str) -> bool:
+    """A sales / purchase return voucher ("Sales Return", "Purchase Returns", "Rejection In", "Goods returned")."""
+    return bool(re.search(r"\breturns?\b|\breturned\b|\brejection", v or ""))
+
+
 def _doc_and_cat(value: Any, rcm: bool, gstin: str, txval: float, tax: float) -> Tuple[str, str]:
     v = _norm_h(value).strip()
     doc = "INV"
-    if re.match(r"^(c|cn|crn)\b", v) or "credit note" in v or v.startswith("credit"):
-        doc = "CN"
+    if re.match(r"^(c|cn|crn)\b", v) or "credit note" in v or v.startswith("credit") or _is_return(v):
+        doc = "CN"  # a sales return reduces sales; a purchase return (goods sent back) reduces ITC, as a supplier's credit note
     elif re.match(r"^(d|dn|drn)\b", v) or "debit note" in v or v.startswith("debit"):
         doc = "DN"
     if "export" in v and ("without" in v or "wopay" in v or "lut" in v):
@@ -737,6 +751,18 @@ def parse_register(rows: List[List[Any]], hi: int, cols: Dict[str, int], kind: s
         rec["gstin_invalid"] = bool(gstin) and not gstin_ok(gstin)
         out.append(rec)
     return out
+
+
+def as_returns(recs: List[dict]) -> List[dict]:
+    """Lines of a sales or purchase returns register: each is a credit note (Table 4I / 5H for sales; for purchases it
+    reduces ITC like a supplier's credit note), unless the line itself says it is a debit note. Amounts are positive."""
+    for r in recs:
+        if r.get("doc") != "DN":
+            r["doc"] = "CN"
+        for k in ("txval", "iamt", "camt", "samt", "csamt"):
+            r[k] = abs(r.get(k) or 0.0)
+        r["is_return"] = True
+    return recs
 
 
 def sheet_unit(rows: List[List[Any]], hi: int) -> Optional[float]:
@@ -1253,7 +1279,10 @@ def json_gstin(obj: Any) -> str:
     return g if gstin_ok(g) else ""
 
 
-REGISTERS = {"SALES_REGISTER", "PURCHASE_REGISTER"}
+REGISTERS = {"SALES_REGISTER", "PURCHASE_REGISTER", "SALES_RETURN_REGISTER", "PURCHASE_RETURN_REGISTER"}
+# A returns register is read like its register, every line being a return (a credit note for GSTR-9 / 9C).
+RETURN_OF = {"SALES_REGISTER": "SALES_RETURN_REGISTER", "PURCHASE_REGISTER": "PURCHASE_RETURN_REGISTER"}
+BOOK_OF = {"SALES_RETURN_REGISTER": "SALES_REGISTER", "PURCHASE_RETURN_REGISTER": "PURCHASE_REGISTER"}
 
 
 def _pick(hint: Optional[str], detected: str) -> str:
@@ -1264,7 +1293,8 @@ def _pick(hint: Optional[str], detected: str) -> str:
     if detected in ("UNKNOWN", "", None):
         return hint
     if detected in REGISTERS and hint in REGISTERS:
-        return hint
+        # the zone settles sales vs purchase; a sheet titled "Sales Return" in the sales zone is still the returns
+        return detected if BOOK_OF.get(detected) == hint else hint
     if detected == "GSTR2B_EXCEL" and hint in ("GSTR2B_JSON", "GSTR2B_EXCEL"):
         return detected
     return detected
@@ -1326,9 +1356,11 @@ def parse_file(filename: str, content: bytes, hint: Optional[str] = None, _depth
                     kind = _pick(hint, _classify_sheet(sheet, rows, hi, cols))
                     if kind == "UNKNOWN":
                         continue
-                    if kind in ("SALES_REGISTER", "PURCHASE_REGISTER", "GSTR2B_EXCEL"):
-                        kind_for_rows = "PURCHASE_REGISTER" if kind == "GSTR2B_EXCEL" else kind
+                    if kind in REGISTERS or kind == "GSTR2B_EXCEL":
+                        kind_for_rows = "PURCHASE_REGISTER" if kind == "GSTR2B_EXCEL" else BOOK_OF.get(kind, kind)
                         recs = parse_register(rows, hi, cols, kind_for_rows)
+                        if kind in BOOK_OF:
+                            recs = as_returns(recs)
                         if kind == "GSTR2B_EXCEL":
                             for rec in recs:
                                 rec["src"] = "gstr2b"

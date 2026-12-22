@@ -168,9 +168,9 @@ def build_dataset(docs: List[dict], fy_label: str) -> Dict[str, Any]:
                 g3b_src[key] = src
         elif kind in ("GSTR2B_JSON", "GSTR2B_EXCEL"):
             g2b.extend(recs)
-        elif kind == "SALES_REGISTER":
+        elif kind in ("SALES_REGISTER", "SALES_RETURN_REGISTER"):     # returns come in as credit notes
             sales.extend(recs)
-        elif kind == "PURCHASE_REGISTER":
+        elif kind in ("PURCHASE_REGISTER", "PURCHASE_RETURN_REGISTER"):
             purch.extend(recs)
         elif kind == "TRIAL_BALANCE":
             tb.extend(meta.get("ledgers") or [])

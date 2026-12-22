@@ -231,10 +231,12 @@ const UPLOAD_GROUPS = [
   },
   {
     id: 'books', title: 'Books of account', tone: 'violet', icon: BookOpen,
-    sub: 'Invoice-wise registers from Tally, Busy, Marg or any ERP (.xlsx / .csv).',
+    sub: 'Invoice-wise registers from Tally, Busy, Marg or any ERP (.xlsx / .csv). Returns can be in the registers (as Sales Return / Credit Note vouchers) or uploaded separately.',
     items: [
       { key: 'sales', type: 'SALES_REGISTER', label: 'Sales register', hint: 'Invoice no, date, GSTIN, taxable value, tax, HSN', accept: '.xlsx,.xls,.xlsm,.csv,.zip,.rar,.7z', expect: ['SALES_REGISTER'] },
       { key: 'purch', type: 'PURCHASE_REGISTER', label: 'Purchase register', hint: 'Add payment date / outstanding for the Rule 37 test', accept: '.xlsx,.xls,.xlsm,.csv,.zip,.rar,.7z', expect: ['PURCHASE_REGISTER'] },
+      { key: 'sret', type: 'SALES_RETURN_REGISTER', label: 'Sales returns / credit notes', hint: 'Goods returned by customers and credit notes issued — reduce outward supplies (Tables 4I / 5H)', accept: '.xlsx,.xls,.xlsm,.csv,.zip,.rar,.7z', expect: ['SALES_RETURN_REGISTER'] },
+      { key: 'pret', type: 'PURCHASE_RETURN_REGISTER', label: 'Purchase returns / debit notes', hint: 'Goods returned to suppliers — reduce ITC (Table 6 / 7)', accept: '.xlsx,.xls,.xlsm,.csv,.zip,.rar,.7z', expect: ['PURCHASE_RETURN_REGISTER'] },
     ],
   },
   {
