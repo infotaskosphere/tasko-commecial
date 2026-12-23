@@ -19,7 +19,7 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import api, { getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { AGENT_DOWNLOAD_URL, agentWeb, autoConnectThisComputer, localAccessBlocked, setAgentEnabledInThisBrowser } from '@/lib/desktopAgent';
+import { AGENT_DOWNLOAD_URL, agentEnabledInThisBrowser, agentWeb, autoConnectThisComputer, getAgentHealth, localAccessBlocked, setAgentEnabledInThisBrowser } from '@/lib/desktopAgent';
 
 export const WELCOME_AFTER_GATE_KEY = 'ts_welcome_after_desktop_app';
 
@@ -198,6 +198,7 @@ export default function DesktopAppGate() {
   const [blocked, setBlocked] = useState(false);      // the browser refuses to let OneNexa reach the app
   const [notYet, setNotYet] = useState(false);        // "Next" clicked before the software was installed
   const [checking, setChecking] = useState(false);
+  const [older, setOlder] = useState(false);          // this computer already has an earlier agent or OneNexa
   const timer = useRef(null);
   const uid = user?.id;
   const software = insideOneNexaSoftware();
@@ -242,9 +243,12 @@ export default function DesktopAppGate() {
       }).catch(() => {});
       return () => { live = false; clearInterval(timer.current); };
     }
+    // Looked at once, before anything is installed now: this browser had an agent here, or one answers now.
+    if (agentEnabledInThisBrowser()) setOlder(true);
     check().then((g) => {
       if (!live) return;
       if (!g || !g.required || g.connected) { welcomeIfHeld(); return; }
+      getAgentHealth().then((h) => { if (live && h) setOlder(true); });
       timer.current = setInterval(async () => {
         // The app may have just been installed: connect it to this account (no sign-in on the desktop needed).
         autoConnectThisComputer(api, { force: true }).catch(() => {});
@@ -297,12 +301,14 @@ export default function DesktopAppGate() {
     welcomeIfHeld();
   };
 
-  const title = phase === 'setup' ? 'This computer is connected' : phase === 'waiting' ? 'Open the downloaded file' : 'To continue, please download';
+  const title = phase === 'setup' ? 'This computer is connected' : phase === 'waiting' ? 'Open the downloaded file' : older ? 'To continue, please update' : 'To continue, please download';
   const text = phase === 'setup'
     ? `${setupFor} is connected to your account. One last step.`
     : phase === 'waiting'
-      ? 'OneNexa is downloading. Install it, sign in to it, then click Next.'
-      : 'Your firm needs the OneNexa software on this computer. One installation gives you the software and the desktop agent.';
+      ? `${older ? 'The OneNexa Agent update' : 'OneNexa'} is downloading. Install it, sign in to it, then click Next.`
+      : older
+        ? 'This computer has an older version. Download the OneNexa Agent update and open the file: it installs over the old one, with nothing to uninstall.'
+        : 'Your firm needs the OneNexa software on this computer. One installation gives you the software and the desktop agent.';
 
   return (
     <Dialog open={open} onOpenChange={() => {}}>
@@ -318,7 +324,7 @@ export default function DesktopAppGate() {
               <div className="flex items-center gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
                 <img src="/taskosphere-app.png" alt="" className="h-12 w-12 flex-none object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 <div className="min-w-0 text-sm">
-                  <p className="font-semibold text-slate-900 dark:text-white">OneNexa software for Windows (desktop agent included)</p>
+                  <p className="font-semibold text-slate-900 dark:text-white">{older ? 'OneNexa Agent update for Windows' : 'OneNexa software for Windows (desktop agent included)'}</p>
                   <p className="text-slate-500 dark:text-slate-400">Windows 10 or 11 · no administrator rights needed · once per computer</p>
                 </div>
               </div>
@@ -351,7 +357,7 @@ export default function DesktopAppGate() {
             <DialogFooter className="sm:justify-between">
               <Button variant="ghost" onClick={() => logout()}>Sign out</Button>
               {phase === 'ask' ? (
-                <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800"><Download className="mr-2 h-4 w-4" />Download OneNexa</Button>
+                <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800"><Download className="mr-2 h-4 w-4" />{older ? 'Update OneNexa Agent' : 'Download OneNexa'}</Button>
               ) : (
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button type="button" variant="outline" onClick={download}><Download className="mr-2 h-4 w-4" />Download again</Button>
