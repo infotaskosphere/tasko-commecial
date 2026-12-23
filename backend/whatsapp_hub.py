@@ -1163,13 +1163,13 @@ async def hub_incoming_message(request: Request):
 
     # EngageX ChatPilot: automatic question-and-answer replies on the number(s) an Admin chose. One-to-one chats only;
     # runs in the background and can never break message storage.
-    if not is_group and body.strip() and not payload.get("media_type"):
+    if not is_group and (body.strip() or payload.get("media_type")):
         try:
             from backend.chatpilot import schedule_message
 
             schedule_message(session_id=session_id, jid=jid, message_id=msg_id, text=body,
                              sender_phone=sender_phone, sender_name=payload.get("contact_name"),
-                             quoted_text=payload.get("quoted_text"))
+                             quoted_text=payload.get("quoted_text"), media_type=payload.get("media_type"))
         except Exception:
             logger.warning("ChatPilot hook failed without affecting the webhook", exc_info=True)
 

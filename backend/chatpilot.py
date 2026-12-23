@@ -26,6 +26,7 @@ import base64
 import copy
 import logging
 import re
+import weakref
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -73,7 +74,7 @@ DEFAULT_MESSAGES: Dict[str, str] = {
     "invalid_mobile": "That doesn't look like a mobile number. Please type the 10-digit number, or reply *yes* to use this WhatsApp number.{skip_hint}",
     "invalid_email": "That doesn't look like an e-mail address (like name@example.com). Please type it again.{skip_hint}",
     "skip_hint": "\n(Reply *skip* to continue without it.)",
-    "ask_details_together": "To help you quickly, please send your {details_list} in one message.\nFor example:\n{details_example}{skip_hint}",
+    "ask_details_together": "Please send your {details_list} in one message.\nFor example:\n{details_example}{skip_hint}",
     "owner_alert": "📞 *ChatPilot: please call*\n*{person}*  {call_number}\n{details}Why: {reason}\nTheir last message: \"{last_message}\"",
     "details_done": "Thank you, {name}! 🙏\n\n{menu}",
     "menu_checklist": "Documents checklist for a service",
@@ -92,8 +93,15 @@ DEFAULT_MESSAGES: Dict[str, str] = {
     "requirement_thanks": "Thank you, {name}! 🙏 We have noted your requirement and our team will get back to you shortly.",
     "handoff": "Sure - our team has been told and will reply to you here shortly. 🙏",
     "not_understood": "Sorry, I didn't get that.",
+    "youre_welcome": "You're welcome! 🙂",
+    "file_received": "Thank you, I've received it. 🙏 Our team will check it.",
+    "voice_received": "I can't listen to voice messages. Please type your message, or type *call me* to talk to our team.",
+    "other_received": "I can't open that kind of message here. Please type what you need, or type *call me* to talk to our team.",
     "stopped": "Okay, you won't get automatic replies on this chat any more. Our team can still reply to you here.",
 }
+
+# Earlier default wording still saved with a firm's settings: replaced by today's default.
+OLD_DEFAULTS = {"ask_details_together": "To help you quickly, please send your {details_list} in one message.\nFor example:\n{details_example}{skip_hint}"}
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "enabled": False,
@@ -129,6 +137,12 @@ TEAM_WORDS = ["talk", "speak", "call", "call me", "human", "agent", "person", "s
 GREET_WORDS = {"hi", "hii", "hiii", "hello", "helo", "hey", "hy", "namaste", "namaskar", "good morning", "good afternoon",
                "good evening", "start", "menu", "options", "help", "hlo", "jai shree krishna", "kem cho"}
 STOP_WORDS = {"stop", "unsubscribe", "stop bot", "no more messages"}
+THANKS_WORDS = {"ok", "okay", "okk", "k", "ok ok", "thanks", "thank you", "thank u", "thankyou", "thx", "tnx", "ty", "ok thanks",
+                "okay thanks", "ok thank you", "noted", "fine", "good", "great", "nice", "sure", "done", "welcome", "ok ji", "ji",
+                "hmm", "dhanyavad", "shukriya", "aabhar", "saru", "thik hai", "theek hai", "आभार", "धन्यवाद", "ठीक है", "આભાર", "સારું"}
+ATTACHMENT_WINDOW = timedelta(minutes=10)      # several photos or voice notes together get one reply
+# How the WhatsApp bridge writes messages that are not text (wa-bridge/message_content.js).
+UNREADABLE_PREFIXES = ("[View-once", "[This type of message", "📊 Poll:", "Group invitation:", "🛒 Order message", "🛍️ Product message")
 SKIP_WORDS = {"skip", "no", "na", "nahi", "none", "later", "-"}
 SERVICE_HINTS: Dict[str, List[str]] = {
     "GST Registration": ["gst registration", "gst number", "gstin", "new gst", "gst reg"],
@@ -273,7 +287,7 @@ def clean_settings(raw: Optional[dict]) -> dict:
     s["alert_numbers"] = [n for n in dict.fromkeys(_full_number(x) for x in (raw.get("alert_numbers") or [])) if n][:5]
     msgs = dict(DEFAULT_MESSAGES)
     for k, v in (raw.get("messages") or {}).items():
-        if k in msgs and (str(v or "").strip() or k == "skip_hint"):      # the "reply skip" line may be left empty
+        if k in msgs and v != OLD_DEFAULTS.get(k) and (str(v or "").strip() or k == "skip_hint"):      # the "reply skip" line may be left empty
             msgs[k] = str(v or "")[:2000]
     s["messages"] = msgs
     services = []
@@ -968,9 +982,13 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
     """One incoming message -> the replies. `chat` is changed in place (the caller saves it)."""
     raw = " ".join(str(text or "").split())
     t = norm(raw)
+    if raw == NUM_EMOJI[9]:
+        raw = t = "10"
     emoji_only = _emoji_only(raw)       # "😉", "👍", "🙏", "?": norm() leaves nothing of these
-    if not t and not emoji_only:
+    if not raw:
         return
+    if not t and not emoji_only:
+        t = raw.lower()                 # words in a script norm() does not keep: still a message to answer
     chat.setdefault("first_message", raw[:1000])
 
     sc = find_shortcut(raw, s)
@@ -997,7 +1015,8 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         chat["asking"], step = step[4:], "ask_detail"
         chat["step"] = step
     last = _parse_dt(chat.get("last_in_at"))
-    if step not in ("new", "handoff") and last and now() - last > timedelta(hours=s["restart_hours"]):
+    # A chat handed to the team also starts again after a quiet spell, so a person writing days later is not ignored.
+    if step != "new" and last and now() - last > timedelta(hours=s["restart_hours"]):
         step = chat["step"] = "new"
     if step == "handoff":
         if t in ("menu", "start"):
@@ -1023,6 +1042,16 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
             step, chat["step"] = "ask_detail", "ask_detail"
             chat["asking"], chat["purpose"] = qq["asking"], qq.get("purpose") or chat.get("purpose") or "menu"
             chat["asking_list"] = list(DETAIL_KEYS) if qq["asking"] == "together" else [qq["asking"]]
+
+    # "Ok", "thanks" or another "hi" is never a wrong answer, a requirement or "not understood".
+    if step != "new" and (t in THANKS_WORDS or (t in GREET_WORDS and t not in ("menu", "start") and step in QUESTION_STEPS)):
+        yes_to_mobile = step == "ask_detail" and t in YES_WORDS and "mobile" in (chat.get("asking_list") or [])
+        if not yes_to_mobile and not (step == "handoff"):
+            if chat.get("known") or (t in THANKS_WORDS and _small_talk(chat.get("last_text"))):
+                return
+            if not await _repeat_question(chat, s, out, step):
+                await out.text(_say(s, chat, "youre_welcome"))
+            return
 
     # Answers to a details question: whatever the message holds is taken (see absorb_details). A message that is not
     # a detail is read for what it asks ("please call me", "fees?") instead of being called a wrong e-mail.
@@ -1194,23 +1223,80 @@ def _emoji_only(text: Any) -> bool:
     return bool(raw) and not any(c.isalnum() for c in raw)
 
 
-async def _answer_emoji(chat: dict, s: dict, out: Outbox, step: str) -> None:
-    """Reply to an emoji in the middle of a chat: repeat the question that is waiting, else smile back with the
-    options. Never counted as "not understood", answered once for a run of emojis, and known numbers are left alone."""
-    if chat.get("known") or _emoji_only(chat.get("last_text")):
-        return
-    purpose = chat.get("purpose") or "menu"
+def _small_talk(text: Any) -> bool:
+    return _emoji_only(text) or norm(text) in THANKS_WORDS
+
+
+QUESTION_STEPS = ("ask_detail", "ask_requirement", "pick_service")
+
+
+async def _repeat_question(chat: dict, s: dict, out: Outbox, step: str) -> bool:
+    """Ask the waiting question again. False when nothing is waiting."""
     if step == "ask_detail" and chat.get("asking"):
         asking = chat.get("asking_list") or [chat["asking"]]
         d = next((d for d in s["details"] if d["key"] in asking and not chat.get(d["key"])), None)
         if d:
-            await _ask_detail(chat, s, out, d, purpose, key=f"ask_{d['key']}")
-    elif step == "ask_requirement":
-        await out.text(_say(s, chat, "ask_requirement"))
-    elif step == "pick_service":
-        await out.text(_say(s, chat, "pick_service"))
-    else:
+            await _ask_detail(chat, s, out, d, chat.get("purpose") or "menu", key=f"ask_{d['key']}")
+            return True
+    if step in ("ask_requirement", "pick_service"):
+        await out.text(_say(s, chat, step))
+        return True
+    return False
+
+
+async def _answer_emoji(chat: dict, s: dict, out: Outbox, step: str) -> None:
+    """Reply to an emoji in the middle of a chat: repeat the question that is waiting, else smile back with the
+    options. Never counted as "not understood", answered once for a run of emojis, and known numbers are left alone."""
+    if chat.get("known") or _small_talk(chat.get("last_text")):
+        return
+    if not await _repeat_question(chat, s, out, step):
         await out.text(_with_options(s, chat, "🙂"))
+
+
+def _attachment(text: str, media_type: Optional[str], step: str):
+    """(kind, caption) of a message that is not plain text. kind: None (read it as text) | sticker | file | voice | other."""
+    body = str(text or "").strip()
+    if media_type:
+        caption = "" if body.startswith("[") and body.endswith("]") else body
+        kind = "sticker" if media_type == "sticker" else "voice" if media_type == "audio" else "file"
+        return kind, caption
+    if body.startswith(UNREADABLE_PREFIXES):
+        return "other", ""
+    if body.startswith(("📍", "👤 Contacts:")) or (body.startswith("👤 Contact:") and step != "ask_detail"):
+        return "file", ""           # a shared contact is read as an answer only while details are being asked
+    return None, body
+
+
+async def _received(chat: dict, s: dict, out: Outbox, kind: str, caption: str, media_type: Optional[str]) -> None:
+    """A photo, document, voice note or other thing that cannot be read: acknowledge it, tell the team, carry on."""
+    step = chat.get("step") or "new"
+    last = _parse_dt(chat.get("last_in_at"))
+    if last and now() - last > timedelta(hours=s["restart_hours"]):
+        step = "new"
+    asks = bool(caption) and keyword_meaning(caption, s) is not None
+    if chat.get("known") or step == "handoff":
+        if asks:
+            await converse(chat, s, caption, out)
+        return                      # clients, the team and handed-over chats: the file is for a person to see
+    acked = _parse_dt((chat.get("acked") or {}).get(kind))
+    if not acked or now() - acked > ATTACHMENT_WINDOW:
+        chat["acked"] = {**(chat.get("acked") or {}), kind: iso()}
+        await out.text(_say(s, chat, f"{kind}_received"))
+        await _event(chat, "attachment_received", media=media_type or kind)
+        if kind != "other" and not chat.get("sim"):
+            await _notify(s, "File received on WhatsApp" if kind == "file" else "Voice message on WhatsApp",
+                          f"{chat.get('name') or chat.get('wa_name') or chat.get('phone')} sent it. See WhatsApp Hub.")
+            lead = await _find_lead(chat) if media_type in ("image", "document") else None
+            if lead:
+                await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"documents_received": True, "updated_at": now()}})
+        if step == "new":
+            await converse(chat, s, caption if asks else "Hi", out)
+        elif asks:
+            await converse(chat, s, caption, out)
+        elif step in QUESTION_STEPS:
+            await _repeat_question(chat, s, out, step)
+    elif asks:
+        await converse(chat, s, caption, out)
 
 
 async def _perform(chat: dict, s: dict, out: Outbox, meaning: dict, raw: str, step: str) -> None:
@@ -1254,8 +1340,22 @@ async def _safe_handle(**kw) -> None:
         logger.exception("chatpilot: could not handle a message")
 
 
-async def handle_message(*, session_id: str, jid: str, message_id: str, text: str, sender_phone: Optional[str] = None,
-                         sender_name: Optional[str] = None, quoted_text: Optional[str] = None) -> Optional[dict]:
+_chat_locks: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
+
+
+async def handle_message(*, session_id: str, jid: str, **kw) -> Optional[dict]:
+    """One message of a chat at a time: messages sent together would each see a new chat and be answered twice."""
+    key = (id(asyncio.get_running_loop()), session_id, jid)
+    lock = _chat_locks.get(key)
+    if lock is None:
+        lock = _chat_locks[key] = asyncio.Lock()
+    async with lock:
+        return await _handle(session_id=session_id, jid=jid, **kw)
+
+
+async def _handle(*, session_id: str, jid: str, message_id: str, text: str, sender_phone: Optional[str] = None,
+                  sender_name: Optional[str] = None, quoted_text: Optional[str] = None,
+                  media_type: Optional[str] = None) -> Optional[dict]:
     if not jid or jid.endswith("@g.us") or jid.endswith("@broadcast") or jid.endswith("@newsletter") or not str(text or "").strip():
         return None
     s = await load_settings()
@@ -1293,8 +1393,14 @@ async def handle_message(*, session_id: str, jid: str, message_id: str, text: st
         return None
     out = Outbox(session_id, jid)
     chat["_quoted"] = quoted_text
+    kind, caption = _attachment(text, media_type, chat.get("step") or "new")
+    if kind == "sticker":
+        kind, text = None, "🙂"     # answered like an emoji
     try:
-        await converse(chat, s, text, out)
+        if kind:
+            await _received(chat, s, out, kind, caption, media_type)
+        else:
+            await converse(chat, s, text, out)
     finally:
         chat["last_in_at"] = iso()
         chat["last_text"] = str(text)[:300]

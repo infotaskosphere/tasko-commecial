@@ -248,11 +248,70 @@ def test_an_emoji_while_details_are_awaited_asks_again(env, fake):
     assert len(fake.text) == n + 2 and "mail" in fake.last.lower()
 
 
+def send(media_type, text, **kw):
+    return scoped(lambda: cp.handle_message(session_id=SESSION, jid=JID, message_id=f"m{time.time_ns()}", text=text, media_type=media_type, **kw))
+
+
+def test_ok_thanks_and_hi_are_never_a_wrong_answer(env, fake):
+    setup()
+    say("Hello")
+    for word in ("ok", "thanks", "thank you", "ok"):
+        say(word)
+    assert fake.last == cp.DEFAULT_MESSAGES["youre_welcome"] and len(fake.text) == 2
+    say("3")
+    say("hi")                                             # waiting for the requirement: asked again, not taken as it
+    say("ok")
+    chat = scoped(lambda: cp.db[cp.CHATS].find_one({}, {"_id": 0}))
+    assert chat["step"] == "ask_requirement" and not chat.get("detail_misses") and not chat.get("requirement")
+
+
+def test_photos_voice_notes_and_stickers_are_answered(env, fake):
+    setup()
+    send("image", "[image]")                              # first message: acknowledged, then welcomed
+    assert fake.text[0][1] == cp.DEFAULT_MESSAGES["file_received"] and "Welcome to" in fake.last
+    n = len(fake.text)
+    send("image", "[image]")                              # an album gets one reply
+    send("document", "[pan.pdf]")
+    assert len(fake.text) == n
+    send("audio", "[voice message]")
+    assert fake.last == cp.DEFAULT_MESSAGES["voice_received"]
+    send("sticker", "[sticker]")
+    assert fake.last.startswith("🙂")
+    send(None, "📊 Poll: Lunch? (Yes / No)")
+    assert fake.last == cp.DEFAULT_MESSAGES["other_received"]
+    assert not scoped(lambda: cp.db[cp.CHATS].find_one({}, {"_id": 0})).get("requirement")
+
+
+def test_a_caption_that_asks_something_is_answered(env, fake):
+    setup()
+    say("Hello")
+    send("image", "documents for gst registration?")
+    assert "Documents needed for GST Registration" in fake.last
+
+
+def test_messages_sent_together_are_welcomed_once(env, fake):
+    setup()
+
+    async def both():
+        import asyncio
+        await asyncio.gather(*(cp.handle_message(session_id=SESSION, jid=JID, message_id=f"g{i}", text="Hello") for i in range(2)))
+    scoped(both)
+    assert sum("Welcome to" in m for _, m in fake.text) == 1
+
+
+def test_a_handed_over_chat_starts_again_after_a_quiet_day(env, fake):
+    setup()
+    say("call me")
+    scoped(lambda: cp.db[cp.CHATS].update_many({}, {"$set": {"last_in_at": "2020-01-01T00:00:00+00:00"}}))
+    say("Hello")
+    assert "Welcome to" in fake.last
+
+
 def test_three_misunderstood_messages_go_to_the_team(env, fake):
     setup()
     say("hi")
-    say("hmm")
-    say("ok?")
+    say("blah")
+    say("zzz qqq")
     assert fake.last.startswith(cp.DEFAULT_MESSAGES["not_understood"]) and "1️⃣" in fake.last
     say("ugh")
     assert fake.last == cp.DEFAULT_MESSAGES["handoff"]

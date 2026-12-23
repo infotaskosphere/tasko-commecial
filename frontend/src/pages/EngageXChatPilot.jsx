@@ -81,6 +81,10 @@ const MESSAGE_GROUPS = [
     { key: 'handoff', label: 'Passed to the team', hint: 'After this, ChatPilot stays quiet in that chat.', tags: ['{name}'] },
     { key: 'owner_alert', label: 'Call alert to you', hint: 'Sent to your own WhatsApp (and alert numbers) when someone asks to be called.', tags: ['{person}', '{call_number}', '{details}', '{reason}', '{last_message}'] },
     { key: 'not_understood', label: "Didn't understand", hint: 'After three of these in a row the chat goes to the team.', tags: [] },
+    { key: 'youre_welcome', label: 'Reply to ok / thanks', tags: [] },
+    { key: 'file_received', label: 'Photo, document or location received', tags: [] },
+    { key: 'voice_received', label: 'Voice message received', tags: [] },
+    { key: 'other_received', label: "Message that can't be opened", tags: [] },
     { key: 'stopped', label: 'After STOP', tags: [] },
   ] },
 ];
