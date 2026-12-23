@@ -968,7 +968,8 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
     """One incoming message -> the replies. `chat` is changed in place (the caller saves it)."""
     raw = " ".join(str(text or "").split())
     t = norm(raw)
-    if not t:
+    emoji_only = _emoji_only(raw)       # "😉", "👍", "🙏", "?": norm() leaves nothing of these
+    if not t and not emoji_only:
         return
     chat.setdefault("first_message", raw[:1000])
 
@@ -1005,6 +1006,13 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
             return                      # the team has it; stay quiet
 
     chat["last_text_now"] = raw[:300]
+
+    if emoji_only:
+        if step == "new":
+            raw, t = "Hi", "hi"         # a first message of only an emoji is a greeting
+        else:
+            await _answer_emoji(chat, s, out, step)
+            return
 
     # A WhatsApp reply that quotes one of ChatPilot's questions answers that question, whatever came since.
     qq = _quoted_question(chat, chat.pop("_quoted", None))
@@ -1178,6 +1186,31 @@ async def converse(chat: dict, s: dict, text: str, out: Outbox) -> None:
         await _handoff(chat, s, out, f"ChatPilot could not understand: \"{raw[:200]}\"")
         return
     await out.text(_with_options(s, chat, _say(s, chat, "not_understood")))
+
+
+def _emoji_only(text: Any) -> bool:
+    """A message with no letter or digit in any language: emoji or punctuation only."""
+    raw = str(text or "").strip()
+    return bool(raw) and not any(c.isalnum() for c in raw)
+
+
+async def _answer_emoji(chat: dict, s: dict, out: Outbox, step: str) -> None:
+    """Reply to an emoji in the middle of a chat: repeat the question that is waiting, else smile back with the
+    options. Never counted as "not understood", answered once for a run of emojis, and known numbers are left alone."""
+    if chat.get("known") or _emoji_only(chat.get("last_text")):
+        return
+    purpose = chat.get("purpose") or "menu"
+    if step == "ask_detail" and chat.get("asking"):
+        asking = chat.get("asking_list") or [chat["asking"]]
+        d = next((d for d in s["details"] if d["key"] in asking and not chat.get(d["key"])), None)
+        if d:
+            await _ask_detail(chat, s, out, d, purpose, key=f"ask_{d['key']}")
+    elif step == "ask_requirement":
+        await out.text(_say(s, chat, "ask_requirement"))
+    elif step == "pick_service":
+        await out.text(_say(s, chat, "pick_service"))
+    else:
+        await out.text(_with_options(s, chat, "🙂"))
 
 
 async def _perform(chat: dict, s: dict, out: Outbox, meaning: dict, raw: str, step: str) -> None:

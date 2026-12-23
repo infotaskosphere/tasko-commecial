@@ -219,6 +219,35 @@ def test_stop_blocked_numbers_and_existing_clients(env, fake):
     scoped(lambda: cp.db.clients.delete_many({}))
 
 
+def test_an_emoji_is_answered_once_and_never_counts_as_not_understood(env, fake):
+    setup()
+    say("😉")                                             # a first message of only an emoji is greeted
+    assert "Welcome to *Shah & Co*" in fake.last
+    say("1")
+    assert "Which service" in fake.last
+    n = len(fake.text)
+    say("👍")                                             # mid-question: the question again
+    assert len(fake.text) == n + 1 and "Which service" in fake.last
+    for e in ("🙏", "?", "😀😀"):                          # a run of emojis gets no more replies, and no handover
+        say(e)
+    assert len(fake.text) == n + 1
+    say("1")
+    assert "Documents needed for" in fake.last
+    say("🙏")
+    assert fake.last.startswith("🙂")
+
+
+def test_an_emoji_while_details_are_awaited_asks_again(env, fake):
+    setup(details_when="start", details_together=True, use_whatsapp_name=False,
+          details=[{"key": "name", "required": True}, {"key": "email"}])
+    say("Hi")
+    n = len(fake.text)
+    say("😉")
+    assert len(fake.text) == n + 1 and "name" in fake.last.lower()
+    say("Ramesh Shah")
+    assert len(fake.text) == n + 2 and "mail" in fake.last.lower()
+
+
 def test_three_misunderstood_messages_go_to_the_team(env, fake):
     setup()
     say("hi")
