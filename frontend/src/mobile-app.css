@@ -5,9 +5,17 @@ html.onx-mobile header h1 { max-width: none !important; white-space: normal !imp
 html.onx-mobile header .gap-1\.5 { gap: 4px !important; }
 html.onx-mobile header button.p-2 { padding: 6px !important; }
 
-/* Module tabs: icon and name, swiped sideways */
-html.onx-mobile #top-module-switcher-bar { overflow-x: auto !important; padding-left: 6px !important; padding-right: 6px !important; }
-html.onx-mobile #top-module-switcher-bar > div { flex: 0 0 auto !important; overflow: visible !important; min-width: max-content; }
+/* Module tabs: every module on screen at once, six to a row (nothing pinned, nothing to swipe) */
+html.onx-mobile body #root #top-module-switcher-bar#top-module-switcher-bar { display: grid !important; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px; height: auto !important; max-height: none !important; overflow: visible !important; padding: 2px 2px !important; }
+html.onx-mobile body #root #top-module-switcher-bar#top-module-switcher-bar > div { display: contents !important; }
+html.onx-mobile body #root #top-module-switcher-bar#top-module-switcher-bar > div[aria-hidden="true"] { display: none !important; }
+html.onx-mobile body #root #top-module-switcher-bar#top-module-switcher-bar button[id^="nav-tab-"] { flex-direction: column !important; gap: 2px !important; width: 100% !important; min-width: 0 !important; max-width: none !important; height: 40px !important; min-height: 40px !important; margin: 0 !important; padding: 2px 1px !important; font-size: 10px !important; }
+html.onx-mobile body #root #top-module-switcher-bar#top-module-switcher-bar button[id^="nav-tab-"] span { font-size: 9px !important; line-height: 1.1; white-space: nowrap; letter-spacing: -0.02em; }
+
+/* The page and the side menu start below the tabs, however many rows they take (height set by mobileLayout.js) */
+html.onx-mobile body #root #top-module-switcher-bar#top-module-switcher-bar + div { padding-top: calc(64px + var(--onx-bar, 40px)) !important; }
+html.onx-mobile body #root #top-module-switcher-bar#top-module-switcher-bar + div > main { height: calc(100vh - 64px - var(--onx-bar, 40px)) !important; }
+html.onx-mobile #root aside.fixed { top: calc(64px + var(--onx-bar, 40px)) !important; height: calc(100% - 64px - var(--onx-bar, 40px)) !important; }
 
 /* Less empty space around the page */
 html.onx-mobile main { padding: 8px !important; }
@@ -40,9 +48,11 @@ html.onx-mobile main .onx-stat svg { width: 14px; height: 14px; }
 html.onx-mobile main .onx-stat [class*="mt-3"], html.onx-mobile main .onx-stat [class*="mt-4"], html.onx-mobile main .onx-stat [class*="mt-2"] { margin-top: 3px !important; }
 html.onx-mobile main .onx-stat [class*="mb-3"], html.onx-mobile main .onx-stat [class*="mb-4"] { margin-bottom: 3px !important; }
 
-/* Tabs and filters: one line, swiped sideways, never on top of each other */
-html.onx-mobile main .onx-row { display: flex !important; flex-wrap: nowrap !important; justify-content: flex-start !important; overflow-x: auto !important; scrollbar-width: none; max-width: 100%; }
-html.onx-mobile main .onx-row > * { flex: 0 0 auto !important; width: auto !important; min-width: max-content !important; white-space: nowrap; }
+/* Tabs and filters: all of them on screen, on as many lines as they need (nothing to swipe) */
+html.onx-mobile main .onx-row { display: flex !important; flex-wrap: wrap !important; justify-content: flex-start !important; overflow: visible !important; height: auto !important; max-height: none !important; row-gap: 4px; max-width: 100%; }
+html.onx-mobile main .onx-row > * { flex: 1 0 auto !important; width: auto !important; min-width: max-content !important; max-width: 100% !important; min-height: 32px; white-space: nowrap; }
+html.onx-mobile main .onx-through { display: contents !important; }
+html.onx-mobile main .onx-row button .truncate, html.onx-mobile main .onx-row button.truncate { overflow: visible !important; text-overflow: clip !important; max-width: none !important; }
 
 /* Tables: headings stay on one line and the table is swiped sideways */
 html.onx-mobile main .onx-table { overflow-x: auto !important; max-width: 100%; }
@@ -62,9 +72,9 @@ html.onx-mobile .onx-hero .commercial-header-actions > div { height: auto !impor
 
 html.onx-mobile main .onx-row > [role="tab"], html.onx-mobile main .onx-row > button { padding-left: 10px !important; padding-right: 10px !important; }
 
-/* Task filters: one line, swiped sideways */
-html.onx-mobile main .ts-tb-row { flex-wrap: nowrap !important; overflow-x: auto !important; scrollbar-width: none; }
-html.onx-mobile main .ts-tb-row > * { flex: 0 0 auto !important; min-width: 138px; }
+/* Task filters: all on screen */
+html.onx-mobile main .ts-tb-row { flex-wrap: wrap !important; overflow: visible !important; height: auto !important; row-gap: 6px; }
+html.onx-mobile main .ts-tb-row > * { flex: 1 0 auto !important; min-width: 138px; }
 
 /* Five counts side by side (compliance calendar): smaller labels so the words stay whole */
 html.onx-mobile main .grid-cols-5 > button > span:last-child { font-size: 9px !important; letter-spacing: 0 !important; }
@@ -73,9 +83,9 @@ html.onx-mobile main .grid-cols-5 > button > span:last-child { font-size: 9px !i
 html.onx-mobile main .onx-room { flex: 1 1 100% !important; min-width: 100% !important; }
 html.onx-mobile main .onx-word { white-space: nowrap !important; word-break: keep-all !important; }
 
-/* DSC Register status tabs: each as wide as its words, swiped sideways */
-html.onx-mobile #root #dsc-status-tabs { overflow-x: auto !important; }
-html.onx-mobile #root #dsc-status-tabs > [role="tab"] { flex: 1 0 auto !important; width: auto !important; min-width: max-content !important; padding: 0 12px !important; }
+/* DSC Register status tabs: each as wide as its words, all on screen */
+html.onx-mobile #root #dsc-status-tabs { display: flex !important; flex-wrap: wrap !important; overflow: visible !important; height: auto !important; max-height: none !important; }
+html.onx-mobile #root #dsc-status-tabs > [role="tab"] { flex: 1 0 auto !important; width: auto !important; min-width: max-content !important; min-height: 32px; padding: 0 12px !important; }
 
 /* Column lists (Tasks, To Do, Due Dates): headings and rows move together when swiped */
 html.onx-mobile main .onx-list { overflow-x: auto !important; }
@@ -85,3 +95,80 @@ html.onx-mobile main .onx-cols > * { min-width: 0; }
 /* Every banner without buttons gets the same spacing, whichever way its page built it */
 html.onx-mobile main .onx-hero:not(:has(button)) { padding: 10px 12px !important; margin-bottom: 8px !important; }
 html.onx-mobile main .onx-hero:not(:has(button)) div:not(.absolute) { padding: 0 !important; margin-top: 0 !important; margin-bottom: 0 !important; min-height: 0 !important; }
+
+/* Button bars under a page's heading: three to a line, only as tall as their buttons */
+html.onx-mobile body #root#root main .ts-task-actionbar.ts-task-actionbar[role="toolbar"] { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; grid-auto-flow: row !important; grid-auto-rows: auto !important; height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; }
+html.onx-mobile body #root#root main .ts-task-actionbar.ts-task-actionbar[role="toolbar"] > * { grid-column: auto !important; width: 100% !important; min-width: 0 !important; max-width: none !important; min-height: 32px !important; height: auto !important; white-space: normal !important; line-height: 1.15; }
+
+/* List beside details (Activity Tracker): one under the other */
+html.onx-mobile main .onx-stack { flex-direction: column !important; min-height: 0 !important; }
+html.onx-mobile main .onx-stack > * { width: 100% !important; max-width: 100% !important; min-width: 0 !important; flex: none !important; border-right: 0 !important; }
+
+/* Boxes to type in: two to a line */
+html.onx-mobile main .onx-fields { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 6px !important; }
+html.onx-mobile main .onx-fields > * { width: 100% !important; min-width: 0 !important; grid-column: auto !important; }
+
+/* Text beside buttons keeps a readable width */
+html.onx-mobile main .onx-text { flex: 1 1 150px !important; }
+
+/* A sentence with bold words in it stays a sentence */
+html.onx-mobile main .onx-sentence { display: block !important; }
+html.onx-mobile main .onx-sentence > svg { display: inline-block; vertical-align: -2px; margin-right: 4px; }
+html.onx-mobile main .onx-title { min-width: max-content !important; }
+
+/* Cards cut off at the edge never slide sideways by themselves */
+html.onx-mobile main .w-full.min-w-0.onx-table:not(:has(table)) { overflow-x: clip !important; }
+
+/* Card headings: the title on one line of its own, its buttons under it */
+html.onx-mobile main header.grid { grid-template-columns: minmax(0, 1fr) !important; }
+
+/* Long banner titles and notes wrap instead of being cut off */
+html.onx-mobile main .onx-hero .flex > div { min-width: 0; }
+html.onx-mobile main .onx-hero .flex-col > div { max-width: 100%; }
+html.onx-mobile body #root#root main .onx-hero h1 { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }
+
+/* Four dials in a row (Activity Tracker): two to a line */
+html.onx-mobile main .grid.grid-cols-2.sm\:grid-cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+html.onx-mobile main div[style*="rgb(13, 59, 102)"] .truncate { white-space: normal !important; }
+
+/* Public home page inside the app: the menu gets its own line under the logo, with every name in full */
+html.onx-mobile body.website-surface #root header > div { flex-wrap: wrap !important; row-gap: 0 !important; overflow: visible !important; }
+html.onx-mobile body.website-surface #root header nav { display: flex !important; order: 3; flex: 1 0 100% !important; max-width: 100% !important; justify-content: flex-start !important; overflow: visible !important; padding-bottom: 8px; }
+html.onx-mobile body.website-surface #root header nav > div { flex-wrap: wrap !important; max-width: none !important; row-gap: 2px; }
+html.onx-mobile body.website-surface #root header nav a { max-width: none !important; overflow: visible !important; text-overflow: clip !important; flex: 0 0 auto; padding: 6px 8px !important; }
+html.onx-mobile body.website-surface #root header nav a::after { display: none; }
+html.onx-mobile body.website-surface #root header > div { padding-top: 6px; }
+/* The logo already carries the name */
+html.onx-mobile body.website-surface #root header > div > div:first-child > div:nth-child(2) { display: none; }
+html.onx-mobile body.website-surface #root header nav a,
+html.onx-mobile body.website-surface #root header nav button { font-size: 12px !important; padding: 6px 5px !important; }
+html.onx-mobile body.website-surface #root header nav > div { gap: 0 !important; justify-content: space-between; width: 100% !important; }
+
+/* A group of buttons inside a row of tabs wraps too (Finix quick vouchers) */
+html.onx-mobile body #root main .onx-row > div:has(> button ~ button) { flex-wrap: wrap !important; flex: 1 1 100% !important; min-width: 0 !important; max-width: 100% !important; white-space: normal; }
+
+/* A button wrapped in its own box under a heading kept the white-on-blue look and could not be seen */
+html.onx-mobile body #root main .ts-task-actionbar[role="toolbar"] > div > button { width: 100% !important; height: 32px !important; background: #f8fafc !important; border: 1px solid #e2e8f0 !important; color: #1e293b !important; }
+html.onx-mobile body #root main .ts-task-actionbar[role="toolbar"] > span { display: flex !important; justify-content: center; align-items: center; height: 32px; color: #475569 !important; background: #fff !important; border: 1px solid #e2e8f0 !important; }
+
+/* A person picker in a button bar takes its own line so the name shows */
+html.onx-mobile body #root main .ts-task-actionbar.ts-task-actionbar[role="toolbar"] > select { grid-column: 1 / -1 !important; }
+
+/* Forms and pop-ups: fit the screen and scroll inside */
+html.onx-mobile [role="dialog"] { max-width: calc(100vw - 12px) !important; max-height: 92vh !important; overflow-y: auto !important; }
+
+/* Form headings with controls beside them (New Invoice): the title on its own line, the controls under it */
+html.onx-mobile [role="dialog"] .flex.justify-between:has(> div > div > h2):has(> div > button) { flex-wrap: wrap !important; }
+html.onx-mobile [role="dialog"] .flex.justify-between:has(> div > div > h2):has(> div > button) > div:first-child { flex: 1 0 100% !important; }
+/* Steps across a form (Details, Items, Totals …): three to a line, words whole */
+html.onx-mobile :is([role="dialog"], .fixed) .flex.w-full.border-b:has(> button.flex-1) { flex-wrap: wrap !important; }
+html.onx-mobile :is([role="dialog"], .fixed) .flex.w-full.border-b > button.flex-1 { flex: 1 0 33% !important; white-space: nowrap; padding-top: 8px !important; padding-bottom: 8px !important; }
+/* A two-way switch (No / Yes) keeps its width */
+html.onx-mobile :is([role="dialog"], .fixed) .justify-between > .flex.overflow-hidden.border:has(> button) { flex: 0 0 auto !important; }
+html.onx-mobile :is([role="dialog"], .fixed) .justify-between > .flex.overflow-hidden.border > button { white-space: nowrap !important; min-width: max-content !important; }
+/* Two calendars side by side (Apply Leave): one under the other */
+html.onx-mobile :is([role="dialog"], .fixed) .grid.sm\:grid-cols-2:has(table) { grid-template-columns: minmax(0, 1fr) !important; }
+html.onx-mobile :is([role="dialog"], .fixed) .rdp table { width: 100% !important; }
+html.onx-mobile :is([role="dialog"], .fixed) .rdp tr { display: flex !important; width: 100% !important; }
+html.onx-mobile :is([role="dialog"], .fixed) .rdp tr > :is(th, td) { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; padding: 0 !important; display: flex; align-items: center; justify-content: center; }
+html.onx-mobile :is([role="dialog"], .fixed) .rdp tr button { width: 100% !important; min-width: 0 !important; padding: 0 !important; }

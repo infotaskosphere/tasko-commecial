@@ -25,8 +25,13 @@ function isStat(card) {
 
 // A row of tabs or filter buttons whose words are being squeezed or run into each other.
 function isSqueezedRow(box, kids, style) {
+  // Anything short that is already swiped sideways (steps of a form, quick voucher buttons) goes onto more lines.
+  if (style.display.includes("flex") && style.flexDirection.startsWith("row") && /auto|scroll/.test(style.overflowX)
+    && box.scrollWidth > box.clientWidth + 8 && box.offsetHeight < 80 && !box.closest("table, [role=dialog]") && !box.querySelector("table, input")) return true;
   const row = (style.display.includes("flex") && style.flexDirection.startsWith("row")) || style.display.includes("grid");
   if (!row || kids.length < 3 || box.closest("table, [role=dialog]")) return false;
+  // A grid of cards or of whole page sections is not a row of tabs.
+  if (box.offsetHeight > 260 || (style.display.includes("grid") && !kids.every((k) => k.matches("button, a, [role=tab]")))) return false;
   if (!kids.every((k) => k.matches("button, a, [role=tab], span, div") && !k.querySelector("input, table"))) return false;
   if (kids.filter((k) => k.matches("button, a, [role=tab]")).length < 2) return false;
   if (Math.max(...kids.map((k) => k.offsetHeight)) > 64) return false;
@@ -53,8 +58,45 @@ function fitColumnLists(root) {
   });
 }
 
+// Two panels side by side (a list and its details) leave one of them a sliver: put one under the other.
+function fitSidePanels(root) {
+  root.querySelectorAll("div").forEach((box) => {
+    if (box.children.length !== 2 || box.offsetHeight < 300 || box.closest("table, .onx-list, .onx-hero")) return;
+    const style = getComputedStyle(box);
+    if (!style.display.includes("flex") || !style.flexDirection.startsWith("row")) return;
+    const widths = elements(box).map((k) => (k.tagName === "DIV" ? k.offsetWidth : 0));
+    if (widths.length === 2 && Math.min(...widths) > 0 && Math.min(...widths) < 160 && Math.max(...widths) >= 200) box.classList.add("onx-stack");
+  });
+}
+
+// Tab buttons cut to one letter and dots: let them sit on as many lines as their words need.
+function fitCutTabs(root) {
+  root.querySelectorAll("button .truncate, button.truncate").forEach((label) => {
+    if (label.scrollWidth <= label.clientWidth + 1) return;
+    const button = label.closest("button");
+    if (button.offsetHeight > 64 || button.getAttribute("role") === "combobox") return; // a card or a picker, not a tab
+    let row = button.parentElement;
+    while (row && row !== root && row.querySelectorAll("button").length < 3) row = row.parentElement;
+    if (!row || row === root || row.closest("table, [role=dialog]") || row.querySelector("input, select, [role=combobox]")) return;
+    if (Array.from(row.querySelectorAll("button")).some((other) => other.offsetHeight > 64)) return;
+    row.classList.add("onx-row");
+    for (let box = button.parentElement; box && box !== row; box = box.parentElement) box.classList.add("onx-through");
+  });
+}
+
+// Several boxes to type in squeezed into one line: two to a line.
+function fitFieldRows(root) {
+  root.querySelectorAll("div").forEach((box) => {
+    const fields = elements(box).filter((k) => k.matches("input, select"));
+    if (fields.length >= 3 && fields.some((f) => f.offsetWidth < 80)) box.classList.add("onx-fields");
+  });
+}
+
 export function fit(root) {
   fitColumnLists(root);
+  fitSidePanels(root);
+  fitCutTabs(root);
+  fitFieldRows(root);
   root.querySelectorAll("div, section, nav, ul").forEach((box) => {
     if (box.closest("#top-module-switcher-bar, header, aside, .onx-list")) return;
     const style = getComputedStyle(box);
@@ -80,8 +122,10 @@ export function fit(root) {
   });
   // A button too narrow for its own words: let it be as wide as they need, on a second line if necessary.
   root.querySelectorAll("button").forEach((button) => {
-    if (button.offsetWidth > 0 && button.offsetWidth < 90 && button.textContent.trim().length > 3 && button.scrollWidth > button.clientWidth + 2
-      && !button.closest("table, .onx-row")) {
+    const narrow = button.offsetWidth > 0 && button.offsetWidth < 130 && button.textContent.trim().length > 3;
+    // Its words stacked letter by letter or syllable by syllable (not a button drawn as icon over label).
+    const stacked = narrow && button.offsetWidth < 90 && button.offsetHeight > 48 && button.offsetHeight >= button.offsetWidth && !getComputedStyle(button).flexDirection.startsWith("column");
+    if (narrow && (stacked || button.scrollWidth > button.clientWidth + 2) && !button.closest("table, .onx-row")) {
       button.classList.add("onx-wide");
       button.parentElement.classList.add("onx-wrap");
     }
@@ -93,17 +137,36 @@ export function fit(root) {
     if (!style.display.includes("flex") || !style.flexDirection.startsWith("row")) return;
     elements(box).forEach((kid) => {
       const squeezedText = kid.offsetWidth < 48 && (kid.textContent || "").trim().length > 15;
-      const squeezedSearch = kid.offsetWidth < 110 && kid.querySelector('input[placeholder^="Search" i]');
+      const squeezedSearch = kid.offsetWidth < 170 && kid.querySelector('input[placeholder^="Search" i]');
+      // Text left a sliver in a row that may wrap (department names beside Edit and Archive).
+      if (kid.tagName === "DIV" && style.flexWrap === "wrap" && kid.offsetWidth < 100 && Number(getComputedStyle(kid).flexGrow) > 0
+        && (kid.textContent || "").trim().length > 15 && !kid.querySelector("button, input, select")) kid.classList.add("onx-text");
       if (kid.tagName === "DIV" && (squeezedText || squeezedSearch)) {
         box.classList.add("onx-wrap");
         kid.classList.add("onx-room");
       }
     });
   });
+  // A sentence with a bold part laid out side by side, so each piece stands in its own narrow column.
+  root.querySelectorAll("div, p").forEach((box) => {
+    if (!box.querySelector(":scope > b, :scope > strong")) return;
+    const style = getComputedStyle(box);
+    if (style.display.includes("flex") && style.flexDirection.startsWith("row")
+      && Array.from(box.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim())) box.classList.add("onx-sentence");
+  });
+  // A heading squeezed by what sits beside it until its words split: give it a line of its own.
+  root.querySelectorAll("h2, h3, h4").forEach((heading) => {
+    if (!heading.offsetWidth || heading.offsetWidth >= 130 || heading.closest("table") || (heading.textContent || "").trim().length > 40) return;
+    const line = parseFloat(getComputedStyle(heading).lineHeight) || 20;
+    if (heading.offsetHeight < line * 1.6) return;
+    let row = heading.parentElement;
+    while (row && row !== root && !(getComputedStyle(row).display.includes("flex") && getComputedStyle(row).flexDirection.startsWith("row") && elements(row).length > 1)) row = row.parentElement;
+    if (row && row !== root) { row.classList.add("onx-wrap"); heading.classList.add("onx-title"); }
+  });
   // A single word broken over two lines.
   root.querySelectorAll("span, p").forEach((word) => {
     const text = (word.textContent || "").trim();
-    if (!word.offsetHeight || word.children.length || text.length < 4 || text.length > 14 || /\s/.test(text) || word.closest("table")) return;
+    if (!word.offsetHeight || word.children.length || text.length < 3 || text.length > 14 || /\s/.test(text) || word.closest("table")) return;
     const line = parseFloat(getComputedStyle(word).lineHeight) || parseFloat(getComputedStyle(word).fontSize) * 1.4;
     if (word.getClientRects().length && word.offsetHeight > line * 1.6) {
       word.classList.add("onx-word");
@@ -128,6 +191,9 @@ export function installMobileLayout(win = window) {
     waiting = true;
     win.setTimeout(() => {
       waiting = false;
+      // The module tabs take as many rows as there are modules.
+      const bar = doc.getElementById("top-module-switcher-bar");
+      if (bar?.offsetHeight) doc.documentElement.style.setProperty("--onx-bar", `${bar.offsetHeight}px`);
       const main = doc.querySelector("main");
       if (main) fit(main);
     }, 120);
