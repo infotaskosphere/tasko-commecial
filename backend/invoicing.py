@@ -4749,7 +4749,7 @@ async def create_invoice(data: InvoiceCreate, current_user: User = Depends(check
             "company_id": data.company_id,
             "amount": advance, "payment_date": inv_date,
             "payment_mode": "advance", "reference_no": "",
-            "notes": "Advance received at invoice creation",
+            "notes": ADVANCE_NOTE, "source": "invoice_advance",
             "created_by": current_user.id, "created_at": now,
         })
         await sync_payment_journal_entry(pay_id)
@@ -5447,6 +5447,46 @@ async def get_invoice(inv_id: str, current_user: User = Depends(check_module_per
     return inv
 
 
+ADVANCE_NOTE = "Advance received at invoice creation"
+
+
+def _invoice_advance_filter(inv_id: str) -> dict:
+    """The payment that the invoice's own "Advance received from client" box stands for (made with the invoice),
+    never a payment recorded separately later."""
+    return {"invoice_id": inv_id, "payment_mode": "advance",
+            "$or": [{"source": "invoice_advance"}, {"notes": ADVANCE_NOTE}]}
+
+
+async def _sync_invoice_advance(inv: dict, current_user) -> None:
+    """Keep the advance payment equal to the advance box: the last value saved wins. Zero removes the payment (and
+    its accounting entry); another amount changes it; an advance added later is recorded as one."""
+    inv_id = inv["id"]
+    new = round(max(0.0, float(inv.get("advance_received") or 0)), 2)
+    rows = await db.payments.find(_invoice_advance_filter(inv_id), {"_id": 0}).sort("created_at", 1).to_list(20)
+    keep = rows[0] if rows and new > 0 else None
+    extra = [r for r in rows if r is not keep]
+    if keep and round(float(keep.get("amount") or 0), 2) == new and not extra:
+        return
+    company_id = str(inv.get("company_id") or "")
+    await _assert_ledger_changeable(company_id, [r.get("payment_date") for r in rows] or [inv.get("invoice_date")],
+                                    [("payment", r["id"]) for r in rows], "change the advance on this invoice")
+    for r in extra:
+        await db.payments.delete_one({"id": r["id"]})
+        await sync_payment_journal_entry(r["id"])
+    if keep:
+        await db.payments.update_one({"id": keep["id"]}, {"$set": {"amount": new, "updated_at": datetime.now(timezone.utc).isoformat()}})
+        await sync_payment_journal_entry(keep["id"])
+    elif new > 0:
+        pay_id = str(uuid.uuid4())
+        await db.payments.insert_one({
+            "id": pay_id, "invoice_id": inv_id, "company_id": company_id, "amount": new,
+            "payment_date": inv.get("invoice_date") or date.today().isoformat(), "payment_mode": "advance",
+            "reference_no": "", "notes": ADVANCE_NOTE, "source": "invoice_advance",
+            "created_by": current_user.id, "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        await sync_payment_journal_entry(pay_id)
+
+
 @router.put("/invoices/{inv_id}")
 async def update_invoice(inv_id: str, data: dict, background_tasks: BackgroundTasks = None, current_user: User = Depends(check_module_permission("invoicing", "edit"))):
     require_finix_action(current_user, "can_view_sale", "edit")
@@ -5570,11 +5610,18 @@ async def update_invoice(inv_id: str, data: dict, background_tasks: BackgroundTa
     updated_invoice = await db.invoices.find_one({"id": inv_id}, {"_id": 0})
     await _mark_government_fee_items_billed(updated_invoice or {})
     await sync_invoice_journal_entry(inv_id)
+    # The advance box changed (even to 0): the advance payment made with the invoice follows it.
+    if "advance_received" in data and updated_invoice:
+        await _sync_invoice_advance(updated_invoice, current_user)
     # Recalculate after Edit: Outstanding depends on the (possibly changed)
     # Grand Total, so re-derive it from Payments + Credit/Debit Notes rather
     # than the old naive "grand_total - old_amount_paid" line this replaced.
     # (No-op for non-tax-invoice types like proforma/credit_note/debit_note.)
-    await recalculate_invoice_accounting(inv_id)
+    result = await recalculate_invoice_accounting(inv_id)
+    if result is None and "advance_received" in data and updated_invoice:
+        adv = round(max(0.0, float(updated_invoice.get("advance_received") or 0)), 2)
+        due = round(max(float(updated_invoice.get("grand_total") or 0) - adv, 0.0), 2)
+        await db.invoices.update_one({"id": inv_id}, {"$set": {"amount_paid": adv, "amount_due": due}})
 
     # -- Regenerate print/PDF data if GSTIN was updated --------------------------
     if gstin_updated and _drive_configured():
