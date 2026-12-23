@@ -14,12 +14,14 @@ import "./commercial-final-overrides.css";
 import "./commercial-console-layout-fixes.css";
 import "./roles-page-visibility-fix.css";
 import "./save-buttons.css";
+import "./mobile-app.css";
 // Explicit extensions for Vite
 import App from "./App.jsx";
 import { installMobileDocuments } from "./lib/mobileDocuments.js";
+import { installMobileLayout } from "./lib/mobileLayout.js";
 
 // The phone app cannot print or download by itself (see mobileDocuments.js).
-if (typeof window !== "undefined") installMobileDocuments();
+if (typeof window !== "undefined") { installMobileDocuments(); installMobileLayout(); }
 
 // Gracefully recover if Vite dynamic chunk fails due to a new deployment
 if (typeof window !== "undefined") {

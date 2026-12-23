@@ -7,6 +7,8 @@
 export const BANNER_H = 101;      // Task Management banner height at 1920px
 export const BANNER_GAP = 14;
 const SOLO_PAD = 9;     // header → next block
+// In the OneNexa phone app the header keeps its own (smaller) height; see mobile-app.css.
+const inPhoneApp = () => Boolean(window.Capacitor?.isNativePlatform?.());
 const SKIP = /dashboard|^\/people-matrix$|^\/aiweave|^\/engagex$|^\/master-console|^\/finix-ai|^\/$/;
 
 function findBanner(main) {
@@ -14,6 +16,8 @@ function findBanner(main) {
   const cand = [...main.querySelectorAll('div,section,header')].filter((e) => {
     if (e.closest('[role="dialog"],[data-app-dialog]')) return false;
     const cs = getComputedStyle(e); const r = e.getBoundingClientRect();
+    // On a phone a header's round decoration is wide enough to be taken for the header itself.
+    if (inPhoneApp() && cs.position === 'absolute') return false;
     return cs.backgroundImage.includes('gradient') && r.width > mr.width * 0.6 && r.height > 50 && r.height < 420 && r.top - mr.top < 400;
   });
   if (!cand.length) return null;
@@ -83,7 +87,7 @@ export function applyBannerStandard(main, pathname) {
   const padded = [banner, ...[...banner.children].filter((c) => c.tagName !== 'STYLE' && getComputedStyle(c).position !== 'absolute')];
   for (const el of padded) { el.style.removeProperty('padding-top'); el.style.removeProperty('padding-bottom'); }
   const h = banner.getBoundingClientRect().height;
-  if (Math.abs(h - BANNER_H) > 0.5 && h < 180) {
+  if (!inPhoneApp() && Math.abs(h - BANNER_H) > 0.5 && h < 180) {
     const host = padded.reduce((best, el) => {
       const cs2 = getComputedStyle(el); const v = (parseFloat(cs2.paddingTop) || 0) + (parseFloat(cs2.paddingBottom) || 0);
       return v > best.v ? { el, v } : best;

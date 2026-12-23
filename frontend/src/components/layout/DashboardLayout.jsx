@@ -483,7 +483,8 @@ const DashboardLayout = ({ children }) => {
   };
   const renderSectionTabs = (groupIds) => {
     const compactTabs = viewportWidth < 1360;
-    const iconOnlyTabs = viewportWidth < 900;
+    // The phone app shows each module's name too; its tabs are swiped sideways (mobile-app.css).
+    const iconOnlyTabs = viewportWidth < 900 && !window.Capacitor?.isNativePlatform?.();
     const sectionIds = orderedGroup(groupIds);
     return sectionIds.map((sectionId) => {
       const meta = SECTION_META[sectionId];
