@@ -5,7 +5,7 @@ import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/lib/api';
 import { toast } from 'sonner';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
   Monitor, Clock, Globe, Shield, Keyboard, FolderOpen,
   LogIn, LogOut, Lock, Wifi, AlertTriangle, RefreshCw,
@@ -640,11 +640,12 @@ export default function StaffActivity({ embedded = false }) {
             </div>
           </motion.div>
 
-          <AnimatePresence mode="wait">
+          {/* No exit animation between tabs: waiting for one to finish could leave the panel blank. */}
+          <>
 
             {/* ── SESSION ── */}
             {activeTab === 'session' && (
-              <motion.div key="session" variants={cV} initial="hidden" animate="visible" exit={{ opacity: 0 }} className="space-y-4">
+              <motion.div key="session" variants={cV} initial="hidden" animate="visible" className="space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <Card dark={dark} accentColor={C.blue}>
                     <SectionHeader icon={LogIn} label="Login & Session Times" color={C.blue} dark={dark} />
@@ -733,7 +734,7 @@ export default function StaffActivity({ embedded = false }) {
 
             {/* ── APPS ── */}
             {activeTab === 'apps' && (
-              <motion.div key="apps" variants={cV} initial="hidden" animate="visible" exit={{ opacity: 0 }} className="space-y-4">
+              <motion.div key="apps" variants={cV} initial="hidden" animate="visible" className="space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <Card dark={dark} accentColor={C.mid}>
                     <SectionHeader icon={Monitor} label="Application Usage" color={C.mid} count={appsToShow.length} dark={dark} />
@@ -807,7 +808,7 @@ export default function StaffActivity({ embedded = false }) {
 
             {/* ── WEB ── */}
             {activeTab === 'web' && (
-              <motion.div key="web" variants={cV} initial="hidden" animate="visible" exit={{ opacity: 0 }} className="space-y-4">
+              <motion.div key="web" variants={cV} initial="hidden" animate="visible" className="space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                   <Card dark={dark} accentColor={C.cyan}>
                     <SectionHeader icon={Globe} label="Web Usage Split" color={C.cyan} dark={dark} />
@@ -883,7 +884,7 @@ export default function StaffActivity({ embedded = false }) {
 
             {/* ── INPUT ── */}
             {activeTab === 'input' && (
-              <motion.div key="input" variants={cV} initial="hidden" animate="visible" exit={{ opacity: 0 }} className="space-y-4">
+              <motion.div key="input" variants={cV} initial="hidden" animate="visible" className="space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <Card dark={dark} accentColor={C.purple}>
                     <SectionHeader icon={Keyboard} label="Keyboard Activity" color={C.purple} dark={dark} />
@@ -951,7 +952,7 @@ export default function StaffActivity({ embedded = false }) {
 
             {/* ── FILES ── */}
             {activeTab === 'files' && (
-              <motion.div key="files" variants={cV} initial="hidden" animate="visible" exit={{ opacity: 0 }} className="space-y-4">
+              <motion.div key="files" variants={cV} initial="hidden" animate="visible" className="space-y-4">
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                   {[
                     { label: 'Created',        value: fileCreated,          icon: FileText,   color: C.green                              },
@@ -1012,7 +1013,7 @@ export default function StaffActivity({ embedded = false }) {
 
             {/* ── SECURITY ── */}
             {activeTab === 'security' && (
-              <motion.div key="security" variants={cV} initial="hidden" animate="visible" exit={{ opacity: 0 }} className="space-y-4">
+              <motion.div key="security" variants={cV} initial="hidden" animate="visible" className="space-y-4">
 
                 {securityAlerts > 0 ? (
                   <motion.div variants={iV} className="flex items-center gap-3 px-4 py-3 rounded-2xl"
@@ -1097,7 +1098,7 @@ export default function StaffActivity({ embedded = false }) {
 
             {/* ── DESKTOP AGENT ── */}
             {activeTab === 'agent' && (
-              <motion.div key="agent" variants={cV} initial="hidden" animate="visible" exit={{ opacity: 0 }} className="space-y-4">
+              <motion.div key="agent" variants={cV} initial="hidden" animate="visible" className="space-y-4">
 
                 {loadingAgent ? (
                   <Card dark={dark}><div className="py-12 text-center"><RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2" style={{ color: t.textMute }} /><p className="text-xs" style={{ color: t.textMute }}>Loading agent data…</p></div></Card>
@@ -1254,7 +1255,8 @@ export default function StaffActivity({ embedded = false }) {
                       <Card dark={dark} accentColor={C.mid}>
                         <SectionHeader icon={Heart} label="Agent Health (last 24h)" color={C.mid} dark={dark} />
                         <ResponsiveContainer width="100%" height={180}>
-                          <AreaChart data={desktopHealth.map(h => ({
+                          {/* a reading every 30 seconds is thousands a day: plot about 150 of them */}
+                          <AreaChart data={desktopHealth.filter((_, i) => i % Math.max(1, Math.ceil(desktopHealth.length / 150)) === 0).map(h => ({
                             time: new Date(h.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
                             cpu: Math.round(h.cpu_usage || 0),
                             mem: Math.round((h.mem_usage_mb || 0) / 10),
@@ -1274,8 +1276,8 @@ export default function StaffActivity({ embedded = false }) {
                             <YAxis tick={{ fontSize: 9, fill: t.textMute }} axisLine={false} tickLine={false} unit="%" />
                             <Tooltip content={<ChartTip dark={dark} />} cursor={{ fill: 'rgba(255,255,255,0.03)' }} />
                             <Legend wrapperStyle={{ fontSize: 10, color: t.textSub }} />
-                            <Area type="monotone" dataKey="cpu" stroke={C.purple} strokeWidth={1.5} fill="url(#gCpu)" name="CPU %" />
-                            <Area type="monotone" dataKey="mem" stroke={C.amber} strokeWidth={1.5} fill="url(#gMem)" name="Mem (×10 MB)" />
+                            <Area type="monotone" dataKey="cpu" stroke={C.purple} strokeWidth={1.5} fill="url(#gCpu)" name="CPU %" isAnimationActive={false} />
+                            <Area type="monotone" dataKey="mem" stroke={C.amber} strokeWidth={1.5} fill="url(#gMem)" name="Mem (×10 MB)" isAnimationActive={false} />
                           </AreaChart>
                         </ResponsiveContainer>
                       </Card>
@@ -1285,7 +1287,7 @@ export default function StaffActivity({ embedded = false }) {
               </motion.div>
             )}
 
-          </AnimatePresence>
+          </>
         </div>
       </div>
     </motion.div>
