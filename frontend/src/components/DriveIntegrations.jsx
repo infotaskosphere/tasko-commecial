@@ -478,7 +478,7 @@ function GoogleDrivePanel({ isDark, expanded, onToggle }) {
   const handleConnect = async (personal = false) => {
     setConnecting(personal ? 'me' : 'org');
     try {
-      const { auth_url: authUrl } = await authFetch('/api/integrations/google-drive/connect', {
+      const { auth_url: authUrl } = await authFetch(`/api/integrations/google-drive/connect${window.onenexaDesktop ? '?desktop=1' : ''}`, {
         method: 'POST',
         body: JSON.stringify({ return_url: window.location.href, personal }),
       });

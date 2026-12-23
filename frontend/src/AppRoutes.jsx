@@ -16,6 +16,7 @@ import PeopleMatrixPageFrame from '@/components/people-matrix/PeopleMatrixPageFr
 const Login = lazy(() => import('./pages/Login.jsx'));
 const WebsiteHome = lazy(() => import('./pages/WebsiteHome.jsx'));
 const Register = lazy(() => import('./pages/Register.jsx'));
+const DesktopReturn = lazy(() => import('./pages/DesktopReturn.jsx'));
 const OnboardingApply = lazy(() => import('./pages/OnboardingApply.jsx'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
 const ForgotEmail = lazy(() => import('./pages/ForgotEmail.jsx'));
@@ -291,6 +292,7 @@ export default function AppRoutes() {
         <Route path="/onboard" element={<OnboardingApply />} />
         <Route path="/forgot-password" element={<PublicOnly><ForgotPassword /></PublicOnly>} />
         <Route path="/forgot-email" element={<PublicOnly><ForgotEmail /></PublicOnly>} />
+        <Route path="/desktop-return" element={<DesktopReturn />} />
         <Route path="/verify-email" element={<PageTransition><VerifyEmail /></PageTransition>} />
         <Route path="/activate-license" element={<PageTransition><LicenseActivation /></PageTransition>} />
         <Route path="/client-portal" element={<Navigate to="/client-portal/login" replace />} />

@@ -29,6 +29,7 @@ from backend.databridge_bank import router as databridge_bank_router
 from backend.client_portal_autoconnect import router as portal_autoconnect_router
 from backend.documents_depot import router as documents_depot_router
 from backend.chatpilot import router as chatpilot_router
+from backend.desktop_oauth_return import DesktopOAuthReturnMiddleware
 from backend.client_activity import router as client_activity_router
 from backend.client_portal import router as client_portal_router
 from backend.compliance import create_compliance_indexes
@@ -232,6 +233,7 @@ if CORS_ORIGIN_REGEX:
 # Body size cap sits inside CORS so a 413 still carries CORS headers the page can read.
 from backend.security.request_size_limit import RequestBodyLimitMiddleware  # noqa: E402
 
+app.add_middleware(DesktopOAuthReturnMiddleware)        # a connect started in the software returns to it
 app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(CORSMiddleware, **_cors_kwargs)
 

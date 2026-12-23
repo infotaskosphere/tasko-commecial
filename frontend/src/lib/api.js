@@ -357,6 +357,11 @@ try {
 
 api.interceptors.request.use(
   async (config) => {
+    // Inside the computer software, a "connect Google / Microsoft" request says so: the browser then hands back to the
+    // software when it is done (backend/desktop_oauth_return.py).
+    if (window.onenexaDesktop && /\/(start|google-drive\/connect)$/.test(config.url || '')) {
+      config.params = { ...config.params, desktop: 1 };
+    }
     // If no remote API backend URL is provided:
     if (!CONFIGURED_API_URL) {
       if (import.meta.env.PROD) {

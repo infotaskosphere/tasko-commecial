@@ -171,7 +171,7 @@ export default function GoogleDriveConnect({ isDark = false }) {
   const handleConnect = async () => {
     setConnecting(true);
     try {
-      const { auth_url: authUrl } = await authFetch('/api/integrations/google-drive/connect', {
+      const { auth_url: authUrl } = await authFetch(`/api/integrations/google-drive/connect${window.onenexaDesktop ? '?desktop=1' : ''}`, {
         method: 'POST',
         body: JSON.stringify({ return_url: window.location.href }),
       });
