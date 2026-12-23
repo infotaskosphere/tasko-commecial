@@ -115,7 +115,7 @@ export async function disconnectAgent() {
 /** Latest published agent version, e.g. "4.1.0", or null. */
 export async function getLatestAgentVersion() {
   try {
-    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { signal: AbortSignal.timeout(5000) });
+    const res = await fetch('https://api.github.com/repos/infotaskosphere/tasko-commecial/releases/latest', { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
     const data = await res.json();
     const tag = String(data.tag_name || '');
