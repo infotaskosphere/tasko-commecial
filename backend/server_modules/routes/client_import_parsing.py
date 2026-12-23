@@ -402,7 +402,49 @@ async def check_gstin(gstin: str, current_user: User = Depends(get_current_user)
 # ==============================================================
 # # UDYAM CERTIFICATE PDF PARSER
 # ==============================================================
-def _parse_udyam_pdf(pdf_bytes: bytes) -> dict:
+_OCR_MAX_PAGES = 4
+
+
+def _pdf_page_texts(pdf_bytes: bytes, max_pages: int = 0) -> list:
+    """Text of each page of a PDF. A PDF that is only pictures (a scanned certificate, or one saved with "Print to
+    PDF" as an image, as the Udyam portal's print often is) has no text: its first pages are then read with OCR
+    (tesseract, installed on the server). Returns [] when nothing can be read."""
+    import shutil
+    import subprocess
+    import tempfile
+    import os
+    import pdfplumber
+
+    pages: list = []
+    try:
+        with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
+            todo = pdf.pages[:max_pages] if max_pages else pdf.pages
+            pages = [p.extract_text() or "" for p in todo]
+    except Exception:
+        pages = []
+    if sum(len(t.strip()) for t in pages) >= 40 or not shutil.which("tesseract") or not shutil.which("pdftoppm"):
+        return pages
+    n = min(max_pages or _OCR_MAX_PAGES, _OCR_MAX_PAGES)
+    out: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "in.pdf")
+        with open(src, "wb") as fh:
+            fh.write(pdf_bytes)
+        try:
+            subprocess.run(["pdftoppm", "-r", "200", "-png", "-f", "1", "-l", str(n), src, os.path.join(tmp, "p")],
+                           capture_output=True, timeout=120, check=False)
+        except Exception:
+            return pages
+        for img in sorted(f for f in os.listdir(tmp) if f.startswith("p") and f.endswith(".png")):
+            try:
+                out.append(subprocess.run(["tesseract", os.path.join(tmp, img), "-", "--psm", "4"],
+                                          capture_output=True, text=True, timeout=120).stdout or "")
+            except Exception:
+                out.append("")
+    return out if any(t.strip() for t in out) else pages
+
+
+def _parse_udyam_pdf(pdf_bytes: bytes, pages: list = None) -> dict:
     """
     Parse a Udyam Registration Certificate PDF.
     Handles single-column and two-column (side-by-side field) layouts.
@@ -410,11 +452,8 @@ def _parse_udyam_pdf(pdf_bytes: bytes) -> dict:
              mobile, email, date_of_incorporation, address, city, state, pin,
              social_category, pan.
     """
-    from io import BytesIO
-    import pdfplumber
-
-    with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
-        pages = [p.extract_text() or "" for p in pdf.pages]
+    if pages is None:
+        pages = _pdf_page_texts(pdf_bytes)
 
     full_text = "\n".join(pages)
 
@@ -437,7 +476,7 @@ def _parse_udyam_pdf(pdf_bytes: bytes) -> dict:
 
     # MSME type — most recent classification year entry
     type_matches = re.findall(
-        r"\d{4}-\d{2,4}\s+(Micro|Small|Medium)", full_text, re.IGNORECASE
+        r"\d{4}-\d{2,4}[\s|\]\[]+(Micro|Small|Medium)", full_text, re.IGNORECASE
     )
     msme_type = (
         type_matches[0].title()
@@ -582,6 +621,41 @@ def _parse_udyam_pdf(pdf_bytes: bytes) -> dict:
         seen_lower.add(p.lower())
         addr_parts.append(p)
     address = ", ".join(addr_parts)
+
+    # ── Read as pictures (OCR) ─────────────────────────────────────────────────
+    # A scanned or image-only certificate comes back from OCR as table lines with "|" between columns and labels
+    # next to their values; the rules above were written for text PDFs. Where they missed, take the value the
+    # certificate can only hold.
+    near = lambda label, pat, span=220: _find(label + r".{0,%d}?" % span + pat, full_text)  # noqa: E731
+    act = near(r"MAJOR ACTIVITY", r"\b(Trading|Manufacturing|Services)\b")
+    if act and not re.fullmatch(r"\s*(trading|manufacturing|services)\b.*", major_activity or "", re.I):
+        major_activity = act
+    cat = near(r"SOCIAL CATEGORY", r"\b(GENERAL|OBC|SC|ST|EWS)\b")
+    if cat and (not social_category or social_category.strip().upper() not in ("GENERAL", "OBC", "SC", "ST", "EWS")):
+        social_category = cat
+    if not date_of_incorporation:
+        d = near(r"DATE OF INCORPORATION", r"(\d{2}/\d{2}/\d{4})", 120)
+        if d:
+            try:
+                from dateutil import parser as date_parser
+                date_of_incorporation = date_parser.parse(d, dayfirst=True).strftime("%Y-%m-%d")
+            except Exception:
+                date_of_incorporation = d
+    labels = r"(?:District|City|Pin|State|Block|Mobile|Email)"
+    if not state or re.fullmatch(labels, state, re.I):
+        st = _find(r"\bState\s*\|?\s*([A-Za-z][A-Za-z ]{1,30}?)\s*(?=\||\s+District\b|,|\n|$)", full_text)
+        state = st.title() if st and not re.fullmatch(labels, st, re.I) else ""
+    if re.search(r"Name of|Premises|\||\bCity\b|\bPin\b|\bState\b", address or ""):
+        flat = _find(r"Flat/Door/Block\s*(?:No\.?)?\s*\|?\s*([A-Z0-9][\w\-/.]{0,24})", full_text)
+        prem = _find(r"Premises/?\s*(?:Building)?\s*\|?\s*([A-Za-z0-9][^\n|]{2,60})", full_text)
+        road_o = _find(r"Road/Street(?:/Lane)?\s*\|?\s*([A-Za-z0-9][^\n|]{1,40}?)\s*(?:\||\s+City\b|\n)", full_text)
+        parts, seen = [], set()
+        for part in (flat, prem, road_o):
+            part = re.sub(r"[_|]+", " ", part or "").strip(" ,.")
+            if len(part) > 1 and part.lower() not in seen and not re.search(r"Name of|Premises|Building|\bNo\.?$", part, re.I):
+                seen.add(part.lower())
+                parts.append(part)
+        address = ", ".join(parts)
 
     return {
         "udyam_number": udyam_number,
@@ -2236,18 +2310,13 @@ async def parse_multi_documents(
         ext = fname.rsplit(".", 1)[-1] if "." in fname else ""
 
         if ext == "pdf":
+            # Text of the first pages; a PDF of pictures (scanned / printed as an image) is read with OCR.
             try:
-                import pdfplumber
-
-                with pdfplumber.open(BytesIO(raw_content)) as pdf:
-                    fp_text = (pdf.pages[0].extract_text() or "") if pdf.pages else ""
-                    sp_text = (
-                        (pdf.pages[1].extract_text() or "")
-                        if len(pdf.pages) > 1
-                        else ""
-                    )
+                pdf_pages = _pdf_page_texts(raw_content)
             except Exception:
-                fp_text = sp_text = ""
+                pdf_pages = []
+            fp_text = pdf_pages[0] if pdf_pages else ""
+            sp_text = pdf_pages[1] if len(pdf_pages) > 1 else ""
 
             combined = (fp_text + "\n" + sp_text).lower()
 
@@ -2287,7 +2356,7 @@ async def parse_multi_documents(
             # Resolve: Udyam > GST > MCA (most-specific first)
             if is_udyam and not udyam_data:
                 try:
-                    udyam_data = _parse_udyam_pdf(raw_content)
+                    udyam_data = _parse_udyam_pdf(raw_content, pdf_pages)
                     doc_types_found.append("Udyam Certificate")
                 except Exception as e:
                     logger.warning(f"Udyam parse failed: {e}")
