@@ -533,7 +533,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
     setPhoneHash(cert.phone_hash || null);
     setForm(prev => ({
       ...prev,
-      ...(replace ? { mobile: '', notes: '' } : {}),
+      ...(replace ? { mobile: '', notes: '', dsc_password: '' } : {}),
       email:           certEmail(cert) || (replace ? '' : prev.email),
       holder_name:     cert.holder_name                             || prev.holder_name,
       serial_number:   cert.serial_number                           || prev.serial_number,
@@ -679,6 +679,7 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
 
   const handleSave = async () => {
     if (!form.holder_name.trim()) { return; }
+    if (!form.dsc_password.trim()) { toast.error('Enter the token password: it is needed to save.'); return; }
     setSaving(true);
     try {
       const payload = {
@@ -1056,30 +1057,30 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
                 {/* Holder Name — spans 2 cols */}
                 <div style={{ gridColumn: 'span 2' }}>
                   <label style={labelStyle}>Holder Name <span style={{ color: '#ef4444' }}>*</span></label>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    style={{ ...inputStyle, fontSize: 13, fontWeight: 600, background: certFetched && form.holder_name ? (isDark ? 'rgba(16,185,129,0.08)' : '#f0fdf4') : inputBg, borderColor: certFetched && form.holder_name ? '#10b981' : inputBdr }}
-                    placeholder="e.g. Rajesh Kumar Sharma"
-                    value={form.holder_name}
-                    onChange={e => set('holder_name', e.target.value)}
-                    autoFocus={!certFetched}
-                  />
-                  {plugged.length > 1 && (
+                  {plugged.length > 1 ? (
+                    // Several tokens: the name field itself is the drop-down of whose DSC to add.
                     <select
-                      aria-label="Choose which plugged-in DSC to add"
-                      title="Several DSCs are plugged in: choose whose to add"
-                      style={{ ...inputStyle, width: 'auto', maxWidth: 220, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}
-                      value={Math.max(0, plugged.findIndex((c) => c.holder_name === form.holder_name && (!c.serial_number || c.serial_number === form.serial_number)))}
+                      aria-label="Holder name: choose which plugged-in DSC to add"
+                      style={{ ...inputStyle, fontSize: 13, fontWeight: 600, cursor: 'pointer', borderColor: '#10b981' }}
+                      value={plugged.findIndex((c) => c.holder_name === form.holder_name && (!c.serial_number || c.serial_number === form.serial_number))}
                       onChange={(e) => { const c = plugged[Number(e.target.value)]; if (c) { applyCert(c, { replace: true }); setAutoFillDone(true); } }}
                     >
+                      <option value={-1} disabled>Choose whose DSC to add…</option>
                       {plugged.map((c, i) => (
                         <option key={`${c.serial_number || c.holder_name}-${i}`} value={i}>
                           {c.holder_name}{c.expiry_date ? ` · to ${String(c.expiry_date).slice(0, 10)}` : ''}
                         </option>
                       ))}
                     </select>
+                  ) : (
+                    <input
+                      style={{ ...inputStyle, fontSize: 13, fontWeight: 600, background: certFetched && form.holder_name ? (isDark ? 'rgba(16,185,129,0.08)' : '#f0fdf4') : inputBg, borderColor: certFetched && form.holder_name ? '#10b981' : inputBdr }}
+                      placeholder="e.g. Rajesh Kumar Sharma"
+                      value={form.holder_name}
+                      onChange={e => set('holder_name', e.target.value)}
+                      autoFocus={!certFetched}
+                    />
                   )}
-                  </div>
                   {plugged.length > 1 && (
                     <p style={{ margin: '3px 0 0', fontSize: 10, color: labelClr }}>{plugged.length} DSCs are plugged in. Choose whose to add; add the next one after saving.</p>
                   )}
@@ -1140,9 +1141,10 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
                 <div>
                   <label style={labelStyle}>
                     <Lock style={{ width: 10, height: 10, display: 'inline', marginRight: 3, verticalAlign: 'middle' }} />
-                    Token Password
+                    Token Password <span style={{ color: '#ef4444' }}>*</span>
                   </label>
-                  <input style={inputStyle} type="text" placeholder="e.g. 12345678" value={form.dsc_password} onChange={e => set('dsc_password', e.target.value)} />
+                  <input style={inputStyle} type="text" placeholder="e.g. 12345678" required value={form.dsc_password} onChange={e => set('dsc_password', e.target.value)} />
+                  <p style={{ margin: '3px 0 0', fontSize: 10, color: labelClr }}>Also saved in the Password Vault.</p>
                 </div>
                 {/* ── Mobile & Email — needed for WhatsApp/email alerts ── */}
                 <div>
@@ -1294,13 +1296,13 @@ function UsbDscPopup({ device, isDark, onDismiss, onSaved, clients = [], agentCe
               <button
                 type="button"
                 onClick={handleSave}
-                disabled={saving || !form.holder_name.trim() || !form.issue_date || !form.expiry_date}
+                disabled={saving || !form.holder_name.trim() || !form.dsc_password.trim() || !form.issue_date || !form.expiry_date}
                 style={{
                   flex: 2, height: 40, borderRadius: 10, border: 'none',
                   background: saving ? '#6366f1' : 'linear-gradient(135deg,#4f46e5,#6366f1)',
                   color: '#fff', fontSize: 13, fontWeight: 700,
                   cursor: saving || !form.holder_name.trim() ? 'not-allowed' : 'pointer',
-                  opacity: (!form.holder_name.trim() || !form.issue_date || !form.expiry_date) ? 0.55 : 1,
+                  opacity: (!form.holder_name.trim() || !form.dsc_password.trim() || !form.issue_date || !form.expiry_date) ? 0.55 : 1,
                   display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
                   transition: 'opacity 0.2s',
                 }}
@@ -2117,8 +2119,8 @@ export default function DSCRegister() {
             onChange={e => setFormData({ ...formData, serial_number: e.target.value })} className="font-mono text-xs" data-testid="dsc-serial-input" />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="dsc_password">Password</Label>
-          <Input id="dsc_password" type="text" placeholder="DSC Password" value={formData.dsc_password}
+          <Label htmlFor="dsc_password">Password {isEdit ? null : <span className="text-red-500">*</span>}</Label>
+          <Input id="dsc_password" type="text" placeholder="DSC Password" value={formData.dsc_password} required={!isEdit}
             onChange={e => setFormData({ ...formData, dsc_password: e.target.value })} data-testid="dsc-password-input" />
         </div>
       </div>

@@ -547,6 +547,35 @@ def _duplicate_message(d: dict) -> str:
             "It was not added again.")
 
 
+async def save_token_password_to_vault(dsc: dict, user: User) -> None:
+    """The DSC's token password, also kept in the Password Vault: one entry per DSC, updated when it changes."""
+    plain = str(dsc.get("dsc_password") or "").strip()
+    if not plain or not dsc.get("id"):
+        return
+    try:
+        from backend.passwords import _encrypt
+
+        now = datetime.now(timezone.utc).isoformat()
+        holder = str(dsc.get("holder_name") or "").strip()
+        fields = {
+            "portal_name": f"DSC token - {holder}"[:120], "holder_name": holder or None,
+            "client_name": str(dsc.get("associated_with") or "").strip() or None,
+            "password_encrypted": _encrypt(plain), "_password_set": True, "updated_at": now,
+        }
+        entry = await db.passwords.find_one({"dsc_id": dsc["id"]}, {"_id": 0, "id": 1})
+        if entry:
+            await db.passwords.update_one({"dsc_id": dsc["id"]}, {"$set": fields})
+            return
+        await db.passwords.insert_one({
+            **fields, "id": str(uuid.uuid4()), "dsc_id": dsc["id"], "portal_type": "OTHER", "department": "OTHER",
+            "holder_type": "INDIVIDUAL", "username": str(dsc.get("serial_number") or "").strip() or None, "url": None,
+            "mobile": str(dsc.get("mobile") or "").strip() or None, "notes": "Added from the DSC Register.",
+            "tags": ["DSC"], "created_by": user.id, "created_at": now, "last_accessed_at": now,
+        })
+    except Exception as e:  # the DSC itself is saved; never lose it over the copy in the vault
+        logger.error(f"DSC password was not copied to the Password Vault: {e}", exc_info=True)
+
+
 @api_router.post("/dsc", response_model=DSC)
 async def create_dsc(
     dsc_data: DSCCreate,
@@ -579,6 +608,7 @@ async def create_dsc(
         doc["expiry_date"] = _to_iso(doc["expiry_date"])
         await db.dsc_register.insert_one(doc)
         doc.pop("_id", None)
+        await save_token_password_to_vault(doc, current_user)
         return dsc
     except Exception as e:
         logger.error(f"DSC create error: {e}", exc_info=True)
@@ -691,6 +721,7 @@ async def update_dsc(
     update_data["expiry_date"] = _to_iso(update_data["expiry_date"])
 
     await db.dsc_register.update_one({"id": dsc_id}, {"$set": update_data})
+    await save_token_password_to_vault({**existing, **update_data, "id": dsc_id}, current_user)
     await create_audit_log(
         current_user,
         action="UPDATE_DSC",
@@ -761,6 +792,7 @@ async def renew_dsc(dsc_id: str, dsc_data: DSCRenewal, current_user: User = Depe
                 "renewed_at": datetime.now(timezone.utc).isoformat(), "renewed_by": current_user.full_name}
     update["updated_at"] = datetime.now(timezone.utc).isoformat()
     await db.dsc_register.update_one({"id": dsc_id}, {"$set": update, "$push": {"renewals": previous}})
+    await save_token_password_to_vault({**existing, **update, "id": dsc_id}, current_user)
     await create_audit_log(current_user, action="RENEW_DSC", module="dsc", record_id=dsc_id, old_data=existing, new_data=update)
     return await db.dsc_register.find_one({"id": dsc_id}, {"_id": 0})
 
