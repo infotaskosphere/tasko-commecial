@@ -38,7 +38,8 @@ SETTINGS = "desktop_agent_settings"          # one document per company: {compan
 # A running app checks in every 30 seconds, so "set up" means it was heard from in the last few minutes: an app that
 # was uninstalled or stopped stops counting almost at once (the pop-up comes back), and one that is running never waits.
 SEEN_FOR_GATE = timedelta(minutes=10)
-DOWNLOAD_URL = "https://github.com/infotaskosphere/tasko-commecial/releases/latest/download/TaskosphereAgentSetup.exe"
+# One install gives everything: the OneNexa software, with the desktop agent built in (onenexa_Offline-Software).
+DOWNLOAD_URL = "https://github.com/infotaskosphere/onenexa_Offline-Software/releases/latest/download/OneNexaSetup.exe"
 
 
 def _role_value(user: Any) -> str:

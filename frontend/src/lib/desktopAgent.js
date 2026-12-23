@@ -3,10 +3,11 @@
 
 export const AGENT_URL = (import.meta.env?.VITE_DSC_AGENT_URL || 'http://127.0.0.1:7432').replace(/\/+$/, '');
 
-const REPO = 'infotaskosphere/tasko-commecial';
+// One install gives everything: the OneNexa software for Windows, with the desktop agent built in.
+const REPO = 'infotaskosphere/onenexa_Offline-Software';
 export const AGENT_DOWNLOAD_URL =
   import.meta.env?.VITE_AGENT_DOWNLOAD_URL ||
-  `https://github.com/${REPO}/releases/latest/download/TaskosphereAgentSetup.exe`;
+  `https://github.com/${REPO}/releases/latest/download/OneNexaSetup.exe`;
 
 // Set once the user has installed/connected the agent on this browser. Only
 // then does the app contact 127.0.0.1 automatically (at login): probing it for

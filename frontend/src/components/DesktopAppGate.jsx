@@ -155,7 +155,7 @@ function SetupStep({ onFinish }) {
         ) : null}
 
         {!s.offer_drive && !s.offer_details ? (
-          <p className="m-0 flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200"><CheckCircle2 className="h-5 w-5 text-emerald-600" />Taskosphere is set up on this computer.</p>
+          <p className="m-0 flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200"><CheckCircle2 className="h-5 w-5 text-emerald-600" />OneNexa is set up on this computer.</p>
         ) : null}
       </div>
       <DialogFooter className="sm:justify-between">
@@ -236,7 +236,7 @@ export default function DesktopAppGate() {
   const text = phase === 'setup'
     ? `${setupFor} is connected to your account. One last step.`
     : phase === 'waiting'
-      ? 'Taskosphere is downloading. This window moves on by itself as soon as the app is installed.'
+      ? 'OneNexa is downloading. This window moves on by itself as soon as it is installed.'
       : 'Your firm needs the OneNexa desktop app on this computer. Download it and open the file: it installs and connects by itself.';
 
   return (
@@ -260,7 +260,7 @@ export default function DesktopAppGate() {
             ) : (
               <div className="grid gap-3">
                 <ol className="m-0 grid list-none gap-2.5 p-0 text-sm text-slate-700 dark:text-slate-200">
-                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-700">1</span><span>Downloaded: <b>TaskosphereAgentSetup.exe</b></span></li>
+                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-700">1</span><span>Downloaded: <b>OneNexaSetup.exe</b> (the OneNexa software, with the desktop agent built in)</span></li>
                   <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">2</span><span>Click it in your browser's downloads. It installs by itself in about 10 seconds.</span></li>
                   <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-200">3</span><span>If the browser asks to let this site reach this device, choose <b>Allow</b>.</span></li>
                 </ol>

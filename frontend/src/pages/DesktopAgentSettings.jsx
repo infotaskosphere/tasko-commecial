@@ -336,7 +336,7 @@ export default function DesktopAgentSettings() {
             </Button>
           </a>
         </Step>
-        <Step n={2} title="Run TaskosphereAgentSetup.exe" done={running || devices.items.length > 0}>
+        <Step n={2} title="Run OneNexaSetup.exe (the OneNexa software, agent built in)" done={running || devices.items.length > 0}>
           <p>Open the downloaded file. It installs by itself in about 10 seconds, with no questions, shows the Taskosphere icon next to the clock (it may be under the <b>^</b> arrow), and from then on starts whenever you sign in to Windows.</p>
           <p className="mt-1 flex items-start gap-1.5 text-xs text-slate-500 dark:text-slate-400">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
