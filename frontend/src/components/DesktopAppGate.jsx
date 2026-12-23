@@ -8,6 +8,8 @@
 //   User:        Finish.
 // "Welcome back!" (held back at sign-in) shows when the pop-up closes. Phones, Macs and Linux are never asked; an
 // Admin can switch the pop-up off or exempt a person in Settings > Desktop Agent.
+// Inside the OneNexa software the desktop agent is built in, so there is never anything to download there: a Super
+// Admin or Admin who has not chosen a drive on that computer is asked for it once, after sign-in.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, Download, FolderOpen, HardDrive, Loader2, Monitor } from 'lucide-react';
@@ -26,9 +28,18 @@ export function isWindowsDesktop() {
   return /Windows NT/i.test(ua) && !/Mobile|Android|iPhone|iPad|Windows Phone/i.test(ua);
 }
 
+/** True inside the OneNexa software (it gives OneNexa's own pages this bridge). The desktop agent is built into it. */
+export function insideOneNexaSoftware() {
+  return typeof window !== 'undefined' && !!window.onenexaDesktop;
+}
+
+const driveAskedKey = (uid) => `onenexa_drive_setup_done:${uid}`;
+const driveAsked = (uid) => { try { return localStorage.getItem(driveAskedKey(uid)) === '1'; } catch { return false; } };
+const setDriveAsked = (uid) => { try { localStorage.setItem(driveAskedKey(uid), '1'); } catch { /* private mode */ } };
+
 /** Login: does this sign-in have to set up the desktop app first? (Then "Welcome back!" waits for it.) */
 export async function desktopAppNeeded() {
-  if (!isWindowsDesktop()) return false;
+  if (!isWindowsDesktop() || insideOneNexaSoftware()) return false;
   try {
     const { data } = await api.get('/desktop/gate', { _silent: true, timeout: 15000 });
     return !!(data && data.required && !data.connected);
@@ -58,7 +69,7 @@ function SetupStep({ onFinish }) {
   const [folder, setFolder] = useState('');
   const [driveMsg, setDriveMsg] = useState('');
   const [driveDone, setDriveDone] = useState('');
-  const [driveOpen, setDriveOpen] = useState(true);
+  const [step, setStep] = useState('drive');          // drive | details
   const [details, setDetails] = useState({ phone: '', departments: '', dsc: '' });
   const [busy, setBusy] = useState('');
 
@@ -76,14 +87,6 @@ function SetupStep({ onFinish }) {
 
   if (!s) return <p className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Loading…</p>;
 
-  const share = async () => {
-    setBusy('share'); setDriveMsg('');
-    try {
-      const r = await agentWeb('/web/depot-folder', { folder });
-      setDriveDone(r.folder);
-      toast.success('Shared. Documents Depot is reading the file list.');
-    } catch (e) { setDriveMsg(e.message); } finally { setBusy(''); }
-  };
   const browse = async () => {
     setBusy('browse');
     try { const r = await agentWeb('/web/pick-folder', { start: folder }); if (r.folder) setFolder(r.folder); }
@@ -99,6 +102,22 @@ function SetupStep({ onFinish }) {
     onFinish();
   };
 
+  const onDrive = s.offer_drive && step === 'drive';
+  const afterDrive = () => { setDriveMsg(''); if (s.offer_details) setStep('details'); else onFinish(); };
+  // "Next": share the chosen folder (unless it is the one already shared), then go on.
+  const next = async () => {
+    if (!local?.unreachable && folder.trim() && folder.trim() !== driveDone) {
+      setBusy('share'); setDriveMsg('');
+      try {
+        const r = await agentWeb('/web/depot-folder', { folder: folder.trim() });
+        setDriveDone(r.folder);
+        toast.success('Shared. Documents Depot is reading the file list.');
+      } catch (e) { setDriveMsg(e.message); setBusy(''); return; }
+      setBusy('');
+    }
+    afterDrive();
+  };
+
   return (
     <>
       <div className="grid gap-4">
@@ -108,9 +127,9 @@ function SetupStep({ onFinish }) {
           </p>
         ) : null}
 
-        {s.offer_drive && driveOpen ? (
+        {onDrive ? (
           <section className="grid gap-2.5">
-            <p className="m-0 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><HardDrive className="h-3.5 w-3.5" />Connect a drive for Documents Depot</p>
+            <p className="m-0 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><HardDrive className="h-3.5 w-3.5" />Select the drive for Documents Depot</p>
             {driveDone ? (
               <p className="m-0 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[13px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none" />Shared: <b className="break-all">{driveDone}</b>
@@ -136,16 +155,12 @@ function SetupStep({ onFinish }) {
                   <Button type="button" variant="outline" onClick={browse} disabled={!!busy}><FolderOpen className="mr-1.5 h-4 w-4" />Browse</Button>
                 </div>
                 {driveMsg ? <p className="m-0 text-[13px] text-rose-600" role="alert">{driveMsg}</p> : null}
-                <div className="flex flex-wrap gap-2">
-                  <Button type="button" onClick={share} disabled={!folder.trim() || !!busy} className="bg-blue-700 text-white hover:bg-blue-800">{busy === 'share' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}Share this folder</Button>
-                  <Button type="button" variant="outline" onClick={() => setDriveOpen(false)}>{driveDone ? 'Done' : 'Skip for now'}</Button>
-                </div>
               </>
             )}
           </section>
         ) : null}
 
-        {s.offer_details ? (
+        {s.offer_details && !onDrive ? (
           <section className="grid gap-2.5">
             <p className="m-0 text-xs font-bold uppercase tracking-wide text-slate-500">Complete your details</p>
             <label className="grid gap-1 text-sm font-medium">Mobile number<Input value={details.phone} onChange={(e) => setDetails({ ...details, phone: e.target.value })} placeholder="98250 12345" inputMode="tel" /></label>
@@ -159,10 +174,16 @@ function SetupStep({ onFinish }) {
         ) : null}
       </div>
       <DialogFooter className="sm:justify-between">
-        {s.role === 'super_admin'
-          ? <Button variant="ghost" onClick={() => { onFinish(); navigate('/settings/desktop-agent'); }}>Team computers</Button>
-          : <span />}
-        <Button onClick={finish} disabled={!!busy} className="bg-blue-700 text-white hover:bg-blue-800">{busy === 'finish' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}Finish</Button>
+        {onDrive
+          ? <Button type="button" variant="ghost" onClick={afterDrive} disabled={!!busy}>Skip for now</Button>
+          : s.role === 'super_admin'
+            ? <Button variant="ghost" onClick={() => { onFinish(); navigate('/settings/desktop-agent'); }}>Team computers</Button>
+            : <span />}
+        {onDrive ? (
+          <Button onClick={next} disabled={!!busy || (!local?.unreachable && !folder.trim())} className="bg-blue-700 text-white hover:bg-blue-800">{busy === 'share' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}Next</Button>
+        ) : (
+          <Button onClick={finish} disabled={!!busy} className="bg-blue-700 text-white hover:bg-blue-800">{busy === 'finish' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}Finish</Button>
+        )}
       </DialogFooter>
     </>
   );
@@ -175,8 +196,11 @@ export default function DesktopAppGate() {
   const [phase, setPhase] = useState('ask');          // ask | waiting | setup
   const [setupFor, setSetupFor] = useState(null);     // machine name once connected here
   const [blocked, setBlocked] = useState(false);      // the browser refuses to let OneNexa reach the app
+  const [notYet, setNotYet] = useState(false);        // "Next" clicked before the software was installed
+  const [checking, setChecking] = useState(false);
   const timer = useRef(null);
   const uid = user?.id;
+  const software = insideOneNexaSoftware();
 
   const check = useCallback(async () => {
     try {
@@ -192,6 +216,32 @@ export default function DesktopAppGate() {
     if (!uid) return undefined;
     if (!isWindowsDesktop()) { welcomeIfHeld(); return undefined; }
     let live = true;
+    if (software) {
+      // The agent is built in: nothing to download. Ask a Super Admin / Admin for the drive, once per computer.
+      welcomeIfHeld();
+      if (driveAsked(uid)) return undefined;
+      api.get('/desktop/setup', { _silent: true, timeout: 20000 }).then(({ data }) => {
+        if (!live || !data?.offer_drive) return;
+        let tries = 0;
+        const look = async () => {
+          await autoConnectThisComputer(api, { force: true }).catch(() => {});
+          const l = await agentWeb('/web/setup').catch(() => null);
+          if (!live) return;
+          if (l?.connected) {
+            clearInterval(timer.current);
+            if (l.folder) { setDriveAsked(uid); return; }
+            setAgentEnabledInThisBrowser(true);
+            setSetupFor(l.machine_name || 'This computer');
+            setPhase('setup');
+          } else if ((tries += 1) >= 40) {
+            clearInterval(timer.current);             // the agent never answered: ask again next sign-in
+          }
+        };
+        timer.current = setInterval(look, 3000);
+        look();
+      }).catch(() => {});
+      return () => { live = false; clearInterval(timer.current); };
+    }
     check().then((g) => {
       if (!live) return;
       if (!g || !g.required || g.connected) { welcomeIfHeld(); return; }
@@ -213,9 +263,9 @@ export default function DesktopAppGate() {
       }, 3000);
     });
     return () => { live = false; clearInterval(timer.current); };
-  }, [uid, check]);
+  }, [uid, check, software]);
 
-  const needsApp = !!(gate && gate.required && !gate.connected && isWindowsDesktop());
+  const needsApp = !software && !!(gate && gate.required && !gate.connected && isWindowsDesktop());
   const open = needsApp || phase === 'setup';
 
   const download = () => {
@@ -227,7 +277,22 @@ export default function DesktopAppGate() {
     a.click();
     a.remove();
   };
+  const next = async () => {
+    setChecking(true); setNotYet(false);
+    autoConnectThisComputer(api, { force: true }).catch(() => {});
+    const n = await check();
+    setChecking(false);
+    if (n?.connected) {
+      clearInterval(timer.current);
+      setAgentEnabledInThisBrowser(true);
+      setSetupFor(n.machine_name || 'This computer');
+      setPhase('setup');
+    } else {
+      setNotYet(true);
+    }
+  };
   const finish = () => {
+    if (uid) setDriveAsked(uid);
     setPhase('done');
     welcomeIfHeld();
   };
@@ -236,8 +301,8 @@ export default function DesktopAppGate() {
   const text = phase === 'setup'
     ? `${setupFor} is connected to your account. One last step.`
     : phase === 'waiting'
-      ? 'OneNexa is downloading. This window moves on by itself as soon as it is installed.'
-      : 'Your firm needs the OneNexa desktop app on this computer. Download it and open the file: it installs and connects by itself.';
+      ? 'OneNexa is downloading. Install it, sign in to it, then click Next.'
+      : 'Your firm needs the OneNexa software on this computer. One installation gives you the software and the desktop agent.';
 
   return (
     <Dialog open={open} onOpenChange={() => {}}>
@@ -253,7 +318,7 @@ export default function DesktopAppGate() {
               <div className="flex items-center gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
                 <img src="/taskosphere-app.png" alt="" className="h-12 w-12 flex-none object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 <div className="min-w-0 text-sm">
-                  <p className="font-semibold text-slate-900 dark:text-white">OneNexa desktop app for Windows</p>
+                  <p className="font-semibold text-slate-900 dark:text-white">OneNexa software for Windows (desktop agent included)</p>
                   <p className="text-slate-500 dark:text-slate-400">Windows 10 or 11 · no administrator rights needed · once per computer</p>
                 </div>
               </div>
@@ -262,7 +327,8 @@ export default function DesktopAppGate() {
                 <ol className="m-0 grid list-none gap-2.5 p-0 text-sm text-slate-700 dark:text-slate-200">
                   <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-700">1</span><span>Downloaded: <b>OneNexaSetup.exe</b> (the OneNexa software, with the desktop agent built in)</span></li>
                   <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">2</span><span>Click it in your browser's downloads. It installs by itself in about 10 seconds.</span></li>
-                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-200">3</span><span>If the browser asks to let this site reach this device, choose <b>Allow</b>.</span></li>
+                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">3</span><span>OneNexa opens. <b>Sign in</b> there, then come back and click <b>Next</b>.</span></li>
+                  <li className="flex gap-3"><span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-200">4</span><span>If the browser asks to let this site reach this device, choose <b>Allow</b>.</span></li>
                 </ol>
                 {blocked ? (
                   <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-[13px] leading-relaxed text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200" role="alert">
@@ -277,17 +343,21 @@ export default function DesktopAppGate() {
                 <p className="m-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                   <b>"Windows protected your PC"?</b> Click <b>More info</b>, then <b>Run anyway</b>.
                 </p>
-                <p className="m-0 flex items-center gap-2 text-xs text-slate-500" role="status">
-                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700 motion-reduce:animate-none" aria-hidden="true" />
-                  Waiting for the app on this computer…
-                </p>
+                {notYet ? (
+                  <p className="m-0 text-[13px] text-rose-600" role="alert">OneNexa is not connected on this computer yet. Open OneNexaSetup.exe, sign in to OneNexa, then click Next again.</p>
+                ) : null}
               </div>
             )}
             <DialogFooter className="sm:justify-between">
               <Button variant="ghost" onClick={() => logout()}>Sign out</Button>
-              <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800">
-                <Download className="mr-2 h-4 w-4" />{phase === 'ask' ? 'Download OneNexa' : 'Download again'}
-              </Button>
+              {phase === 'ask' ? (
+                <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800"><Download className="mr-2 h-4 w-4" />Download OneNexa</Button>
+              ) : (
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button type="button" variant="outline" onClick={download}><Download className="mr-2 h-4 w-4" />Download again</Button>
+                  <Button onClick={next} disabled={checking} className="bg-blue-700 text-white hover:bg-blue-800">{checking ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}Next</Button>
+                </div>
+              )}
             </DialogFooter>
           </>
         )}
