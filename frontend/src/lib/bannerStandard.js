@@ -84,10 +84,23 @@ function actionGroup(banner) {
   return g;
 }
 
+// What the arrangement depends on: the header's box and contents, its button bar, and what follows it.
+function signature(banner) {
+  const b = banner.getBoundingClientRect();
+  const bar = banner.querySelector('[data-banner-bar]')?.getBoundingClientRect();
+  let el = banner;
+  while (el.parentElement && !el.nextElementSibling) el = el.parentElement;
+  const next = el.nextElementSibling?.getBoundingClientRect();
+  return [b.width, b.height, b.left, banner.querySelectorAll('*').length, bar && `${bar.top - b.top},${bar.left},${bar.width},${bar.height}`,
+    next && next.top - b.bottom, banner.style.marginBottom, window.innerWidth].join('|');
+}
+
 export function applyBannerStandard(main, pathname) {
   if (!main || SKIP.test(pathname)) return;
   const banner = findBanner(main);
   if (!banner) return;
+  // Re-running undoes and redoes the padding, which lays the whole page out again. Skip it when nothing moved.
+  if (banner.dataset.bannerSig && banner.dataset.bannerSig === signature(banner)) return;
   banner.setAttribute('data-banner-std', '1');
   const cs = getComputedStyle(banner);
   if (cs.position === 'static') banner.style.position = 'relative';
@@ -176,6 +189,7 @@ export function applyBannerStandard(main, pathname) {
     mb += delta;
     banner.style.setProperty('margin-bottom', `${mb}px`, 'important');
   }
+  banner.dataset.bannerSig = signature(banner);
 }
 
 export function watchBanner(main, getPath) {

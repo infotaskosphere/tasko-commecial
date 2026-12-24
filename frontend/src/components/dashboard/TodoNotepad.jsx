@@ -6,6 +6,7 @@ import React, { useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Calendar as CalendarComponent } from '../ui/calendar';
+import Batched from '../Batched';
 
 const HAND = "'Caveat', 'Segoe Print', 'Bradley Hand', 'Comic Sans MS', cursive";
 const LINE = 36; // ruled-line height in px; every row sits on one line
@@ -169,7 +170,7 @@ export default function TodoNotepad({
             <div className="flex items-center" style={{ height: LINE, borderBottom: `1px solid ${c.rule}`, fontFamily: HAND, fontSize: 20, color: c.muted }}>
               Nothing to do — enjoy the blank page ☺
             </div>
-          ) : rows.map((t) => {
+          ) : <Batched items={rows} size={20}>{(visible) => visible.map((t) => {
             const st = t.completed ? '' : dueState(t.due_date);
             return (
               <div key={idOf(t)} role="button" tabIndex={0} onClick={() => onSelect(t)}
@@ -200,7 +201,7 @@ export default function TodoNotepad({
                   className="text-sm font-bold px-1 opacity-40 group-hover:opacity-100 hover:text-red-500" style={{ color: c.muted }}>✕</button>
               </div>
             );
-          })}
+          })}</Batched>}
         </div>
       </div>
 

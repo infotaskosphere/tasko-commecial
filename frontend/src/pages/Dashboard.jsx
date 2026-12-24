@@ -65,6 +65,7 @@ import {
   TrendingDown,
 } from 'lucide-react';
 import { currentDepartments } from '@/lib/departments';
+import Batched from '@/components/Batched';
 
 const API_BASE = api.defaults.baseURL;
 const getAuthHeader = () => {
@@ -2580,7 +2581,7 @@ export default function Dashboard() {
                 : (
                   <div className="slim-scroll space-y-1.5 max-h-[190px]" style={slimScroll}>
                     <AnimatePresence>
-                      {recentTasks.map(task => {
+                      <Batched items={recentTasks} size={20} resetKey={''}>{(rows) => rows.map(task => {
                         const statusStyle   = getStatusStyle(task.status);
                         const priorityStyle = getPriorityStyle(task.priority);
                         const isNew = task.created_at && (Date.now() - new Date(task.created_at).getTime()) < 86_400_000;
@@ -2605,7 +2606,7 @@ export default function Dashboard() {
                             </div>
                           </motion.div>
                         );
-                      })}
+                      })}</Batched>
                     </AnimatePresence>
                   </div>
                 )}
@@ -2629,7 +2630,7 @@ export default function Dashboard() {
                 : (
                   <div className="slim-scroll space-y-1.5 max-h-[190px]" style={slimScroll}>
                     <AnimatePresence>
-                      {sortedDueDates.map(due => {
+                      <Batched items={sortedDueDates} size={20} resetKey={''}>{(rows) => rows.map(due => {
                         const dl    = due.days_remaining ?? 0;
                         const color = deadlineUrgency(dl);
                         return (
@@ -2649,7 +2650,7 @@ export default function Dashboard() {
                             </div>
                           </motion.div>
                         );
-                      })}
+                      })}</Batched>
                     </AnimatePresence>
                   </div>
                 )}
@@ -2679,12 +2680,12 @@ export default function Dashboard() {
                     // ── CHANGED: max-h-[200px] → max-h-[260px] ──
                     <div className="slim-scroll space-y-1.5 max-h-[260px]" style={slimScroll}>
                       <AnimatePresence>
-                        {tasksAssignedToMe.map(task => (
+                        <Batched items={tasksAssignedToMe} size={20} resetKey={''}>{(rows) => rows.map(task => (
                           <TaskStrip key={task.id} task={task} isToMe={true}
                             assignedName={task.assigned_by_name || task.created_by_name || 'Unknown'}
                             onUpdateStatus={updateAssignedTaskStatus} navigate={navigate}
                             onSelect={setSelectedTask} />
-                        ))}
+                        ))}</Batched>
                       </AnimatePresence>
                     </div>
                   )}
@@ -2707,12 +2708,12 @@ export default function Dashboard() {
                     // ── CHANGED: max-h-[200px] → max-h-[260px] ──
                     <div className="slim-scroll space-y-1.5 max-h-[260px]" style={slimScroll}>
                       <AnimatePresence>
-                        {tasksAssignedByMe.map(task => (
+                        <Batched items={tasksAssignedByMe} size={20} resetKey={''}>{(rows) => rows.map(task => (
                           <TaskStrip key={task.id} task={task} isToMe={false}
                             assignedName={task.assigned_to_name || 'Unknown'}
                             onUpdateStatus={updateAssignedTaskStatus} navigate={navigate}
                             onSelect={setSelectedTask} />
-                        ))}
+                        ))}</Batched>
                       </AnimatePresence>
                     </div>
                   )}
@@ -2793,7 +2794,7 @@ export default function Dashboard() {
                 : (
                   <div className="slim-scroll space-y-1.5 max-h-[240px]" style={slimScroll}>
                     <AnimatePresence>
-                      {upcomingReminders.map(rem => {
+                      <Batched items={upcomingReminders} size={20} resetKey={''}>{(rows) => rows.map(rem => {
                         const remId = rem._id || rem.id;
                         const isDue = rem.remind_at && new Date(rem.remind_at) < new Date();
                         return (
@@ -2820,7 +2821,7 @@ export default function Dashboard() {
                             </div>
                           </motion.div>
                         );
-                      })}
+                      })}</Batched>
                     </AnimatePresence>
                   </div>
                 )}

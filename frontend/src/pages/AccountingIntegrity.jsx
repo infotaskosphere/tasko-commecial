@@ -16,6 +16,7 @@ import { useDark } from '@/hooks/useDark';
 import RequestAccessGate from '@/components/RequestAccessGate.jsx';
 import { GuidanceNote } from '@/components/ui/GuidanceNote.jsx';
 import { PopupHeader } from '@/components/ui/popup-header';
+import Batched from '@/components/Batched';
 
 const fmtC = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
@@ -319,7 +320,7 @@ function AccountingIntegrityInner() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {locked.map((e) => (
+                <Batched items={locked} resetKey={companyId} inTable>{(rows) => rows.map((e) => (
                   <TableRow key={e.id}>
                     <TableCell>{e.entry_date}</TableCell>
                     <TableCell className="max-w-[280px] truncate">{e.narration}</TableCell>
@@ -335,7 +336,7 @@ function AccountingIntegrityInner() {
                       {canEditJournal && <Button size="sm" variant="outline" onClick={() => setActiveEntry(e)}>Fix this entry</Button>}
                     </TableCell>
                   </TableRow>
-                ))}
+                ))}</Batched>
               </TableBody>
             </Table>
           )}
@@ -359,7 +360,7 @@ function AccountingIntegrityInner() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {notes.map((n) => (
+                <Batched items={notes} resetKey={companyId} inTable>{(rows) => rows.map((n) => (
                   <TableRow key={n.id}>
                     <TableCell className="text-xs">{new Date(n.raised_at).toLocaleString('en-IN')}</TableCell>
                     <TableCell className="font-mono text-xs">{n.original_entry_id.slice(0, 8)}…</TableCell>
@@ -367,7 +368,7 @@ function AccountingIntegrityInner() {
                     <TableCell className="font-mono text-xs">{fmtC(n.new_total_debit ?? n.new_total_credit)}</TableCell>
                     <TableCell className="max-w-[320px] truncate">{n.reason}</TableCell>
                   </TableRow>
-                ))}
+                ))}</Batched>
               </TableBody>
             </Table>
           )}

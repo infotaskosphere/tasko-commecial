@@ -1,6 +1,7 @@
 import { PageStatCards } from '@/components/layout/PageHeader';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { agentEnabledInThisBrowser } from '@/lib/desktopAgent';
 import { isWindowsDesktop } from '@/components/DesktopAppGate';
 import GifLoader, { MiniLoader } from "@/components/ui/GifLoader.jsx";
@@ -2245,6 +2246,16 @@ export default function DSCRegister() {
     </>
   );
 
+  // The print table holds every DSC, so it is only built while printing.
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    const before = () => flushSync(() => setPrinting(true));
+    const after = () => setPrinting(false);
+    window.addEventListener('beforeprint', before);
+    window.addEventListener('afterprint', after);
+    return () => { window.removeEventListener('beforeprint', before); window.removeEventListener('afterprint', after); };
+  }, []);
+
   const tabCard = () => ({
     background: isDark ? '#1e293b' : '#fff',
     borderColor: isDark ? '#334155' : '#e2e8f0',
@@ -2257,7 +2268,7 @@ export default function DSCRegister() {
     <div className={`min-h-screen ${isDark ? 'bg-[#0f172a]' : 'bg-slate-50'}`} data-testid="dsc-page">
 
       {/* ── Print area ── */}
-      <div id="dsc-print-area" className="hidden print:block">
+      {printing && <div id="dsc-print-area" className="hidden print:block">
         <h2 className="text-xl font-bold mb-2">DSC Register — {format(new Date(), 'dd MMM yyyy')}</h2>
         <p className="text-sm text-slate-500 mb-4">Total: {dscList.length} | IN: {statsIn} | OUT: {statsOut} | Expired: {statsExpired}</p>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
@@ -2286,7 +2297,7 @@ export default function DSCRegister() {
             })}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       {/* ── Banner Header ── */}
       <div className="app-page-header relative overflow-hidden rounded-2xl border border-slate-200/80 shadow-sm"

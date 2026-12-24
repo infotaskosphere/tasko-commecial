@@ -29,6 +29,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import PartnerPicker from '@/components/PartnerPicker';
 import { addPartner } from '@/lib/businessPartners';
+import Batched from '@/components/Batched';
 
 /* ─── styles ──────────────────────────────────────────────────────────────── */
 const INTERACTION_STYLES = `
@@ -1551,7 +1552,7 @@ export default function LeadsPage() {
           )}
 
           {/* Active leads */}
-          {activeLeads.map(lead => {
+          <Batched items={activeLeads} resetKey={`${searchQuery}|${statusFilter}|${serviceFilter}`}>{(rows) => rows.map(lead => {
             const stage = stageOf(lead.status);
             const overdue = isOverdue(lead);
             const qtnOpen = !!expandedQtn[lead.id];
@@ -1674,13 +1675,13 @@ export default function LeadsPage() {
                 </DashboardStripCard>
               </motion.div>
             );
-          })}
+          })}</Batched>
 
           {/* Closed leads */}
           {closedLeads.length > 0 && (
             <div className="space-y-2 pt-2">
               <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 px-1">Closed</p>
-              {closedLeads.map(lead => {
+              <Batched items={closedLeads} resetKey={`${searchQuery}|${statusFilter}|${serviceFilter}`}>{(rows) => rows.map(lead => {
                 const stage = stageOf(lead.status);
                 return (
                   <motion.div key={lead.id} variants={itemVariants}>
@@ -1719,7 +1720,7 @@ export default function LeadsPage() {
                     </DashboardStripCard>
                   </motion.div>
                 );
-              })}
+              })}</Batched>
             </div>
           )}
         </motion.div>
@@ -1739,8 +1740,8 @@ export default function LeadsPage() {
                 </div>
                 <div className="space-y-2 min-h-[80px]">
                   <AnimatePresence>
-                    {colLeads.map(lead => (
-                      <motion.div key={lead.id} layout initial={{ opacity: 0, scale: .95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: .95 }}
+                    <Batched items={colLeads} resetKey={`${searchQuery}|${statusFilter}|${serviceFilter}`}>{(rows) => rows.map(lead => (
+                      <motion.div key={lead.id} initial={{ opacity: 0, scale: .95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: .95 }}
                         className="relative bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md transition-all">
                         <div className={cn('absolute left-0 top-0 h-full w-[5px]', stage.stripe)} />
                         <div className="pl-4 pr-3 py-3 space-y-2">
@@ -1776,7 +1777,7 @@ export default function LeadsPage() {
                           )}
                         </div>
                       </motion.div>
-                    ))}
+                    ))}</Batched>
                   </AnimatePresence>
                   {colLeads.length === 0 && (
                     <div className="text-center py-8 text-slate-200">

@@ -19,6 +19,7 @@ import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
 import ROCAnnualTab from '@/components/roc/ROCAnnualTab.jsx';
 import PartnerPicker from '@/components/PartnerPicker';
+import Batched from '@/components/Batched';
 import '@/roc-sphere-upload-tabs.css';
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
@@ -394,7 +395,7 @@ export default function ROCSpherePage() {
             </p>
           ) : (
             <div className="space-y-1 max-h-[60vh] overflow-y-auto">
-              {filteredCompanies.map((c) => (
+              <Batched items={filteredCompanies} size={60} resetKey={filteredCompanies.length}>{(rows) => rows.map((c) => (
                 <button key={c.id} onClick={() => setSelectedId(c.id)}
                   className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition
                     ${selectedId === c.id ? 'bg-blue-600 text-white' : isDark ? 'hover:bg-slate-700/60 text-slate-200' : 'hover:bg-slate-100 text-slate-700'}`}>
@@ -404,7 +405,7 @@ export default function ROCSpherePage() {
                   </span>
                   <ChevronRight size={12} className="shrink-0" />
                 </button>
-              ))}
+              ))}</Batched>
             </div>
           )}
         </aside>

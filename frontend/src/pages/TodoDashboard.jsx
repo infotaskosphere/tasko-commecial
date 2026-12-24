@@ -41,6 +41,7 @@ import {
   } from 'lucide-react';
 import { detectTodoDuplicates } from '@/lib/aiDuplicateEngine';
 import AIDuplicateDialog from '@/components/ui/AIDuplicateDialog';
+import Batched from '@/components/Batched';
 
 // ── Brand Colors ──────────────────────────────────────────────────────────────
 const COLORS = {
@@ -2008,7 +2009,7 @@ export default function TodoDashboard() {
                                   </div>
                                 ) : (
                                   <AnimatePresence>
-                                    {filteredTodos.map(todo => (
+                                    <Batched items={filteredTodos} resetKey={`${search}|${todoFilter}|${selectedUser}`}>{(rows) => rows.map(todo => (
                                       <TodoRow
                                         key={todo.id || todo._id}
                                         todo={todo}
@@ -2019,7 +2020,7 @@ export default function TodoDashboard() {
                                         ownerName={resolveUserName(todo.user_id)}
                                         onClickDetail={setSelectedTodo}
                                       />
-                                    ))}
+                                    ))}</Batched>
                                   </AnimatePresence>
                                 )}
                               </div>
@@ -2092,7 +2093,7 @@ export default function TodoDashboard() {
                                               </div>
                                             ) : (
                                               <AnimatePresence>
-                                                {col.items.map(todo => (
+                                                <Batched items={col.items} resetKey={`${search}|${todoFilter}|${selectedUser}`}>{(rows) => rows.map(todo => (
                                                   <TodoBoardCard
                                                     key={todo.id || todo._id}
                                                     todo={todo}
@@ -2103,7 +2104,7 @@ export default function TodoDashboard() {
                                                     showOwner={selectedUser === 'everyone'}
                                                     ownerName={resolveUserName(todo.user_id)}
                                                   />
-                                                ))}
+                                                ))}</Batched>
                                               </AnimatePresence>
                                             )}
                                           </div>
@@ -2330,7 +2331,7 @@ export default function TodoDashboard() {
                       ) : (
                         <div style={{ maxHeight: 600, overflowY: 'auto' }} className="todo-slim">
                           <AnimatePresence>
-                            {filteredLog.map((entry, idx) => {
+                            <Batched items={filteredLog} resetKey={filteredLog.length}>{(rows) => rows.map((entry, idx) => {
                               const ownerName   = resolveUserName(entry.owner_id || entry.created_by_id);
                               const createdDate = entry.created_at
                                 ? (() => { try { return format(new Date(entry.created_at), 'MMM d, yyyy'); } catch { return '—'; } })()
@@ -2357,7 +2358,7 @@ export default function TodoDashboard() {
                                   </div>
                                 </motion.div>
                               );
-                            })}
+                            })}</Batched>
                           </AnimatePresence>
                         </div>
                       )}
