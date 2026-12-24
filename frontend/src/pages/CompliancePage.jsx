@@ -2860,7 +2860,7 @@ const CAL_STATUS_STYLES = {
   upcoming:  { bg:'bg-blue-50 dark:bg-blue-900/20',      text:'text-blue-700',    border:'border-blue-200',    dot:'bg-blue-400',    label:'Upcoming'  },
 };
 
-function ComplianceCalendarPanel({ isDark, showAddCal, setShowAddCal }) {
+function ComplianceCalendarPanel({ isDark, showAddCal, setShowAddCal, changed }) {
   const { user } = useAuth();
   const [dueDates, setDueDates]     = useState([]);
   const [calLoading, setCalLoading] = useState(false);
@@ -2888,12 +2888,12 @@ function ComplianceCalendarPanel({ isDark, showAddCal, setShowAddCal }) {
 
   const fetchCal = useCallback(async () => {
     setCalLoading(true);
-    try { const r = await api.get('/duedates'); setDueDates(Array.isArray(r.data) ? r.data : []); }
+    try { const r = await api.get('/duedates?include_compliance=true'); setDueDates(Array.isArray(r.data) ? r.data : []); }
     catch {}
     finally { setCalLoading(false); }
   }, []);
 
-  useEffect(() => { fetchCal(); }, [fetchCal]);
+  useEffect(() => { fetchCal(); }, [fetchCal, changed]);  // reload when a compliance is added or edited
 
   const calStats = useMemo(() => ({
     total:     dueDates.length,
@@ -3283,7 +3283,7 @@ function ComplianceCalendarPanel({ isDark, showAddCal, setShowAddCal }) {
                           <span className={`text-[10px] font-bold tabular-nums ${dLeft < 0 ? 'text-red-500' : dLeft <= 7 ? 'text-amber-500' : (isDark ? 'text-slate-500' : 'text-slate-400')}`}>
                             {dd.status === 'completed' ? '✓' : dLeft < 0 ? `${Math.abs(dLeft)}d over` : `${dLeft}d`}
                           </span>
-                          {dd.status !== 'completed' && (user?.role === 'admin' || user?.role === 'manager') && (
+                          {dd.status !== 'completed' && !String(dd.id).startsWith('compliance:') && (user?.role === 'admin' || user?.role === 'manager') && (
                             <button onClick={() => handleMarkDone(dd)}
                               className="p-0.5 rounded hover:bg-emerald-50 text-slate-300 hover:text-emerald-600 transition-colors" title="Mark done">
                               <CheckCircle2 className="w-3 h-3" />
@@ -4335,7 +4335,7 @@ export default function CompliancePage(){
             <React.Fragment key="content">
               {/* ── Compliance Calendar embedded panel ── */}
               {pageView === 'compliance' && (
-                <ComplianceCalendarPanel isDark={isDark} showAddCal={showAddCal} setShowAddCal={setShowAddCal} />
+                <ComplianceCalendarPanel isDark={isDark} showAddCal={showAddCal} setShowAddCal={setShowAddCal} changed={compliance} />
               )}
               {pageView === 'govtfees' ? (
                 <motion.div variants={itemVariants} className="relative rounded-2xl border overflow-hidden"

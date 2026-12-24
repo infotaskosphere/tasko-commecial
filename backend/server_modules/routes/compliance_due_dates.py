@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/compliance_due_dates.py via backend.server_modules.routes.load_into().
 """
+from backend.compliance_due_feed import compliance_due_entries
 from backend.dependencies import check_permission
 from backend.dependencies import db
 from backend.dependencies import get_current_user
@@ -542,12 +543,18 @@ async def get_upcoming_due_dates(
             dd["days_remaining"] = (dd_date - now).days  # negative = overdue
             results.append(dd)
 
+    for entry in await compliance_due_entries(db, current_user, due_dates):
+        if entry["status"] == "pending" and entry["days_remaining"] <= days:
+            results.append(entry)
+
     # Sort: overdue first (most-negative days_remaining), then by closest due date
     return sorted(results, key=lambda x: x["days_remaining"])
 
 
 @api_router.get("/duedates", response_model=List[DueDate])
-async def get_due_dates(current_user: User = Depends(get_current_user)):
+async def get_due_dates(
+    include_compliance: bool = False, current_user: User = Depends(get_current_user)
+):
     query = {}
     if current_user.role == "admin":
         pass
@@ -567,6 +574,8 @@ async def get_due_dates(current_user: User = Depends(get_current_user)):
             dd["created_at"] = datetime.fromisoformat(dd["created_at"])
         if isinstance(dd.get("due_date"), str):
             dd["due_date"] = datetime.fromisoformat(dd["due_date"])
+    if include_compliance:  # the calendar; the Due Dates register lists only its own rows
+        due_dates += await compliance_due_entries(db, current_user, due_dates)
     return [DueDate(**dd) for dd in due_dates]
 
 

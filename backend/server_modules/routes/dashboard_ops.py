@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/dashboard_ops.py via backend.server_modules.routes.load_into().
 """
+from backend.compliance_due_feed import compliance_due_entries
 from backend.dependencies import check_permission
 from backend.dependencies import db
 from backend.dependencies import get_cross_visibility_union
@@ -300,6 +301,11 @@ async def _get_dashboard_stats_impl(current_user: User = Depends(get_current_use
                     upcoming_due_dates_count += 1
             except (ValueError, TypeError):
                 continue
+
+        upcoming_due_dates_count += sum(
+            1 for entry in await compliance_due_entries(db, current_user, due_dates)
+            if entry["status"] == "pending" and entry["days_remaining"] <= 120
+        )
 
         team_workload = []
         if current_user.role != "staff":
