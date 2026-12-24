@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.company_duplicates import duplicate_reason
 from backend.dependencies import (
     db,
     get_current_user,
@@ -2050,6 +2051,17 @@ async def _hydrate_company_bank(company: dict) -> dict:
 
 
 @router.post("/companies/", include_in_schema=False)
+async def _refuse_duplicate_company(company: dict, customer_id: str, current_user: User = None):
+    """409 when the licensee (or, without a licence, this login) already has the company."""
+    scope = ({"$or": [{"commercial_customer_id": customer_id}, {"id": customer_id}]} if customer_id
+             else {"created_by": getattr(current_user, "id", "")})
+    others = await _tenant_raw_db().companies.find(
+        scope, {"_id": 0, "id": 1, "name": 1, "gstin": 1, "pan": 1}).to_list(500)
+    reason = duplicate_reason(company, others)
+    if reason:
+        raise HTTPException(409, reason)
+
+
 @router.post("/companies")
 async def create_company(
     data: dict,
@@ -2142,8 +2154,10 @@ async def create_company(
         doc["commercial_customer_id"] = tenant_customer_id
         if tenant_license_id:
             doc["license_id"] = tenant_license_id
+        await _refuse_duplicate_company(doc, tenant_customer_id)
         await _tenant_raw_db().companies.insert_one(doc)
     else:
+        await _refuse_duplicate_company(doc, "", current_user)
         await db.companies.insert_one(doc)
     doc.pop("_id", None)
     return doc
@@ -2311,6 +2325,11 @@ async def update_company(
         if resolved:
             update["state"] = resolved.get("state") or ""
             update["state_code"] = resolved.get("state_code") or ""
+    # Only a change of identity is checked, so older look-alike records can still be edited.
+    if any(k in update and str(update[k] or "").strip() != str(existing.get(k) or "").strip()
+           for k in ("name", "gstin", "pan")):
+        await _refuse_duplicate_company(
+            {**existing, **update}, _norm_id(existing.get("commercial_customer_id")), current_user)
     await _tenant_raw_db().companies.update_one(company_scope, {"$set": update})
     updated = await _tenant_raw_db().companies.find_one(company_scope, {"_id": 0})
     # Keep the Bank Accounts page in sync: mirror the company's primary

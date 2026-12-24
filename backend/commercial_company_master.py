@@ -13,6 +13,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from backend.company_duplicates import duplicate_reason
 from backend.dependencies import db, get_current_user, create_audit_log
 from backend.models import User
 from backend.platform_owner import is_platform_owner
@@ -165,15 +166,13 @@ async def create_legal_company(
     if not license_doc:
         raise HTTPException(status_code=403, detail="This commercial customer does not have an active license.")
 
-    duplicate = await db.companies.find_one(
-        {
-            "commercial_customer_id": customer_id,
-            "name": {"$regex": f"^{name}$", "$options": "i"},
-        },
-        {"_id": 0, "id": 1},
+    reason = duplicate_reason(
+        {"name": name, "gstin": payload.get("gstin"), "pan": payload.get("pan")},
+        await db.companies.find({"commercial_customer_id": customer_id},
+                                {"_id": 0, "id": 1, "name": 1, "gstin": 1, "pan": 1}).to_list(500),
     )
-    if duplicate:
-        raise HTTPException(status_code=409, detail="A legal company with this name already exists for this commercial customer.")
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
 
     now = __import__("datetime").datetime.utcnow().isoformat() + "+00:00"
     company_id = str(uuid.uuid4())
