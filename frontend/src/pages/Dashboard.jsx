@@ -1710,7 +1710,7 @@ export default function Dashboard() {
     const punchInDate = new Date(
       punchInStr.endsWith('Z') ? punchInStr : punchInStr + 'Z'
     );
-    const diffMs = Date.now() - punchInDate.getTime();
+    const diffMs = Math.max(0, Date.now() - punchInDate.getTime());
     return `${Math.floor(diffMs / 3600000)}h ${Math.floor((diffMs % 3600000) / 60000)}m`;
   }, [todayAttendance]);
 
@@ -1722,7 +1722,7 @@ export default function Dashboard() {
     const punchInDate = new Date(
       punchInStr.endsWith('Z') ? punchInStr : punchInStr + 'Z'
     );
-    return Math.floor((Date.now() - punchInDate.getTime()) / 60000);
+    return Math.max(0, Math.floor((Date.now() - punchInDate.getTime()) / 60000));
   }, [todayAttendance]);
 
   const ATTENDANCE_GOAL_MINUTES = 8 * 60 + 30; // 8h 30m daily goal
@@ -1964,11 +1964,11 @@ export default function Dashboard() {
         isDark={isDark}
       />
 
-      <motion.div className="space-y-5 sm:space-y-6 w-full min-w-0 overflow-x-hidden" variants={containerVariants} initial="hidden" animate="visible">
+      <motion.div className="space-y-3 w-full min-w-0 overflow-x-hidden" variants={containerVariants} initial="hidden" animate="visible">
 
         {/* WELCOME BANNER + ATTENDANCE (side by side, matched height) */}
         <motion.div variants={itemVariants}>
-          <div className="flex flex-col lg:flex-row gap-3 items-stretch">
+          <div className="flex flex-col lg:flex-row gap-2 items-stretch">
 
           {/* Header banner — width reduced to make room for the Attendance card */}
           <div
@@ -2198,13 +2198,8 @@ export default function Dashboard() {
                 </>
               )}
             </div>
-          </div>
-
-          </div>
-        </motion.div>
-
-        {/* CUSTOMIZE BUTTON */}
-        <motion.div variants={itemVariants} className="flex justify-end gap-2">
+            {/* New Task and Customize Layout */}
+            <div className="flex gap-2 px-3 pb-3">
           {/* GLITCH FIX: creating your own task must always be available — this
               shortcut used to be hidden behind the universal can_edit_tasks flag,
               which blocked users from even reaching their own New Task dialog. */}
@@ -2223,7 +2218,7 @@ export default function Dashboard() {
                 setTimeout(() => { newTaskNavGuardRef.current = false; }, 800);
                 navigate('/tasks?newTask=1');
               }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition-all hover:shadow-md ${
+              className={`flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-all hover:shadow-md ${
                 isDark
                   ? 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
                   : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'
@@ -2234,14 +2229,18 @@ export default function Dashboard() {
           )}
           <button
             onClick={() => setShowCustomize(true)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition-all hover:shadow-md ${
+            className={`flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-all hover:shadow-md ${
               isDark
                 ? 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
                 : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'
             }`}
           >
-            <Settings2 size={13} /> Customize Layout
+            <Settings2 size={13} /> Customize
           </button>
+            </div>
+          </div>
+
+          </div>
         </motion.div>
 
         {/* ORDERED SECTIONS */}
