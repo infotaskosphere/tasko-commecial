@@ -29,6 +29,7 @@ import { detectComplianceDuplicates } from '@/lib/aiDuplicateEngine';
 import StandaloneGovtFeeDialog from '@/components/StandaloneGovtFeeDialog';
 import { getXLSX, getJsPDF, getAutoTable } from '@/lib/lazyLibs';
 import { currentDepartments } from '@/lib/departments';
+import { PartyLine, PartySelect, ExportTrackerButton, ImportTrackerButton } from '@/components/ComplianceExchange';
 
 const D = {
   bg:'#0f172a',card:'#1e293b',raised:'#263348',border:'#334155',
@@ -1120,6 +1121,8 @@ function AssignClientsModal({compliance,onClose,onAssigned,isDark,allUsers=[]}){
   const[loading,setLoading]=useState(true);
   const[assigning,setAssigning]=useState(false);
   const[typeFilter,setTypeFilter]=useState('all');
+  const[referrerFilter,setReferrerFilter]=useState('');
+  const[auditorFilter,setAuditorFilter]=useState('');
   const[assignedTo,setAssignedTo]=useState('');  // default assigned_to user
 
   // Pre-select user whose department matches compliance category
@@ -1196,9 +1199,12 @@ function AssignClientsModal({compliance,onClose,onAssigned,isDark,allUsers=[]}){
     let list=typeFilter!=='all'
       ? scopedClients.filter(c=>normalizeClientType(c.client_type)===typeFilter)
       : scopedClients;
-    if(search)list=list.filter(c=>(c.company_name||'').toLowerCase().includes(search.toLowerCase()));
+    if(referrerFilter)list=list.filter(c=>(c.referred_by||'').trim()===referrerFilter);
+    if(auditorFilter)list=list.filter(c=>(c.auditor||'').trim()===auditorFilter);
+    if(search){const q=search.toLowerCase();list=list.filter(c=>[c.company_name,c.referred_by,c.auditor].some(v=>(v||'').toLowerCase().includes(q)));}
     return list;
-  },[scopedClients,search,typeFilter]);
+  },[scopedClients,search,typeFilter,referrerFilter,auditorFilter]);
+  const partyNames=key=>[...new Set(scopedClients.map(c=>(c[key]||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
 
   const handleAssign=async()=>{
     if(!selected.size){toast.error('Select at least one client');return;}
@@ -1268,7 +1274,7 @@ function AssignClientsModal({compliance,onClose,onAssigned,isDark,allUsers=[]}){
           <div className="flex gap-2">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{color:isDark?D.dimmer:'#94a3b8'}}/>
-            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search clients…"
+            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search client, referred by, auditor…"
               className="w-full pl-8 pr-3 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               style={{backgroundColor:isDark?D.raised:'#fff',borderColor:isDark?D.border:'#d1d5db',color:isDark?D.text:'#1e293b'}}/>
           </div>
@@ -1280,6 +1286,10 @@ function AssignClientsModal({compliance,onClose,onAssigned,isDark,allUsers=[]}){
               <option key={o.value} value={o.value}>{o.label} ({typeCounts[o.value]||0})</option>
             ))}
           </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2 [&>select]:max-w-none">
+            <PartySelect label="Referred By" value={referrerFilter} onChange={setReferrerFilter} options={partyNames('referred_by')} isDark={isDark}/>
+            <PartySelect label="Auditors" value={auditorFilter} onChange={setAuditorFilter} options={partyNames('auditor')} isDark={isDark}/>
           </div>
         </div>
         <div className="px-4 py-2 flex items-center justify-between border-b flex-shrink-0" style={{borderColor:isDark?D.border:'#f1f5f9'}}>
@@ -1305,6 +1315,7 @@ function AssignClientsModal({compliance,onClose,onAssigned,isDark,allUsers=[]}){
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold truncate" style={{color:isDark?D.text:'#0f172a'}}>{client.company_name}</p>
+                    <PartyLine client={client} muted={isDark?D.dimmer:'#64748b'}/>
                     <div className="flex items-center gap-2 flex-wrap mt-0.5">
                       <span className="text-[11px]" style={{color:isDark?D.dimmer:'#94a3b8'}}>{client.client_type}</span>
                       {(()=>{
@@ -1358,6 +1369,9 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
   const[loading,setLoading]=useState(true);
   const[statusFilter,setStatusFilter]=useState('all');
   const[search,setSearch]=useState('');
+  const[referrerFilter,setReferrerFilter]=useState('');
+  const[auditorFilter,setAuditorFilter]=useState('');
+  const[partyOptions,setPartyOptions]=useState({referred_by:[],auditor:[]});
   const[selectedIds,setSelectedIds]=useState(new Set());
   const[openDropdown,setOpenDropdown]=useState(null);
   const[bulkOpen,setBulkOpen]=useState(false);
@@ -1454,6 +1468,8 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
       const params=new URLSearchParams({page:String(assignmentPage),limit:String(assignmentPageSize)});
       if(statusFilter!=='all')params.set('status',statusFilter);
       if(search.trim())params.set('search',search.trim());
+      if(referrerFilter)params.set('referred_by',referrerFilter);
+      if(auditorFilter)params.set('auditor',auditorFilter);
       const[asgn,cm]=await Promise.all([
         api.get(`/compliance/${compliance.id}/assignments?${params}`),
         api.get('/compliance').then(r=>(r.data||[]).find(c=>c.id===compliance.id)||compliance),
@@ -1465,14 +1481,15 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
         assigned_to_name: a.assigned_to_name || uMap[a.assigned_to] || '',
       }));
       setItems(enriched);setTotal(asgn.data.total||0);setCompliance(cm);
+      setPartyOptions(asgn.data.filters||{referred_by:[],auditor:[]});
     }catch{toast.error('Failed to load');}
     finally{setLoading(false);}
-  },[compliance.id,statusFilter,search,assignmentPage,assignmentPageSize,refreshKey]);
+  },[compliance.id,statusFilter,search,referrerFilter,auditorFilter,assignmentPage,assignmentPageSize,refreshKey]);
 
   useEffect(()=>{
     setAssignmentPage(1);
     setSelectedIds(new Set());
-  },[statusFilter,search,assignmentPageSize]);
+  },[statusFilter,search,referrerFilter,auditorFilter,assignmentPageSize]);
 
   const fetchComments=useCallback(async()=>{
     setCommentsLoading(true);
@@ -1753,7 +1770,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
           style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
           <div className="relative flex-1 min-w-[180px] max-w-xs">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{color:isDark?D.dimmer:'#94a3b8'}}/>
-            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search client…"
+            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search client, referred by, auditor…"
               className="w-full pl-8 pr-3 py-1.5 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               style={{backgroundColor:isDark?D.raised:'#f8fafc',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.text:'#1e293b'}}/>
           </div>
@@ -1773,6 +1790,8 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
             <Filter className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 pointer-events-none"
               style={{color:statusFilter!=='all'?(catCfg?.color||'#1F6FB2'):(isDark?D.dimmer:'#94a3b8')}}/>
           </div>
+          <PartySelect label="Referred By" value={referrerFilter} onChange={setReferrerFilter} options={partyOptions.referred_by} isDark={isDark}/>
+          <PartySelect label="Auditors" value={auditorFilter} onChange={setAuditorFilter} options={partyOptions.auditor} isDark={isDark}/>
 {/* placeholder — bulk bar is rendered as floating overlay below */}
           <button onClick={()=>setShowAssign(true)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-semibold border hover:opacity-80"
             style={{backgroundColor:isDark?D.raised:'#f8fafc',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#374151'}}>
@@ -1782,6 +1801,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
             style={{backgroundColor:isDark?D.raised:'#f8fafc',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#374151'}}>
             <Upload className="w-3.5 h-3.5"/>Import Excel
           </button>
+          <ExportTrackerButton complianceId={compliance.id} isDark={isDark}/>
 {/* delete in floating bar */}
           <button
             onClick={()=>{
@@ -1887,9 +1907,9 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <FolderOpen className="w-10 h-10" style={{color:isDark?D.border:'#d1d5db'}}/>
               <p className="text-sm font-semibold" style={{color:isDark?D.muted:'#64748b'}}>
-                {search||statusFilter!=='all'?'No matching clients':'No clients assigned yet'}
+                {search||statusFilter!=='all'||referrerFilter||auditorFilter?'No matching clients':'No clients assigned yet'}
               </p>
-              {!search&&statusFilter==='all'&&(
+              {!search&&statusFilter==='all'&&!referrerFilter&&!auditorFilter&&(
                 <button onClick={()=>setShowAssign(true)} className="text-sm font-semibold text-blue-500 hover:text-blue-400">+ Assign clients now</button>
               )}
             </div>
@@ -1915,6 +1935,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
                     </div>
                     <div className="min-w-0">
                       <button onClick={()=>setDetailRow(a)} className="text-sm font-semibold truncate text-left w-full hover:underline transition-all" style={{color:isDark?D.text:'#0f172a'}}>{a.client_name || <span className="italic" style={{color:isDark?D.dimmer:'#94a3b8'}}>Unknown client</span>}</button>
+                      <PartyLine client={a} muted={isDark?D.dimmer:'#64748b'}/>
                     </div>
                     <div className="relative flex-shrink-0" onClick={e=>e.stopPropagation()}>
                       <StatusPill status={a.status} size="xs" onClick={()=>setOpenDropdown(d=>d===a.id?null:a.id)}/>
@@ -3942,7 +3963,9 @@ export default function CompliancePage(){
                 </div>
               </div>
             </motion.div>
-            <motion.div variants={itemVariants} className="flex justify-end">
+            <motion.div variants={itemVariants} className="flex justify-end items-center gap-2 flex-wrap">
+              <ExportTrackerButton label="Export full tracker" isDark={isDark}/>
+              {canManage&&<ImportTrackerButton onDone={()=>fetchAll()} isDark={isDark}/>}
               <button
                 onClick={() => setShowLayoutCustomizer(true)}
                 className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border transition-all active:scale-95"

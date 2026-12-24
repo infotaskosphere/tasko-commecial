@@ -178,6 +178,7 @@ async def import_clients_from_csv(
                 "state": _client_import_get(row, "state") or None,
                 "services": services,
                 "notes": _client_import_get(row, "notes") or None,
+                "auditor": _client_import_get(row, "auditor") or None,
                 "referred_by": _client_import_get(
                     row, "referred_by", "referred by"
                 ) or None,
@@ -338,6 +339,7 @@ async def create_client(
             "dsc_details",
             "assignments",
             "referred_by",
+            "auditor",
             "gstin",
             "pan",
             "gst_treatment",
@@ -961,6 +963,7 @@ async def update_client(
         "contact_persons",
         "dsc_details",
         "referred_by",
+        "auditor",
         # Tax & Billing
         "gstin",
         "pan",
@@ -1021,6 +1024,7 @@ async def update_client(
         "email",
         "phone",
         "referred_by",
+        "auditor",
         "notes",
         "assigned_to",
         "birthday",

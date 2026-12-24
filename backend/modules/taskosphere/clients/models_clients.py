@@ -62,6 +62,7 @@ class ClientBase(BaseModel):
     departments: List[str] = Field(default_factory=list)
     notes: Optional[str] = None
     referred_by: Optional[str] = None
+    auditor: Optional[str] = None
     assignments: Optional[List[Dict[str, Any]]] = Field(
         default_factory=list,
         description="List of {user_id, services} assignments"
@@ -113,7 +114,7 @@ class ClientBase(BaseModel):
     def clean_empty_optional_strings(cls, data: Any) -> Any:
         if isinstance(data, dict):
             nullable_fields = [
-                "email", "phone", "referred_by", "notes", "assigned_to",
+                "email", "phone", "referred_by", "auditor", "notes", "assigned_to",
                 "birthday", "date_of_incorporation", "client_type_label",
                 "address", "city", "state", "pincode",
                 "gstin", "pan", "gst_treatment", "place_of_supply",
@@ -183,6 +184,7 @@ class MasterClientForm(BaseModel):
     contact_persons: List[Any] = Field(default_factory=list)
     notes: Optional[str] = None
     referred_by: Optional[str] = None
+    auditor: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod

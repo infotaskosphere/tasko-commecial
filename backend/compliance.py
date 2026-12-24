@@ -595,6 +595,8 @@ async def list_assignments(
     compliance_id: str,
     status:  Optional[str] = Query(None),
     search:  Optional[str] = Query(None),
+    referred_by: Optional[str] = Query(None),
+    auditor: Optional[str] = Query(None),
     page:    int           = Query(1, ge=1),
     limit:   int           = Query(200, le=1000),
     current_user: User     = Depends(check_module_permission("compliance", "view")),
@@ -615,8 +617,8 @@ async def list_assignments(
     query: dict = {"compliance_id": compliance_id}
     if status and status != "all":
         query["status"] = status
-    if search:
-        query["client_name"] = {"$regex": re.escape(search.strip()), "$options": "i"}
+    # search covers the client, who referred them and their auditor
+    filters = await _exchange.filter_by_party(compliance_id, query, search, referred_by, auditor)
 
     total = await db.compliance_assignments.count_documents(query)
     skip  = (page - 1) * limit
@@ -628,8 +630,10 @@ async def list_assignments(
     if user_ids:
         users = await db.users.find({"id": {"$in": user_ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(500)
         user_map = {u["id"]: u["full_name"] for u in users}
+    parties = await _exchange.parties_for(items)
     for a in items:
         a["assigned_to_name"] = user_map.get(a.get("assigned_to", ""), "")
+        a.update(parties[a["id"]])
 
     # Self-heal any legacy/stale records with a missing or blank client_name —
     # re-resolve from the clients collection (by client_id) and persist the
@@ -649,7 +653,7 @@ async def list_assignments(
                     {"id": a["id"]}, {"$set": {"client_name": fixed_name, "updated_at": _now()}}
                 )
 
-    return {"total": total, "page": page, "limit": limit, "items": items}
+    return {"total": total, "page": page, "limit": limit, "items": items, "filters": filters}
 
 
 @router.post("/{compliance_id}/assignments")
@@ -1102,7 +1106,7 @@ async def list_comments(
         users = await db.users.find({"id": {"$in": user_ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(200)
         user_map = {u["id"]: u["full_name"] for u in users}
     for c in comments:
-        c["author_name"] = user_map.get(c.get("author_id", ""), "Unknown")
+        c["author_name"] = user_map.get(c.get("author_id", "")) or c.get("author_name") or "Unknown"
 
     return comments
 
@@ -1788,3 +1792,7 @@ async def delete_standalone_govt_fee(
     if res.deleted_count == 0:
         raise HTTPException(404, "Standalone govt fee not found")
     return {"ok": True}
+
+
+# Referred By / Auditor and the full-tracker workbook (registers /export-full and /import-full on this router).
+from backend import compliance_exchange as _exchange  # noqa: E402
