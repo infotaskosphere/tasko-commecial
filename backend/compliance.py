@@ -153,7 +153,7 @@ class BulkAssignRequest(BaseModel):
 
 
 class AssignmentUpdate(BaseModel):
-    status:        str
+    status:        Optional[str] = None   # None = keep the status (e.g. only reassigning)
     notes:         Optional[str] = None
     assigned_to:   Optional[str] = None
     applicability: Optional[bool] = None   # True = applicable, False = not applicable
@@ -850,14 +850,14 @@ async def update_single_assignment(
             if allowed_cats is not None and cm_doc.get("category") not in allowed_cats:
                 raise HTTPException(403, "You are not authorised to update this compliance item")
 
-    if data.status not in STATUSES:
+    if data.status is not None and data.status not in STATUSES:
         raise HTTPException(400, f"Invalid status. Use: {STATUSES}")
 
     upd: dict = {
-        "status":     data.status,
         "updated_at": _now(),
         "updated_by": current_user.id,
     }
+    if data.status        is not None: upd["status"]        = data.status
     if data.notes         is not None: upd["notes"]         = data.notes
     if data.assigned_to   is not None: upd["assigned_to"]   = data.assigned_to
     if data.applicability is not None: upd["applicability"] = bool(data.applicability)

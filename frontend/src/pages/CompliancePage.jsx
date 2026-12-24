@@ -54,6 +54,16 @@ const STATUS_CFG = {
 };
 const STATUSES   = ['not_started','in_progress','completed','filed','na'];
 const CATEGORIES = ['ROC','GST','ITR','TDS','AUDIT','PF_ESIC','PT','OTHER'];
+
+// Staff of the department that handles a compliance category (Income Tax is the "IT" department).
+// With no such department, or nobody in it, everyone is offered.
+function departmentStaff(users, category) {
+  const cat = String(category||'').toUpperCase();
+  const code = cat==='ITR' ? 'IT' : cat;
+  const active = (users||[]).filter(u=>u.is_active!==false);
+  const own = active.filter(u=>(u.departments||[]).some(d=>String(currentDepartments().toCode(d)).toUpperCase()===code));
+  return own.length ? own : active;
+}
 const FREQUENCIES = [
   {value:'monthly',    label:'Monthly'    },
   {value:'quarterly',  label:'Quarterly'  },
@@ -1416,6 +1426,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
   const[editingReimb,setEditingReimb]=useState(null); // {id, amount}
 
   const userMap=useMemo(()=>{const m={};(allUsers||[]).forEach(u=>{m[u.id]=u.full_name;});return m;},[allUsers]);
+  const assignable=departmentStaff(allUsers,compliance.category);
 
   const openCommentPopup=useCallback(async(a)=>{
     setCommentPopup({assignmentId:a.id,clientId:a.client_id,clientName:a.client_name});
@@ -1524,6 +1535,13 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
     setOpenDropdown(null);
     try{await api.patch(`/compliance/${compliance.id}/assignments/${id}`,{status:newStatus});}
     catch{toast.error('Update failed');fetchItems();}
+  };
+
+  const assignUser=async(id,userId)=>{
+    const name=userMap[userId]||'';
+    setItems(prev=>prev.map(a=>a.id===id?{...a,assigned_to:userId,assigned_to_name:name}:a));
+    try{await api.patch(`/compliance/${compliance.id}/assignments/${id}`,{assigned_to:userId});toast.success(name?`Assigned to ${name}`:'Assignment removed');}
+    catch(e){toast.error(e?.response?.data?.detail||'Could not assign');fetchItems();}
   };
 
   const saveNote=async(id,note)=>{
@@ -1879,7 +1897,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
         {/* Table */}
         <div className="flex-1 overflow-auto" style={{scrollbarWidth:'thin'}}>
           <div className="sticky top-0 z-10 grid px-4 py-2.5 gap-2 text-[10px] font-bold uppercase tracking-wider border-b whitespace-nowrap"
-            style={{gridTemplateColumns:'36px 44px minmax(220px,1fr) 120px 110px 100px 100px 100px 100px 150px 44px 76px 36px',backgroundColor:isDark?D.raised:'#f8fafc',color:isDark?D.dimmer:'#94a3b8',borderColor:isDark?D.border:'#e2e8f0'}}>
+            style={{gridTemplateColumns:'36px 44px minmax(220px,1fr) 120px 140px 100px 100px 100px 100px 150px 44px 76px 36px',backgroundColor:isDark?D.raised:'#f8fafc',color:isDark?D.dimmer:'#94a3b8',borderColor:isDark?D.border:'#e2e8f0'}}>
             <div className="flex items-center justify-center">
               <button onClick={()=>allSelected?setSelectedIds(new Set()):setSelectedIds(new Set(items.map(a=>a.id)))}
                 className="w-4 h-4 rounded border-2 flex items-center justify-center"
@@ -1921,7 +1939,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
                 return(
                   <motion.div key={a.id}
                     className="group grid px-4 py-2.5 items-center gap-2 transition-colors"
-                    style={{gridTemplateColumns:'36px 44px minmax(220px,1fr) 120px 110px 100px 100px 100px 100px 150px 44px 76px 36px',backgroundColor:isSel?(isDark?'rgba(59,130,246,0.06)':'#eff6ff'):a.status==='filed'?(isDark?'rgba(31,175,90,0.10)':'#f0fdf4'):'transparent',borderLeft:a.status==='filed'?'3px solid #1FAF5A':'3px solid transparent'}}
+                    style={{gridTemplateColumns:'36px 44px minmax(220px,1fr) 120px 140px 100px 100px 100px 100px 150px 44px 76px 36px',backgroundColor:isSel?(isDark?'rgba(59,130,246,0.06)':'#eff6ff'):a.status==='filed'?(isDark?'rgba(31,175,90,0.10)':'#f0fdf4'):'transparent',borderLeft:a.status==='filed'?'3px solid #1FAF5A':'3px solid transparent'}}
                     whileHover={{backgroundColor:a.status==='filed'?(isDark?'rgba(31,175,90,0.14)':'#dcfce7'):(isDark?'rgba(255,255,255,0.03)':'#fafafa')}}>
                     <div className="flex items-center justify-center">
                       <button onClick={()=>setSelectedIds(prev=>{const s=new Set(prev);isSel?s.delete(a.id):s.add(a.id);return s;})}
@@ -1948,8 +1966,14 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
                         )}
                       </AnimatePresence>
                     </div>
-                    <div className="min-w-0 flex-shrink-0">
-                      <p className="text-xs truncate" style={{color:isDark?D.muted:'#64748b'}}>{a.assigned_to_name||userMap[a.assigned_to]||'—'}</p>
+                    <div className="min-w-0 flex-shrink-0" onClick={e=>e.stopPropagation()}>
+                      <select value={a.assigned_to||''} onChange={e=>assignUser(a.id,e.target.value)} aria-label={`Assign ${a.client_name||'client'}`}
+                        className="w-full text-xs border rounded-lg px-1.5 py-1 truncate focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        style={{backgroundColor:isDark?D.raised:'#fff',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.text:'#334155'}}>
+                        <option value="">Unassigned</option>
+                        {a.assigned_to&&!assignable.some(u=>u.id===a.assigned_to)&&<option value={a.assigned_to}>{a.assigned_to_name||userMap[a.assigned_to]||'Assigned'}</option>}
+                        {assignable.map(u=><option key={u.id} value={u.id}>{u.full_name}</option>)}
+                      </select>
                     </div>
                     <div className="min-w-0 flex-shrink-0">
                       {/* Auto-set by the backend the day both Govt Fee + SRN are
