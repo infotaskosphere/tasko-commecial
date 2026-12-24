@@ -6,6 +6,8 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/dashboard_ops.py via backend.server_modules.routes.load_into().
 """
+from backend.score_card import licensee_scope
+from backend.task_visibility import task_query
 from backend.compliance_due_feed import compliance_due_entries
 from backend.dependencies import check_permission
 from backend.dependencies import db
@@ -129,20 +131,20 @@ async def get_dashboard_stats(current_user: User = Depends(get_current_user)):
 
 async def _get_dashboard_stats_impl(current_user: User = Depends(get_current_user)):
         now = datetime.now(IST)
-        task_query = {}
-        if current_user.role != "admin":
+        shared_with, team_ids = [], []
+        see_all = current_user.role == "admin"
+        if not see_all:
             permissions = get_user_permissions(current_user)
-            if not permissions.get("can_view_all_tasks", False):
-                allowed_users = permissions.get("view_other_tasks", []) or []
+            see_all = permissions.get("can_view_all_tasks", False)
+            if not see_all:
+                shared_with = permissions.get("view_other_tasks", []) or []
                 if current_user.role == "manager":
                     team_ids = await get_team_user_ids(current_user.id)
-                    allowed_users = list(set(allowed_users + team_ids))
-                task_query["$or"] = [
-                    {"assigned_to": current_user.id},
-                    {"sub_assignees": current_user.id},
-                    {"created_by": current_user.id},
-                    {"assigned_to": {"$in": allowed_users}},
-                ]
+
+        async def _visible_tasks(fields):
+            async with licensee_scope(current_user) as companies:
+                query = task_query(current_user, companies, shared_with, team_ids, everything=see_all)
+                return await db.tasks.find(query, fields).to_list(length=None)
 
         # PERF FIX: these six queries are independent of one another (none depends
         # on another's result), but were previously awaited one-at-a-time in series
@@ -172,10 +174,10 @@ async def _get_dashboard_stats_impl(current_user: User = Depends(get_current_use
             due_dates,
             users_for_workload,
         ) = await asyncio.gather(
-            db.tasks.find(task_query, {
+            _visible_tasks({
                 "_id": 0, "id": 1, "status": 1, "due_date": 1,
                 "assigned_to": 1, "sub_assignees": 1, "created_by": 1,
-            }).to_list(length=None),
+            }),
             db.dsc_register.find({}, {
                 "_id": 0, "id": 1, "holder_name": 1,
                 "certificate_number": 1, "expiry_date": 1,

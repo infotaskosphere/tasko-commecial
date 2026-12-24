@@ -7,6 +7,8 @@ object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/task_routes.py via backend.server_modules.routes.load_into().
 """
 from backend.data_scope import owner_ids_of
+from backend.score_card import licensee_scope
+from backend.task_visibility import task_query
 from backend.data_scope import scope_allows
 from backend.dependencies import assert_module_permission
 from backend.dependencies import assert_record_visibility
@@ -40,11 +42,22 @@ from io import BytesIO
 from io import StringIO
 from typing import Optional
 import csv
+import functools
 import uuid
 from backend.server import IST, api_router  # created in backend/server.py before route modules load
 from backend.upload_limits import read_upload
 from backend import dependencies as _dependencies
 from backend.tenant_runtime import platform_owner_company_ids, tenant_company_ids
+
+def _any_licensee_company(route):
+    """Let a route that names one task find it in any company of the licensee;
+    who may open or change it is still decided by the route itself."""
+    @functools.wraps(route)
+    async def wrapper(*args, **kwargs):
+        async with licensee_scope(kwargs.get("current_user") or args[-1]):
+            return await route(*args, **kwargs)
+    return wrapper
+
 
 async def _assert_task_tenant_references(current_user, assigned_to=None, sub_assignees=None, client_id=None):
     """Reject task relationships that point outside the authenticated licensee.
@@ -181,6 +194,7 @@ async def create_task(
 
 
 @api_router.get("/tasks/{task_id}/comments")
+@_any_licensee_company
 async def get_task_comments(
     task_id: str, current_user: User = Depends(get_current_user)
 ):
@@ -288,94 +302,86 @@ async def get_tasks(
     instead, for future adoption by list views that don't need the whole
     dataset client-side at once.
     """
-    query = {"type": {"$ne": "todo"}, "company_id": str(current_user.company_id)}
-    if current_user.role == "admin":
-        pass
-    else:
-        permissions = get_user_permissions(current_user)
-        allowed_users = permissions.get("view_other_tasks", []) or []
+    shared_with, team_ids = [], []
+    if current_user.role != "admin":
+        shared_with = get_user_permissions(current_user).get("view_other_tasks", []) or []
         if current_user.role == "manager":
             # Manager: Own + Team (same department)
             team_ids = await get_team_user_ids(current_user.id)
-            allowed_users = list(set(allowed_users + team_ids))
-        or_clauses = [
-            {"assigned_to": current_user.id},
-            {"sub_assignees": current_user.id},
-            {"created_by": current_user.id},
-        ]
-        if allowed_users:
-            or_clauses.append({"assigned_to": {"$in": allowed_users}})
-            or_clauses.append({"created_by": {"$in": allowed_users}})
-        query["$or"] = or_clauses
 
-    total = None
-    if page is not None:
-        page_size = page_size or 100
-        total = await db.tasks.count_documents(query)
-        skip = (page - 1) * page_size
-        tasks = (
-            await db.tasks.find(query, {"_id": 0})
-            .sort("created_at", -1)
-            .skip(skip)
-            .limit(page_size)
-            .to_list(page_size)
-        )
-    else:
-        tasks = await db.tasks.find(query, {"_id": 0}).to_list(length=None)
+    async with licensee_scope(current_user) as companies:
+        query = {"type": {"$ne": "todo"}, **task_query(
+            current_user, companies, shared_with, team_ids, everything=current_user.role == "admin")}
 
-    user_ids = {
-        task.get("assigned_to") for task in tasks if task.get("assigned_to")
-    } | {task.get("created_by") for task in tasks if task.get("created_by")} | {
-        user_id
-        for task in tasks
-        for user_id in (task.get("sub_assignees") or [])
-        if user_id
-    }
-    users = await db.users.find(
-        {"id": {"$in": list(user_ids)}}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0}
-    ).to_list(length=None)
-    user_map = {u["id"]: u["full_name"] for u in users}
-    client_ids = {task.get("client_id") for task in tasks if task.get("client_id")}
-    visible_client_ids = set()
-    if client_ids:
-        visible_clients = await db.clients.find(
-            {"id": {"$in": list(client_ids)}}, {"_id": 0, "id": 1}
-        ).to_list(length=None)
-        visible_client_ids = {c["id"] for c in visible_clients if c.get("id")}
-    for task in tasks:
-        task["created_at"] = safe_dt(task.get("created_at"))
-        task["updated_at"] = safe_dt(task.get("updated_at"))
-        task["due_date"] = safe_dt(task.get("due_date"))
-        if task.get("assigned_to") and task["assigned_to"] not in user_map:
-            # Hide stale/cross-tenant assignee references instead of treating a
-            # licensee identity as a staff member in this workspace.
-            task["assigned_to"] = None
-        task["assigned_to_name"] = user_map.get(task.get("assigned_to"), "Unassigned")
-        task["created_by_name"] = user_map.get(task.get("created_by"), "Unknown")
-        if not isinstance(task.get("sub_assignees"), list):
-            task["sub_assignees"] = []
+        total = None
+        if page is not None:
+            page_size = page_size or 100
+            total = await db.tasks.count_documents(query)
+            skip = (page - 1) * page_size
+            tasks = (
+                await db.tasks.find(query, {"_id": 0})
+                .sort("created_at", -1)
+                .skip(skip)
+                .limit(page_size)
+                .to_list(page_size)
+            )
         else:
-            task["sub_assignees"] = [
-                user_id for user_id in task["sub_assignees"] if user_id in user_map
-            ]
-        if task.get("client_id") and task["client_id"] not in visible_client_ids:
-            task["client_id"] = None
-        if not isinstance(task.get("comments"), list):
-            task["comments"] = []
+            tasks = await db.tasks.find(query, {"_id": 0}).to_list(length=None)
 
-    if page is not None:
-        return {
-            "tasks": tasks,
-            "total": total,
-            "page": page,
-            "page_size": page_size,
-            "total_pages": max(1, -(-total // page_size)),
+        user_ids = {
+            task.get("assigned_to") for task in tasks if task.get("assigned_to")
+        } | {task.get("created_by") for task in tasks if task.get("created_by")} | {
+            user_id
+            for task in tasks
+            for user_id in (task.get("sub_assignees") or [])
+            if user_id
         }
-    return tasks
+        users = await db.users.find(
+            {"id": {"$in": list(user_ids)}}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0}
+        ).to_list(length=None)
+        user_map = {u["id"]: u["full_name"] for u in users}
+        client_ids = {task.get("client_id") for task in tasks if task.get("client_id")}
+        visible_client_ids = set()
+        if client_ids:
+            visible_clients = await db.clients.find(
+                {"id": {"$in": list(client_ids)}}, {"_id": 0, "id": 1}
+            ).to_list(length=None)
+            visible_client_ids = {c["id"] for c in visible_clients if c.get("id")}
+        for task in tasks:
+            task["created_at"] = safe_dt(task.get("created_at"))
+            task["updated_at"] = safe_dt(task.get("updated_at"))
+            task["due_date"] = safe_dt(task.get("due_date"))
+            if task.get("assigned_to") and task["assigned_to"] not in user_map:
+                # Hide stale/cross-tenant assignee references instead of treating a
+                # licensee identity as a staff member in this workspace.
+                task["assigned_to"] = None
+            task["assigned_to_name"] = user_map.get(task.get("assigned_to"), "Unassigned")
+            task["created_by_name"] = user_map.get(task.get("created_by"), "Unknown")
+            if not isinstance(task.get("sub_assignees"), list):
+                task["sub_assignees"] = []
+            else:
+                task["sub_assignees"] = [
+                    user_id for user_id in task["sub_assignees"] if user_id in user_map
+                ]
+            if task.get("client_id") and task["client_id"] not in visible_client_ids:
+                task["client_id"] = None
+            if not isinstance(task.get("comments"), list):
+                task["comments"] = []
+
+        if page is not None:
+            return {
+                "tasks": tasks,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": max(1, -(-total // page_size)),
+            }
+        return tasks
 
 
 
 @api_router.get("/tasks/{task_id}/detail")
+@_any_licensee_company
 async def get_task_detail(task_id: str, current_user: User = Depends(get_current_user)):
     task = await db.tasks.find_one({"id": task_id}, {"_id": 0})
     if not task:
@@ -455,6 +461,7 @@ async def get_task_detail(task_id: str, current_user: User = Depends(get_current
 
 
 @api_router.get("/tasks/{task_id}", response_model=Task)
+@_any_licensee_company
 async def get_task(
     task_id: str, current_user: User = Depends(check_module_permission("tasks", "view"))
 ):
@@ -501,6 +508,7 @@ async def get_task(
 
 
 @api_router.api_route("/tasks/{task_id}", methods=["PATCH", "PUT"], response_model=Task)
+@_any_licensee_company
 async def patch_task(
     task_id: str,
     updates: dict,
@@ -623,6 +631,7 @@ async def delete_all_tasks(
 
 
 @api_router.delete("/tasks/{task_id}")
+@_any_licensee_company
 async def delete_task(task_id: str, current_user: User = Depends(get_current_user)):
     existing = await db.tasks.find_one({"id": task_id}, {"_id": 0})
     if not existing:
@@ -655,6 +664,7 @@ async def delete_task(task_id: str, current_user: User = Depends(get_current_use
 
 
 @api_router.post("/tasks/{task_id}/comments")
+@_any_licensee_company
 async def add_task_comment(
     task_id: str, comment_data: dict, current_user: User = Depends(get_current_user)
 ):
@@ -684,6 +694,7 @@ async def add_task_comment(
 # EXPORT TASK AUDIT LOG PDF
 # =========================================================
 @api_router.get("/tasks/{task_id}/export-log-pdf")
+@_any_licensee_company
 async def export_task_log_pdf(
     task_id: str, current_user: User = Depends(check_permission("can_view_audit_logs"))
 ):
