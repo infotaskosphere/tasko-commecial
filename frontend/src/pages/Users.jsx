@@ -14,6 +14,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import api from '@/lib/api';
+import { BACKEND_BASE_URL } from '@/lib/api';
 import { formatClock12 } from '@/lib/clock12';
 import UserImportDialog from '@/components/UserImportDialog';
 import { normalizeCompanies } from "@/lib/companies";
@@ -985,15 +986,16 @@ function IdentixDevicesTab() {
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: '6px 12px', fontSize: 13 }}>
               {[
-                ['Server Address', 'api.taskosphere.com'],
-                ['Port', '443'],
-                ['ADMS', 'Enable / ON'],
+                ['Server Mode', 'ADMS'],
+                ['Enable Domain Name', 'ON'],
+                ['Server Address', BACKEND_BASE_URL],
+                ['Enable Proxy Server', 'OFF'],
               ].map(([label, val]) => (
                 <React.Fragment key={label}>
                   <div style={{ color: '#64748b', fontWeight: 600 }}>{label}</div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <code style={{ background: '#e0f2fe', color: '#0c4a6e', padding: '2px 8px', borderRadius: 5, fontWeight: 700, fontSize: 13 }}>{val}</code>
-                    {val !== '(leave blank — not required)' && val !== 'Enable / ON' && (
+                    {val === BACKEND_BASE_URL && (
                       <button onClick={() => { navigator.clipboard.writeText(val); toast.success('Copied!'); }}
                         style={{ fontSize: 11, color: '#0284c7', background: 'none', border: '1px solid #bae6fd', borderRadius: 4, padding: '1px 7px', cursor: 'pointer' }}>
                         Copy
@@ -1004,8 +1006,7 @@ function IdentixDevicesTab() {
               ))}
             </div>
             <div style={{ marginTop: 12, padding: '8px 12px', background: '#fef9c3', border: '1px solid #fde047', borderRadius: 8, fontSize: 12, color: '#713f12', lineHeight: 1.6 }}>
-              <b>⚠️ Important:</b> Use <b>api.taskosphere.com</b> (not www.taskosphere.com) as the Server Address. The machine pushes attendance to <b>api.taskosphere.com/iclock/cdata</b> automatically.<br/><br/>
-              <b>Server Path:</b> Leave it <b>blank</b> — it is not needed on most Identix models.<br/><br/>
+              <b>⚠️ Important:</b> Leave the Ethernet / internet settings as they are. Only the cloud server settings above change, and the machine then sends attendance here instead of to any older server.<br/><br/>
               After saving, wait <b>1–2 minutes</b> then click <b>Check ADMS</b> — status turns <b>🟢 Online</b> once connected. Users pushed from software will appear on the machine within ~1 minute.
             </div>
           </div>
@@ -1363,10 +1364,18 @@ function IdentixEnrollmentTab() {
   const [filter,    setFilter]    = useState('all'); // 'all' | 'not_enrolled' | 'enrolled'
   const [syncingId, setSyncingId] = useState(null);
   const [thumbId,   setThumbId]   = useState(null);
+  const [staff,     setStaff]     = useState([]);
+  const [staffAt,   setStaffAt]   = useState(null);
+  const [fetching,  setFetching]  = useState(false);
 
   const load = async () => {
     setLoading(true);
-    try { const { data } = await api.get('/identix/users'); setUsers(data.users || []); }
+    try {
+      const [{ data }, machine] = await Promise.all([api.get('/identix/users'), api.get('/identix/machine-staff')]);
+      setUsers(data.users || []);
+      setStaff(machine.data.staff || []);
+      setStaffAt(machine.data.fetched_at);
+    }
     catch { toast.error('Failed to load enrollment data'); }
     finally { setLoading(false); }
   };
@@ -1382,6 +1391,27 @@ function IdentixEnrollmentTab() {
     } catch { toast.error('Failed to update'); }
     finally { setThumbId(null); }
   };
+
+  const getStaff = async () => {
+    setFetching(true);
+    try {
+      const { data } = await api.post('/identix/machine-staff/fetch');
+      toast.success(data.message);
+    }
+    catch (e) { toast.error(e?.response?.data?.detail || 'Could not ask the machine'); }
+    finally { setFetching(false); }
+  };
+
+  const setMachineId = async (userId, value) => {
+    try {
+      const { data } = await api.put(`/identix/users/${userId}/machine-id`, { identix_uid: value ? Number(value) : null });
+      toast.success(data.message);
+      load();
+    }
+    catch (e) { toast.error(e?.response?.data?.detail || 'Could not save the machine ID'); }
+  };
+
+  const linkedPins = new Set(users.map(u => Number(u.identix_uid)).filter(Boolean));
 
   const syncToDevice = async (userId, name) => {
     setSyncingId(userId);
@@ -1431,6 +1461,20 @@ function IdentixEnrollmentTab() {
         </div>
       </div>
 
+      {/* Staff already on the machine */}
+      <div style={{ marginBottom: 12, padding: '8px 14px', background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 8, fontSize: 12, color: '#0c4a6e', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <button onClick={getStaff} disabled={fetching}
+          style={{ padding: '5px 12px', background: COLORS.deepBlue, color: '#fff', border: 'none', borderRadius: 7, fontWeight: 600, fontSize: 12, cursor: fetching ? 'not-allowed' : 'pointer' }}>
+          Get staff from machine
+        </button>
+        <span style={{ flex: 1, minWidth: 220 }}>
+          {staffAt
+            ? `${staff.length} on the machine, ${staff.filter(s => !linkedPins.has(s.pin)).length} not linked yet. Matching names are linked for you; choose the rest under Machine ID.`
+            : 'The staff list arrives once the machine is connected. Get it before pushing anyone to the machine.'}
+        </span>
+        <button onClick={load} style={{ padding: '5px 10px', background: 'transparent', color: COLORS.mediumBlue, border: `1.5px solid ${COLORS.mediumBlue}`, borderRadius: 7, fontWeight: 600, fontSize: 12, cursor: 'pointer' }}>Refresh</button>
+      </div>
+
       {/* Summary bar */}
       {notEnrolledCount > 0 && (
         <div style={{ marginBottom: 12, padding: '8px 14px', background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: 8, fontSize: 12, color: '#9a3412', display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1442,7 +1486,7 @@ function IdentixEnrollmentTab() {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
             <tr style={{ background: '#f8fafc', borderBottom: `2px solid ${COLORS.border}` }}>
-              {['Name', 'Role / Dept', 'Device UID', 'Device Status', 'Fingerprint', 'Actions'].map(h => (
+              {['Name', 'Role / Dept', 'Machine ID', 'Device Status', 'Fingerprint', 'Actions'].map(h => (
                 <th key={h} style={{ textAlign: 'left', padding: '11px 14px', color: COLORS.slate, fontWeight: 600, fontSize: 12 }}>{h}</th>
               ))}
             </tr>
@@ -1466,7 +1510,19 @@ function IdentixEnrollmentTab() {
                   <div style={{ fontSize: 11, color: '#94a3b8' }}>{(u.departments || []).map(currentDepartments().label).join(', ') || '—'}</div>
                 </td>
                 <td style={{ padding: '10px 14px', color: COLORS.slate, fontFamily: 'monospace' }}>
-                  {u.identix_uid ?? <span style={{ color: '#94a3b8' }}>Not assigned</span>}
+                  {staff.length ? (
+                    <select value={u.identix_uid ?? ''} onChange={e => setMachineId(u.id, e.target.value)} style={{ ...inputStyleIdentix, width: 190 }}>
+                      <option value="">Not linked</option>
+                      {u.identix_uid && !staff.some(s => s.pin === Number(u.identix_uid)) && <option value={u.identix_uid}>{u.identix_uid}</option>}
+                      {staff.filter(s => s.pin === Number(u.identix_uid) || !linkedPins.has(s.pin)).map(s => (
+                        <option key={s.pin} value={s.pin}>{s.pin} · {s.name || 'No name'}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input type="number" min="1" key={u.identix_uid ?? 'none'} defaultValue={u.identix_uid ?? ''} placeholder="Type ID"
+                      onBlur={e => { if (e.target.value !== String(u.identix_uid ?? '')) setMachineId(u.id, e.target.value); }}
+                      style={{ ...inputStyleIdentix, width: 100 }} />
+                  )}
                 </td>
                 <td style={{ padding: '10px 14px' }}>
                   {pill(u.identix_enrolled ? '#d1fae5' : '#fee2e2', u.identix_enrolled ? '#065f46' : '#991b1b', u.identix_enrolled ? 'Synced' : 'Not Synced')}

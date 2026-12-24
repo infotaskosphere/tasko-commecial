@@ -51,8 +51,18 @@ from pydantic import BaseModel
 logger = logging.getLogger("identix")
 
 from backend.attendance_rules import is_late_punch_in
+from backend import identix_machine_staff as machine_staff
 from backend.dependencies import db, get_current_user, require_admin
 from backend.models import User
+from backend.tenant_runtime import (
+    reset_authenticated_company,
+    reset_authenticated_tenant_database,
+    reset_tenant_company_ids,
+    set_authenticated_company,
+    set_authenticated_tenant_database,
+    set_tenant_company_ids,
+    tenant_company_ids,
+)
 
 identix_router = APIRouter()
 
@@ -442,14 +452,11 @@ async def sync_user_to_identix_devices(user_doc: dict):
             return
 
         identix_uid = user_doc.get("identix_uid")
+        if not identix_uid and await machine_staff.unread_machine(db):
+            logger.info("Not giving a machine ID yet: the machine's staff list has not been read")
+            return
         if not identix_uid:
-            counter = await db.counters.find_one_and_update(
-                {"_id": "identix_uid"},
-                {"$inc": {"seq": 1}},
-                upsert=True,
-                return_document=True,
-            )
-            identix_uid = counter.get("seq", 1)
+            identix_uid = await machine_staff.next_machine_id(db)
             await db.users.update_one(
                 {"id": user_doc["id"]},
                 {"$set": {
@@ -702,6 +709,7 @@ async def _find_identix_user(device_user_id: str) -> Optional[dict]:
         "full_name": 1,
         "departments": 1,
         "identix_uid": 1,
+        "company_id": 1,
         "punch_in_time": 1,
         "grace_time": 1,
         "punch_out_time": 1,
@@ -781,7 +789,18 @@ async def _store_machine_raw_punch(
         raise
 
 
-async def _mirror_machine_punch(
+async def _mirror_machine_punch(*, user: dict, **punch) -> bool:
+    """File a punch under the person's own company when this licensee has several."""
+    company = str(user.get("company_id") or "").strip()
+    token = set_authenticated_company(company) if company and company in tenant_company_ids() else None
+    try:
+        return await _mirror_punch_in_company(user=user, **punch)
+    finally:
+        if token is not None:
+            reset_authenticated_company(token)
+
+
+async def _mirror_punch_in_company(
     *,
     user: dict,
     punch_time_raw: str,
@@ -1084,6 +1103,9 @@ async def sync_users_to_device(
     if not sn:
         raise HTTPException(status_code=400, detail="Device has no serial number configured")
 
+    if any(not u.get("identix_uid") for u in all_users):
+        await _require_machine_staff_read()
+
     batch_id = str(uuid.uuid4())
     queued = 0
     failed = 0
@@ -1093,13 +1115,7 @@ async def sync_users_to_device(
             identix_uid = u.get("identix_uid")
             # Auto-assign a UID if user doesn't have one yet
             if not identix_uid:
-                counter = await db.counters.find_one_and_update(
-                    {"_id": "identix_uid"},
-                    {"$inc": {"seq": 1}},
-                    upsert=True,
-                    return_document=True,
-                )
-                identix_uid = counter.get("seq", 1)
+                identix_uid = await machine_staff.next_machine_id(db)
                 await db.users.update_one(
                     {"id": u["id"]},
                     {"$set": {
@@ -1505,6 +1521,94 @@ async def get_identix_users(current_user: User = Depends(require_admin())):
     return {"users": users}
 
 
+async def _require_machine_staff_read():
+    machine = await machine_staff.unread_machine(db)
+    if machine:
+        raise HTTPException(
+            status_code=409,
+            detail=f"OneNexa has not read the staff list from {machine} yet. Press 'Get staff from machine' "
+                   "first, so new IDs do not overwrite people already on it.",
+        )
+
+
+async def _link_machine_id(user_id: str, pin: int):
+    """Give a person the ID they already have on the machine, and file the
+    punches that arrived before the two were linked."""
+    await db.users.update_one(
+        {"id": user_id},
+        {"$set": {"identix_uid": pin, "identix_enrolled": True,
+                  "identix_last_sync_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    user = await _find_identix_user(str(pin))
+    if not user:
+        return
+    devices = await db.identix_devices.find({}, {"_id": 0, "serial_number": 1}).to_list(50)
+    waiting = await db.identix_attendance.find({
+        "device_user_id": str(pin),
+        "user_id": None,
+        "device_serial": {"$in": [_normalize_serial_number(d.get("serial_number")) for d in devices]},
+    }).to_list(2000)
+    for punch in sorted(waiting, key=lambda row: str(row.get("punch_time"))):
+        await db.identix_attendance.update_one(
+            {"event_id": punch.get("event_id")},
+            {"$set": {"user_id": user["id"], "user_name": user.get("full_name")}},
+        )
+        await _mirror_machine_punch(
+            user=user, punch_time_raw=punch["punch_time"], punch_type=punch["punch_type"],
+            source="machine_push", device_name=punch.get("device_name"),
+            device_serial=punch.get("device_serial"), event_id=punch.get("event_id"),
+        )
+
+
+class MachineIdLink(BaseModel):
+    identix_uid: Optional[int] = None
+
+
+@identix_router.get("/machine-staff")
+async def get_machine_staff(current_user: User = Depends(require_admin())):
+    devices = await db.identix_devices.find(
+        {}, {"_id": 0, "id": 1, "name": 1, "machine_users": 1, "machine_users_fetched_at": 1}
+    ).to_list(50)
+    rows = {}
+    for device in devices:
+        for row in device.get("machine_users") or []:
+            rows.setdefault(row["pin"], {"pin": row["pin"], "name": row.get("name", "")})
+    return {
+        "staff": [rows[pin] for pin in sorted(rows)],
+        "fetched_at": max((d.get("machine_users_fetched_at") or "" for d in devices), default="") or None,
+    }
+
+
+@identix_router.post("/machine-staff/fetch")
+async def fetch_machine_staff(current_user: User = Depends(require_admin())):
+    devices = await db.identix_devices.find({"is_active": True}, {"_id": 0, "serial_number": 1}).to_list(50)
+    serials = [_normalize_serial_number(d.get("serial_number")) for d in devices if d.get("serial_number")]
+    if not serials:
+        raise HTTPException(status_code=400, detail="Add the machine with its serial number first.")
+    for sn in serials:
+        await machine_staff.queue_staff_query(db, sn, _next_seq_id)
+    return {"message": "Asked the machine for its staff list. It answers within a minute once connected."}
+
+
+@identix_router.put("/users/{user_id}/machine-id")
+async def set_machine_id(user_id: str, payload: MachineIdLink, current_user: User = Depends(require_admin())):
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    pin = payload.identix_uid
+    if pin is None:
+        await db.users.update_one({"id": user_id}, {"$set": {"identix_uid": None, "identix_enrolled": False}})
+        return {"message": "Machine ID removed"}
+    if pin <= 0:
+        raise HTTPException(status_code=400, detail="Machine ID must be a positive number")
+    holder = await db.users.find_one(
+        {"identix_uid": {"$in": [pin, str(pin)]}, "id": {"$ne": user_id}}, {"_id": 0, "full_name": 1})
+    if holder:
+        raise HTTPException(status_code=409, detail=f"Machine ID {pin} already belongs to {holder.get('full_name')}")
+    await _link_machine_id(user_id, pin)
+    return {"message": f"Linked to machine ID {pin}"}
+
+
 @identix_router.post("/users/reconcile-fingerprints")
 async def reconcile_existing_fingerprints(
     current_user: User = Depends(require_admin()),
@@ -1556,13 +1660,8 @@ async def sync_single_user_to_devices(
 
     # Assign identix_uid if not set
     if not user.get("identix_uid"):
-        counter = await db.counters.find_one_and_update(
-            {"_id": "identix_uid"},
-            {"$inc": {"seq": 1}},
-            upsert=True,
-            return_document=True,
-        )
-        identix_uid = counter.get("seq", 1)
+        await _require_machine_staff_read()
+        identix_uid = await machine_staff.next_machine_id(db)
         await db.users.update_one(
             {"id": user_id},
             {"$set": {"identix_uid": identix_uid}},
@@ -1642,6 +1741,13 @@ async def _mark_device_online(sn: str):
         }},
     )
     logger.info(f"✅ Device {canonical} marked online (received SN={sn!r})")
+
+    asked = await db.identix_devices.update_one(
+        {**device_filter, "machine_users_requested_at": {"$exists": False}},
+        {"$set": {"machine_users_requested_at": now}},
+    )
+    if asked.modified_count:
+        await machine_staff.queue_staff_query(db, canonical, _next_seq_id)
 
     # Existing employees may already have fingerprints on the machine from
     # before Taskosphere started listening for EnrollFP/ChgFP events. Trigger
@@ -1986,6 +2092,15 @@ async def _iclock_cdata_unguarded(request: Request):
         # not mistaken for attendance rows.
         fingerprint_events = await _process_fingerprint_uploads(sn, raw, params)
 
+        staff = machine_staff.parse_user_lines(raw, params.get("table", ""))
+        if staff and device:
+            rows = await machine_staff.save_machine_users(db, device, staff)
+            for person, pin in machine_staff.exact_matches(rows, await machine_staff.people(db)):
+                await _link_machine_id(person["id"], pin)
+            if not re.search(r"(?m)^\s*\d+\t\d{4}-\d{2}-\d{2} ", raw):
+                logger.info(f"Identix staff list received | SN={sn} | rows={len(staff)}")
+                return f"OK: {len(staff)}\n"
+
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
         logger.info(
             f"✅ Identix push received | SN={sn} | lines={len(lines)} | params={params}"
@@ -2241,6 +2356,11 @@ async def _iclock_devicecmd_unguarded(request: Request):
             )
             if matching:
                 success = str(return_code).strip() == "0"
+                if success and matching.get("cmd_str") == machine_staff.QUERY_COMMAND:
+                    await db.identix_devices.update_one(
+                        {"serial_number": sn},
+                        {"$set": {"machine_users_fetched_at": datetime.now(timezone.utc).isoformat()}},
+                    )
                 await db.identix_cmd_queue.update_one(
                     {"cmd_id": matching["cmd_id"]},
                     {"$set": {
@@ -2339,39 +2459,86 @@ async def _iclock_devicecmd_unguarded(request: Request):
 # that belongs to exactly one company, and everything it reads or writes runs
 # inside that company's tenant scope.
 
-async def _registered_push_device(request: Request) -> Optional[dict]:
+async def _licensee_databases() -> list[tuple[str, str]]:
+    """(customer id, database name) of every licensee that has its own database."""
+    from backend.dependencies import _raw_db
+    from backend.tenant_database_manager import tenant_database_for_customer
+
+    customers = await _raw_db.commercial_license_customers.find(
+        {}, {"_id": 0, "id": 1, "tenant_database_name": 1, "tenant_database_status": 1}
+    ).to_list(1000)
+    found = []
+    for customer in customers:
+        name = tenant_database_for_customer(customer.get("id"), customer)
+        if name:
+            found.append((str(customer["id"]), name))
+    return found
+
+
+async def _devices_with_serial(sn: str) -> list[tuple[dict, Optional[str], Optional[str]]]:
+    """Every registration of a serial as (device, customer id, database name).
+
+    A licensee adds its machine while signed in, so the record sits in that
+    licensee's own database; the shared database holds the rest.
+    """
     from backend.dependencies import _raw_db
 
+    client = getattr(db, "_mongo_client", None)
+    places = [(None, None, _raw_db)]
+    if client is not None:
+        places += [(customer, name, client[name]) for customer, name in await _licensee_databases()]
+    projection = {"_id": 0, "id": 1, "serial_number": 1, "company_id": 1, "is_active": 1, "name": 1}
+    pattern = {"$regex": f"^\\s*{re.escape(sn)}\\s*$", "$options": "i"}
+    found = []
+    for customer, name, database in places:
+        rows = await database["identix_devices"].find({"serial_number": pattern}, projection).to_list(5)
+        found += [(row, customer, name) for row in rows]
+    return found
+
+
+async def _registered_push_device(request: Request) -> Optional[tuple[dict, Optional[str], Optional[str]]]:
     sn = _normalize_serial_number(
         request.query_params.get("SN") or request.query_params.get("sn") or ""
     )
     if not sn:
         return None
-    projection = {"_id": 0, "id": 1, "serial_number": 1, "company_id": 1, "is_active": 1, "name": 1}
-    matches = await _raw_db.identix_devices.find({"serial_number": sn}, projection).to_list(5)
-    if not matches:
-        escaped = re.escape(sn)
-        matches = await _raw_db.identix_devices.find(
-            {"serial_number": {"$regex": f"^\\s*{escaped}\\s*$", "$options": "i"}}, projection
-        ).to_list(5)
     usable = [
-        device for device in matches
-        if device.get("is_active", True) is not False and str(device.get("company_id") or "").strip()
+        match for match in await _devices_with_serial(sn)
+        if match[0].get("is_active", True) is not False and str(match[0].get("company_id") or "").strip()
     ]
-    companies = {str(device["company_id"]).strip() for device in usable}
+    companies = {str(match[0]["company_id"]).strip() for match in usable}
     if len(companies) != 1:
         if len(companies) > 1:
             logger.error(f"⛔ ADMS serial SN={sn} is registered to more than one company; refusing it")
         return None
-    return usable[0]
+    # The licensee's own record wins over a leftover copy in the shared database.
+    return sorted(usable, key=lambda match: match[2] is None)[0]
+
+
+async def _licensee_company_set(customer_id: Optional[str], company_id: str) -> set[str]:
+    """All legal companies of the licensee that owns this machine."""
+    from backend.dependencies import _raw_db
+
+    customer = customer_id
+    if not customer:
+        company = await _raw_db.companies.find_one({"id": company_id}, {"_id": 0, "commercial_customer_id": 1})
+        customer = str((company or {}).get("commercial_customer_id") or "").strip()
+    if not customer:
+        return {company_id}
+    rows = await _raw_db.companies.find(
+        {"$or": [{"commercial_customer_id": customer}, {"id": customer}]},
+        {"_id": 0, "id": 1, "is_platform_owner_workspace": 1},
+    ).to_list(200)
+    return {company_id} | {
+        str(row["id"]) for row in rows if row.get("id") and row.get("is_platform_owner_workspace") is not True
+    }
 
 
 async def _serve_registered_device(request: Request, handler):
     from fastapi.responses import PlainTextResponse
-    from backend.tenant_runtime import reset_authenticated_company, set_authenticated_company
 
-    device = await _registered_push_device(request)
-    if not device:
+    match = await _registered_push_device(request)
+    if not match:
         logger.warning(
             "⛔ ADMS %s rejected: unregistered/inactive device SN=%r from %s",
             request.url.path,
@@ -2379,11 +2546,17 @@ async def _serve_registered_device(request: Request, handler):
             request.client.host if request.client else "unknown",
         )
         return PlainTextResponse("Unregistered device\n", status_code=403)
-    token = set_authenticated_company(str(device["company_id"]).strip())
+    device, customer_id, database_name = match
+    company_id = str(device["company_id"]).strip()
+    company_token = set_authenticated_company(company_id)
+    database_token = set_authenticated_tenant_database(database_name)
+    companies_token = set_tenant_company_ids(await _licensee_company_set(customer_id, company_id))
     try:
         return await handler(request)
     finally:
-        reset_authenticated_company(token)
+        reset_tenant_company_ids(companies_token)
+        reset_authenticated_tenant_database(database_token)
+        reset_authenticated_company(company_token)
 
 
 @identix_router.api_route("/iclock/getrequest", methods=["GET", "POST"])
@@ -2402,12 +2575,10 @@ async def iclock_devicecmd(request: Request):
 
 
 async def _serial_registered_elsewhere(serial_number: str, own_company_id: str, exclude_device_id: Optional[str] = None) -> bool:
-    from backend.dependencies import _raw_db
-
     sn = _normalize_serial_number(serial_number)
     if not sn:
         return False
-    query: dict = {"serial_number": sn, "company_id": {"$ne": own_company_id}}
-    if exclude_device_id:
-        query["id"] = {"$ne": exclude_device_id}
-    return bool(await _raw_db.identix_devices.find_one(query, {"_id": 1}))
+    return any(
+        str(device.get("company_id") or "") != own_company_id and device.get("id") != exclude_device_id
+        for device, _customer, _name in await _devices_with_serial(sn)
+    )
