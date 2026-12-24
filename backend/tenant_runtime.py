@@ -229,6 +229,9 @@ OFFICE_COLLECTIONS = frozenset({
     "client_activities", "client_discussions", "client_drive_visibility",
     "compliances", "compliance_records", "compliance_masters", "compliance_assignments", "compliance_comments",
     "trademark_sphere", "trademark_sphere_reminders", "roc_companies", "roc_documents",
+    # Team Activity: staff computers are filed under whichever company of the firm they belong to
+    "desktop_agents", "desktop_activity", "desktop_productivity", "desktop_dsc", "desktop_usb", "desktop_health",
+    "desktop_browser", "desktop_screenshots", "desktop_commands", "desktop_consents",
     "attendance", "identix_attendance", "leaves", "holidays", "notifications", "activity_logs", "staff_activity",
 })
 _current_office_company_ids: ContextVar[frozenset[str]] = ContextVar(
@@ -251,6 +254,10 @@ def _office_ids(collection_name: str | None) -> frozenset[str]:
     if collection_name not in OFFICE_COLLECTIONS or not ids:
         return frozenset()
     return ids | _tenant_allowed_ids()
+
+
+def office_company_ids() -> frozenset[str]:
+    return _current_office_company_ids.get()
 
 
 def tenant_company_ids() -> frozenset[str]:

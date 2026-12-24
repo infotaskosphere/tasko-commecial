@@ -27,7 +27,7 @@ import uuid
 
 from backend.dependencies import get_current_user, get_db, admin_required, db
 from backend.models import User
-from backend.tenant_runtime import enforce_company_value
+from backend.tenant_runtime import enforce_company_value, office_company_ids
 from backend.platform_owner import is_platform_owner
 from backend.commercial_user_company_scope import _scope_user_query
 from pydantic import BaseModel, Field, ConfigDict
@@ -113,7 +113,7 @@ async def _desktop_scope_query(current_user: User, extra: Optional[dict] = None)
     user_ids = [str(row.get("id")) for row in users if row.get("id")]
     scope = {
         "$or": [
-            {"company_id": company_id},
+            {"company_id": {"$in": sorted({company_id, *office_company_ids()})}},
             {
                 "company_id": {"$in": [None, ""]},
                 "user_id": {"$in": user_ids},

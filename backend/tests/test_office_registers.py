@@ -37,3 +37,28 @@ def test_switches_the_admin_ticked_are_kept():
     assert out["can_view_all_tasks"] and out["can_edit_dsc"] and out["can_assign_tasks"]
     assert out["can_delete_data"] is False
     assert out["can_access_finix"] is False  # not licensed: still capped
+
+
+@pytest.mark.asyncio
+async def test_team_activity_shows_the_computers_of_every_company_of_the_firm(monkeypatch):
+    mongomock_motor = pytest.importorskip("mongomock_motor")
+    from types import SimpleNamespace
+
+    from backend import desktop_agent
+
+    raw = mongomock_motor.AsyncMongoMockClient()["agents"]
+    await raw.users.insert_one({"id": "u1"})
+    await raw.desktop_agents.insert_many([{"agent_id": a, "company_id": c, "user_id": "u1"}
+                                          for a, c in (("a", "main"), ("b", "second"), ("c", "stranger"))])
+    agents = tr.TenantAwareCollection(raw.desktop_agents, "desktop_agents")
+    monkeypatch.setattr(desktop_agent, "db", SimpleNamespace(users=raw.users))
+    monkeypatch.setattr(desktop_agent, "is_platform_owner", lambda user: False)
+    monkeypatch.setattr(desktop_agent, "_scope_user_query", lambda q: q)
+    company = tr.set_authenticated_company("main")
+    office = tr.set_office_company_ids({"main", "second"})
+    try:
+        query = await desktop_agent._desktop_scope_query(SimpleNamespace(company_id="main", id="u1"))
+        assert {r["agent_id"] for r in await agents.find(query).to_list(10)} == {"a", "b"}
+    finally:
+        tr.reset_office_company_ids(office)
+        tr._current_company.reset(company)
