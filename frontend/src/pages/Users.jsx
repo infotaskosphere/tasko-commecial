@@ -132,9 +132,9 @@ const TRANSFER_OPTIONS = [
   { key: 'transfer_leads',     label: 'Leads',     desc: 'Sales leads & prospects',      icon: Target,          color: '#F97316', countKey: 'leads'     },
 ];
 
-// Many machine keypads cannot type "-", so on onenexa.in the machine is given the website's own
-// address; vercel.json passes its /iclock calls on to the server.
-const MACHINE_ADDRESS = /(^|\.)onenexa\.in$/.test(window.location.hostname) ? 'https://www.onenexa.in' : BACKEND_BASE_URL;
+// Many machine keypads cannot type "-", so on onenexa.in the machine is given the server's own
+// short address.
+const MACHINE_ADDRESS = /(^|\.)onenexa\.in$/.test(window.location.hostname) ? 'https://api.onenexa.in' : BACKEND_BASE_URL;
 
 // ── Identix helpers ───────────────────────────────────────────────────────────
 const fmtTime = (iso) => {
