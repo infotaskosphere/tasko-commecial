@@ -546,9 +546,9 @@ export default function InvoiceSettings({ open, onClose, companies = [], isDark 
             <div className="flex-1 overflow-hidden flex flex-col min-w-0">
 
               {/* Tab bar */}
-              <div className={`flex border-b flex-shrink-0 overflow-x-auto scrollbar-none ${D ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-white'}`}>
+              <div className={`onx-tabs flex border-b flex-shrink-0 overflow-x-auto scrollbar-none ${D ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-white'}`}>
                 {TABS.map(t => (
-                  <button key={t.id} onClick={() => setTab(t.id)}
+                  <button data-on={tab === t.id} key={t.id} onClick={() => setTab(t.id)}
                     className={[
                       'flex items-center gap-1.5 px-4 py-3 text-xs font-semibold border-b-2 transition-all whitespace-nowrap flex-shrink-0',
                       tab === t.id

@@ -933,9 +933,9 @@ function ReturnResults({ rid, focus, onBack, onNew, onDeleted, onOpenConnect, ba
 
       {/* tabs — scroll sideways on small screens */}
       <div className="sticky top-0 z-20 -mx-1 px-1 py-1 bg-slate-50/90 dark:bg-slate-900/90 backdrop-blur">
-        <div className="flex gap-1 overflow-x-auto no-scrollbar bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-1 shadow-sm">
+        <div className="onx-tabs flex gap-1 overflow-x-auto no-scrollbar bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-1 shadow-sm">
           {RESULT_TABS.map((t) => (
-            <button key={t.id} onClick={() => setTab(t.id)} className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${tab === t.id
+            <button data-on={tab === t.id} key={t.id} onClick={() => setTab(t.id)} className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${tab === t.id
               ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 dark:hover:text-slate-200'}`}>
               <t.icon className="h-3.5 w-3.5" />{t.label}
               {t.id === 'risk' && data && <span className={`ml-0.5 px-1.5 rounded-full text-[10px] ${tab === t.id ? 'bg-white/20' : SEV[data.risk.level]}`}>{data.risk.checks.length}</span>}

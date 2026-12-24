@@ -179,9 +179,9 @@ export default function Databridge() {
             <ExportResult result={result} onDone={() => { setResult(null); setView('tabs'); setTab('history'); changed(); }} onReopened={() => { setResult(null); setView('tabs'); changed(); }} />
           ) : (
             <>
-              <div role="group" aria-label="Databridge sections" className="flex flex-wrap border-b border-slate-200">
+              <div role="group" aria-label="Databridge sections" className="onx-tabs flex flex-wrap border-b border-slate-200">
                 {TABS.map(([id, label]) => (
-                  <button
+                  <button data-on={tab === id}
                     key={id} type="button" data-no-save="1" aria-pressed={tab === id} onClick={() => setTab(id)}
                     className={cx('-mb-px flex items-center gap-2 border-b-2 px-5 py-3 text-[13px] font-bold transition-colors',
                       tab === id ? 'border-[#1F6FB2] bg-white text-slate-900 shadow-[0_-2px_0_0_#1F6FB2_inset]' : 'border-transparent text-slate-500 hover:text-slate-800')}

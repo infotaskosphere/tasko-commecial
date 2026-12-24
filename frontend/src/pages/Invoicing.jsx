@@ -4642,9 +4642,9 @@ export const InvoiceForm = ({ open, onClose, editingInv, companies, clients, lea
               </div>
             </div>
           </div>
-          <div className={`flex w-full border-b ${isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-100 bg-white'}`}>
+          <div className={`onx-tabs flex w-full border-b ${isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-100 bg-white'}`}>
             {tabs.map(t => (
-              <button key={t.id} type="button" onClick={() => setActiveTab(t.id)}
+              <button data-on={activeTab === t.id} key={t.id} type="button" onClick={() => setActiveTab(t.id)}
                 className={`flex-1 flex items-center justify-center gap-2 px-2 py-3.5 text-xs font-semibold border-b-2 transition-all text-center min-h-[48px] h-full ${
                   activeTab === t.id
                     ? `border-blue-500 ${isDark ? 'text-blue-400 bg-blue-900/20' : 'text-blue-600 bg-blue-50/60'}`
@@ -7165,8 +7165,8 @@ const fetchAll = useCallback(async () => {
       )}
 
       {/* TABS FOR INVOICES VS OTHER DIRECT INCOME */}
-      <div className="flex border-b border-slate-200 dark:border-slate-700 space-x-1 mt-4">
-        <button
+      <div className="onx-tabs flex border-b border-slate-200 dark:border-slate-700 space-x-1 mt-4">
+        <button data-on={activeSubTab === 'invoices'}
           onClick={() => { setActiveSubTab('invoices'); setSearchInput(''); setSearchTerm(''); }}
           className={`px-5 py-2.5 text-sm font-bold border-b-2 transition-all flex items-center gap-2 ${
             activeSubTab === 'invoices'
@@ -7176,7 +7176,7 @@ const fetchAll = useCallback(async () => {
         >
           <Receipt className="h-4 w-4" /> Prepared Invoices ({invoices.length})
         </button>
-        <button
+        <button data-on={activeSubTab === 'other_income'}
           onClick={() => { setActiveSubTab('other_income'); setSearchInput(''); setSearchTerm(''); }}
           className={`px-5 py-2.5 text-sm font-bold border-b-2 transition-all flex items-center gap-2 ${
             activeSubTab === 'other_income'

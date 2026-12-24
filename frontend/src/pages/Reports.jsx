@@ -1217,9 +1217,9 @@ export default function Reports({ actionsTarget = null }) {
         )}
 
         {/* Tabs — below the header, same tab bar as the rest of the app */}
-        <div className={`mt-4 grid grid-flow-col auto-cols-fr rounded-2xl border overflow-hidden shadow-sm ${dark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+        <div className={`onx-tabs mt-4 grid grid-flow-col auto-cols-fr rounded-2xl border overflow-hidden shadow-sm ${dark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
           {tabs.map(tb=>(
-            <button key={tb.id} onClick={()=>setTab(tb.id)}
+            <button data-on={tab===tb.id} key={tb.id} onClick={()=>setTab(tb.id)}
               className={`flex items-center justify-center gap-2 h-11 px-3 text-sm font-semibold whitespace-nowrap transition-colors border-r last:border-r-0 ${dark ? 'border-slate-700' : 'border-slate-200'} ${
                 tab===tb.id ? 'text-white' : dark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-50'}`}
               style={tab===tb.id ? { background: C.deepBlue } : {}}>

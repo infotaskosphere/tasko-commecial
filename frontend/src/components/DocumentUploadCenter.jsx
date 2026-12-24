@@ -297,9 +297,9 @@ function ClientRail({
 
         {/* Tab filter — grid-cols-3 keeps all three exactly equal width;
             count stacked above label so a 3-digit number never wraps mid-digit */}
-        <div className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${isDark ? 'bg-slate-900/40' : 'bg-slate-100'}`}>
+        <div className={`onx-tabs grid grid-cols-3 gap-1 p-1 rounded-xl ${isDark ? 'bg-slate-900/40' : 'bg-slate-100'}`}>
           {CLIENT_TABS.map((t) => (
-            <button
+            <button data-on={tab === t.key}
               key={t.key}
               onClick={() => setTab(t.key)}
               className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-lg transition-all ${

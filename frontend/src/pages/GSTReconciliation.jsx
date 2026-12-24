@@ -4185,12 +4185,12 @@ const CheckOneTab = ({ records }) => {
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-700/60 rounded-xl mb-4 w-fit">
+      <div className="onx-tabs flex gap-1 p-1 bg-slate-100 dark:bg-slate-700/60 rounded-xl mb-4 w-fit">
         {[
           { id:'matching',    label:`Matching (${matching.length})`,    color:'text-emerald-600' },
           { id:'notMatching', label:`Not Matching (${notMatching.length})`, color:'text-rose-600' },
         ].map(st => (
-          <button key={st.id} onClick={()=>{setSubTab(st.id);setPage(1);}}
+          <button data-on={subTab===st.id} key={st.id} onClick={()=>{setSubTab(st.id);setPage(1);}}
             className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-all ${subTab===st.id ? 'bg-white dark:bg-slate-800 shadow-sm '+st.color : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
             {st.label}
           </button>
@@ -7658,7 +7658,7 @@ export default function GSTReconciliation() {
             </div>
           )}
           {!results && (
-            <div className="mb-4 grid grid-flow-col auto-cols-fr overflow-x-auto no-scrollbar rounded-2xl border shadow-sm bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700">
+            <div className="mb-4 grid grid-flow-col auto-cols-[minmax(max-content,1fr)] overflow-x-auto no-scrollbar rounded-2xl border shadow-sm bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700">
               {SPHERE_MODULES.map(m => (
                 <button
                   key={m.id}

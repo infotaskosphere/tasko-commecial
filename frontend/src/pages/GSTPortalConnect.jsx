@@ -367,9 +367,9 @@ export default function PortalConnect({ open, onClose, initialTab = 'extension' 
           <button onClick={onClose} className="p-1 rounded hover:bg-white/10"><X className="h-4 w-4" /></button>
         </div>
         <div className="px-4 pt-3">
-          <div className="flex gap-1 overflow-x-auto no-scrollbar bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-1">
+          <div className="onx-tabs flex gap-1 overflow-x-auto no-scrollbar bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-1">
             {tabs.map(([id, label, Icon]) => (
-              <button key={id} onClick={() => setTab(id)} className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap ${tab === id
+              <button data-on={tab === id} key={id} onClick={() => setTab(id)} className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap ${tab === id
                 ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700'}`}><Icon className="h-3.5 w-3.5" />{label}</button>
             ))}
           </div>

@@ -809,9 +809,9 @@ export default function BusinessPartners() {
                   <div className="py-8 flex justify-center"><Loader2 className={`h-5 w-5 animate-spin ${muted}`} /></div>
                 ) : (
                   <div>
-                    <div className={`flex gap-1 border-b mb-3 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                    <div className={`onx-tabs flex gap-1 border-b mb-3 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
                       {tabs.map(([k, l]) => (
-                        <button key={k} type="button" onClick={() => setDetailTab(k)}
+                        <button data-on={detailTab === k} key={k} type="button" onClick={() => setDetailTab(k)}
                           className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px transition ${detailTab === k ? 'border-blue-600 text-blue-600' : `border-transparent ${muted}`}`}>
                           {l} <span className="opacity-70">({(detail[k] || []).length})</span>
                         </button>

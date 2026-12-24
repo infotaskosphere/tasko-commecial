@@ -1842,9 +1842,9 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
         </div>
 
         {/* Status sub-tabs */}
-        <div className="flex border-b overflow-x-auto flex-shrink-0" style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',scrollbarWidth:'none'}}>
+        <div className="onx-tabs flex border-b overflow-x-auto flex-shrink-0" style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',scrollbarWidth:'none'}}>
           {STATUS_TABS.map(({key,label,count})=>(
-            <button key={key} onClick={()=>{setStatusFilter(key);setSelectedIds(new Set());}}
+            <button data-on={statusFilter===key} key={key} onClick={()=>{setStatusFilter(key);setSelectedIds(new Set());}}
               className="flex-shrink-0 px-4 py-2.5 text-xs font-semibold border-b-2 transition-all whitespace-nowrap flex items-center gap-1.5"
               style={{borderColor:statusFilter===key?catCfg.color:'transparent',color:statusFilter===key?catCfg.color:isDark?D.dimmer:'#64748b'}}>
               {label}
@@ -4027,13 +4027,13 @@ export default function CompliancePage(){
               {pageView==='govtfees' ? (
                 <div className="space-y-3">
                   {/* ── Sub-tabs: Direct Payments | All Payments ── */}
-                  <div className="flex items-center gap-1 p-1 rounded-xl w-fit"
+                  <div className="onx-tabs flex items-center gap-1 p-1 rounded-xl w-fit"
                     style={{backgroundColor:isDark?D.raised:'#f1f5f9'}}>
                     {[
                       {key:'direct', label:'Direct Payments', title:'Payments not linked to any compliance'},
                       {key:'all',    label:'All Payments',    title:'Direct payments + compliance-linked payments'},
                     ].map(tab => (
-                      <button key={tab.key} onClick={()=>setGovtFeesSubTab(tab.key)} title={tab.title}
+                      <button data-on={govtFeesSubTab===tab.key} key={tab.key} onClick={()=>setGovtFeesSubTab(tab.key)} title={tab.title}
                         className="px-4 py-1.5 rounded-lg text-xs font-bold transition-all"
                         style={{
                           backgroundColor: govtFeesSubTab===tab.key ? (isDark?D.card:'#fff') : 'transparent',

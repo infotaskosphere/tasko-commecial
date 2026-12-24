@@ -1,0 +1,82 @@
+/* Web and computer-software layout faults: nothing here changes the design, it only stops things being
+ * invisible, hidden or cut off. The phone app has its own rules in mobile-app.css. */
+
+/* Banner buttons that sit inside a wrapper (or are links / dropdowns) are moved to the white bar below the
+ * header with the rest, but kept their white-on-blue look there, so they could not be seen. */
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > div:not(.relative):has(> button) {
+  display: flex !important; flex-wrap: nowrap !important; justify-content: flex-start !important; gap: 4px !important;
+  width: auto !important; max-width: none !important; margin: 0 !important; padding: 0 !important;
+  background: transparent !important; border: 0 !important;
+}
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > div > button,
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > a,
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > [role="combobox"] {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important; gap: 4px !important;
+  height: 40px !important; min-height: 40px !important; max-height: 40px !important; min-width: max-content !important;
+  margin: 0 !important; padding: 0 10px !important; border-radius: 0 !important; border: 1px solid #d8e1ea !important;
+  background: #f8fafc !important; color: #1e293b !important; font-size: 12px !important; font-weight: 600 !important;
+  white-space: nowrap !important; box-shadow: none !important;
+}
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > div > button *,
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > a *,
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > [role="combobox"] * { color: inherit !important; }
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > div > button[data-tone="primary"],
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > div > button.bg-white { background: #0d3b66 !important; border-color: #0d3b66 !important; color: #fff !important; }
+html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > span { display: inline-flex !important; align-items: center !important; color: #475569 !important; background: transparent !important; white-space: nowrap; }
+/* A button that is only an icon keeps its icon (icons are dropped from buttons that have words). */
+html:not(.onx-mobile) #root#root#root main [data-banner-bar].ts-task-actionbar button[data-icon-only] > svg { display: inline-block !important; color: #1e293b !important; }
+html:not(.onx-mobile).dark #root#root main [data-banner-bar].ts-task-actionbar > div > button,
+html:not(.onx-mobile).dark #root#root main [data-banner-bar].ts-task-actionbar > a,
+html:not(.onx-mobile).dark #root#root main [data-banner-bar].ts-task-actionbar > [role="combobox"] { background: #0f172a !important; border-color: #334155 !important; color: #e2e8f0 !important; }
+
+/* Phone app: a link in the button bar (GST Sphere) was white on white there too. */
+html.onx-mobile #root#root main [data-banner-bar].ts-task-actionbar > a { background: #f8fafc !important; border: 1px solid #d8e1ea !important; border-radius: 0 !important; color: #1e293b !important; }
+html.onx-mobile #root#root main [data-banner-bar].ts-task-actionbar > a * { color: inherit !important; }
+
+/* Header subtitles wrap instead of running off the page. */
+html:not(.onx-mobile) #root#root main [data-banner-std] p { white-space: normal !important; text-wrap: wrap !important; }
+
+@media (max-width: 1100px) {
+  /* Narrow windows: the button bar goes to a second line instead of cutting names off. */
+  html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar { display: flex !important; flex-wrap: wrap !important; }
+  html:not(.onx-mobile) #root#root main [data-banner-bar].ts-task-actionbar > button { flex: 1 0 auto !important; width: auto !important; min-width: max-content !important; padding: 0 12px !important; }
+}
+@media (max-width: 1023px) {
+  /* The Reminders header stretched to fill the screen (its 760px button area became 760px of height). */
+  html:not(.onx-mobile) #root#root body[data-business-route="/reminders"] .commercial-header-actions,
+  html:not(.onx-mobile) body[data-business-route="/reminders"] #root#root .commercial-header-actions { flex: 0 0 auto !important; width: 100% !important; max-width: 100% !important; }
+}
+
+/* Top module bar: all modules fit in the window, down to the software's smallest size (980px). */
+@media (min-width: 901px) and (max-width: 1260px) {
+  html:not(.onx-mobile) #root#root #top-module-switcher-bar button[id^="nav-tab-"] { padding: 0 7px !important; margin: 4px 0 !important; gap: 4px !important; font-size: 12px !important; }
+}
+@media (min-width: 901px) and (max-width: 1100px) {
+  html:not(.onx-mobile) #root#root #top-module-switcher-bar button[id^="nav-tab-"] svg { display: none !important; }
+}
+
+/* Users: the search box was squeezed to nothing under the Export button. */
+html:not(.onx-mobile) #root#root main div.relative.flex-1.group[class*="min-w-[220px]"] { min-width: 220px !important; }
+html:not(.onx-mobile) #root#root main div:has(> div.relative.flex-1.group[class*="min-w-[220px]"]) { flex-wrap: wrap !important; }
+
+/* Accounting Reports has its own control row: wrap it in narrow windows. */
+@media (max-width: 1100px) {
+  html:not(.onx-mobile) #root#root#root main [aria-label="Accounting report controls"].ts-task-actionbar { display: flex !important; flex-wrap: wrap !important; }
+  html:not(.onx-mobile) #root#root#root main [aria-label="Accounting report controls"].ts-task-actionbar > * { flex: 1 0 auto !important; width: auto !important; min-width: max-content !important; padding-left: 12px !important; padding-right: 12px !important; }
+  html:not(.onx-mobile) #root#root#root main [aria-label="Accounting report controls"].ts-task-actionbar > input { min-width: 150px !important; }
+}
+
+/* The title column of a header must be allowed to narrow, so its subtitle can wrap. */
+html:not(.onx-mobile) #root#root#root main [data-banner-std] div:has(> h1):has(> p) { flex: 0 1 auto !important; min-width: 0 !important; max-width: 100% !important; white-space: normal !important; }
+
+@media (max-width: 1100px) {
+  html:not(.onx-mobile) body[data-business-route="/accounting-reports"] #root#root#root main [role="tablist"] > * { padding-left: 2px !important; padding-right: 2px !important; font-size: 12px !important; }
+}
+
+/* Calendars in pop-ups (Apply Leave): day names were split in two and sat out of line with the dates. */
+html:not(.onx-mobile) #root#root#root .rdp table, html:not(.onx-mobile) body .fixed .rdp table { width: 100% !important; }
+html:not(.onx-mobile) body .fixed .rdp tr { display: flex !important; width: 100% !important; }
+html:not(.onx-mobile) body .fixed .rdp tr > :is(th, td) { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; padding: 0 !important; display: flex; align-items: center; justify-content: center; white-space: nowrap !important; }
+
+/* An icon-only button in the bar (refresh on Audit Logs) keeps its icon in the phone app too. */
+html.onx-mobile body #root#root#root main [data-banner-bar].ts-task-actionbar button[data-icon-only] > svg { display: inline-block !important; color: #1e293b !important; }

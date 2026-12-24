@@ -128,9 +128,9 @@ export function Stat({ label, value, hint, isDark, tone }) {
 /** Inner navigation inside a tab. Plain buttons (not role=tab) so the app's global tab styling does not restyle them. */
 export function SubNav({ tabs, value, onChange, isDark, label = 'Section' }) {
   return (
-    <div className="flex flex-wrap gap-2" role="group" aria-label={label}>
+    <div className="onx-tabs flex flex-wrap gap-2" role="group" aria-label={label}>
       {tabs.map(([key, text]) => (
-        <button key={key} type="button" aria-pressed={value === key} onClick={() => onChange(key)}
+        <button data-on={value === key} key={key} type="button" aria-pressed={value === key} onClick={() => onChange(key)}
           className={`px-3 h-8 rounded-lg text-xs font-semibold border ${value === key ? 'bg-blue-600 border-blue-600 text-white' : isDark ? 'border-slate-700 text-slate-300 hover:bg-slate-700/40' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
           {text}
         </button>

@@ -2748,7 +2748,7 @@ export default function Dashboard() {
                   <div className={`flex gap-0.5 rounded-lg p-0.5 ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
                     {['all','monthly','weekly'].map(p => (
                       <button key={p} onClick={() => setRankingPeriod(p)}
-                        className={`px-2 py-1 text-[10px] font-semibold rounded-md transition-all ${rankingPeriod===p ? isDark ? 'bg-slate-600 text-white shadow-sm' : 'bg-white text-slate-800 shadow-sm' : isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'}`}>
+                        className={`px-2 py-1 text-[10px] font-semibold rounded-md whitespace-nowrap flex-shrink-0 transition-all ${rankingPeriod===p ? isDark ? 'bg-slate-600 text-white shadow-sm' : 'bg-white text-slate-800 shadow-sm' : isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'}`}>
                         {p.charAt(0).toUpperCase() + p.slice(1)}
                       </button>
                     ))}

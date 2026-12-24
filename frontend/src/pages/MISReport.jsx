@@ -725,9 +725,9 @@ export default function MISReport() {
 
       {/* Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="flex flex-wrap gap-2">
+        <div className="onx-tabs flex flex-wrap gap-2">
           {TABS.map((t) => (
-            <button
+            <button data-on={tab === t.key}
               key={t.key}
               onClick={() => setTab(t.key)}
               className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors ${

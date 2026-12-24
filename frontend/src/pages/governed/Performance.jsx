@@ -173,9 +173,9 @@ export default function Performance() {
 
       <div className={`rounded-2xl border ${card}`}>
         <div className={`flex flex-wrap items-center gap-2 border-b px-4 py-3 ${isDark ? 'border-slate-700' : 'border-slate-100'}`}>
-          <div className={`inline-flex rounded-lg border p-0.5 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+          <div className={`onx-tabs inline-flex rounded-lg border p-0.5 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
             {[['team', `Team reviews (${team.length})`, Users], ['mine', `My reviews (${mine.length})`, ClipboardCheck]].map(([key, label, Icon]) => (
-              <button key={key} type="button" onClick={() => setTab(key)}
+              <button data-on={tab === key} key={key} type="button" onClick={() => setTab(key)}
                 className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition ${tab === key ? 'bg-[#0D3B66] text-white' : muted}`}>
                 <Icon className="h-3.5 w-3.5" />{label}
               </button>

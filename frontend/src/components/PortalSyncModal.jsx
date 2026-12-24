@@ -83,12 +83,12 @@ export default function PortalSyncModal({ onClose, onDone, isDark }) {
           </div>
 
           {/* Tabs */}
-          <div className="relative mt-5 flex gap-2">
+          <div className="onx-tabs relative mt-5 flex gap-2">
             {TABS.map(t => {
               const Icon = t.icon;
               const active = tab === t.id;
               return (
-                <button key={t.id} onClick={() => setTab(t.id)}
+                <button data-on={tab === t.id} key={t.id} onClick={() => setTab(t.id)}
                   className={cn(
                     'flex-1 px-3 py-2 rounded-xl text-left transition-all border',
                     active ? 'bg-white text-violet-700 border-white shadow-lg'

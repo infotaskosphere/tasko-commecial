@@ -3067,7 +3067,7 @@ const ClientDetailPopup = React.memo(({ selectedClient, detailDialogOpen, setDet
         </div>
 
         {/* ── Tab Bar ── */}
-        <div className={`flex items-center gap-1 px-8 py-2.5 border-b flex-shrink-0 overflow-x-auto scrollbar-none ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}>
+        <div className={`onx-tabs flex items-center gap-1 px-8 py-2.5 border-b flex-shrink-0 overflow-x-auto scrollbar-none ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}>
           {[
             { key: 'details',        label: 'Details',     icon: <User className="h-3.5 w-3.5" /> },
             { key: 'invoices',       label: 'Invoices',    icon: <FileText className="h-3.5 w-3.5" /> },
@@ -3079,7 +3079,7 @@ const ClientDetailPopup = React.memo(({ selectedClient, detailDialogOpen, setDet
             { key: 'tasks',          label: 'Assign Task', icon: <CheckSquare className="h-3.5 w-3.5" /> },
             ...(canEditClients ? [{ key: 'merge', label: 'Merge', icon: <Merge className="h-3.5 w-3.5" />, accent: '#7C3AED' }] : []),
           ].map(tab => (
-            <button
+            <button data-on={activeTab === tab.key}
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
               className={`flex items-center gap-1.5 h-8 px-4 rounded-none text-xs font-semibold transition-all flex-shrink-0 ${
@@ -4343,7 +4343,7 @@ const ClientDetailPopup = React.memo(({ selectedClient, detailDialogOpen, setDet
             <div className="p-6 space-y-6">
 
               {/* ── Quick Navigation Tabs ── */}
-              <div className={`flex items-center gap-1 flex-wrap rounded-xl p-1.5 ${isDark ? 'bg-slate-700/60' : 'bg-slate-100/80'}`}>
+              <div className={`onx-tabs flex items-center gap-1 flex-wrap rounded-xl p-1.5 ${isDark ? 'bg-slate-700/60' : 'bg-slate-100/80'}`}>
                 {[
                   { key: 'details',        label: 'Details',     icon: <User className="h-3 w-3" /> },
                   { key: 'invoices',       label: 'Invoices',    icon: <FileText className="h-3 w-3" /> },
@@ -4352,7 +4352,7 @@ const ClientDetailPopup = React.memo(({ selectedClient, detailDialogOpen, setDet
                   { key: 'govtfees',       label: 'Govt Fees',   icon: <IndianRupee className="h-3 w-3" /> },
                   { key: 'portal',         label: 'Portal',      icon: <Globe className="h-3 w-3" /> },
                 ].map(tab => (
-                  <button
+                  <button data-on={activeTab === tab.key}
                     key={tab.key}
                     onClick={() => setActiveTab(tab.key)}
                     className={`flex items-center gap-1 h-7 px-3 rounded-lg text-[11px] font-semibold transition-all ${isDark ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-600' : 'text-slate-500 hover:text-slate-700 hover:bg-white hover:shadow-sm'}`}

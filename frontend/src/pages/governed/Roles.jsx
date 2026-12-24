@@ -280,9 +280,9 @@ export default function Roles() {
         ]}
       />
 
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="onx-tabs mt-4 flex flex-wrap gap-2">
         {TABS.map((t) => (
-          <button
+          <button data-on={tab === t.key}
             key={t.key}
             type="button"
             onClick={() => setTab(t.key)}

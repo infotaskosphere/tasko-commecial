@@ -607,9 +607,9 @@ function AccountingBooksInner() {
               {companies.map((c) => <option key={c.id} value={c.id} className="text-slate-900">{c.name || c.company_name || c.id}</option>)}
             </select>
           )} />
-        <nav className="flex flex-wrap gap-2" aria-label="Sections">
+        <nav className="onx-tabs flex flex-wrap gap-2" aria-label="Sections">
           {TABS.map(([key, label]) => (
-            <button key={key} onClick={() => setTab(key)} aria-current={tab === key ? 'page' : undefined}
+            <button data-on={tab === key} key={key} onClick={() => setTab(key)} aria-current={tab === key ? 'page' : undefined}
               className={`h-9 px-4 rounded-xl text-sm font-semibold border ${tab === key ? 'bg-blue-600 border-blue-600 text-white' : isDark ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-300 text-slate-600 hover:bg-white'}`}>{label}</button>
           ))}
         </nav>

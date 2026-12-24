@@ -1021,9 +1021,9 @@ export default function SalarySlips() {
       />
 
       {/* Tabs */}
-      <div className="flex flex-wrap gap-2 mb-5">
+      <div className="onx-tabs flex flex-wrap gap-2 mb-5">
         {TABS.map((t) => (
-          <button
+          <button data-on={tab === t.key}
             key={t.key}
             onClick={() => setTab(t.key)}
             className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors ${

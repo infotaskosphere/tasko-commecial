@@ -457,12 +457,12 @@ export default function ROCSpherePage() {
 
               {/* Grouped navigation: primary workflow areas + contextual actions. No curved tabs or horizontal page scrolling. */}
               <div className={`rounded-xl border ${card} overflow-hidden`}>
-                <div className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                <div className={`onx-tabs onx-tabs-fill grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
                   {NAV_GROUPS.map((group) => {
                     const activeGroup = group.tabs.some((t) => t.key === tab);
                     const Icon = group.icon;
                     return (
-                      <button key={group.key} onClick={() => setTab(group.tabs[0].key)}
+                      <button data-on={activeGroup} key={group.key} onClick={() => setTab(group.tabs[0].key)}
                         className={`min-w-0 px-3 py-3 text-xs font-semibold border-b-2 flex items-center justify-center gap-1.5 transition
                           ${activeGroup ? 'border-blue-800 text-[#0D3B66] bg-blue-50/70 dark:bg-blue-950/30 dark:text-blue-300' : 'border-transparent text-[#0D3B66] dark:text-blue-300 hover:bg-blue-50/50 dark:hover:bg-slate-800/50'}`}>
                         <Icon size={14} className="shrink-0" /><span className="truncate">{group.label}</span>
@@ -470,12 +470,12 @@ export default function ROCSpherePage() {
                     );
                   })}
                 </div>
-                <div className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 border-b ${isDark ? 'border-slate-800 bg-slate-900/30' : 'border-slate-200 bg-slate-50/70'}`}>
+                <div className={`onx-tabs onx-tabs-fill grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 border-b ${isDark ? 'border-slate-800 bg-slate-900/30' : 'border-slate-200 bg-slate-50/70'}`}>
                   {(NAV_GROUPS.find((g) => g.tabs.some((t) => t.key === tab)) || NAV_GROUPS[0]).tabs.map((t) => {
                     const Icon = t.icon;
                     const active = tab === t.key;
                     return (
-                      <button key={t.key} onClick={() => setTab(t.key)} title={t.label}
+                      <button data-on={active} key={t.key} onClick={() => setTab(t.key)} title={t.label}
                         data-active={active ? "true" : "false"}
                         className={`min-w-0 px-3 py-2.5 text-[11px] font-medium border-b-2 flex items-center justify-center gap-1.5 transition text-center
                           ${active ? 'border-blue-600 text-blue-600 bg-white dark:bg-slate-800' : `border-transparent ${muted} hover:text-blue-500`}`}>

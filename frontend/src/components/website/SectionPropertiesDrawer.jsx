@@ -64,13 +64,13 @@ export default function SectionPropertiesDrawer({
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-100 bg-slate-50 px-5">
+      <div className="onx-tabs flex border-b border-slate-100 bg-slate-50 px-5">
         {[
           { id: "content", label: "Content" },
           { id: "appearance", label: "Appearance" },
           { id: "spacing", label: "Spacing" },
         ].map((tab) => (
-          <button
+          <button data-on={activeTab === tab.id}
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}

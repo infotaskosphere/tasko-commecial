@@ -1,0 +1,48 @@
+/*
+ * One look for every row of tabs: a light strip with square tabs, the open one in white.
+ * A row is picked up if it is a role="tablist" or carries the class "onx-tabs"; the open tab is
+ * found from aria-selected / data-state / aria-pressed / aria-current / data-on.
+ * The triple #root is there to outrank the older page-by-page tab rules; [role="dialog"] covers pop-ups.
+ */
+html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) {
+  display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; align-items: stretch !important; justify-content: flex-start !important;
+  gap: 4px !important; padding: 4px !important; width: fit-content !important; max-width: 100% !important;
+  height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important;
+  background: #e3eaf2 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important;
+}
+html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is(button, a, [role="tab"]) {
+  flex: 0 0 auto !important; width: auto !important; min-width: max-content !important; height: auto !important; min-height: 36px !important; max-height: none !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important; gap: 7px !important;
+  margin: 0 !important; padding: 6px 16px !important; white-space: nowrap !important; overflow: visible !important;
+  background: transparent !important; color: #475569 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; transform: none !important;
+  font-size: 13.5px !important; font-weight: 600 !important; line-height: 1.2 !important;
+}
+html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is(button, a, [role="tab"]):hover { background: rgba(255,255,255,.6) !important; color: #0d3b66 !important; }
+html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is([data-state="active"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], [aria-current="true"], [data-on="true"], .is-active) {
+  background: #fff !important; color: #0d3b66 !important; box-shadow: 0 1px 4px rgba(15,23,42,.2) !important;
+}
+/* icons and labels take the tab's colour; count badges stay readable on grey and on white */
+html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is(button, a, [role="tab"]) :is(svg, span:not([class*="bg-"])) { color: inherit !important; }
+html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is(button, a, [role="tab"]) span[class*="bg-white/"] { background: #cbd5e1 !important; color: #0f172a !important; }
+
+/* rows with many tabs fill the width in even columns, so none is hidden */
+html body :is(#root#root#root, [role="dialog"]) :is(.onx-tabs-fill, .finix-tabs-grid[role="tablist"]) {
+  display: grid !important; grid-template-columns: repeat(7, minmax(0, 1fr)) !important; width: 100% !important;
+}
+html body :is(#root#root#root, [role="dialog"]) :is(.onx-tabs-fill, .finix-tabs-grid[role="tablist"]) > :is(button, a, [role="tab"]) {
+  width: 100% !important; min-width: 0 !important; padding: 6px 4px !important; white-space: normal !important; text-align: center !important; font-size: 12.5px !important;
+}
+@media (max-width: 1100px) { html body :is(#root#root#root, [role="dialog"]) :is(.onx-tabs-fill, .finix-tabs-grid[role="tablist"]) { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; } }
+@media (max-width: 640px) {
+  html body :is(#root#root#root, [role="dialog"]) :is(.onx-tabs-fill, .finix-tabs-grid[role="tablist"]) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs):not(.onx-tabs-fill):not(.finix-tabs-grid) { width: 100% !important; }
+  html body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is(button, a, [role="tab"]) { flex: 1 0 auto !important; min-height: 34px !important; padding: 4px 10px !important; font-size: 12.5px !important; }
+}
+
+/* dark theme */
+html.dark body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) { background: #1e293b !important; }
+html.dark body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is(button, a, [role="tab"]) { color: #94a3b8 !important; }
+html.dark body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([aria-label="Gender"]), .onx-tabs) > :is([data-state="active"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], [aria-current="true"], [data-on="true"], .is-active) { background: #334155 !important; color: #fff !important; }
+
+/* an action button that sits in a tab row keeps its own colour */
+html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs > button[data-tab-action] { background: #059669 !important; color: #fff !important; }

@@ -14,6 +14,8 @@ import "./commercial-final-overrides.css";
 import "./commercial-console-layout-fixes.css";
 import "./roles-page-visibility-fix.css";
 import "./save-buttons.css";
+import "./web-fit.css";
+import "./square-tabs.css";
 import "./mobile-app.css";
 // Explicit extensions for Vite
 import App from "./App.jsx";

@@ -1286,9 +1286,9 @@ export default function ClientPortalDashboard() {
         </div>
 
         {/* ── Tab bar ── */}
-        <div className="flex gap-2 flex-wrap">
+        <div className="onx-tabs flex gap-2 flex-wrap">
           {tabs.map(t => (
-            <button
+            <button data-on={activeTab === t.id}
               key={t.id}
               onClick={() => setActiveTab(t.id)}
               className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium transition ${

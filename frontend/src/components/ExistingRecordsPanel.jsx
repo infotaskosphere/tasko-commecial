@@ -140,9 +140,9 @@ export default function ExistingRecordsPanel({ open, onOpenChange, companyId, is
 
         {/* Controls */}
         <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-          <div className="flex gap-1.5 flex-wrap">
+          <div className="onx-tabs flex gap-1.5 flex-wrap">
             {tabs.map(t => (
-              <button
+              <button data-on={tab === t.key}
                 key={t.key}
                 onClick={() => setTab(t.key)}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${

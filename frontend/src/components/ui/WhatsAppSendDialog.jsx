@@ -547,12 +547,12 @@ export default function WhatsAppSendDialog({
 
           {/* ── Tab bar (only on compose step, not pick_account or sent) ── */}
           {step === 'compose' && !sent && (
-            <div style={{ display: 'flex', gap: 0, borderBottom: '2px solid rgba(255,255,255,0.15)' }}>
+            <div className="onx-tabs" style={{ display: 'flex', gap: 0, borderBottom: '2px solid rgba(255,255,255,0.15)' }}>
               {[
                 { id: 'send',    label: 'Send',    icon: <Send size={12}/> },
                 { id: 'history', label: 'History', icon: <History size={12}/> },
               ].map(tab => (
-                <button
+                <button data-on={activeTab === tab.id}
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
                   style={{

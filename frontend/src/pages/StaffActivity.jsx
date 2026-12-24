@@ -621,9 +621,9 @@ export default function StaffActivity({ embedded = false }) {
 
           {/* Tab bar */}
           <motion.div variants={iV}>
-            <div className="flex gap-1.5 flex-wrap">
+            <div className="onx-tabs flex gap-1.5 flex-wrap">
               {TABS.map(tab => (
-                <button key={tab.id} onClick={() => setActiveTab(tab.id)}
+                <button data-on={activeTab === tab.id} key={tab.id} onClick={() => setActiveTab(tab.id)}
                   className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all"
                   style={activeTab === tab.id
                     ? { background: tab.color, color: '#fff', boxShadow: '0 2px 8px ' + tab.color + '40' }

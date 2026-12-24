@@ -111,6 +111,7 @@ export function applyBannerStandard(main, pathname) {
     set('top', `${br.bottom + BANNER_GAP + pad - opr.top - (op.clientTop || 0)}px`);
     set('left', `${br.left + pad - opr.left - (op.clientLeft || 0)}px`);
     set('width', solo ? '200px' : `${br.width}px`);
+    for (const b of group.querySelectorAll('button')) b.toggleAttribute('data-icon-only', !(b.textContent || '').trim());
     for (const b of (group.getAttribute('data-banner-bar') === 'solo' ? [] : group.querySelectorAll(':scope > button'))) {
       if (b.hasAttribute('data-tone')) continue;
       if (/^\s*(\+|new\b|add\b|schedule\b|generate\b)/i.test(b.textContent || '')) b.setAttribute('data-tone', 'primary');

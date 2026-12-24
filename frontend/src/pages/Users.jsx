@@ -3222,14 +3222,14 @@ export default function Users() {
       {/* Main People Matrix navigation — one aligned row below the blue header */}
       <div className="w-full min-w-0 overflow-x-auto pb-0.5">
         <div
-          className={`grid w-full min-w-[900px] overflow-hidden rounded-lg border ${isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white'}`}
+          className={`onx-tabs grid w-full overflow-hidden rounded-lg border ${isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white'}`}
           style={{ gridTemplateColumns: `repeat(${peopleMatrixTabCount}, minmax(0, 1fr))` }}
         >
           {peopleMatrixMainTabs.map((tab, index) => {
             const Icon = tab.icon;
             const isActive = mainTab === tab.id;
             return (
-              <button
+              <button data-on={isActive}
                 key={tab.id}
                 type="button"
                 onClick={() => setMainTab(tab.id)}
@@ -3246,6 +3246,7 @@ export default function Users() {
           {showAddMemberTab && (
             <button
               type="button"
+              data-tab-action="1"
               onClick={openNewMemberDialog}
               className="flex h-11 min-w-0 w-full items-center justify-center gap-2 whitespace-nowrap px-2 text-xs sm:text-sm font-semibold leading-none text-white transition-colors bg-emerald-600 hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400"
             >
@@ -3308,9 +3309,9 @@ export default function Users() {
             className={`flex flex-col lg:flex-row lg:flex-wrap xl:flex-nowrap lg:items-center gap-3 p-3 rounded-2xl border shadow-sm ${
               isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-white border-slate-200/80'
             }`}>
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0 -mx-1 px-1 lg:flex-shrink-0">
+            <div className="onx-tabs flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0 -mx-1 px-1 lg:flex-shrink-0">
               {tabs.map(tab => (
-                <button key={tab.id} onClick={() => setActiveTab(tab.id)}
+                <button data-on={activeTab === tab.id} key={tab.id} onClick={() => setActiveTab(tab.id)}
                   className={`flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition-all whitespace-nowrap ${
                     activeTab === tab.id ? 'text-white shadow-lg' : isDark ? 'text-slate-400 hover:bg-slate-700/60 hover:text-slate-200' : 'text-slate-600 hover:bg-slate-100'
                   }`}
@@ -3881,11 +3882,11 @@ export default function Users() {
       {mainTab === 'identix' && (
         <motion.div variants={itemVariants}>
           {/* Identix sub-tabs */}
-          <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
+          <div className="onx-tabs flex gap-2 mb-6 overflow-x-auto pb-1">
             {identixSubTabs.map(tab => {
               const Icon = tab.icon;
               return (
-                <button key={tab.id} onClick={() => setIdentixTab(tab.id)}
+                <button data-on={identixTab === tab.id} key={tab.id} onClick={() => setIdentixTab(tab.id)}
                   className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm transition-all whitespace-nowrap ${
                     identixTab === tab.id ? 'text-white shadow-md' : isDark ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:border-slate-600 hover:text-slate-200' : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
                   }`}
@@ -4185,11 +4186,11 @@ export default function Users() {
                 );
               })}
             </div>
-            <div className="flex flex-wrap gap-1.5 pb-1 w-full min-w-0">
+            <div className="onx-tabs flex flex-wrap gap-1.5 pb-1 w-full min-w-0">
               {permTabs.map(tab => {
                 const TabIcon = PERMISSION_ICON_MAP[tab.icon] || FileText;
                 return (
-                  <button key={tab.id} onClick={() => setActivePermTab(tab.id)}
+                  <button data-on={activePermTab === tab.id} key={tab.id} onClick={() => setActivePermTab(tab.id)}
                     className={`flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold text-xs transition-all whitespace-nowrap ${
                       activePermTab === tab.id ? 'text-white shadow-md' : isDark ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:text-slate-200 hover:border-slate-600' : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
                     }`}
