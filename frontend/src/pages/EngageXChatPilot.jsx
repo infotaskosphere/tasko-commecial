@@ -651,6 +651,7 @@ export default function EngageXChatPilot() {
               </div>
               {s.quotation_company_id && !pricedCount ? <GuidanceNote tone="warning">No service has a fee yet, so the team will send every quotation. Set fees under Services &amp; checklists.</GuidanceNote> : null}
               <div className="grid gap-3 md:grid-cols-3">
+                <ToggleRow title="Understand messages with AI" hint="Reads typos, Hindi, Gujarati and free wording. It only picks from your services, checklists and questions; the message text is sent to the AI service." checked={s.ai} onChange={(v) => set({ ai: v })} disabled={!canManage} />
                 <ToggleRow title="Learn from conversations" hint="When someone rephrases after ChatPilot did not understand, the first wording is learned. See the Learning tab." checked={s.learning} onChange={(v) => set({ learning: v })} disabled={!canManage} />
                 <ToggleRow title="Add leads to LeadSense" hint="One lead per phone number; a returning person updates it." checked={s.create_leads} onChange={(v) => set({ create_leads: v })} disabled={!canManage} />
                 <ToggleRow title="Notify Admins" hint="On a new lead, a quotation to check, or a chat for the team." checked={s.notify_team} onChange={(v) => set({ notify_team: v })} disabled={!canManage} />

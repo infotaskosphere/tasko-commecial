@@ -1031,6 +1031,14 @@ function RulesPage() {
             <SquareSwitch on={!!s.hidden_in_portal} disabled={!can} onChange={(v) => safe({ hidden_in_portal: v })} label="Hidden in portal" />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-[13px] dark:border-slate-700">
+            <div><div className="font-bold text-slate-900 dark:text-slate-100">Understand requests with AI</div><div className="text-xs text-slate-500">Any wording, Hindi or Gujarati too. Only the message text goes to the AI service, never a file.</div></div>
+            <SquareSwitch on={s.ai_understand !== false} disabled={!can} onChange={(v) => safe({ ai_understand: v })} label="AI understanding" />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-[13px] dark:border-slate-700">
+            <div><div className="font-bold text-slate-900 dark:text-slate-100">Read inside files when the name is unclear</div><div className="text-xs text-slate-500">Text PDFs in Google Drive, read on the OneNexa server without AI. A file found this way always waits for staff.</div></div>
+            <SquareSwitch on={s.read_contents !== false} disabled={!can} onChange={(v) => safe({ read_contents: v })} label="Read inside files" />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-[13px] dark:border-slate-700">
             <div><div className="font-bold text-slate-900 dark:text-slate-100">When a client asks for an Admin-only document</div><div className="text-xs text-slate-500">The client is not left waiting: a link to their Client Portal goes to the group instead of the file.</div></div>
             <Seg label="Admin only reply" value={s.admin_reply} onChange={(v) => can && safe({ admin_reply: v })} options={[{ value: 'portal_link', label: 'Send portal link' }, { value: 'silent', label: 'Say nothing' }]} />
           </div>
