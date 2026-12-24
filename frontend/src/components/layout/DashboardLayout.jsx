@@ -179,7 +179,7 @@ const springSnap = { type: 'spring', stiffness: 500, damping: 28 }, springMed = 
 const DashboardLayout = ({ children }) => {
   const { user, logout, hasPermission, loading, isPlatformOwner } = useAuth(); const navigate = useNavigate(); const location = useLocation();
   const bannerPathRef = React.useRef(location.pathname); bannerPathRef.current = location.pathname;
-  React.useEffect(() => watchBanner(mainRef.current, () => bannerPathRef.current), [location.pathname, loading]);
+  React.useLayoutEffect(() => watchBanner(mainRef.current, () => bannerPathRef.current), [location.pathname, loading]);
 
   // Module tabs: each user's own order and hidden tabs (drag on the bar, or the Customize menu).
   const tabPrefs = useModuleTabPrefs(user?.id); const sidebarPrefs = useSidebarOrder(user?.id); const [arrangeMode, setArrangeMode] = useState(false); const [dragPath, setDragPath] = useState(null); const [overPath, setOverPath] = useState(null);

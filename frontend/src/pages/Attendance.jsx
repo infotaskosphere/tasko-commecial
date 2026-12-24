@@ -1976,6 +1976,7 @@ export default function Attendance() {
 
   // ── State ─────────────────────────────────────────────────────────────────
   const [loading,            setLoading]            = useState(false);
+  const [punching,           setPunching]           = useState(false); // a punch being saved, not the page loading
   const [selectedDate,       setSelectedDate]       = useState(new Date());
   const [selectedUserId,     setSelectedUserId]     = useState(null);
   const [attendanceHistory,  setAttendanceHistory]  = useState([]);
@@ -2619,7 +2620,7 @@ export default function Attendance() {
       toast.info('Attendance already recorded by biometric machine', { duration: 4000, id: 'machine-guard' });
       return;
     }
-    setLoading(true); setGeoError(null);
+    setLoading(true); setPunching(true); setGeoError(null);
     try {
       // Always attempt GPS location for both punch-in and punch-out
       const { ok, location } = await checkGeofence();
@@ -2651,7 +2652,7 @@ export default function Attendance() {
       await fetchData();
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to record attendance');
-    } finally { setLoading(false); }
+    } finally { setLoading(false); setPunching(false); }
   }, [fetchData, checkGeofence, isMachineSynced]);
 
   // ── Leave ──────────────────────────────────────────────────────────────────
@@ -4353,7 +4354,7 @@ Taskosphere HR Management System · Confidential
                                 className="flex items-center justify-center gap-2 w-full h-11 rounded-xl text-sm font-bold text-white transition-all"
                                 style={{ backgroundColor: COLORS.red }}
                               >
-                                {loading
+                                {punching
                                   ? <><Loader2 className="w-4 h-4 animate-spin" />Punching Out…</>
                                   : <><LogOut className="w-4 h-4" />Punch Out</>}
                               </motion.button>
@@ -4372,7 +4373,7 @@ Taskosphere HR Management System · Confidential
                               className={`flex items-center justify-center gap-2 w-full h-11 rounded-xl text-sm font-bold text-white transition-all ${!loading ? 'punch-in-pulse' : ''}`}
                               style={{ backgroundColor: COLORS.emeraldGreen }}
                             >
-                              {loading
+                              {punching
                                 ? <><Loader2 className="w-4 h-4 animate-spin" />Punching In…</>
                                 : <><LogIn className="w-4 h-4" />Punch In</>}
                             </motion.button>
@@ -4384,7 +4385,7 @@ Taskosphere HR Management System · Confidential
                             className="flex items-center justify-center gap-2 w-full h-11 rounded-xl text-sm font-bold text-white transition-all"
                             style={{ backgroundColor: COLORS.red }}
                           >
-                            {loading
+                            {punching
                               ? <><Loader2 className="w-4 h-4 animate-spin" />Punching Out…</>
                               : <><LogOut className="w-4 h-4" />Punch Out</>}
                           </motion.button>
@@ -5715,7 +5716,7 @@ Taskosphere HR Management System · Confidential
                       background: (loading || geoChecking) ? '#9CA3AF' : `linear-gradient(135deg, ${COLORS.emeraldGreen}, #16a34a)`,
                       boxShadow: (loading || geoChecking) ? 'none' : '0 4px 16px rgba(31,175,90,0.35)',
                     }}>
-                    {loading ? <span className="flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Punching In…</span>
+                    {punching ? <span className="flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Punching In…</span>
                       : geoChecking ? <span className="flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Checking Location…</span>
                       : <span className="flex items-center justify-center gap-2"><LogIn className="w-4 h-4" />Punch In Now</span>}
                   </motion.button>

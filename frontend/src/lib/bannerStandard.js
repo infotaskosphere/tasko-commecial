@@ -202,10 +202,15 @@ export function watchBanner(main, getPath) {
   // the layout for each of them made long lists stutter while scrolling.
   const mo = new MutationObserver((records) => {
     const banner = main.querySelector('[data-banner-std]');
+    // A header that has just appeared is arranged now, before the screen is painted, so its buttons are never
+    // seen inside it first and then jumping below. The delayed runs above correct the measurements afterwards.
+    if (!main.querySelector('[data-banner-bar]') && records.some((r) => (banner ? banner.contains(r.target)
+      : [...r.addedNodes].some((n) => n.nodeType === 1 && (n.matches('h1,h2') || n.querySelector('h1,h2')))))) apply();
     if (!banner || records.some((r) => banner.contains(r.target) || r.target.contains(banner))) run();
   });
   mo.observe(main, { childList: true, subtree: true });
   window.addEventListener('resize', run);
+  apply();
   run();
   return () => { mo.disconnect(); window.removeEventListener('resize', run); timers.forEach(clearTimeout); };
 }
