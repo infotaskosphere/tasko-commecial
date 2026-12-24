@@ -236,6 +236,37 @@ function StatusDropdown({current,onSelect,isDark}){
   );
 }
 
+// Same look as the status pill and its menu, in white.
+function AssigneePill({id,name,onClick,isDark}){
+  return(
+    <button type="button" onClick={onClick} title={id&&!name?'This person is no longer in your user list':name||''}
+      className="inline-flex items-center gap-1.5 max-w-full font-semibold rounded-full border transition-all cursor-pointer hover:opacity-80 active:scale-95 text-[10px] px-2 py-0.5"
+      style={{color:isDark?D.text:'#334155',backgroundColor:isDark?D.raised:'#fff',borderColor:isDark?D.border:'#cbd5e1'}}>
+      <span className="truncate">{name||(id?'Former user':'Unassigned')}</span>
+      <ChevronDown className="w-2.5 h-2.5 opacity-50 flex-shrink-0"/>
+    </button>
+  );
+}
+
+function AssigneeDropdown({current,users,onSelect,isDark}){
+  return(
+    <div className="rounded-xl shadow-2xl border z-50 min-w-[180px] max-h-64 overflow-y-auto"
+      style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
+      {[{id:'',full_name:'Unassigned'},...users].map(u=>{
+        const on=u.id===(current||'');
+        return(
+          <button key={u.id||'none'} type="button" onClick={()=>onSelect(u.id)}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium hover:opacity-80 text-left"
+            style={{backgroundColor:on?(isDark?'rgba(255,255,255,0.06)':'#f1f5f9'):'transparent',color:isDark?D.text:'#334155'}}>
+            {u.full_name}
+            {on&&<CheckCircle2 className="w-3 h-3 ml-auto opacity-60"/>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function ProgressBar({pct,color='#1FAF5A',height='h-1.5',isDark}){
   return(
     <div className={`${height} rounded-full overflow-hidden`} style={{backgroundColor:isDark?'rgba(255,255,255,0.08)':'#f1f5f9'}}>
@@ -1539,6 +1570,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
 
   const assignUser=async(id,userId)=>{
     const name=userMap[userId]||'';
+    setOpenDropdown(null);
     setItems(prev=>prev.map(a=>a.id===id?{...a,assigned_to:userId,assigned_to_name:name}:a));
     try{await api.patch(`/compliance/${compliance.id}/assignments/${id}`,{assigned_to:userId});toast.success(name?`Assigned to ${name}`:'Assignment removed');}
     catch(e){toast.error(e?.response?.data?.detail||'Could not assign');fetchItems();}
@@ -1966,14 +1998,17 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
                         )}
                       </AnimatePresence>
                     </div>
-                    <div className="min-w-0 flex-shrink-0" onClick={e=>e.stopPropagation()}>
-                      <select value={a.assigned_to||''} onChange={e=>assignUser(a.id,e.target.value)} aria-label={`Assign ${a.client_name||'client'}`}
-                        className="w-full text-xs border rounded-lg px-1.5 py-1 truncate focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        style={{backgroundColor:isDark?D.raised:'#fff',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.text:'#334155'}}>
-                        <option value="">Unassigned</option>
-                        {a.assigned_to&&!assignable.some(u=>u.id===a.assigned_to)&&<option value={a.assigned_to}>{a.assigned_to_name||userMap[a.assigned_to]||'Assigned'}</option>}
-                        {assignable.map(u=><option key={u.id} value={u.id}>{u.full_name}</option>)}
-                      </select>
+                    <div className="relative min-w-0 flex-shrink-0" onClick={e=>e.stopPropagation()} onMouseDown={e=>e.stopPropagation()}>
+                      <AssigneePill id={a.assigned_to} name={a.assigned_to_name||userMap[a.assigned_to]} isDark={isDark}
+                        onClick={()=>setOpenDropdown(d=>d===`who:${a.id}`?null:`who:${a.id}`)}/>
+                      <AnimatePresence>
+                        {openDropdown===`who:${a.id}`&&(
+                          <motion.div className="absolute left-0 top-full mt-1 z-50"
+                            initial={{opacity:0,y:-6}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}}>
+                            <AssigneeDropdown current={a.assigned_to} users={assignable} onSelect={id=>assignUser(a.id,id)} isDark={isDark}/>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </div>
                     <div className="min-w-0 flex-shrink-0">
                       {/* Auto-set by the backend the day both Govt Fee + SRN are
