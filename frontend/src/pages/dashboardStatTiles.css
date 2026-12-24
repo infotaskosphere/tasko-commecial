@@ -1,0 +1,14 @@
+/* The five summary cards on the Dashboard: solid business colours, white text, square corners, large faded icon. */
+.stat-tile { position: relative; overflow: hidden; border: 0 !important; border-radius: 0 !important; color: #fff; }
+.stat-tile, .stat-tile p, .stat-tile div, .stat-tile span, .stat-tile svg { color: #fff !important; }
+.stat-tile .stat-body { height: 122px; }
+.stat-tile .stat-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+.stat-tile .stat-num { font-size: 28px; font-weight: 800; line-height: 1.2; margin-top: 2px; }
+.stat-tile .stat-icon { position: absolute; right: -8px; bottom: -10px; padding: 0; opacity: .13; background: none !important; box-shadow: none; pointer-events: none; }
+.stat-tile .stat-icon svg { width: 88px; height: 88px; }
+.stat-tile--task { background: linear-gradient(135deg, #0D3B66, #1B5A8F); }
+.stat-tile--new { background: linear-gradient(135deg, #27374D, #43597A); }
+.stat-tile--todo { background: linear-gradient(135deg, #0F4C5C, #1C7080); }
+.stat-tile--overdue { background: linear-gradient(135deg, #6E1E2A, #9B2F3C); }
+.stat-tile--team { background: linear-gradient(135deg, #6B4F1D, #94712E); }
+.stat-tile--off { background: #64748b; }
