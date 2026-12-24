@@ -26,20 +26,20 @@ function lastSevenDays() {
 // Tasks, leads and attendance for the last 7 days. Click a line (or its name below) to see only that
 // line; click it again to see all of them.
 function SevenDaysTrend({ isDark, tasks = [], trendData, onOpenTasks }) {
-  const [activity, setActivity] = useState([]);
+  const [response, setResponse] = useState(null);
   const [only, setOnly] = useState(null);
 
   useEffect(() => {
     let alive = true;
     api.get('/dashboard/activity-trend')
-      .then((res) => { if (alive) setActivity(res.data?.days || []); })
+      .then((res) => { if (alive) setResponse(res.data || null); })
       .catch(() => {});
     return () => { alive = false; };
   }, []);
 
   const data = useMemo(() => {
     const taskByDate = Array.isArray(trendData) ? new Map(trendData.map((i) => [i.date, i])) : null;
-    const activityByDate = new Map(activity.map((i) => [i.date, i]));
+    const activityByDate = new Map((response?.days || []).map((i) => [i.date, i]));
     return lastSevenDays().map((day) => {
       const date = format(day, 'yyyy-MM-dd');
       let created = 0, completed = 0;
@@ -62,17 +62,26 @@ function SevenDaysTrend({ isDark, tasks = [], trendData, onOpenTasks }) {
         present: other?.present ?? null,
       };
     });
-  }, [tasks, trendData, activity]);
+  }, [tasks, trendData, response]);
 
   // A line the person may not see (or that has not loaded) has no numbers, so it is left out.
-  const available = SERIES.filter((s) => data.some((d) => d[s.key] !== null));
+  // Without access to other people's records the server counts only your own, and the names say so.
+  const ownName = {
+    ...(response?.own_leads_only ? { leads_added: 'My leads added', leads_closed: 'My leads closed' } : {}),
+    ...(response?.own_attendance_only ? { present: 'My attendance' } : {}),
+  };
+  const available = SERIES.filter((s) => data.some((d) => d[s.key] !== null))
+    .map((s) => (ownName[s.key] ? { ...s, name: ownName[s.key] } : s));
   const focus = available.some((s) => s.key === only) ? only : null;
   const shown = focus ? available.filter((s) => s.key === focus) : available;
   const toggle = (key) => setOnly((current) => (current === key ? null : key));
   const total = (key) => data.reduce((sum, d) => sum + (d[key] || 0), 0);
-  const legendText = (s) => (s.key === 'present'
-    ? `${s.name} (today ${data[data.length - 1].present || 0})`
-    : `${s.name} (${total(s.key)})`);
+  const legendText = (s) => {
+    if (s.key !== 'present') return `${s.name} (${total(s.key)})`;
+    return response?.own_attendance_only
+      ? `${s.name} (${total('present')} days)`
+      : `${s.name} (today ${data[data.length - 1].present || 0})`;
+  };
 
   const totalCreated = total('created');
   const netTrend = totalCreated === 0 ? 0 : Math.round(((total('completed') - totalCreated) / totalCreated) * 100);

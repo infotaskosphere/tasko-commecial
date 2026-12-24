@@ -44,9 +44,21 @@ def test_counts_leads_and_staff_present(monkeypatch):
     assert (last["leads_added"], last["leads_closed"], last["present"]) == (1, 1, 1)
 
 
-def test_staff_without_leads_access_gets_own_attendance_only(monkeypatch):
-    staff = SimpleNamespace(id="s", role="staff", company_id="c1", permissions={})
-    result, fake = _run(monkeypatch, staff, [{"status": "new", "created_at": datetime.now(timezone.utc)}], [])
-    assert result["days"][-1]["leads_added"] is None
-    assert not fake.leads.queries
-    assert fake.attendance.queries[0]["user_id"] == "s"
+def test_staff_count_only_their_own_records(monkeypatch):
+    # The Attendance page permission alone must not open the firm's headcount.
+    staff = SimpleNamespace(id="s", role="staff", company_id="c1", permissions={"can_view_attendance": True})
+    result, fake = _run(monkeypatch, staff, [], [])
+    assert fake.leads.queries[0] == {"$or": [{"assigned_to": {"$in": ["s"]}}, {"created_by": {"$in": ["s"]}}]}
+    assert fake.attendance.queries[0]["user_id"] == {"$in": ["s"]}
+    assert result["own_leads_only"] and result["own_attendance_only"]
+
+
+def test_granted_access_widens_only_what_was_granted(monkeypatch):
+    staff = SimpleNamespace(
+        id="s", role="staff", company_id="c1",
+        permissions={"can_view_all_leads": True, "view_other_attendance": ["t"]},
+    )
+    result, fake = _run(monkeypatch, staff, [], [])
+    assert fake.leads.queries[0] == {}
+    assert fake.attendance.queries[0]["user_id"] == {"$in": ["s", "t"]}
+    assert not result["own_leads_only"] and not result["own_attendance_only"]
