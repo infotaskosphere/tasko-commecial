@@ -1968,11 +1968,11 @@ export default function Dashboard() {
 
         {/* WELCOME BANNER + ATTENDANCE (side by side, matched height) */}
         <motion.div variants={itemVariants}>
-          <div className="flex flex-col lg:flex-row gap-2 items-stretch">
+          <div className="flex flex-col lg:flex-row gap-3 items-stretch xl:grid xl:grid-cols-5 [&>*]:min-w-0">
 
           {/* Header banner — width reduced to make room for the Attendance card */}
           <div
-            className="th-hero-banner relative overflow-hidden rounded-xl flex flex-col flex-1 min-w-0"
+            className="th-hero-banner relative overflow-hidden rounded-xl flex flex-col flex-1 min-w-0 xl:col-span-4"
             style={{
               background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)`,
               boxShadow: `0 1px 2px rgba(13,59,102,0.06), 0 6px 16px rgba(13,59,102,0.22)`,
@@ -2094,7 +2094,7 @@ export default function Dashboard() {
 
           {/* Attendance — Pill Style card (Option 2) */}
           <div
-            className={`relative overflow-hidden rounded-xl w-full lg:w-[280px] flex-shrink-0 flex flex-col border shadow-none transition-all ${
+            className={`relative overflow-hidden rounded-xl w-full lg:w-[280px] xl:w-auto flex-shrink-0 flex flex-col border shadow-none transition-all ${
               isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'
             }`}
           >
@@ -2118,7 +2118,7 @@ export default function Dashboard() {
               </button>
             </div>
 
-            <div className="px-3 pb-3 flex-1 flex flex-col justify-center gap-2.5">
+            <div className="px-2 pb-3 flex-1 flex flex-col justify-center gap-2.5">
               {todayIsHoliday ? (
                 <div className={`rounded-lg px-3 py-3 text-center border ${isDark ? 'bg-slate-700/40 border-slate-600' : 'bg-slate-50 border-slate-200'}`}>
                   <p className={`font-bold text-sm ${isDark ? 'text-white' : 'text-slate-800'}`}>{todayHolidayName || 'Holiday Today'}</p>
@@ -2140,15 +2140,15 @@ export default function Dashboard() {
               ) : (
                 <>
                   {/* Status pill row */}
-                  <div className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border ${isDark ? 'bg-slate-700/40 border-slate-600' : 'bg-slate-50 border-slate-200'}`}>
+                  <div className={`flex items-center justify-between gap-1 rounded-lg px-1.5 py-2 border ${isDark ? 'bg-slate-700/40 border-slate-600' : 'bg-slate-50 border-slate-200'}`}>
                     {todayAttendance?.punch_in ? (
                       todayAttendance.punch_out ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-full bg-slate-200/70 text-slate-500 dark:bg-slate-600/50 dark:text-slate-300 flex-shrink-0">
-                          <span className="w-1.5 h-1.5 rounded-full bg-slate-400 inline-block" /> Done
+                          <span className="w-1.5 h-1.5 rounded-full bg-slate-400 inline-block" /> <span className="hidden min-[1500px]:inline">Done</span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30 flex-shrink-0">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" /> Working
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 whitespace-nowrap dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30 flex-shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" /> <span className="hidden min-[1500px]:inline">Working</span>
                         </span>
                       )
                     ) : (
@@ -2159,7 +2159,7 @@ export default function Dashboard() {
 
                     {todayAttendance?.punch_in && (
                       <div className="text-center min-w-0">
-                        <p className={`text-xs font-bold leading-tight ${isDark ? 'text-white' : 'text-slate-800'}`}>
+                        <p className={`text-xs font-bold leading-tight whitespace-nowrap ${isDark ? 'text-white' : 'text-slate-800'}`}>
                           {formatToLocalTime(todayAttendance.punch_in)}
                         </p>
                       </div>
@@ -2167,7 +2167,7 @@ export default function Dashboard() {
 
                     {todayAttendance?.punch_in && (
                       <div className="text-center min-w-0">
-                        <p className={`text-xs font-bold leading-tight tabular-nums ${isDark ? 'text-white' : 'text-slate-800'}`}>
+                        <p className={`text-xs font-bold leading-tight tabular-nums whitespace-nowrap ${isDark ? 'text-white' : 'text-slate-800'}`}>
                           {getTodayDuration()}
                         </p>
                         <p className={`text-[9px] leading-tight ${isDark ? 'text-slate-400' : 'text-slate-400'}`}>Worked</p>
