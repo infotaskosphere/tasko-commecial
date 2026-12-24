@@ -3415,7 +3415,7 @@ function LinkedUsersPanel({ conn, isDark, isAdmin, currentUserId }) {
                         </div>
                         <div className="flex-1 min-w-0">
                           <p className="text-xs font-semibold truncate" style={{ color: isDark ? D.text : "#1e293b" }}>{u.full_name || u.name || u.email}</p>
-                          <p className="text-[10px] truncate" style={{ color: isDark ? D.muted : "#94a3b8" }}>{u.email} · {u.role}</p>
+                          <p className="text-[10px] truncate" style={{ color: isDark ? D.muted : "#94a3b8" }}>{u.email}<span data-role-tag> · {u.role}</span></p>
                         </div>
                         <UserPlus className="w-3.5 h-3.5 flex-shrink-0" style={{ color: COLORS.emeraldGreen }} />
                       </button>

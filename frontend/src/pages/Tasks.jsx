@@ -3559,7 +3559,7 @@ export default function Tasks() {
                     </motion.div>
                     <div className="min-w-0">
                       <p className="text-[15px] font-bold leading-tight truncate">{me.full_name || me.name || 'You'}</p>
-                      <p className="text-[11px] text-white/70 capitalize truncate">{roleLabel(meFull || me, me.role) || 'Team member'}</p>
+                      <p data-role-tag className="text-[11px] text-white/70 capitalize truncate">{roleLabel(meFull || me, me.role) || 'Team member'}</p>
                       <span className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 bg-white/15 border border-white/25 max-w-full">
                         <Star className="h-3 w-3 flex-shrink-0" /> <span className="truncate">{displayBadge}</span>
                       </span>

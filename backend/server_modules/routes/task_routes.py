@@ -303,7 +303,9 @@ async def get_tasks(
     dataset client-side at once.
     """
     shared_with, team_ids = [], []
-    if current_user.role != "admin":
+    # Admins, and anyone given Universal Task Access, see every task of the firm
+    see_all = current_user.role == "admin" or bool(get_user_permissions(current_user).get("can_view_all_tasks"))
+    if not see_all:
         shared_with = get_user_permissions(current_user).get("view_other_tasks", []) or []
         if current_user.role == "manager":
             # Manager: Own + Team (same department)
@@ -311,7 +313,7 @@ async def get_tasks(
 
     async with licensee_scope(current_user) as companies:
         query = {"type": {"$ne": "todo"}, **task_query(
-            current_user, companies, shared_with, team_ids, everything=current_user.role == "admin")}
+            current_user, companies, shared_with, team_ids, everything=see_all)}
 
         total = None
         if page is not None:
@@ -386,7 +388,7 @@ async def get_task_detail(task_id: str, current_user: User = Depends(get_current
     task = await db.tasks.find_one({"id": task_id}, {"_id": 0})
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    if current_user.role != "admin":
+    if current_user.role != "admin" and not get_user_permissions(current_user).get("can_view_all_tasks"):
         if not is_own_record(current_user, task):
             permissions = get_user_permissions(current_user)
             allowed_users = permissions.get("view_other_tasks", []) or []
@@ -470,7 +472,7 @@ async def get_task(
         raise HTTPException(status_code=404, detail="Task not found")
     if current_user.role == "admin":
         pass
-    elif is_own_record(current_user, task):
+    elif is_own_record(current_user, task) or get_user_permissions(current_user).get("can_view_all_tasks"):
         pass
     else:
         permissions = get_user_permissions(current_user)

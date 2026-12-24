@@ -1,5 +1,5 @@
 import React from "react";
-import { identityKind, IDENTITY } from "@/lib/userIdentity";
+import { shownIdentity, IDENTITY } from "@/lib/userIdentity";
 
 /**
  * UserAvatar — profile photo, or a flat male/female caricature when none is uploaded.
@@ -100,7 +100,7 @@ export default function UserAvatar({ user, name, photo, gender, size = 40, class
   React.useEffect(() => setBroken(false), [src]);
   const box = { width: size, height: size, minWidth: size, flex: `0 0 ${size}px`, ...style };
   const cls = `inline-block overflow-hidden ${rounded ? "rounded-full" : ""} ${className}`;
-  const kind = identityKind(user);
+  const kind = shownIdentity(user);
   const ident = kind ? IDENTITY[kind] : null;
   const badge = Math.max(10, Math.round(size * 0.34));
   return (

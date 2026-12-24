@@ -16,6 +16,7 @@ import "./roles-page-visibility-fix.css";
 import "./save-buttons.css";
 import "./web-fit.css";
 import "./square-tabs.css";
+import "./role-tags.css";
 import "./mobile-app.css";
 // Explicit extensions for Vite
 import App from "./App.jsx";

@@ -33,5 +33,8 @@ async def test_own_task_is_listed_and_opened_from_another_company(monkeypatch):
     try:
         assert [t["id"] for t in await task_routes.get_tasks(me, page=None, page_size=None)] == ["mine"]
         assert (await task_routes.get_task_detail("mine", current_user=me))["id"] == "mine"
+        # Universal Task Access: every task of the firm, never another firm's
+        monkeypatch.setattr(task_routes, "get_user_permissions", lambda user: {"can_view_all_tasks": True})
+        assert {t["id"] for t in await task_routes.get_tasks(me, page=None, page_size=None)} == {"mine", "other"}
     finally:
         tenant_runtime._current_company.reset(token)

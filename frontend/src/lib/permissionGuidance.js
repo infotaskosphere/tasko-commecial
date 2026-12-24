@@ -26,6 +26,7 @@ export const PAGE_GUIDANCE = {
   can_view_reminders: 'Reminder centre. Create/edit lets them schedule reminders for other users.',
   can_view_action_center: 'Aggregated "needs your attention" queue. Read-only.',
   can_view_client_visits: 'Field visit log. Pair with "View All Visits" if they must see colleagues\u2019 visits.',
+  can_use_ai_document_reader: 'Uploads documents to the AI reader in AIWeave. Uses AI credits on every read.',
   can_view_ai_document_reader: 'Uploads documents to the AI extractor. Uses AI credits on every parse.',
   can_view_client_portal: 'Manage client portal logins and what clients can see. Sensitive — client-facing.',
   can_reset_client_passwords: 'Lets the user reset a client portal password. Give to support staff only.',

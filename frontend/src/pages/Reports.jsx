@@ -1,3 +1,4 @@
+import { canSeeRoleTags } from '@/lib/userIdentity';
 import UserAvatar from '@/components/UserAvatar';
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
@@ -403,7 +404,7 @@ export default function Reports({ actionsTarget = null }) {
         const companyId = a?.company_id || u?.company_id || '';
         const companyName = a?.company_name || u?.company_name || attendanceCompanies.find(c=>String(c.id)===String(companyId))?.name || '—';
         const department = a?.department || u?.department || '—';
-        const role = a?.role || u?.role || '—';
+        const role = canSeeRoleTags() ? (a?.role || u?.role || '—') : '—';
         const employeeName = a?.user_name || u?.full_name || u?.name || 'Unknown';
         const employeeId = a?.employee_id || u?.employee_id || u?.employee_code || '—';
         const status = String(a?.status || 'unknown').toLowerCase();

@@ -8,6 +8,7 @@ export const GLOBAL_PERMS = [
   { key: 'can_view_documents_depot', label: 'Documents Depot', desc: 'Clients ask for documents in WhatsApp groups; files come from their Drive folder', icon: 'FileText' },
   { key: 'can_view_all_duedates', label: 'Compliance Calendar', desc: 'View compliance due dates (embedded in Compliance Tracker)', icon: 'Calendar' },
   { key: 'can_view_reports', label: 'Reports', desc: 'Taskosphere → Activity Tracker → Reports: performance, attendance and task analytics', icon: 'BarChart2' },
+  { key: 'can_use_ai_document_reader', label: 'AI Document Reader', desc: 'Upload documents in AIWeave for the AI to read and answer from (needs AIWeave)', icon: 'FileText' },
   { key: 'can_view_staff_activity', label: 'Team Activity', desc: 'Taskosphere → Activity Tracker → Team Activity: login and desktop activity — their own, plus the people ticked under Cross Visibility → Activity', icon: 'Activity' },
   { key: 'can_view_todo_dashboard', label: 'Todo Dashboard', desc: 'Access global team todo overview', icon: 'CheckCircle' },
   { key: 'can_view_audit_logs', label: 'System Audit Trail', desc: 'View activity logs and record histories', icon: 'Activity' },

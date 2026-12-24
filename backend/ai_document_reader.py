@@ -32,6 +32,13 @@ async def _require_aiweave_access(current_user=Depends(get_current_user)):
     return current_user
 
 
+async def require_document_reader(current_user=Depends(get_current_user)):
+    """Permission Matrix switch "AI Document Reader": on unless an admin switched it off."""
+    if not is_platform_owner(current_user) and get_user_permissions(current_user).get("can_use_ai_document_reader") is False:
+        raise HTTPException(status_code=403, detail="AI Document Reader is switched off for your account.")
+    return current_user
+
+
 router = APIRouter(
     prefix="/api/ai",
     tags=["AIWeave"],
@@ -286,7 +293,7 @@ async def _groq_vision_multipage(page_images_b64: list, prompt: str) -> str:
 
 
 # ── Main route ────────────────────────────────────────────────────────────────
-@router.post("/analyze-document")
+@router.post("/analyze-document", dependencies=[Depends(require_document_reader)])
 async def analyze_document(
     file: UploadFile = File(...),
     current_user=Depends(get_current_user)

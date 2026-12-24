@@ -1,3 +1,4 @@
+import { setRoleViewer } from '@/lib/userIdentity';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import api from "../lib/api";
 import { autoAuthenticateAgent, resetAgentAuth } from "../lib/agentAutoAuth";
@@ -464,5 +465,6 @@ export const AuthProvider = ({ children }) => {
     return Array.isArray(allowedIds) && allowedIds.includes(targetUserId);
   };
   const isOwner = (ownerId) => !!user && ownerId === user.id;
+  setRoleViewer(user);
   return <AuthContext.Provider value={{ user, loading, company: user?.company || null, companyId: user?.company_id || null, subscription: user?.subscription || null, login, logout, refreshUser, hasPermission, hasAnyPermission, canAccessUser, isOwner, isPlatformOwner }}>{children}</AuthContext.Provider>;
 };

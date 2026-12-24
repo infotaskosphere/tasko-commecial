@@ -192,7 +192,7 @@ const StaffCard = ({ staff, selected, onClick, data, dark }) => {
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-bold truncate" style={{ color: t.text }}>{staff.full_name || staff.name}</p>
-          <p className="text-[10px]" style={{ color: t.textMute }}>{staff.role || 'Staff'}</p>
+          <p data-role-tag className="text-[10px]" style={{ color: t.textMute }}>{staff.role || 'Staff'}</p>
         </div>
         {data && (
           <div className="text-right flex-shrink-0">

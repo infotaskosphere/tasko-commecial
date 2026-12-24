@@ -948,7 +948,7 @@ export default function AssignedClientsPanel({ isDark }) {
                 <Avatar name={selectedUser?.full_name} size="sm" />
                 <div className="text-left leading-tight pr-1">
                   <div className="text-[13px] font-bold truncate max-w-[150px]">{selectedUser?.full_name || "Select user"}</div>
-                  <div className="text-[10px] uppercase tracking-wider text-white/70">{selectedUser?.role || "—"}</div>
+                  <div data-role-tag className="text-[10px] uppercase tracking-wider text-white/70">{selectedUser?.role || "—"}</div>
                 </div>
                 <ChevronDown className="h-4 w-4 text-white/80" />
               </button>

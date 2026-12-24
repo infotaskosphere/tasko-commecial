@@ -1,0 +1,2 @@
+/* see lib/userIdentity.js */
+.hide-role-tags [data-role-tag] { display: none !important; }

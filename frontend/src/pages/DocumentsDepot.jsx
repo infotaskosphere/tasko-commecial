@@ -255,7 +255,7 @@ function RequestsPage({ isAdminHint, onCount }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="flex items-center gap-2 text-xs text-slate-500">Signed in as <Chip tone="grey">{isAdmin ? 'Admin' : 'Staff'}{name ? ` · ${name}` : ''}</Chip></span>
+        <span className="flex items-center gap-2 text-xs text-slate-500">Signed in as <Chip tone="grey">{isAdmin ? `Admin${name ? ` · ${name}` : ''}` : name || 'You'}</Chip></span>
         <Btn icon={RefreshCcw} onClick={load}>Refresh</Btn>
       </div>
       {err && <Note tone="red">{err}</Note>}

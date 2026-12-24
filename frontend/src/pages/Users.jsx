@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import UserAvatar from '@/components/UserAvatar';
-import { isSuperAdminUser, isPlatformOwnerUser, identityKind } from '@/lib/userIdentity';
+import { isSuperAdminUser, isPlatformOwnerUser, identityKind, canSeeRoleTags } from '@/lib/userIdentity';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -1510,7 +1510,7 @@ function IdentixEnrollmentTab() {
                   <div style={{ fontSize: 11, color: COLORS.slate }}>{u.email}</div>
                 </td>
                 <td style={{ padding: '10px 14px' }}>
-                  <div style={{ textTransform: 'capitalize', color: '#374151' }}>{u.role}</div>
+                  <div data-role-tag style={{ textTransform: 'capitalize', color: '#374151' }}>{u.role}</div>
                   <div style={{ fontSize: 11, color: '#94a3b8' }}>{(u.departments || []).map(currentDepartments().label).join(', ') || '—'}</div>
                 </td>
                 <td style={{ padding: '10px 14px', color: COLORS.slate, fontFamily: 'monospace' }}>
@@ -1686,7 +1686,7 @@ const PendingUserCard = ({ userData, onApprove, onReject, approving }) => (
           <h3 className="font-semibold text-base text-slate-900 dark:text-white tracking-tight truncate">{userData.full_name}</h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">{userData.email}</p>
           <div className="flex flex-wrap gap-1.5 mt-2">
-            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 capitalize">{userData.role}</span>
+            <span data-role-tag className="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 capitalize">{userData.role}</span>
             <StatusBadge status={userData.status} />
           </div>
         </div>
@@ -1781,14 +1781,14 @@ const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApp
             <span className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full ring-[3px] ring-white dark:ring-slate-800 ${
               isPending ? 'bg-amber-400' : userData.is_active ? 'bg-emerald-500' : 'bg-slate-300'
             }`} />
-            <div className={`absolute -top-1 -left-1 w-5 h-5 rounded-lg bg-gradient-to-br ${roleCfg.gradient} flex items-center justify-center ring-2 ring-white dark:ring-slate-800 shadow-sm`}>
+            <div data-role-tag className={`absolute -top-1 -left-1 w-5 h-5 rounded-lg bg-gradient-to-br ${roleCfg.gradient} flex items-center justify-center ring-2 ring-white dark:ring-slate-800 shadow-sm`}>
               <RoleIcon className="h-2.5 w-2.5 text-white" />
             </div>
           </div>
           <div className="flex-1 min-w-0 pt-0.5">
             <h3 className="font-bold text-[15px] tracking-tight text-slate-900 dark:text-white truncate">{userData.full_name}</h3>
             <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${roleCfg.gradient} shadow-sm`}>
+              <span data-role-tag className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${roleCfg.gradient} shadow-sm`}>
                 <RoleIcon className="h-2.5 w-2.5" />{roleCfg.label}
               </span>
               <StatusBadge status={userData.status} isActive={userData.is_active} />
@@ -2003,7 +2003,7 @@ function OffboardingDialog({ open, onClose, targetUser, allUsers, onComplete }) 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-bold text-sm text-slate-900 dark:text-white">{targetUser.full_name}</p>
-                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${roleCfg.gradient}`}>
+                    <span data-role-tag className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${roleCfg.gradient}`}>
                       <roleCfg.icon className="h-2.5 w-2.5" />{roleCfg.label}
                     </span>
                     <Badge variant="destructive" className="text-[10px] h-5">Leaving</Badge>
@@ -2116,7 +2116,7 @@ function OffboardingDialog({ open, onClose, targetUser, allUsers, onComplete }) 
                             <span className={`font-semibold text-sm ${isSelected ? 'text-emerald-800 dark:text-emerald-200' : 'text-slate-900 dark:text-white'}`}>
                               {u.full_name}
                             </span>
-                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${uRole.gradient}`}>
+                            <span data-role-tag className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${uRole.gradient}`}>
                               <URoleIcon className="h-2.5 w-2.5" />{uRole.label}
                             </span>
                           </div>
@@ -3061,7 +3061,7 @@ export default function Users() {
     { label: 'Admins',        value: users.filter(u => u.role === 'admin').length, icon: Crown,      color: COLORS.indigo       },
     { label: 'Pending',       value: pendingUsers.length,                          icon: Clock,      color: '#D97706'           },
     { label: 'Active',        value: users.filter(u => u.is_active).length,        icon: CheckCircle, color: COLORS.emeraldGreen },
-  ], [users, pendingUsers.length]);
+  ].filter(s => canSeeRoleTags() || s.label !== 'Admins'), [users, pendingUsers.length]);
 
   // Excel export of the users in the current view (tab + search); the server scopes it to what this user may see.
   const [exportingUsers, setExportingUsers] = useState(false);
@@ -3113,7 +3113,7 @@ export default function Users() {
     { id: 'manager',  label: 'Managers', count: users.filter(u => u.role === 'manager').length },
     { id: 'staff',    label: 'Staff',    count: users.filter(u => u.role === 'staff').length },
     { id: 'rejected', label: 'Rejected', count: users.filter(u => u.status === 'rejected').length },
-  ];
+  ].filter(t => canSeeRoleTags() || !['super_admin', 'admin', 'manager', 'staff'].includes(t.id));
 
   const identixSubTabs = [
     { id: 'dashboard',  label: 'Dashboard',    icon: LayoutDashboard },
@@ -3483,7 +3483,7 @@ export default function Users() {
                 <thead>
                   <tr className={`border-b ${isDark ? 'border-slate-700/80 bg-slate-800/50' : 'border-slate-100 bg-slate-50/50'}`}>
                     {['Member', 'Role', 'Departments', 'Account Status', 'Last Updated', 'Action'].map(h => (
-                      <th key={h} className={`text-left py-2.5 px-4 text-[10px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{h}</th>
+                      <th key={h} data-role-tag={h === 'Role' ? true : undefined} className={`text-left py-2.5 px-4 text-[10px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -3507,8 +3507,8 @@ export default function Users() {
                               </div>
                             </div>
                           </td>
-                          <td className="py-3 px-4">
-                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${roleCfg.gradient}`}>
+                          <td data-role-tag className="py-3 px-4">
+                            <span data-role-tag className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-white bg-gradient-to-r ${roleCfg.gradient}`}>
                               <RoleIcon className="h-3 w-3" />{roleCfg.label}
                             </span>
                           </td>

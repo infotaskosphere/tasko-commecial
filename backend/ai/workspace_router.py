@@ -203,7 +203,13 @@ class WorkspaceQuery(BaseModel):
     question: str
 
 
-@router.post("/analyze-documents")
+async def _document_reader_switch(current_user=Depends(get_current_user)):
+    # Runtime import: ai_document_reader registers this router.
+    from backend.ai_document_reader import require_document_reader
+    return await require_document_reader(current_user)
+
+
+@router.post("/analyze-documents", dependencies=[Depends(_document_reader_switch)])
 async def analyze_documents(
     files: List[UploadFile] = File(...),
     current_user=Depends(get_current_user),
@@ -315,7 +321,7 @@ async def get_workspace_context(current_user=Depends(get_current_user)):
     }
 
 
-@router.post("/query")
+@router.post("/query", dependencies=[Depends(_document_reader_switch)])
 async def query_workspace(body: WorkspaceQuery, current_user=Depends(get_current_user)):
     question = (body.question or "").strip()
     if not question:

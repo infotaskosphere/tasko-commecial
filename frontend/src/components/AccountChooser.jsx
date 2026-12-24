@@ -1,3 +1,4 @@
+import { canSeeRoleTags } from '@/lib/userIdentity';
 /**
  * AccountChooser — "Choose account" step when one email signs in to several
  * accounts (in different organisations, or the same one). Used by the login
@@ -44,7 +45,7 @@ export default function AccountChooser({ accounts = [], onChoose, onCancel, titl
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{account.organisation}</span>
                   <span className="block truncate text-xs text-slate-500">
-                    {account.full_name} · {String(account.role || '').replace(/^\w/, (c) => c.toUpperCase())}
+                    {account.full_name}{canSeeRoleTags(account) ? ` · ${String(account.role || '').replace(/^\w/, (c) => c.toUpperCase())}` : ''}
                     {account.status && account.status !== 'active' ? ` · ${account.status}` : ''}
                   </span>
                 </span>
