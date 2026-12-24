@@ -1,3 +1,4 @@
+import { useAuth } from '@/contexts/AuthContext';
 // CompanyProfiles.jsx — shared "Company Profile" management UI.
 //
 // This is the single source of truth for company details (name, address,
@@ -63,6 +64,7 @@ const getErrMsg = (err, fallback = 'Something went wrong') => {
 export function CompanyManager({ onClose, onSaved, editingCompany }) {
   const [form, setForm] = useState({
     name: '', address: '', phone: '', email: '', website: '', gstin: '', pan: '',
+    whatsapp_numbers: '',
     has_gst: true,
     bank_account_name: '', bank_name: '', bank_account_no: '', bank_ifsc: '',
     bank_branch: '', bank_account_type: 'Current', upi_id: '', upi_mcc: '',
@@ -70,6 +72,8 @@ export function CompanyManager({ onClose, onSaved, editingCompany }) {
     logo_base64: null, tm_logo_base64: null, signature_base64: null, upi_qr_image_base64: null,
     smtp_host: '', smtp_port: 587, smtp_user: '', smtp_password: '', smtp_from_name: '',
   });
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const [saving, setSaving] = useState(false);
   const [bankAccounts, setBankAccounts] = useState([]);
   const logoInputRef = useRef(null);
@@ -83,6 +87,7 @@ export function CompanyManager({ onClose, onSaved, editingCompany }) {
         name: editingCompany.name || '',
         address: editingCompany.address || '',
         phone: editingCompany.phone || '',
+        whatsapp_numbers: (editingCompany.whatsapp_numbers || []).join(', '),
         email: editingCompany.email || '',
         website: editingCompany.website || '',
         gstin: editingCompany.gstin || '',
@@ -222,6 +227,14 @@ export function CompanyManager({ onClose, onSaved, editingCompany }) {
                 <Input name={f.name} value={form[f.name]} onChange={handleChange} type={f.type} className="h-9 rounded-xl text-sm" />
               </div>
             ))}
+
+            {isAdmin && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">WhatsApp numbers</Label>
+                <Input name="whatsapp_numbers" value={form.whatsapp_numbers} onChange={handleChange} placeholder="919876543210, 919812345678" className="h-9 rounded-xl text-sm" />
+                <p className="text-[10px] text-slate-400">This company's staff with WhatsApp Hub access can use these connected numbers and see their chats. The same number may be listed on several companies.</p>
+              </div>
+            )}
 
             <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50">
               <div>

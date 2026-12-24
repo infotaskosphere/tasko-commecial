@@ -261,6 +261,23 @@ def _office_ids(collection_name: str | None) -> frozenset[str]:
     return ids | _tenant_allowed_ids()
 
 
+# Numbers another company of the firm connected that are listed on the login company's profile: {session_id: owner}
+_current_shared_whatsapp: ContextVar[dict] = ContextVar("taskosphere_shared_whatsapp", default={})
+WHATSAPP_CHAT_COLLECTIONS = frozenset({"whatsapp_hub_contacts", "whatsapp_hub_groups", "whatsapp_hub_messages"})
+
+
+def set_shared_whatsapp(sessions: Any):
+    return _current_shared_whatsapp.set(dict(sessions or {}))
+
+
+def reset_shared_whatsapp(token) -> None:
+    _current_shared_whatsapp.reset(token)
+
+
+def shared_whatsapp() -> dict:
+    return _current_shared_whatsapp.get()
+
+
 def office_company_ids() -> frozenset[str]:
     return _current_office_company_ids.get()
 
@@ -601,6 +618,12 @@ def _scope_query(query: Any, collection_name: str | None = None, reading: bool =
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-company access is not permitted")
         if isinstance(requested, str):
             base[COMPANY_FIELD] = requested.strip()
+        return base
+    shared = _current_shared_whatsapp.get()
+    if shared and collection_name in WHATSAPP_CHAT_COLLECTIONS:
+        # The login company's own chats, plus only the chats of the numbers listed on it.
+        theirs = {"session_id": {"$in": sorted(shared)}, COMPANY_FIELD: {"$in": sorted(set(shared.values()))}}
+        base["$and"] = [*(base.get("$and") or []), {"$or": [{COMPANY_FIELD: company_id}, theirs]}]
         return base
     allowed = _tenant_allowed_ids()
     # Reads, and writes that name their records, cover the whole firm; a broad delete or update stays
@@ -992,6 +1015,14 @@ class TenantAwareCollection:
     def _enabled(self) -> bool:
         return self._name in TENANT_COLLECTIONS and authenticated_company_id() is not None and not in_system_context()
 
+    def _stamp_shared_number(self, document):
+        """A chat row of a shared number stays with the company that connected it, whoever wrote it."""
+        if self._name in WHATSAPP_CHAT_COLLECTIONS and isinstance(document, dict):
+            owner = _current_shared_whatsapp.get().get(document.get("session_id"))
+            if owner:
+                document = {**document, COMPANY_FIELD: owner}
+        return document
+
     def _company_registry_enabled(self) -> bool:
         return self._name == COMPANY_REGISTRY_COLLECTION and authenticated_company_id() is not None and not in_system_context()
 
@@ -1016,7 +1047,7 @@ class TenantAwareCollection:
         return await self._collection.distinct(key, query, *args, **kwargs)
 
     async def insert_one(self, document, *args, **kwargs):
-        if self._enabled(): document = _scope_replacement(document)
+        if self._enabled(): document = self._stamp_shared_number(_scope_replacement(document))
         elif self._company_registry_enabled(): document = _scope_company_registry_insert(document)
         if self._owner_guarded: _guard_owner_identity_insert([document])
         result = await self._collection.insert_one(document, *args, **kwargs)
@@ -1024,7 +1055,7 @@ class TenantAwareCollection:
         return result
 
     async def insert_many(self, documents, *args, **kwargs):
-        if self._enabled(): documents = [_scope_replacement(document) for document in documents]
+        if self._enabled(): documents = [self._stamp_shared_number(_scope_replacement(document)) for document in documents]
         elif self._company_registry_enabled(): documents = [_scope_company_registry_insert(document) for document in documents]
         if self._owner_guarded: _guard_owner_identity_insert(list(documents))
         result = await self._collection.insert_many(documents, *args, **kwargs)

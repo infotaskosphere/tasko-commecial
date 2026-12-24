@@ -28,6 +28,7 @@ from backend.tenant_runtime import (
     TenantAwareCollection, in_platform_owner_context,
     set_authenticated_company, set_authenticated_tenant_database,
     set_office_company_ids,
+    set_shared_whatsapp,
     set_tenant_company_ids,
 )
 
@@ -734,7 +735,10 @@ async def _apply_live_license_permissions(user: Any, customer_id: str | None):
     # Every legal company this licensee keeps in Master Data may be selected in
     # Finix and the other operational pages; nothing outside it.
     set_tenant_company_ids(await _licensee_company_ids(user, resolved_company_id))
-    set_office_company_ids(await _office_company_ids(raw_db, customer_id, resolved_company_id))
+    office_ids = await _office_company_ids(raw_db, customer_id, resolved_company_id)
+    set_office_company_ids(office_ids)
+    from backend.company_whatsapp import shared_sessions
+    set_shared_whatsapp(await shared_sessions(raw_db, office_ids, resolved_company_id))
 
     try:
         license_docs = await raw_db.commercial_licenses.find(

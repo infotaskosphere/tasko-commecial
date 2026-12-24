@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.company_whatsapp import clean_numbers, forget as forget_shared_numbers
 from backend.company_duplicates import duplicate_reason
 from backend.dependencies import (
     db,
@@ -265,6 +266,7 @@ class CompanyProfile(BaseModel):
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from_name: str = ""
+    whatsapp_numbers: List[str] = []
     created_by: Optional[str] = None
     created_at: Optional[str] = None
 
@@ -2062,6 +2064,11 @@ async def _refuse_duplicate_company(company: dict, customer_id: str, current_use
         raise HTTPException(409, reason)
 
 
+def _is_admin_user(user) -> bool:
+    role = getattr(user, "role", "")
+    return str(getattr(role, "value", role) or "").lower() == "admin" or is_platform_owner(user)
+
+
 @router.post("/companies")
 async def create_company(
     data: dict,
@@ -2088,6 +2095,8 @@ async def create_company(
         "state": state,
         "state_code": state_code,
         "phone": data.get("phone", ""),
+        # Only an Admin decides which company may use which WhatsApp number (it opens that number's chats).
+        "whatsapp_numbers": clean_numbers(data.get("whatsapp_numbers")) if _is_admin_user(current_user) else [],
         "email": data.get("email", ""),
         "website": data.get("website", ""),
         "gstin": data.get("gstin", ""),
@@ -2318,6 +2327,9 @@ async def update_company(
         for k in allowed
         if k in data and (data[k] is not None or k in ("tm_logo_base64", "upi_qr_image_base64"))
     }
+    if "whatsapp_numbers" in data and _is_admin_user(current_user):
+        update["whatsapp_numbers"] = clean_numbers(data["whatsapp_numbers"])
+        forget_shared_numbers()
     # If a PIN code was set/changed but state wasn't sent explicitly, auto-derive
     # it server-side too (frontend already does this live, this is a safety net).
     if update.get("pincode") and not update.get("state"):

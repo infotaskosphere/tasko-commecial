@@ -38,6 +38,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel, Field
 
+from backend.tenant_runtime import shared_whatsapp
 from backend.dependencies import get_current_user, require_admin
 from backend.models import User
 from backend.tenant_runtime import enforce_company_value
@@ -89,6 +90,8 @@ async def _whatsapp_session_scope_query(current_user: User) -> dict:
                 "company_id": {"$in": [None, ""]},
                 "added_by": {"$in": user_ids},
             },
+            # numbers of the firm's other companies that are listed on this company's profile
+            *([{"session_id": {"$in": sorted(shared_whatsapp())}}] if shared_whatsapp() else []),
         ]
     }
 

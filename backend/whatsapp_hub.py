@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.tenant_runtime import shared_whatsapp
 from backend.bounded_gather import chunks, gather_limited
 from backend.dependencies import get_current_user, require_admin
 from backend.models import User
@@ -214,6 +215,7 @@ def _subscribe_sse(current_user) -> "asyncio.Queue":
         queue.sees_all = True                                                          # type: ignore[attr-defined]
     else:
         queue.company_id = _sse_company(getattr(current_user, "company_id", "")) or None   # type: ignore[attr-defined]
+        queue.shared = set(shared_whatsapp())                                             # type: ignore[attr-defined]
     _sse_queues.append(queue)
     return queue
 
@@ -232,7 +234,8 @@ def _push_sse(event: str, data: dict, company_id: Any = None) -> None:
     for q in list(_sse_queues):
         if not getattr(q, "sees_all", False):
             mine = getattr(q, "company_id", None)
-            if not mine or not owner or _sse_company(mine) != owner:
+            shared = data.get("session_id") in getattr(q, "shared", ())
+            if not shared and (not mine or not owner or _sse_company(mine) != owner):
                 continue
         try:
             q.put_nowait(payload)
@@ -767,7 +770,8 @@ async def _check_and_repair_hub_rows(raw: Any, current_user: User, company: str,
 
     scope = await _whatsapp_session_scope_query(current_user)
     numbers = await raw["whatsapp_sessions"].find(scope, {"_id": 0, "session_id": 1, "company_id": 1, "added_by": 1}).to_list(50)
-    sids = [n["session_id"] for n in numbers if n.get("session_id")]
+    # Never re-file the chats of a number shared from another company of the firm: they stay with its owner.
+    sids = [n["session_id"] for n in numbers if n.get("session_id") and (owner or n.get("company_id") in (company, None, ""))]
     tenant_name = authenticated_tenant_database_name()
     shared_waiting = 0
     if sids and not owner:
@@ -2007,7 +2011,7 @@ async def hub_reply_media(body: HubReplyMedia, current_user: User = Depends(get_
         from backend.tenant_runtime import authenticated_company_id
         media_ref = await _keep_media(
             sent_bytes, session_id=session_id, message_id=str(result.get("messageId") or ""),
-            mime=body.mime_type, company_id=authenticated_company_id(),
+            mime=body.mime_type, company_id=shared_whatsapp().get(session_id) or authenticated_company_id(),
         )
     await db["whatsapp_hub_messages"].insert_one({
         "jid": body.jid, "message_id": result.get("messageId", ""),
