@@ -81,7 +81,6 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_client_visits": True,
           "can_use_ai_document_reader": True,
           "can_view_aiweave": False,
-          "can_use_chat": True,
           "can_view_staff_rankings": True,
           "can_delete_data": True,
           "can_delete_tasks": True,
@@ -207,7 +206,6 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_client_visits": True,    # Client Visits → VIEW (Own + Team)
           "can_use_ai_document_reader": True,
           "can_view_aiweave": False,  # AIWeave → VIEW (Own + Team)
-          "can_use_chat": False,             # ADMIN_GRANTED_ONLY
           "can_view_staff_rankings": False,  # ADMIN_GRANTED_ONLY
           "can_delete_data": False,          # ADMIN_GRANTED_ONLY
           "can_delete_tasks": False,         # ADMIN_GRANTED_ONLY
@@ -310,7 +308,6 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_client_visits": True,    # Client Visits → VIEW (Own)
           "can_use_ai_document_reader": True,
           "can_view_aiweave": False,  # AIWeave → VIEW (Own)
-          "can_use_chat": False,             # ADMIN_GRANTED_ONLY
           "can_view_staff_rankings": False,  # ADMIN_GRANTED_ONLY
           "can_delete_data": False,          # ADMIN_GRANTED_ONLY
           "can_delete_tasks": False,         # ADMIN_GRANTED_ONLY
@@ -454,7 +451,6 @@ class UserPermissions(BaseModel):
     can_view_action_center: bool = True
     can_view_client_visits: bool = True
     can_view_aiweave: bool = False
-    can_use_chat: bool = False
     can_view_staff_rankings: bool = False
     can_delete_data: bool = False
     can_delete_tasks: bool = False

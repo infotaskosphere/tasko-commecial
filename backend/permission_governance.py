@@ -593,7 +593,6 @@ BOOLEAN_PERM_KEYS = [
     "can_view_audit_logs",
     "can_view_selected_users_reports",
     "can_view_todo_dashboard",
-    "can_use_chat",
     "can_view_staff_rankings",
     "can_connect_email",
     "can_view_own_data",
