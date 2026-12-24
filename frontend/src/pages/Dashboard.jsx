@@ -976,21 +976,22 @@ const WeeklyTrendChart = memo(function WeeklyTrendChart({ isDark, tasks = [], tr
   );
 });
 
-const CardHeaderRow = memo(function CardHeaderRow({ iconBg, icon, title, subtitle, action, badge, compact = false }) {
+const CardHeaderRow = memo(function CardHeaderRow({ iconBg, icon, title, subtitle, action, badge, compact = false, blue = false }) {
   return (
-    <div className={`flex items-center justify-between border-b border-slate-200 dark:border-slate-700 min-w-0 gap-2 ${compact ? 'px-3 py-2' : 'px-4 py-3'}`}>
+    <div className={`flex items-center justify-between border-b min-w-0 gap-2 ${blue ? 'border-transparent' : 'border-slate-200 dark:border-slate-700'} ${compact ? 'px-3 py-2' : 'px-4 py-3'}`}
+      style={blue ? { background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)` } : undefined}>
       <div className={`flex items-center ${compact ? 'gap-2' : 'gap-2.5'}`}>
-        <div className={`rounded-lg ${iconBg} ${compact ? 'p-1' : 'p-1.5'}`}>{icon}</div>
+        <div className={`rounded-lg ${blue ? 'bg-white/15 [&_svg]:text-white' : iconBg} ${compact ? 'p-1' : 'p-1.5'}`}>{icon}</div>
         <div>
           <div className="flex items-center gap-2">
-            <h3 className={`font-semibold text-slate-800 dark:text-slate-100 ${compact ? 'text-xs' : 'text-sm'}`}>{title}</h3>
+            <h3 className={`font-semibold ${blue ? 'text-white' : 'text-slate-800 dark:text-slate-100'} ${compact ? 'text-xs' : 'text-sm'}`}>{title}</h3>
             {badge !== undefined && badge > 0 && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-500 text-white leading-none">
+              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none ${blue ? 'bg-white text-blue-800' : 'bg-blue-500 text-white'}`}>
                 {badge}
               </span>
             )}
           </div>
-          {subtitle && <p className={`text-slate-400 dark:text-slate-500 ${compact ? 'text-[10px] leading-tight' : 'text-xs'}`}>{subtitle}</p>}
+          {subtitle && <p className={`${blue ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'} ${compact ? 'text-[10px] leading-tight' : 'text-xs'}`}>{subtitle}</p>}
         </div>
       </div>
       {action}
@@ -2668,10 +2669,11 @@ export default function Dashboard() {
               <CardHeaderRow
                 iconBg={isDark ? 'bg-emerald-900/40' : 'bg-emerald-50'}
                 icon={<Briefcase className="h-4 w-4 text-emerald-600" />}
+                blue
                 title="Tasks Assigned to Me"
                 subtitle="Newest first · completed yesterday+ hidden"
                 badge={tasksAssignedToMe.filter(t => t.status !== 'completed').length || undefined}
-                action={<Button variant="ghost" size="sm" className={`text-xs h-7 px-3 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} onClick={() => navigate('/tasks?filter=assigned-to-me')}>View All →</Button>}
+                action={<Button variant="ghost" size="sm" className="text-xs h-7 px-3 text-white hover:text-white hover:bg-white/15" onClick={() => navigate('/tasks?filter=assigned-to-me')}>View All →</Button>}
               />
               <div className="p-3">
                 {tasksAssignedToMe.length === 0
@@ -2696,10 +2698,11 @@ export default function Dashboard() {
               <CardHeaderRow
                 iconBg={isDark ? 'bg-blue-900/40' : 'bg-blue-50'}
                 icon={<Briefcase className="h-4 w-4 text-blue-600" />}
+                blue
                 title="Tasks Assigned by Me"
                 subtitle="Newest first · completed yesterday+ hidden"
                 badge={tasksAssignedByMe.filter(t => t.status !== 'completed').length || undefined}
-                action={<Button variant="ghost" size="sm" className={`text-xs h-7 px-3 ${isDark ? 'text-blue-400' : 'text-blue-600'}`} onClick={() => navigate('/tasks?filter=assigned-by-me')}>View All →</Button>}
+                action={<Button variant="ghost" size="sm" className="text-xs h-7 px-3 text-white hover:text-white hover:bg-white/15" onClick={() => navigate('/tasks?filter=assigned-by-me')}>View All →</Button>}
               />
               <div className="p-3">
                 {tasksAssignedByMe.length === 0
