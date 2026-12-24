@@ -145,6 +145,7 @@ import "./lib/permissionRequestGuard.js";
 import "./lib/commercialStaffGuard.js";
 import "./lib/profileUpdateCompat.js";
 // OneNexa shell/module branding and EngageX module navigation.
+import "./lib/writingExtensionsOff.js";
 import "./module-branding.js";
 import { watchSaveButtons } from "./lib/saveButtons.js";
 watchSaveButtons();
