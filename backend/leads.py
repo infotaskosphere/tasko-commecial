@@ -468,6 +468,8 @@ async def update_lead(
         )
 
     update_dict["updated_at"] = datetime.now(timezone.utc)
+    if update_dict.get("status") == "won" and existing.get("status") != "won":
+        update_dict["closed_at"] = update_dict["updated_at"]
 
     await db.leads.update_one({"_id": obj_id}, {"$set": update_dict})
 
@@ -548,6 +550,7 @@ async def convert_lead_to_client(
                 "status": "won",
                 "converted_client_id": client_id,
                 "updated_at": now,
+                "closed_at": now,
             }
         }
     )

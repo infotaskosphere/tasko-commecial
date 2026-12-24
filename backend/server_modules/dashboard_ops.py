@@ -23,4 +23,8 @@ def register_dashboard_ops(namespace):
     from backend.server_modules.dashboard_task_summary import router
 
     namespace["api_router"].include_router(router)
+    # Leads and attendance lines of the Dashboard's 7 Days Trend (/api/dashboard/activity-trend).
+    from backend.dashboard_activity_trend import router as activity_router
+
+    namespace["api_router"].include_router(activity_router)
     return namespace

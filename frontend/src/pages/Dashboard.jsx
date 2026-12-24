@@ -12,13 +12,14 @@ import { format, parseISO, isToday, isTomorrow, startOfDay } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 import { toast } from 'sonner';
 
-import { PieChart, Pie, Cell, ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
+import { PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { Calendar as CalendarComponent } from '../components/ui/calendar';
 import TodoNotepad from '../components/dashboard/TodoNotepad';
+import SevenDaysTrend from '../components/dashboard/SevenDaysTrend';
 import LayoutCustomizer from '../components/layout/LayoutCustomizer';
 import { usePageLayout } from '../hooks/usePageLayout';
 import { hasModuleAccess, isCommercialTenant, normalizeModules } from '../lib/commercialPermissionMatrix';
@@ -878,105 +879,6 @@ const DonutMetricCard = memo(function DonutMetricCard({ isDark, title, centerVal
   );
 });
 
-// ── Weekly Trend Diagram — created vs completed, last 7 days ────────────────
-const WeeklyTrendChart = memo(function WeeklyTrendChart({ isDark, tasks = [], trendData, onCardClick }) {
-  const data = React.useMemo(() => {
-    const days = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      d.setDate(d.getDate() - i);
-      days.push(d);
-    }
-    if (Array.isArray(trendData)) {
-      const trendByDate = new Map(trendData.map((item) => [item.date, item]));
-      return days.map((day) => {
-        const item = trendByDate.get(format(day, 'yyyy-MM-dd'));
-        return {
-          label: format(day, 'EEE'),
-          created: Number(item?.created || 0),
-          completed: Number(item?.completed || 0),
-        };
-      });
-    }
-    return days.map((day) => {
-      const next = new Date(day); next.setDate(next.getDate() + 1);
-      let created = 0, completed = 0;
-      for (const t of tasks) {
-        if (t.created_at) {
-          const c = new Date(t.created_at);
-          if (c >= day && c < next) created++;
-        }
-        if (t.status === 'completed' && t.updated_at) {
-          const u = new Date(t.updated_at);
-          if (u >= day && u < next) completed++;
-        }
-      }
-      return { label: format(day, 'EEE'), created, completed };
-    });
-  }, [tasks, trendData]);
-
-  const totalCreated   = data.reduce((s, d) => s + d.created, 0);
-  const totalCompleted = data.reduce((s, d) => s + d.completed, 0);
-  const netTrend        = totalCreated === 0 ? 0 : Math.round(((totalCompleted - totalCreated) / Math.max(totalCreated, 1)) * 100);
-
-  return (
-    <div
-      onClick={onCardClick}
-      className={`group rounded-xl shadow-sm border p-5 min-w-0 h-full flex flex-col transition-all duration-200 hover:shadow-md ${
-        isDark ? 'bg-slate-800 border-slate-700 hover:border-slate-600' : 'bg-white border-slate-200 hover:border-slate-300'
-      } ${onCardClick ? 'cursor-pointer' : ''}`}
-    >
-      <div className="flex items-start justify-between mb-1">
-        <div>
-          <h3 className={`text-sm font-semibold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>7-Day Task Trend</h3>
-          <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>Created vs. Completed</p>
-        </div>
-        <div className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-full ${
-          netTrend >= 0
-            ? isDark ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-600'
-            : isDark ? 'bg-red-900/30 text-red-400' : 'bg-red-50 text-red-600'
-        }`}>
-          {netTrend >= 0 ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
-          {Math.abs(netTrend)}%
-        </div>
-      </div>
-      <div className="flex-1 min-h-[140px] -ml-2 mt-2">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-            <defs>
-              <linearGradient id="trend-created" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={COLORS.mediumBlue} stopOpacity={0.35} />
-                <stop offset="100%" stopColor={COLORS.mediumBlue} stopOpacity={0} />
-              </linearGradient>
-              <linearGradient id="trend-completed" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={COLORS.emeraldGreen} stopOpacity={0.4} />
-                <stop offset="100%" stopColor={COLORS.emeraldGreen} stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid vertical={false} stroke={isDark ? '#1e293b' : '#f1f5f9'} />
-            <XAxis dataKey="label" tick={{ fontSize: 10, fill: isDark ? '#64748b' : '#94a3b8' }} axisLine={false} tickLine={false} />
-            <YAxis tick={{ fontSize: 10, fill: isDark ? '#64748b' : '#94a3b8' }} axisLine={false} tickLine={false} width={22} allowDecimals={false} />
-            <Tooltip
-              contentStyle={{
-                background: isDark ? '#1e293b' : '#fff',
-                border: `1px solid ${isDark ? '#334155' : '#e2e8f0'}`,
-                borderRadius: 10, fontSize: 12,
-              }}
-            />
-            <Area type="monotone" dataKey="created" stroke={COLORS.mediumBlue} strokeWidth={2} fill="url(#trend-created)" name="Created" />
-            <Area type="monotone" dataKey="completed" stroke={COLORS.emeraldGreen} strokeWidth={2} fill="url(#trend-completed)" name="Completed" />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
-      <div className="flex items-center gap-4 mt-2 text-[11px]">
-        <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: COLORS.mediumBlue }} /><span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Created ({totalCreated})</span></span>
-        <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: COLORS.emeraldGreen }} /><span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Completed ({totalCompleted})</span></span>
-      </div>
-    </div>
-  );
-});
-
 const CardHeaderRow = memo(function CardHeaderRow({ iconBg, icon, title, subtitle, action, badge, compact = false, blue = false }) {
   return (
     <div className={`flex flex-shrink-0 items-center justify-between border-b min-w-0 gap-2 ${blue ? 'border-transparent' : 'border-slate-200 dark:border-slate-700'} ${compact ? 'px-3 py-2' : 'px-4 py-3'}`}
@@ -1186,7 +1088,7 @@ export default function Dashboard() {
   const DASHBOARD_SECTIONS = ['metrics','pie_charts','tasks_row','assigned_tasks','performers','quick_access'];
   const DASHBOARD_LABELS = {
     metrics:         { name:'Key Metrics',          icon:'📊', desc:'6 stat cards — tasks, todos, overdue, DSC…' },
-    pie_charts:      { name:'Charts & Trends',      icon:'📈', desc:'Task overview donuts plus a 7-day trend diagram' },
+    pie_charts:      { name:'Charts & Trends',      icon:'📈', desc:'Task overview donuts plus the 7 days trend' },
     tasks_row:       { name:'Tasks & Deadlines',    icon:'📋', desc:'Recent tasks and compliance deadlines' },
     assigned_tasks:  { name:'Assigned Tasks',       icon:'✅', desc:'Tasks assigned to you and by you' },
     performers:      { name:'Performers & Todos',   icon:'🌟', desc:'Star performers, to-do list and client visits' },
@@ -2398,13 +2300,13 @@ export default function Dashboard() {
           );
           if (sectionId === 'pie_charts') return (
         <React.Fragment key="pie_charts">
-        {/* 7-DAY TREND DIAGRAM */}
+        {/* 7 DAYS TREND */}
         <motion.div className="grid grid-cols-1 gap-4 [&>*]:min-w-0" variants={itemVariants}>
-          <WeeklyTrendChart
+          <SevenDaysTrend
             isDark={isDark}
             tasks={tasks}
             trendData={dashboardTaskSummary?.weekly_trend}
-            onCardClick={() => navigate('/tasks')}
+            onOpenTasks={() => navigate('/tasks')}
           />
         </motion.div>
         {/* TASK OVERVIEW / TASKS BY TYPE — INTERACTIVE DONUT CARDS */}
