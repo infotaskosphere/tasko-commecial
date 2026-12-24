@@ -2218,22 +2218,16 @@ export default function Dashboard() {
                 setTimeout(() => { newTaskNavGuardRef.current = false; }, 800);
                 navigate('/tasks?newTask=1');
               }}
-              className={`flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-all hover:shadow-md ${
-                isDark
-                  ? 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
-                  : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'
-              }`}
+              className="flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap text-white transition-all hover:opacity-90 hover:shadow-md"
+              style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}
             >
               <Plus size={13} /> New Task
             </button>
           )}
           <button
             onClick={() => setShowCustomize(true)}
-            className={`flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-all hover:shadow-md ${
-              isDark
-                ? 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
-                : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'
-            }`}
+            className="flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap text-white transition-all hover:opacity-90 hover:shadow-md"
+              style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}
           >
             <Settings2 size={13} /> Customize
           </button>
