@@ -575,6 +575,16 @@ def get_tenant_user_permissions(
         user_on = bool(current.get(flag, False)) if has_existing else admin_on
         base[flag] = bool(admin_on and (user_on if has_existing else True))
 
+    # Everything else the admin ticked (Universal Task Access, edit / delete / assign switches and so on) is not
+    # a licence page: keep the stored choice. The licence is still checked where each page is opened.
+    if has_existing:
+        capped = {m.get("flag") for m in MODULE_HIERARCHY.values() if m is not MODULE_HIERARCHY.get("admin")}
+        capped.update(p.get("flag") for key, m in MODULE_HIERARCHY.items() if key != "admin" for p in m.get("pages", []) or [])
+        capped.update(COMMERCIAL_LEGACY_PAGE_FLAGS)
+        for key, value in current.items():
+            if key not in capped and key != "governance_matrix" and isinstance(value, (bool, list)):
+                base[key] = value
+
     base["governance_matrix"] = matrix
     # People / scope lists are the licensee admin's own choices for this user (Cross Visibility, assigned clients,
     # password-vault departments), not licence pages: keep them instead of resetting them to the role default.

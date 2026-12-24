@@ -253,10 +253,7 @@ async def promote_todo(
 
         async def cb(session):
             await db.tasks.insert_one(new_task, session=session)
-            await db.todos.delete_one({
-                "_id": ObjectId(todo_id),
-                "company_id": str(current_user.company_id),
-            }, session=session)
+            await db.todos.delete_one({"_id": ObjectId(todo_id)}, session=session)
 
         await session.with_transaction(cb)
     return {"message": "Todo promoted to task successfully"}
@@ -274,10 +271,7 @@ async def delete_todo(todo_id: str, current_user: User = Depends(get_current_use
     _scope = await scope_allows(current_user, get_user_permissions(current_user), "delete", {todo["user_id"]}, get_team_user_ids)
     if _scope is False or (_scope is None and current_user.role != "admin" and todo["user_id"] != current_user.id):
         raise HTTPException(status_code=403, detail="Not authorized")
-    await db.todos.delete_one({
-        "_id": obj_id,
-        "company_id": str(current_user.company_id),
-    })
+    await db.todos.delete_one({"_id": obj_id})
     return {"message": "Todo deleted successfully"}
 
 
@@ -305,7 +299,7 @@ async def update_todo(
     ):
         updates.pop(protected_field, None)
     await db.todos.update_one(
-        {"_id": ObjectId(todo_id), "company_id": str(current_user.company_id)},
+        {"_id": ObjectId(todo_id)},
         {"$set": updates},
     )
     return {"message": "Todo updated successfully"}

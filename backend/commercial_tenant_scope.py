@@ -27,6 +27,7 @@ from backend.platform_owner import is_platform_owner, platform_owner_emails
 from backend.tenant_runtime import (
     TenantAwareCollection, in_platform_owner_context,
     set_authenticated_company, set_authenticated_tenant_database,
+    set_office_company_ids,
     set_tenant_company_ids,
 )
 
@@ -631,6 +632,26 @@ async def _resolve_tenant_company_id(
     )
 
 
+async def _office_company_ids(raw_db: Any, customer_id: str, login_company_id: str) -> set[str]:
+    """All companies of this licensee, for the shared work registers. Staff included: what they may see there
+    is decided by their permissions, not by the company they are filed under."""
+    ids = {str(login_company_id or "").strip()}
+    try:
+        rows = await raw_db.companies.find(
+            {"$or": [{"commercial_customer_id": customer_id}, {"id": customer_id}]},
+            {"_id": 0, "id": 1, "commercial_customer_id": 1, "is_platform_owner_workspace": 1},
+        ).to_list(200)
+    except Exception:
+        logging.getLogger("commercial_tenant_scope").warning("company list could not be read", exc_info=True)
+        return ids
+    ids.update(
+        str(row.get("id") or "").strip() for row in rows
+        if row.get("is_platform_owner_workspace") is not True
+        and str(row.get("commercial_customer_id") or customer_id) == customer_id
+    )
+    return ids
+
+
 _LICENSEE_COMPANY_CACHE: dict[tuple, tuple[float, frozenset[str]]] = {}
 _LICENSEE_COMPANY_TTL_SECONDS = 60.0
 
@@ -713,6 +734,7 @@ async def _apply_live_license_permissions(user: Any, customer_id: str | None):
     # Every legal company this licensee keeps in Master Data may be selected in
     # Finix and the other operational pages; nothing outside it.
     set_tenant_company_ids(await _licensee_company_ids(user, resolved_company_id))
+    set_office_company_ids(await _office_company_ids(raw_db, customer_id, resolved_company_id))
 
     try:
         license_docs = await raw_db.commercial_licenses.find(

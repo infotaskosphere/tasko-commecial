@@ -220,6 +220,39 @@ def reset_tenant_company_ids(token) -> None:
     _current_tenant_company_ids.reset(token)
 
 
+# The firm's work registers. A firm may keep several companies and put each staff member under one of them;
+# who sees a record here is decided by the Permission Matrix, never by that company. Books, payroll and
+# module settings are not listed: they stay with their own company.
+OFFICE_COLLECTIONS = frozenset({
+    "dsc_register", "documents", "passwords", "password_access_logs", "password_sheet_links",
+    "tasks", "todos", "reminders", "visits", "due_dates", "leads", "service_expiries",
+    "client_activities", "client_discussions", "client_drive_visibility",
+    "compliances", "compliance_records", "compliance_masters", "compliance_assignments", "compliance_comments",
+    "trademark_sphere", "trademark_sphere_reminders", "roc_companies", "roc_documents",
+    "attendance", "identix_attendance", "leaves", "holidays", "notifications", "activity_logs", "staff_activity",
+})
+_current_office_company_ids: ContextVar[frozenset[str]] = ContextVar(
+    "taskosphere_office_company_ids", default=frozenset()
+)
+
+
+def set_office_company_ids(company_ids: Any):
+    """Every company of the signed-in licensee, resolved by the server at sign-in."""
+    values = frozenset(str(v).strip() for v in (company_ids or []) if str(v or "").strip())
+    return _current_office_company_ids.set(values)
+
+
+def reset_office_company_ids(token) -> None:
+    _current_office_company_ids.reset(token)
+
+
+def _office_ids(collection_name: str | None) -> frozenset[str]:
+    ids = _current_office_company_ids.get()
+    if collection_name not in OFFICE_COLLECTIONS or not ids:
+        return frozenset()
+    return ids | _tenant_allowed_ids()
+
+
 def tenant_company_ids() -> frozenset[str]:
     return _current_tenant_company_ids.get()
 
@@ -241,6 +274,11 @@ def _tenant_filter_allowed(value: Any) -> bool:
         members = [str(v).strip() for v in value["$in"]]
         return bool(members) and all(m in allowed for m in members)
     return str(value).strip() in allowed
+
+
+def _within(value: Any, ids: frozenset[str]) -> bool:
+    members = value.get("$in") if isinstance(value, dict) and set(value) == {"$in"} else [value]
+    return bool(ids) and bool(members) and all(str(m).strip() in ids for m in members)
 
 
 def set_platform_owner_company_aliases(aliases: Any):
@@ -486,7 +524,7 @@ def own_companies_filter() -> Any:
     return {"$in": ids} if len(ids) > 1 else None
 
 
-def _scope_query(query: Any, collection_name: str | None = None) -> dict[str, Any]:
+def _scope_query(query: Any, collection_name: str | None = None, reading: bool = False) -> dict[str, Any]:
     company_id = authenticated_company_id()
     base = dict(query or {}) if isinstance(query, dict) else {}
     if in_platform_owner_context():
@@ -537,15 +575,21 @@ def _scope_query(query: Any, collection_name: str | None = None) -> dict[str, An
     if COMPANY_FIELD in base and _blank_company_filter(base.get(COMPANY_FIELD)):
         base.pop(COMPANY_FIELD, None)
     requested = base.get(COMPANY_FIELD)
+    office = _office_ids(collection_name)
     if requested is not None:
         # A licensee may select any of its own legal companies (Master Data);
         # anything else is another tenant.
-        if not _tenant_filter_allowed(requested):
+        if not _tenant_filter_allowed(requested) and not _within(requested, office):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-company access is not permitted")
         if isinstance(requested, str):
             base[COMPANY_FIELD] = requested.strip()
         return base
     allowed = _tenant_allowed_ids()
+    # Reads, and writes that name their records, cover the whole firm; a broad delete or update stays
+    # inside the login company.
+    if len(office) > 1 and (reading or "_id" in base or _targets_specific_records(base)):
+        base[COMPANY_FIELD] = {"$in": sorted(office)}
+        return base
     if (
         _bank_master_scope.get()
         and collection_name in BANKING_MULTI_COMPANY_COLLECTIONS
@@ -934,22 +978,22 @@ class TenantAwareCollection:
         return self._name == COMPANY_REGISTRY_COLLECTION and authenticated_company_id() is not None and not in_system_context()
 
     def find(self, query=None, *args, **kwargs):
-        if self._enabled(): query = _scope_query(query, self._name)
+        if self._enabled(): query = _scope_query(query, self._name, reading=True)
         elif self._company_registry_enabled(): query = _scope_company_registry_query(query)
         return self._collection.find(query, *args, **kwargs)
 
     async def find_one(self, query=None, *args, **kwargs):
-        if self._enabled(): query = _scope_query(query, self._name)
+        if self._enabled(): query = _scope_query(query, self._name, reading=True)
         elif self._company_registry_enabled(): query = _scope_company_registry_query(query)
         return await self._collection.find_one(query, *args, **kwargs)
 
     async def count_documents(self, query=None, *args, **kwargs):
-        if self._enabled(): query = _scope_query(query, self._name)
+        if self._enabled(): query = _scope_query(query, self._name, reading=True)
         elif self._company_registry_enabled(): query = _scope_company_registry_query(query)
         return await self._collection.count_documents(query, *args, **kwargs)
 
     async def distinct(self, key, query=None, *args, **kwargs):
-        if self._enabled(): query = _scope_query(query, self._name)
+        if self._enabled(): query = _scope_query(query, self._name, reading=True)
         elif self._company_registry_enabled(): query = _scope_company_registry_query(query)
         return await self._collection.distinct(key, query, *args, **kwargs)
 
@@ -1086,11 +1130,11 @@ class TenantAwareCollection:
             first_match = first.get("$match") if isinstance(first.get("$match"), dict) else {}
             requested = first_match.get(COMPANY_FIELD)
             if requested is not None and not _blank_company_filter(requested):
-                if not _tenant_filter_allowed(requested):
+                if not _tenant_filter_allowed(requested) and not _within(requested, _office_ids(self._name)):
                     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-company access is not permitted")
                 pipeline.insert(0, {"$match": {COMPANY_FIELD: requested}})
             else:
-                default_scope = _scope_query({}, self._name).get(COMPANY_FIELD, authenticated_company_id())
+                default_scope = _scope_query({}, self._name, reading=True).get(COMPANY_FIELD, authenticated_company_id())
                 pipeline.insert(0, {"$match": {COMPANY_FIELD: default_scope}})
         elif self._company_registry_enabled():
             pipeline = list(pipeline or [])
