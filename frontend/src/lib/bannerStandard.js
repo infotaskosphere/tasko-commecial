@@ -11,9 +11,42 @@ const SOLO_PAD = 9;     // header → next block
 const inPhoneApp = () => Boolean(window.Capacitor?.isNativePlatform?.());
 const SKIP = /dashboard|^\/people-matrix$|^\/aiweave|^\/engagex$|^\/master-console|^\/finix-ai|^\/$/;
 
+// The header sits near the top of the page, so only look there. Measuring every box on the page (each row of a
+// long task list, after every change) froze the browser for half a minute once there were a few hundred tasks.
+export function topBlocks(main, top, limit = 600) {
+  const out = [];
+  let level = [main];
+  let seen = 0;
+  for (let depth = 0; depth < 8 && level.length && seen < limit; depth += 1) {
+    const next = [];
+    for (const node of level) {
+      for (const el of node.children) {
+        if (seen >= limit) break;
+        seen += 1;
+        // lists of rows are never the header: tables, and rows that are drawn only when scrolled to
+        if (/^(TABLE|UL|OL|SVG|STYLE|SCRIPT)$/i.test(el.tagName) || el.style?.contentVisibility === 'auto') continue;
+        const r = el.getBoundingClientRect();
+        if (r.height && r.top - top >= 400) continue;
+        if (/^(DIV|SECTION|HEADER)$/.test(el.tagName)) out.push(el);
+        next.push(el);
+      }
+    }
+    level = next;
+  }
+  return out;
+}
+
 function findBanner(main) {
   const mr = main.getBoundingClientRect();
-  const cand = [...main.querySelectorAll('div,section,header')].filter((e) => {
+  // Once found, the header stays the header: do not measure the page again on every change.
+  const known = main.querySelector('[data-banner-std]');
+  if (known) {
+    const h = known.getBoundingClientRect().height;
+    // a box marked while the page was still loading can turn out not to be the header: then look again
+    if (h > 50 && h < 420 && known.querySelector('h1,h2')) return known;
+    known.removeAttribute('data-banner-std');
+  }
+  const cand = topBlocks(main, mr.top).filter((e) => {
     if (e.closest('[role="dialog"],[data-app-dialog]')) return false;
     const cs = getComputedStyle(e); const r = e.getBoundingClientRect();
     // On a phone a header's round decoration is wide enough to be taken for the header itself.
@@ -151,7 +184,12 @@ export function watchBanner(main, getPath) {
   const apply = () => { try { applyBannerStandard(main, getPath()); } catch { /* cosmetic only */ } };
   // Entrance animations (translate / fade) move blocks for a moment, so measure again once they settle.
   const run = () => { timers.forEach(clearTimeout); timers.length = 0; [120, 700, 1600].forEach((d) => timers.push(setTimeout(apply, d))); };
-  const mo = new MutationObserver(run);
+  // Changes away from the header (rows added further down a list) cannot move it, so they are ignored: redoing
+  // the layout for each of them made long lists stutter while scrolling.
+  const mo = new MutationObserver((records) => {
+    const banner = main.querySelector('[data-banner-std]');
+    if (!banner || records.some((r) => banner.contains(r.target) || r.target.contains(banner))) run();
+  });
   mo.observe(main, { childList: true, subtree: true });
   window.addEventListener('resize', run);
   run();

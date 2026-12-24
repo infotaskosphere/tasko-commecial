@@ -77,7 +77,8 @@ function fitCutTabs(root) {
     if (button.offsetHeight > 64 || button.getAttribute("role") === "combobox") return; // a card or a picker, not a tab
     let row = button.parentElement;
     while (row && row !== root && row.querySelectorAll("button").length < 3) row = row.parentElement;
-    if (!row || row === root || row.closest("table, [role=dialog]") || row.querySelector("input, select, [role=combobox]")) return;
+    // A row of a column list (a task and its buttons) is not a row of tabs; its long title stays on one line.
+    if (!row || row === root || row.closest("table, [role=dialog], .onx-cols, .onx-list") || row.querySelector("input, select, [role=combobox]")) return;
     if (Array.from(row.querySelectorAll("button")).some((other) => other.offsetHeight > 64)) return;
     row.classList.add("onx-row");
     for (let box = button.parentElement; box && box !== row; box = box.parentElement) box.classList.add("onx-through");

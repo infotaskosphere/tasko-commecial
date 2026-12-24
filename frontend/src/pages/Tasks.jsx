@@ -412,6 +412,50 @@ const TeamTaskCard = memo(function TeamTaskCard({ stats, hasCrossVisibility, use
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TaskRow — unchanged logic, same compact list row
+// Long lists are shown a page at a time (board columns: a batch at a time): a few hundred rows at once made the page hang.
+const BATCH = 40;
+const PAGE_SIZES = [25, 50, 100];
+function Pager({ page, pages, size, total, onPage, onSize }) {
+  const first = total ? (page - 1) * size + 1 : 0;
+  // first, last and the pages beside the current one; 0 stands for the gap
+  const numbers = [...new Set([1, page - 1, page, page + 1, pages])].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b)
+    .flatMap((n, i, all) => (i && n - all[i - 1] > 1 ? [0, n] : [n]));
+  const btn = 'min-w-[34px] h-8 px-2 border text-xs font-semibold disabled:opacity-40';
+  const plain = 'border-slate-200 bg-white text-slate-600 hover:border-slate-400 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300';
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 pb-1" data-testid="task-pager">
+      <span className="text-xs text-slate-500">Showing {first}–{Math.min(page * size, total)} of {total} tasks</span>
+      <div className="flex flex-wrap items-center gap-1">
+        <button type="button" className={`${btn} ${plain}`} disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
+        {numbers.map((n, i) => (n === 0
+          ? <span key={`gap${i}`} className="px-1 text-xs text-slate-400">…</span>
+          : <button type="button" key={n} aria-current={n === page ? 'page' : undefined} className={`${btn} ${n === page ? 'bg-[#0d3b66] border-[#0d3b66] text-white' : plain}`} onClick={() => onPage(n)}>{n}</button>))}
+        <button type="button" className={`${btn} ${plain}`} disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</button>
+        <select aria-label="Tasks per page" value={size} onChange={(e) => onSize(Number(e.target.value))} className={`h-8 px-2 border text-xs font-semibold ${plain}`}>
+          {PAGE_SIZES.map((n) => <option key={n} value={n}>{n} per page</option>)}
+        </select>
+      </div>
+    </div>
+  );
+}
+
+function ShowMore({ left, onMore }) {
+  const ref = React.useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+    // observed again after every batch, so it keeps going while the end of the list is on screen
+    const io = new IntersectionObserver((entries) => { if (entries[0].isIntersecting) { io.disconnect(); onMore(); } });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [left, onMore]);
+  return (
+    <button type="button" ref={ref} onClick={onMore} className="w-full py-3 text-xs font-semibold text-slate-500 hover:text-slate-700">
+      Show more tasks ({left} left)
+    </button>
+  );
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // Perf: no per-row `layout` prop (it re-measured every row on each render and made scrolling stutter);
 // off-screen rows are skipped via content-visibility and only the first rows animate in.
@@ -425,7 +469,7 @@ const TaskRow = memo(function TaskRow({
   fetchComments, comments: taskComments, newComment, setNewComment,
   selectedTask, setSelectedTask, handleAddComment,
   user, isDark,
-  handleNudgeTask, sendingNudge, selectMode, selected, onToggleSelect,
+  handleNudgeTask, sendingNudge, selectMode, selected, onToggleSelect, offset = 0,
 }) {
   const deptHelpers = useDepartments();
   const [expanded, setExpanded] = useState(false);
@@ -454,7 +498,7 @@ const TaskRow = memo(function TaskRow({
             </button>
           ) : (
             <span className="text-[11px] font-medium text-slate-400 select-none">
-              {String(index + 1).padStart(2, '0')}
+              {String(offset + index + 1).padStart(2, '0')}
             </span>
           )}
 
@@ -2101,6 +2145,22 @@ export default function Tasks() {
     });
     return result;
   }, [filteredTasks, showMyTasksOnly, sortBy, sortDirection, user, filterAssignedByMe, filterCreatedBy]);
+
+  const [shown, setShown] = useState(BATCH);
+  const showMore = React.useCallback(() => setShown((n) => n + BATCH), []);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(() => {
+    try { const n = Number(localStorage.getItem('tasks_page_size')); return PAGE_SIZES.includes(n) ? n : 50; } catch { return 50; }
+  });
+  const listRef = React.useRef(null);
+  const pageCount = Math.max(1, Math.ceil(displayTasks.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageStart = (currentPage - 1) * pageSize;
+  const goToPage = (n) => { setPage(n); if (listRef.current) listRef.current.scrollTop = 0; };
+  const changePageSize = (n) => { setPageSize(n); goToPage(1); try { localStorage.setItem('tasks_page_size', String(n)); } catch { /* per-viewer convenience */ } };
+  // A new search, filter or order starts again at the first page (a background refresh does not).
+  useEffect(() => { setPage(1); }, [searchQuery, filterStatus, filterPriority, filterCategory, filterAssignee, filterCreatedBy,
+    filterTeamOnly, filterAssignedByMe, filterTodayNew, filterPending, showMyTasksOnly, sortBy, sortDirection]);
 
   // ── Live filtered stats — recomputed from displayTasks whenever filters change ──
   const filteredStats = React.useMemo(() => {
@@ -4112,7 +4172,7 @@ export default function Tasks() {
       </AnimatePresence>
 
       {/* ── List / Board ─────────────────────────────────────────────────── */}
-      <div className="overflow-y-auto max-h-[calc(100vh-360px)]">
+      <div ref={listRef} className="overflow-y-auto max-h-[calc(100vh-360px)]">
         {viewMode === 'list' ? (
           <motion.div className="space-y-1.5" variants={containerVariants}>
             <div
@@ -4145,14 +4205,14 @@ export default function Tasks() {
               <span className="text-center">Actions</span>
             </div>
 
-            {displayTasks.map((task, index) => {
+            {displayTasks.slice(pageStart, pageStart + pageSize).map((task, index) => {
               const taskIsOverdue = isOverdue(task);
               const displayStatus = getDisplayStatus(task);
               const statusStyle   = STATUS_STYLES[displayStatus] || STATUS_STYLES.pending;
               const priorityStyle = getPriorityStyle(task.priority);
               const stripeColor   = getStripeColor(task, taskIsOverdue);
               return (
-                <TaskRow key={task.id} task={task} index={index}
+                <TaskRow key={task.id} task={task} index={index} offset={pageStart}
                   isOverdue={taskIsOverdue} statusStyle={statusStyle} priorityStyle={priorityStyle} stripeColor={stripeColor}
                   getUserName={getUserName} getClientName={getClientName} getRelativeDueDate={getRelativeDueDate}
                   getChecklistProgress={getChecklistProgress} parseChecklist={parseChecklist}
@@ -4196,7 +4256,7 @@ export default function Tasks() {
                     <span className="text-xs font-semibold bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full ml-auto">{colTasks.length}</span>
                   </div>
                   <div className="space-y-3 min-h-[200px]">
-                    {colTasks.map((task, index) => {
+                    {colTasks.slice(0, shown).map((task, index) => {
                       const taskIsOverdue = isOverdue(task);
                       const displayStatus = getDisplayStatus(task);
                       const statusStyle   = STATUS_STYLES[displayStatus] || STATUS_STYLES.pending;
@@ -4224,6 +4284,7 @@ export default function Tasks() {
                         <p className="text-xs text-slate-400">No tasks</p>
                       </div>
                     )}
+                    {colTasks.length > shown && <ShowMore left={colTasks.length - shown} onMore={showMore} />}
                   </div>
                 </motion.div>
               );
@@ -4231,6 +4292,9 @@ export default function Tasks() {
           </motion.div>
         )}
       </div>
+      {viewMode === 'list' && displayTasks.length > PAGE_SIZES[0] && (
+        <Pager page={currentPage} pages={pageCount} size={pageSize} total={displayTasks.length} onPage={goToPage} onSize={changePageSize} />
+      )}
 
       {/* ── Task Detail Dialog ───────────────────────────────────────────── */}
       <Dialog open={taskDetailOpen} onOpenChange={setTaskDetailOpen}>
