@@ -133,10 +133,10 @@ export default function TodoNotepad({
       </div>
 
       {/* ruled paper */}
-      <div className="relative flex-1 min-h-0" style={{ padding: '0 14px 0 38px' }}>
+      <div className="relative flex-1 min-h-0 flex flex-col" style={{ padding: '0 14px 0 38px' }}>
         <span aria-hidden="true" className="absolute top-0 bottom-0" style={{ left: 26, width: 1, background: c.margin }} />
         {/* add line */}
-        <div className="flex items-center gap-2" style={{ height: LINE, borderBottom: `1px solid ${c.rule}` }}>
+        <div className="flex items-center gap-2 flex-shrink-0" style={{ height: LINE, borderBottom: `1px solid ${c.rule}` }}>
           <span aria-hidden="true">✏️</span>
           <input
             type="text" value={newTodo} onChange={(e) => setNewTodo(e.target.value)}
@@ -165,7 +165,7 @@ export default function TodoNotepad({
         </div>
 
         {/* lines */}
-        <div className="slim-scroll overflow-y-auto" style={{ maxHeight: LINE * 5 }}>
+        <div className="slim-scroll overflow-y-auto flex-1 min-h-0">
           {rows.length === 0 ? (
             <div className="flex items-center" style={{ height: LINE, borderBottom: `1px solid ${c.rule}`, fontFamily: HAND, fontSize: 20, color: c.muted }}>
               Nothing to do — enjoy the blank page ☺

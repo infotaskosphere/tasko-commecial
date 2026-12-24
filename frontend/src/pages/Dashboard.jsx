@@ -979,7 +979,7 @@ const WeeklyTrendChart = memo(function WeeklyTrendChart({ isDark, tasks = [], tr
 
 const CardHeaderRow = memo(function CardHeaderRow({ iconBg, icon, title, subtitle, action, badge, compact = false, blue = false }) {
   return (
-    <div className={`flex items-center justify-between border-b min-w-0 gap-2 ${blue ? 'border-transparent' : 'border-slate-200 dark:border-slate-700'} ${compact ? 'px-3 py-2' : 'px-4 py-3'}`}
+    <div className={`flex flex-shrink-0 items-center justify-between border-b min-w-0 gap-2 ${blue ? 'border-transparent' : 'border-slate-200 dark:border-slate-700'} ${compact ? 'px-3 py-2' : 'px-4 py-3'}`}
       style={blue ? { background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)` } : undefined}>
       <div className={`flex items-center ${compact ? 'gap-2' : 'gap-2.5'}`}>
         <div className={`rounded-lg ${blue ? 'bg-white/15 [&_svg]:text-white' : iconBg} ${compact ? 'p-1' : 'p-1.5'}`}>{icon}</div>
@@ -2486,24 +2486,24 @@ export default function Dashboard() {
           if (sectionId === 'tasks_row') return (
         <React.Fragment key="tasks_row">
         {/* RECENT TASKS + DEADLINES — 2 EQUAL COLUMNS */}
-        <motion.div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0 items-stretch [&>*]:h-full" variants={itemVariants}>
+        <motion.div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0 items-stretch [&>*]:h-[260px]" variants={itemVariants}>
 
           {/* Recent Tasks */}
-          <SectionCard>
+          <SectionCard className="flex flex-col">
             <CardHeaderRow
-              compact
+              blue
               iconBg={isDark ? 'bg-blue-900/40' : 'bg-blue-50'}
               icon={<Target className="h-3.5 w-3.5 text-blue-500" />}
               title="Recent Tasks"
               subtitle="Newest first · completed yesterday+ hidden"
               badge={recentTasks.length}
-              action={<Button variant="ghost" size="sm" className={`text-xs h-6 px-2.5 ${isDark ? 'text-blue-400 hover:text-blue-300' : 'text-blue-500'}`} onClick={() => navigate('/tasks')}>View All</Button>}
+              action={<Button variant="ghost" size="sm" className="text-xs h-7 px-3 text-white hover:text-white hover:bg-white/15" onClick={() => navigate('/tasks')}>View All</Button>}
             />
-            <div className="p-2.5">
+            <div className="p-2.5 flex-1 min-h-0">
               {recentTasks.length === 0
                 ? <div className={`text-center py-5 text-sm ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>No recent tasks</div>
                 : (
-                  <div className="slim-scroll space-y-1.5 max-h-[190px]" style={slimScroll}>
+                  <div className="slim-scroll space-y-1.5 h-full" style={slimScroll}>
                     <AnimatePresence>
                       <Batched items={recentTasks} size={20} resetKey={''}>{(rows) => rows.map(task => {
                         const statusStyle   = getStatusStyle(task.status);
@@ -2538,21 +2538,21 @@ export default function Dashboard() {
           </SectionCard>
 
           {/* Upcoming Deadlines */}
-          <SectionCard>
+          <SectionCard className="flex flex-col">
             <CardHeaderRow
-              compact
+              blue
               iconBg={isDark ? 'bg-orange-900/40' : 'bg-orange-50'}
               icon={<CalendarIcon className="h-3.5 w-3.5 text-orange-500" />}
               title="Upcoming Deadlines"
               subtitle="Overdue pinned · Next 30 days"
               badge={overdueDeadlineCount || undefined}
-              action={<Button variant="ghost" size="sm" className={`text-xs h-6 px-2.5 ${isDark ? 'text-orange-400 hover:text-orange-300' : 'text-orange-500'}`} onClick={() => navigate('/compliance')}>View All</Button>}
+              action={<Button variant="ghost" size="sm" className="text-xs h-7 px-3 text-white hover:text-white hover:bg-white/15" onClick={() => navigate('/compliance')}>View All</Button>}
             />
-            <div className="p-2.5">
+            <div className="p-2.5 flex-1 min-h-0">
               {sortedDueDates.length === 0
                 ? <div className={`text-center py-5 text-sm ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>No upcoming deadlines</div>
                 : (
-                  <div className="slim-scroll space-y-1.5 max-h-[190px]" style={slimScroll}>
+                  <div className="slim-scroll space-y-1.5 h-full" style={slimScroll}>
                     <AnimatePresence>
                       <Batched items={sortedDueDates} size={20} resetKey={''}>{(rows) => rows.map(due => {
                         const dl    = due.days_remaining ?? 0;
@@ -2587,8 +2587,8 @@ export default function Dashboard() {
         <React.Fragment key="assigned_tasks">
         {/* ASSIGNED TASKS */}
         {showTaskSection && (
-          <motion.div variants={itemVariants} className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch [&>*]:h-full">
-            <SectionCard className="hover:shadow-md transition">
+          <motion.div variants={itemVariants} className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch [&>*]:h-[260px]">
+            <SectionCard className="flex flex-col hover:shadow-md transition">
               <CardHeaderRow
                 iconBg={isDark ? 'bg-emerald-900/40' : 'bg-emerald-50'}
                 icon={<Briefcase className="h-4 w-4 text-emerald-600" />}
@@ -2598,12 +2598,11 @@ export default function Dashboard() {
                 badge={tasksAssignedToMe.filter(t => t.status !== 'completed').length || undefined}
                 action={<Button variant="ghost" size="sm" className="text-xs h-7 px-3 text-white hover:text-white hover:bg-white/15" onClick={() => navigate('/tasks?filter=assigned-to-me')}>View All →</Button>}
               />
-              <div className="p-3">
+              <div className="p-2.5 flex-1 min-h-0">
                 {tasksAssignedToMe.length === 0
                   ? <div className={`h-24 flex items-center justify-center text-sm border border-dashed rounded-xl ${isDark ? 'text-slate-500 border-slate-700' : 'text-slate-400 border-slate-200'}`}>No tasks assigned to you</div>
                   : (
-                    // ── CHANGED: max-h-[200px] → max-h-[260px] ──
-                    <div className="slim-scroll space-y-1.5 max-h-[260px]" style={slimScroll}>
+                    <div className="slim-scroll space-y-1.5 h-full" style={slimScroll}>
                       <AnimatePresence>
                         <Batched items={tasksAssignedToMe} size={20} resetKey={''}>{(rows) => rows.map(task => (
                           <TaskStrip key={task.id} task={task} isToMe={true}
@@ -2617,7 +2616,7 @@ export default function Dashboard() {
               </div>
             </SectionCard>
 
-            <SectionCard className="hover:shadow-md transition">
+            <SectionCard className="flex flex-col hover:shadow-md transition">
               <CardHeaderRow
                 iconBg={isDark ? 'bg-blue-900/40' : 'bg-blue-50'}
                 icon={<Briefcase className="h-4 w-4 text-blue-600" />}
@@ -2627,12 +2626,11 @@ export default function Dashboard() {
                 badge={tasksAssignedByMe.filter(t => t.status !== 'completed').length || undefined}
                 action={<Button variant="ghost" size="sm" className="text-xs h-7 px-3 text-white hover:text-white hover:bg-white/15" onClick={() => navigate('/tasks?filter=assigned-by-me')}>View All →</Button>}
               />
-              <div className="p-3">
+              <div className="p-2.5 flex-1 min-h-0">
                 {tasksAssignedByMe.length === 0
                   ? <div className={`h-24 flex items-center justify-center text-sm border border-dashed rounded-xl ${isDark ? 'text-slate-500 border-slate-700' : 'text-slate-400 border-slate-200'}`}>No tasks assigned yet</div>
                   : (
-                    // ── CHANGED: max-h-[200px] → max-h-[260px] ──
-                    <div className="slim-scroll space-y-1.5 max-h-[260px]" style={slimScroll}>
+                    <div className="slim-scroll space-y-1.5 h-full" style={slimScroll}>
                       <AnimatePresence>
                         <Batched items={tasksAssignedByMe} size={20} resetKey={''}>{(rows) => rows.map(task => (
                           <TaskStrip key={task.id} task={task} isToMe={false}
