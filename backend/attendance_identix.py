@@ -2469,7 +2469,10 @@ async def _licensee_databases() -> list[tuple[str, str]]:
     ).to_list(1000)
     found = []
     for customer in customers:
-        name = tenant_database_for_customer(customer.get("id"), customer)
+        try:
+            name = tenant_database_for_customer(customer.get("id"), customer)
+        except HTTPException:
+            continue  # one broken mapping must not stop every other machine
         if name:
             found.append((str(customer["id"]), name))
     return found
