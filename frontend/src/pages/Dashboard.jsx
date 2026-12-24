@@ -1972,7 +1972,7 @@ export default function Dashboard() {
 
           {/* Header banner — width reduced to make room for the Attendance card */}
           <div
-            className="th-hero-banner relative overflow-hidden rounded-xl px-4 sm:px-6 pt-2 sm:pt-2.5 pb-2 sm:pb-2.5 flex-1 min-w-0"
+            className="th-hero-banner relative overflow-hidden rounded-xl flex flex-col flex-1 min-w-0"
             style={{
               background: `linear-gradient(135deg, ${COLORS.deepBlue} 0%, ${COLORS.mediumBlue} 60%, #1a8fcc 100%)`,
               boxShadow: `0 1px 2px rgba(13,59,102,0.06), 0 6px 16px rgba(13,59,102,0.22)`,
@@ -1986,8 +1986,8 @@ export default function Dashboard() {
             <div className="absolute left-0 bottom-0 w-48 h-48 rounded-full -ml-20 -mb-20 opacity-5"
               style={{ background: 'white' }} />
 
-            <div className="relative">
-              <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+            <div className="relative flex-1 flex flex-col justify-center px-4 sm:px-6 py-2">
+              <div className="w-full flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
                 <div className="flex-1 min-w-0 flex items-center gap-3.5">
                   <div className="min-w-0">
                     <p className="text-white/50 text-[10px] font-semibold uppercase tracking-widest mb-1 flex items-center gap-1.5">
@@ -2012,12 +2012,11 @@ export default function Dashboard() {
                         whileHover={{ scale: 1.04, y: -1, transition: springPhysics.card }}
                         whileTap={{ scale: 0.97 }}
                         onClick={() => navigate('/tasks')}
-                        className="flex flex-col items-center justify-center px-3 py-1 rounded-xl cursor-pointer transition-all"
+                        className="flex items-center gap-3 px-3 py-1.5 rounded-xl cursor-pointer transition-all"
                         style={{
                           background: 'rgba(255,255,255,0.12)',
                           border: '1px solid rgba(255,255,255,0.2)',
                           backdropFilter: 'blur(8px)',
-                          minWidth: 84,
                         }}
                       >
                         <span
@@ -2026,10 +2025,10 @@ export default function Dashboard() {
                         >
                           {displayedTaskTotal}
                         </span>
-                        <span className="text-white/60 text-[10px] font-semibold uppercase tracking-widest mt-1">
+                        <span className="text-white/60 text-[10px] font-semibold uppercase tracking-widest">
                           Total Tasks
                         </span>
-                        <div className="mt-1 flex flex-col gap-0.5 w-full">
+                        <div className="flex flex-col gap-0.5 min-w-[82px]">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-white/50 text-[9px] font-semibold">Pending</span>
                             <span className="text-white/90 text-[9px] font-black tabular-nums">
@@ -2044,7 +2043,7 @@ export default function Dashboard() {
                           </div>
                         </div>
                         <span
-                          className="mt-1 flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full"
+                          className="flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap"
                           style={{ background: 'rgba(31,175,90,0.25)', color: '#5CCB5F' }}
                         >
                           <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#5CCB5F', display: 'inline-block' }} />
@@ -2069,6 +2068,27 @@ export default function Dashboard() {
               </div>
 
 
+            </div>
+
+            {/* New Task and Customize Layout, in a lighter band under a line */}
+            <div className="relative flex items-center gap-5 h-[34px] flex-shrink-0 px-4 sm:px-6 border-t border-white/50 bg-white/10">
+              <button
+                onMouseEnter={preloadTasksPage}
+                onFocus={preloadTasksPage}
+                onClick={() => {
+                  // Guard against a double-firing tap opening the Create Task dialog twice.
+                  if (newTaskNavGuardRef.current) return;
+                  newTaskNavGuardRef.current = true;
+                  setTimeout(() => { newTaskNavGuardRef.current = false; }, 800);
+                  navigate('/tasks?newTask=1');
+                }}
+                className="flex items-center gap-1.5 text-xs font-semibold text-white hover:opacity-80"
+              >
+                <Plus size={13} /> New Task
+              </button>
+              <button onClick={() => setShowCustomize(true)} className="flex items-center gap-1.5 text-xs font-semibold text-white hover:opacity-80">
+                <Settings2 size={13} /> Customize
+              </button>
             </div>
           </div>
 
@@ -2197,40 +2217,6 @@ export default function Dashboard() {
                   </div>
                 </>
               )}
-            </div>
-            {/* New Task and Customize Layout */}
-            <div className="flex gap-2 px-3 pb-3">
-          {/* GLITCH FIX: creating your own task must always be available — this
-              shortcut used to be hidden behind the universal can_edit_tasks flag,
-              which blocked users from even reaching their own New Task dialog. */}
-          {(
-            <button
-              onMouseEnter={preloadTasksPage}
-              onFocus={preloadTasksPage}
-              onClick={() => {
-                // Guard against double-firing (some touch devices emit both a
-                // touch-emulated click and a real click for a single tap),
-                // which was sending this navigation twice and made the
-                // Create Task dialog on /tasks appear to open a second time
-                // a moment after the first.
-                if (newTaskNavGuardRef.current) return;
-                newTaskNavGuardRef.current = true;
-                setTimeout(() => { newTaskNavGuardRef.current = false; }, 800);
-                navigate('/tasks?newTask=1');
-              }}
-              className="flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap text-white transition-all hover:opacity-90 hover:shadow-md"
-              style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}
-            >
-              <Plus size={13} /> New Task
-            </button>
-          )}
-          <button
-            onClick={() => setShowCustomize(true)}
-            className="flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap text-white transition-all hover:opacity-90 hover:shadow-md"
-              style={{ background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})` }}
-          >
-            <Settings2 size={13} /> Customize
-          </button>
             </div>
           </div>
 
