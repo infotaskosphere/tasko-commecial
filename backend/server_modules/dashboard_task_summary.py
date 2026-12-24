@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from backend.tenant_runtime import firm_company_filter
 from backend.dependencies import (
     check_module_permission,
     db,
@@ -59,7 +60,7 @@ async def _task_scope(current_user) -> tuple[dict, list[str]]:
 
     query = {
         "type": {"$ne": "todo"},
-        "company_id": company_id,
+        "company_id": firm_company_filter(company_id),
     }
     allowed_users: list[str] = []
 

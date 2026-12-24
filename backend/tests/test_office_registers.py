@@ -62,3 +62,22 @@ async def test_team_activity_shows_the_computers_of_every_company_of_the_firm(mo
     finally:
         tr.reset_office_company_ids(office)
         tr._current_company.reset(company)
+
+
+@pytest.mark.asyncio
+async def test_clients_and_firm_tools_are_shared_by_the_firms_companies():
+    mongomock_motor = pytest.importorskip("mongomock_motor")
+    raw = mongomock_motor.AsyncMongoMockClient()["shared"]
+    rows = [{"id": c, "company_id": c} for c in ("main", "second", "stranger")]
+    company = tr.set_authenticated_company("second")
+    office = tr.set_office_company_ids({"main", "second"})
+    try:
+        for name in ("clients", "referrers", "depot_settings", "chatpilot_chats"):
+            await raw[name].insert_many([dict(r) for r in rows])
+            seen = await tr.TenantAwareCollection(raw[name], name).find({}).to_list(10)
+            assert {r["id"] for r in seen} == {"main", "second"}, name
+        assert tr.firm_company_filter("second") == {"$in": ["main", "second"]}
+        assert tr.firm_company_filter("stranger") == "stranger"
+    finally:
+        tr.reset_office_company_ids(office)
+        tr._current_company.reset(company)

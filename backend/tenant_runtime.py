@@ -229,6 +229,11 @@ OFFICE_COLLECTIONS = frozenset({
     "client_activities", "client_discussions", "client_drive_visibility",
     "compliances", "compliance_records", "compliance_masters", "compliance_assignments", "compliance_comments",
     "trademark_sphere", "trademark_sphere_reminders", "roc_companies", "roc_documents",
+    # Client master and the firm's shared tools: all clients, referrers and Depot / ChatPilot records of the firm
+    "clients", "referrers", "auditors", "business_partners",
+    "depot_groups", "depot_hidden_groups", "depot_settings", "depot_requests", "depot_audit",
+    "depot_local_computers", "depot_local_files", "depot_local_folders", "depot_local_fetches",
+    "chatpilot_settings", "chatpilot_chats", "chatpilot_events", "assistant_learning",
     # Team Activity: staff computers are filed under whichever company of the firm they belong to
     "desktop_agents", "desktop_activity", "desktop_productivity", "desktop_dsc", "desktop_usb", "desktop_health",
     "desktop_browser", "desktop_screenshots", "desktop_commands", "desktop_consents",
@@ -258,6 +263,12 @@ def _office_ids(collection_name: str | None) -> frozenset[str]:
 
 def office_company_ids() -> frozenset[str]:
     return _current_office_company_ids.get()
+
+
+def firm_company_filter(company_id: str):
+    """For an explicit company filter on firm-wide records: every company of the signed-in licensee."""
+    ids = _current_office_company_ids.get()
+    return {"$in": sorted(ids)} if len(ids) > 1 and company_id in ids else company_id
 
 
 def tenant_company_ids() -> frozenset[str]:

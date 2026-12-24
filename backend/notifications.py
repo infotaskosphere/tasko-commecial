@@ -10,6 +10,7 @@ from typing import List, Optional
 import uuid
 import logging
 
+from backend.tenant_runtime import firm_company_filter
 from backend.dependencies import db, get_current_user
 from pydantic import BaseModel, Field, ConfigDict
 from backend.models import User
@@ -130,7 +131,7 @@ async def _get_admin_user_ids(company_id: str) -> List[str]:
     if not company_id:
         return []
     admins = await db.users.find(
-        {"role": "admin", "company_id": company_id, "is_active": True},
+        {"role": "admin", "company_id": firm_company_filter(company_id), "is_active": True},
         {"id": 1, "_id": 0},
     ).to_list(length=500)
     return [u["id"] for u in admins if "id" in u]
@@ -141,7 +142,7 @@ async def _get_permitted_user_ids(company_id: str) -> List[str]:
         return []
     permitted = await db.users.find(
         {
-            "company_id": company_id,
+            "company_id": firm_company_filter(company_id),
             "role": {"$ne": "admin"},
             "permissions.can_receive_task_notifications": True,
             "is_active": True,
@@ -275,7 +276,7 @@ async def on_task_assigned(
         )
     if assigned_to_user_id != assigned_by_user.id:
         target = await db.users.find_one(
-            {"id": assigned_to_user_id, "company_id": _company_id(assigned_by_user), "is_active": True},
+            {"id": assigned_to_user_id, "company_id": firm_company_filter(_company_id(assigned_by_user)), "is_active": True},
             {"id": 1, "_id": 0},
         )
         if target:
@@ -333,7 +334,7 @@ async def send_notification(
         if not company_id:
             raise HTTPException(status_code=403, detail="Your account is not attached to a customer company.")
         users = await db.users.find(
-            {"company_id": company_id, "is_active": True},
+            {"company_id": firm_company_filter(company_id), "is_active": True},
             {"id": 1, "_id": 0},
         ).to_list(length=5000)
         if not users:
@@ -367,7 +368,7 @@ async def send_notification(
                 detail="user_ids was provided but contained no valid ids",
             )
         valid_users = await db.users.find(
-            {"id": {"$in": target_ids}, "company_id": company_id, "is_active": True},
+            {"id": {"$in": target_ids}, "company_id": firm_company_filter(company_id), "is_active": True},
             {"id": 1, "_id": 0},
         ).to_list(length=len(target_ids))
         valid_ids = {u["id"] for u in valid_users if "id" in u}
@@ -396,7 +397,7 @@ async def send_notification(
         if not company_id:
             raise HTTPException(status_code=403, detail="Your account is not attached to a customer company.")
         target = await db.users.find_one(
-            {"id": payload.user_id, "company_id": company_id, "is_active": True},
+            {"id": payload.user_id, "company_id": firm_company_filter(company_id), "is_active": True},
             {"id": 1, "_id": 0},
         )
         if not target:
