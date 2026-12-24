@@ -19,6 +19,12 @@ it). Every change from now on should make that move easier, not harder:
   (files, file lists, logs) in MongoDB without a cap; prefer the office computer.
 - **No new desktop windows for setup.** First-run setup happens in OneNexa's own pop-up (`DesktopAppGate.jsx`).
 
+## Release flow (commercial)
+Make every update in the online version (this repository) first. Before it is released, check that it also works in
+the desktop software (`onenexa_Offline-Software`, which loads this website): the screen at laptop size, downloads,
+printing, sign-in, pop-ups and anything that uses the office computer, and run `npm test` there. Say what was and
+was not checked on a real Windows or Mac computer.
+
 ## Checks before pushing
 - Backend: `ENV_MODE=development python3 -m pytest -q -p no:cacheprovider -W ignore`
 - Desktop app: `cd dsc-agent && node --test tests/*.test.js` (Windows-only tests run in the installer workflow)
