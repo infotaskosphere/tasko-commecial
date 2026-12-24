@@ -43,16 +43,23 @@ import csv
 import uuid
 from backend.server import IST, api_router  # created in backend/server.py before route modules load
 from backend.upload_limits import read_upload
+from backend import dependencies as _dependencies
+from backend.tenant_runtime import platform_owner_company_ids, tenant_company_ids
 
 async def _assert_task_tenant_references(current_user, assigned_to=None, sub_assignees=None, client_id=None):
-    """Reject task relationships that point outside the authenticated company.
+    """Reject task relationships that point outside the authenticated licensee.
 
-    The central collection wrapper scopes every lookup to the current company;
-    this explicit check also makes the assignment rule clear at the API boundary.
+    One licensee can keep several legal companies (Master Data), and its people
+    may be filed under any of them. Staff of one company must therefore still be
+    able to hand work to a colleague in another; someone belonging to a
+    different customer is always refused.
     """
     company_id = str(getattr(current_user, "company_id", "") or "").strip()
     if not company_id:
         raise HTTPException(status_code=403, detail="A company workspace is required.")
+
+    own_companies = {company_id, *tenant_company_ids(), *platform_owner_company_ids()}
+    customer_id = str(getattr(current_user, "commercial_customer_id", "") or "").strip()
 
     target_user_ids = set()
     if assigned_to:
@@ -68,18 +75,29 @@ async def _assert_task_tenant_references(current_user, assigned_to=None, sub_ass
             {"id": user_id},
             {"_id": 0, "id": 1, "company_id": 1},
         )
-        if not target_user or str(target_user.get("company_id") or "").strip() != company_id:
-            raise HTTPException(
-                status_code=403,
-                detail="Tasks can only be assigned to users in your own company workspace.",
+        if target_user and str(target_user.get("company_id") or "").strip() in own_companies:
+            continue
+        # Staff only see their own company through the scoped collection, so
+        # look for a colleague under the same customer account.
+        if customer_id:
+            raw_db = getattr(_dependencies, "_raw_db", db)
+            colleague = await raw_db.users.find_one(
+                {"id": user_id, "commercial_customer_id": customer_id},
+                {"_id": 0, "id": 1},
             )
+            if colleague:
+                continue
+        raise HTTPException(
+            status_code=403,
+            detail="Tasks can only be assigned to users in your own company workspace.",
+        )
 
     if client_id:
         client = await db.clients.find_one(
             {"id": str(client_id).strip()},
             {"_id": 0, "id": 1, "company_id": 1},
         )
-        if not client or str(client.get("company_id") or "").strip() != company_id:
+        if not client or str(client.get("company_id") or "").strip() not in own_companies:
             raise HTTPException(
                 status_code=403,
                 detail="A task can only be linked to a client in your own company workspace.",
@@ -534,11 +552,20 @@ async def patch_task(
 
     # Validate any changed relationship, regardless of whether the caller is
     # an admin. Admin permissions do not grant cross-tenant assignment rights.
+    # The edit form sends every field back, so only what actually changed is
+    # checked: a task must stay editable when its assignee or client is old.
+    previous_helpers = set(existing_task.get("sub_assignees") or [])
     await _assert_task_tenant_references(
         current_user,
-        assigned_to=updates.get("assigned_to") if "assigned_to" in updates else None,
-        sub_assignees=updates.get("sub_assignees") if "sub_assignees" in updates else None,
-        client_id=updates.get("client_id") if "client_id" in updates else None,
+        assigned_to=(
+            updates.get("assigned_to")
+            if updates.get("assigned_to") != existing_task.get("assigned_to") else None
+        ),
+        sub_assignees=[u for u in (updates.get("sub_assignees") or []) if u not in previous_helpers],
+        client_id=(
+            updates.get("client_id")
+            if updates.get("client_id") != existing_task.get("client_id") else None
+        ),
     )
     updates["updated_at"] = datetime.now(IST).isoformat()
     if updates.get("status") == "completed":

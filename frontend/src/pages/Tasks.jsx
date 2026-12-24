@@ -13,6 +13,7 @@ import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
+import ScoreDetails from '../components/ScoreDetails';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1114,6 +1115,7 @@ export default function Tasks() {
   const [myRanking, setMyRanking] = useState(null);
   const [rankingsLoaded, setRankingsLoaded] = useState(false);
   const [showTips, setShowTips] = useState(false);
+  const [pointsOf, setPointsOf] = useState(null); // { userId, part }: whose points are open
   const [focusedMetric, setFocusedMetric] = useState(null); // which Score Breakdown row was clicked, for highlight/scroll in the Tips modal
 
   // When a Score Breakdown row is clicked, the Tips modal opens already
@@ -1220,11 +1222,20 @@ export default function Tasks() {
         if (Array.isArray(list)) { got.clients = list; setClients(list); }
       }).catch((e) => console.error('Clients fetch error:', e));
 
-      const pRank = apiFetch('/reports/performance-rankings?period=monthly').then((rankData) => {
-        if (Array.isArray(rankData) && rankData.length > 0) {
-          const mine = rankData.find(r => r.user_id === user?.id) || rankData[0];
-          const ranking = { ...mine, totalUsers: rankData.length, rankings: rankData };
-          got.rank = { ranking, rankData };
+      // The card shows the viewer's own points. Admins are not ranked, so their
+      // numbers come from /reports/score-card rather than from the leaderboard.
+      const pRank = Promise.all([
+        apiFetch('/reports/performance-rankings?period=monthly'),
+        apiFetch('/reports/score-card?period=monthly'),
+      ]).then(([rankData, card]) => {
+        const list = Array.isArray(rankData) ? rankData : [];
+        const mine = card?.metric || list.find(r => r.user_id === user?.id);
+        if (mine) {
+          const ranking = {
+            ...mine, rank: card ? card.rank : mine.rank, parts: card?.evidence?.parts || null,
+            totalUsers: list.length, rankings: list,
+          };
+          got.rank = { ranking, rankData: list };
           setMyRanking(ranking);
           setRankingsLoaded(true);
         }
@@ -1255,12 +1266,9 @@ export default function Tasks() {
         if (Array.isArray(cached.clients)) setClients(cached.clients);
         // Dashboard's prefetcher stores the raw `rankings` array; this page's
         // own writes store the already-resolved `ranking` object. Accept both.
-        const cachedRanking = cached.ranking || (Array.isArray(cached.rankings) && cached.rankings.length
-          ? (() => {
-              const mine = cached.rankings.find(r => r.user_id === user?.id) || cached.rankings[0];
-              return { ...mine, totalUsers: cached.rankings.length, rankings: cached.rankings };
-            })()
-          : null);
+        const cachedMine = Array.isArray(cached.rankings) ? cached.rankings.find(r => r.user_id === user?.id) : null;
+        const cachedRanking = (cached.ranking?.user_id === user?.id ? cached.ranking : null)
+          || (cachedMine ? { ...cachedMine, totalUsers: cached.rankings.length, rankings: cached.rankings } : null);
         if (cachedRanking) { setMyRanking(cachedRanking); setRankingsLoaded(true); }
         setDataLoading(false);
         // Silently background-refresh from the network exactly once so data
@@ -1457,7 +1465,10 @@ export default function Tasks() {
       if (editingTask) {
         const res = await fetch(`${API_BASE}/tasks/${editingTask.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...getAuthHeader() }, body: JSON.stringify(taskData) });
         if (res.ok) { const updated = await res.json(); setTasks(prev => prev.map(t => t.id === editingTask.id ? updated : t)); toast.success('Task updated!'); }
-        else toast.error('Failed to update task');
+        else {
+          const problem = await res.json().catch(() => null);
+          toast.error(typeof problem?.detail === 'string' ? problem.detail : 'Failed to update task');
+        }
       } else {
         const res = await fetch(`${API_BASE}/tasks`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() }, body: JSON.stringify(taskData) });
         if (res.ok) { const created = await res.json(); setTasks(prev => [created, ...prev]); toast.success('Task created!'); }
@@ -3256,7 +3267,7 @@ export default function Tasks() {
           { key: 'attendance',   label: 'Attendance',         pct: apiAttendance ?? 0,   weight: 25, contrib: contribAttendance   },
           { key: 'hours',        label: 'Work Hours (180h/mo)',pct: hoursRatioPct,         weight: 20, contrib: contribHours        },
           { key: 'tasks',        label: 'Task Completion',     pct: taskCompletionVal,     weight: 25, contrib: contribTaskComplete  },
-          { key: 'ontime',       label: 'To-Do On-Time Rate',  pct: onTimeVal,             weight: 15, contrib: contribOntime       },
+          { key: 'ontime',       label: 'On-Time Work',  pct: onTimeVal,             weight: 15, contrib: contribOntime       },
           { key: 'punchin',      label: 'Timely Punch-in',     pct: apiTimely,             weight: 15, contrib: contribTimely       },
         ].sort((a, b) => (b.weight - b.contrib) - (a.weight - a.contrib)); // biggest gap first
 
@@ -3271,7 +3282,7 @@ export default function Tasks() {
         const tipsByComponent = {
           attendance: [
             `Attendance is worth 25% of your score. You currently score ${(apiAttendance ?? 0).toFixed(1)}% — every missed day costs you 0.25 pts.`,
-            `Mark attendance daily even on WFH days. The system counts check-ins against ${22} expected working days this month.`,
+            `Mark attendance daily even on WFH days. ${myRanking?.parts?.find((x) => x.key === 'attendance')?.how || 'Check-ins are counted against the working days so far this month'}.`,
             'A full attendance month = 25 pts added to your score automatically.',
           ],
           hours: [
@@ -3554,7 +3565,8 @@ export default function Tasks() {
                       </span>
                     </div>
                   </div>
-                  <div className="relative">
+                  <div className="relative cursor-pointer" role="button" tabIndex={0} title="How you got these points"
+                    onClick={() => setPointsOf({ userId: me.id })} onKeyDown={(e) => { if (e.key === 'Enter') setPointsOf({ userId: me.id }); }}>
                     <div className="flex items-end justify-between mb-1.5">
                       <span className="text-[26px] font-black tabular-nums leading-none"><CountUp value={displayScore} duration={1100} /><span className="text-xs font-semibold text-white/60">/100</span></span>
                       <span className="text-[10px] uppercase tracking-wider text-white/60">Overall score</span>
@@ -3569,7 +3581,7 @@ export default function Tasks() {
                       <p className="text-[9.5px] uppercase tracking-wider text-white/60">Rank</p>
                       <p className="text-[15px] font-black tabular-nums inline-flex items-center gap-1">
                         {apiRank === 1 && <Crown className="h-3.5 w-3.5 text-amber-300" />}
-                        {apiRank !== null ? `#${apiRank}` : '—'}<span className="text-[10px] font-semibold text-white/60">{totalUsers ? `/${totalUsers}` : ''}</span>
+                        {apiRank ? `#${apiRank}` : rankingsLoaded ? 'Not ranked' : '—'}<span className="text-[10px] font-semibold text-white/60">{apiRank && totalUsers ? `/${totalUsers}` : ''}</span>
                       </p>
                     </div>
                     <div className="bg-white/10 border border-white/15 py-1.5">
@@ -3584,11 +3596,12 @@ export default function Tasks() {
                   <div className="flex items-center justify-between mb-3">
                     <div>
                       <h4 className={`text-[13px] font-bold ${ink}`}>Score Breakdown</h4>
-                      <p className={`text-[10.5px] ${faint}`}>Tap a row for tips · earned / max points</p>
+                      <p className={`text-[10.5px] ${faint}`}>Tap a row to see how you got the points</p>
                     </div>
-                    <span className={`text-[11px] font-black tabular-nums px-2 py-1 border ${isDark ? 'border-slate-600' : 'bg-white border-slate-200'}`} style={{ color: scoreColor }}>
+                    <button type="button" onClick={() => setPointsOf({ userId: me.id })} title="How you got these points"
+                      className={`text-[11px] font-black tabular-nums px-2 py-1 border ${isDark ? 'border-slate-600' : 'bg-white border-slate-200'}`} style={{ color: scoreColor }}>
                       {Number(displayScore).toFixed(1)} pts
-                    </span>
+                    </button>
                   </div>
                   <div className="flex-1 flex flex-col justify-between gap-2.5">
                     {components.map(({ key, label, contrib, weight }, rowIdx) => {
@@ -3597,8 +3610,8 @@ export default function Tasks() {
                       const pct = Math.min(100, (contrib / weight) * 100);
                       const color = qColor(pct);
                       return (
-                        <motion.button key={key} type="button" onClick={() => { setFocusedMetric(key); setShowTips(true); }}
-                          className="group text-left w-full" title={`View details for ${label}`}
+                        <motion.button key={key} type="button" onClick={() => setPointsOf({ userId: me.id, part: key })}
+                          className="group text-left w-full" title={`How you got your ${label} points`}
                           initial={{ opacity: 0, x: -14 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.15 + rowIdx * 0.08, duration: 0.35 }}>
                           <div className="flex items-center justify-between mb-1.5">
                             <span className={`flex items-center gap-2 text-[12px] font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
@@ -3617,6 +3630,13 @@ export default function Tasks() {
                       );
                     })}
                   </div>
+                  {(myRanking?.discipline_penalty || 0) > 0 && (
+                    <button type="button" onClick={() => setPointsOf({ userId: me.id })}
+                      className="mt-3 flex items-center justify-between px-3 py-2 text-left" style={{ background: `${COLORS.coral}12`, border: `1px solid ${COLORS.coral}33` }}>
+                      <span className="text-[11px] font-semibold" style={{ color: COLORS.coral }}>Absence penalty · {myRanking.auto_absent_count} day(s) absent</span>
+                      <span className="text-[12px] font-black tabular-nums" style={{ color: COLORS.coral }}>−{Number(myRanking.discipline_penalty).toFixed(1)} pts</span>
+                    </button>
+                  )}
                   {bonusPoints > 0 && (
                     <div className="mt-4 flex items-center justify-between px-3 py-2" style={{ background: `${COLORS.emeraldGreen}12`, border: `1px solid ${COLORS.emeraldGreen}33` }}>
                       <span className="text-[11px] font-semibold" style={{ color: COLORS.emeraldGreen }}>Bonus · extra {extraHours.toFixed(1)}h</span>
@@ -3644,7 +3664,10 @@ export default function Tasks() {
                         <motion.div key={r.user_id || idx}
                           initial={{ opacity: 0, x: 18 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 + idx * 0.09, duration: 0.35 }}
                           whileHover={{ x: 3 }}
-                          className={`flex items-center gap-3 px-3 py-1 border ${mine ? (isDark ? 'bg-blue-900/30 border-blue-700' : 'bg-blue-50 border-blue-200') : (isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100')}`}>
+                          role="button" tabIndex={0} title="See how these points were earned"
+                          onClick={() => setPointsOf({ userId: r.user_id })}
+                          onKeyDown={(e) => { if (e.key === 'Enter') setPointsOf({ userId: r.user_id }); }}
+                          className={`flex items-center gap-3 px-3 py-1 border cursor-pointer ${mine ? (isDark ? 'bg-blue-900/30 border-blue-700' : 'bg-blue-50 border-blue-200') : (isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100')}`}>
                           <span className={`w-5 text-center text-[11px] font-black tabular-nums ${idx === 0 ? 'text-amber-500' : faint}`}>{idx + 1}</span>
                           <UserAvatar user={{ ...u, full_name: r.user_name || u.full_name, profile_picture: r.profile_picture || u.profile_picture, gender: r.gender || u.gender, identity_type: r.identity_type || u.identity_type, role: r.role || u.role }} size={30} />
                           <div className="min-w-0 flex-1">
@@ -3690,6 +3713,8 @@ export default function Tasks() {
           </>
         );
       })()}
+      {pointsOf && <ScoreDetails userId={pointsOf.userId} focus={pointsOf.part} onClose={() => setPointsOf(null)} />}
+
       {/* ── TOOLBAR — 2 rows, equal-width buttons, no scroll ──────────── */}
       <motion.div variants={itemVariants}
         data-task-toolbar="true" className={`ts-task-toolbar border rounded-2xl px-3 py-2.5 shadow-sm space-y-2 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>

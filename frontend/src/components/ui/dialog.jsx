@@ -54,17 +54,19 @@ function hasDialogTitle(children) {
 
 // Copies the popup's computed padding into CSS variables so the header and
 // footer bands can bleed to the edges, whatever padding classes it was given.
+function syncPaddingVars(el) {
+  const cs = window.getComputedStyle(el);
+  el.style.setProperty("--dlg-pt", cs.paddingTop);
+  el.style.setProperty("--dlg-pr", cs.paddingRight);
+  el.style.setProperty("--dlg-pb", cs.paddingBottom);
+  el.style.setProperty("--dlg-pl", cs.paddingLeft);
+}
+
 function usePaddingVars(ref) {
   React.useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return undefined;
-    const sync = () => {
-      const cs = window.getComputedStyle(el);
-      el.style.setProperty("--dlg-pt", cs.paddingTop);
-      el.style.setProperty("--dlg-pr", cs.paddingRight);
-      el.style.setProperty("--dlg-pb", cs.paddingBottom);
-      el.style.setProperty("--dlg-pl", cs.paddingLeft);
-    };
+    const sync = () => syncPaddingVars(el);
     sync();
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
@@ -99,7 +101,13 @@ const PopupContent = React.forwardRef(({ className, children, hideClose = false,
   const guardedRef = React.useCallback((node) => {
     setRef(node)
     if (stopGuard.current) { stopGuard.current(); stopGuard.current = null }
-    if (node) stopGuard.current = watchCloseButton(node)
+    // The popup mounts through a portal, after this component's first layout
+    // effect, so read its real padding here too. Without this a p-0 popup keeps
+    // the 1.5rem default and its header and footer are pushed outside the box.
+    if (node) {
+      syncPaddingVars(node)
+      stopGuard.current = watchCloseButton(node)
+    }
   }, [setRef])
   // The close button now comes first in the DOM (in the header band). Keep
   // the old behaviour of focusing the first control in the body on open.
