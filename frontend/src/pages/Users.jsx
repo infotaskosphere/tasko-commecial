@@ -132,6 +132,10 @@ const TRANSFER_OPTIONS = [
   { key: 'transfer_leads',     label: 'Leads',     desc: 'Sales leads & prospects',      icon: Target,          color: '#F97316', countKey: 'leads'     },
 ];
 
+// Many machine keypads cannot type "-", so on onenexa.in the machine is given the website's own
+// address; vercel.json passes its /iclock calls on to the server.
+const MACHINE_ADDRESS = /(^|\.)onenexa\.in$/.test(window.location.hostname) ? 'https://www.onenexa.in' : BACKEND_BASE_URL;
+
 // ── Identix helpers ───────────────────────────────────────────────────────────
 const fmtTime = (iso) => {
   try { return format(new Date(iso), 'MMM dd, yyyy  hh:mm a'); }
@@ -988,14 +992,14 @@ function IdentixDevicesTab() {
               {[
                 ['Server Mode', 'ADMS'],
                 ['Enable Domain Name', 'ON'],
-                ['Server Address', BACKEND_BASE_URL],
+                ['Server Address', MACHINE_ADDRESS],
                 ['Enable Proxy Server', 'OFF'],
               ].map(([label, val]) => (
                 <React.Fragment key={label}>
                   <div style={{ color: '#64748b', fontWeight: 600 }}>{label}</div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <code style={{ background: '#e0f2fe', color: '#0c4a6e', padding: '2px 8px', borderRadius: 5, fontWeight: 700, fontSize: 13 }}>{val}</code>
-                    {val === BACKEND_BASE_URL && (
+                    {val === MACHINE_ADDRESS && (
                       <button onClick={() => { navigator.clipboard.writeText(val); toast.success('Copied!'); }}
                         style={{ fontSize: 11, color: '#0284c7', background: 'none', border: '1px solid #bae6fd', borderRadius: 4, padding: '1px 7px', cursor: 'pointer' }}>
                         Copy

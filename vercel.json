@@ -4,6 +4,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/iclock/:path*", "destination": "https://tasko-commercial-backend-production.up.railway.app/iclock/:path*" },
     {
       "source": "/api/:path*",
       "destination": "/api/index.py"
