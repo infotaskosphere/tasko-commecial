@@ -255,6 +255,10 @@ async def create_desktop_indexes():
         await _desktop_agent_control.create_control_indexes(db)
     except Exception as e:  # never block startup on an index
         logger.warning(f"[DesktopAgent] control indexes skipped: {e}")
+    try:
+        await _desktop_computer_activity.create_indexes()
+    except Exception as e:
+        logger.warning(f"[DesktopAgent] computer activity indexes skipped: {e}")
 
 
 # ── DB reference (injected by dependency) ─────────────────────────────────────
@@ -1222,6 +1226,8 @@ from backend import desktop_agent_control as _desktop_agent_control  # noqa: E40
 from backend import desktop_agent_setup as _desktop_agent_setup  # noqa: E402,F401
 # 'This computer was turned on' alerts by e-mail and WhatsApp.
 from backend import desktop_power_alerts as _desktop_power_alerts  # noqa: E402,F401
+# What was done on the computer: folders and files, websites, idle periods, turned on / off, printing.
+from backend import desktop_computer_activity as _desktop_computer_activity  # noqa: E402,F401
 # WhatsApp chat history older than 30 days kept on the office computer.
 from backend import desktop_wa_archive as _desktop_wa_archive  # noqa: E402,F401
 

@@ -79,6 +79,8 @@ const controlModule        = require('./modules/control');
 const consentPage          = require('./modules/consentPage');
 const depotShareModule     = require('./modules/depotShare');
 const setupWindowModule    = require('./modules/setupWindow');
+const secureStore          = require('./modules/secureStore');
+const { localDate }        = require('./modules/computerActivity/util');
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const PORT         = config.AGENT_PORT;
@@ -130,6 +132,27 @@ const control = controlModule.create({
 const depotShare = depotShareModule.create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
 // WhatsApp chat history older than 30 days, kept on the office computer (Documents\OneNexa WhatsApp Chats).
 const waArchive = require('./modules/waArchive').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+
+// Everything done on this computer: folders and files, websites, idle periods, turned on / off, printing ... The full
+// detail stays on this computer (Documents is not touched; the log lives in the agent's own data folder); OneNexa
+// receives a capped summary in batches.
+const computerActivity = require('./modules/computerActivity').create({
+  agentId: AGENT_ID,
+  policy,
+  platformApi: platform,
+  dataDir: secureStore.dataDir(),
+  secure: secureStore,
+  ready: () => !!(authToken && authUserId),
+  send: async (payload) => {
+    const res = await apiClient.post('/api/desktop/computer-activity', {
+      agent_id: AGENT_ID, user_id: authUserId, machine_name: os.hostname(), agent_version: AGENT_VERSION, ...payload,
+    }, authToken);
+    return !!(res && res.success);
+  },
+});
+activityTracker.onSample((s) => computerActivity.noteWindow(s));
+idleDetector.onSample((idleSec, at) => computerActivity.noteIdleSample(idleSec, at));
+browserTracker.setDomainResolver((title) => computerActivity.lookupDomain(title));
 
 // First run: the app's own window (sign in, then the next step for the person's role). Windows only; elsewhere the
 // browser pairing is used as before.
@@ -208,6 +231,11 @@ function applyAuth(token, userId, source) {
       notificationReceiver.start(60000);
     } catch (e) {
       console.warn('[agent] Notification receiver could not start:', e.message);
+    }
+    try {
+      computerActivity.start();
+    } catch (e) {
+      console.warn('[agent] Computer activity could not start:', e.message);
     }
     try {
       if (!EMBEDDED) autoUpdater.start(3600000); // check every hour (inside the software, the software updates)
@@ -335,12 +363,15 @@ async function syncAll() {
   try {
     const actReport = activityTracker.getReport();
     const idleMetrics = idleDetector.getMetrics();
+    // Websites go with the activity report: the Activity Tracker's Web tab reads them from here.
+    const topWebsites = browserTracker.getReport().topDomains.map((d) => ({ domain: d.domain, seconds: d.seconds, title: d.title }));
     await apiClient.post('/api/desktop/activity', {
       agent_id:     AGENT_ID,
       user_id:      authUserId,
       machine_name: os.hostname(),
-      date:         new Date().toISOString().slice(0, 10),
       ...actReport,
+      date:         actReport.date,
+      topWebsites,
       idleSeconds:  idleMetrics.idleSeconds,
       focusSeconds: idleMetrics.activeSeconds,
     }, authToken);
@@ -348,6 +379,8 @@ async function syncAll() {
     offlineQueue.enqueue('/api/desktop/activity', {
       agent_id: AGENT_ID, user_id: authUserId, machine_name: os.hostname(),
       ...activityTracker.getReport(),
+      topWebsites: browserTracker.getReport().topDomains.map((d) => ({ domain: d.domain, seconds: d.seconds, title: d.title })),
+      idleSeconds: idleDetector.getMetrics().idleSeconds, focusSeconds: idleDetector.getMetrics().activeSeconds,
     }, authToken, 5);
     console.error('[agent] Activity sync failed:', e.message);
   }
@@ -420,7 +453,14 @@ async function syncAll() {
     }, authToken, 2);
   }
 
-  // 6. Process offline queue
+  // 6. Folders, files, websites visited, idle periods, power, printing ...
+  try {
+    await computerActivity.flush();
+  } catch (e) {
+    console.error('[agent] Computer activity sync failed:', e.message);
+  }
+
+  // 7. Process offline queue
   try {
     await processOfflineQueue();
   } catch (e) {
@@ -428,6 +468,37 @@ async function syncAll() {
   }
 
   console.log('[agent] Sync complete');
+}
+
+// ── Today's numbers survive a restart and start again at midnight ────────────
+// The counters used to start from zero whenever the agent restarted (an update) and never started a new day, so a
+// computer left on for days reported all of it under today's date. Now: saved every minute, restored if it is still
+// the same day, and a new day starts from zero after the old one is sent.
+const DAY_FILE = () => require('path').join(secureStore.dataDir(), 'day-counters.json');
+function saveDayCounters() {
+  secureStore.writeJson(DAY_FILE(), {
+    day: localDate(), activity: activityTracker.exportState(), browser: browserTracker.exportState(), idle: idleDetector.exportState(),
+  });
+}
+function restoreDayCounters() {
+  const st = secureStore.readJson(DAY_FILE(), null);
+  if (!st || st.day !== localDate()) return false;
+  activityTracker.importState(st.activity);
+  browserTracker.importState(st.browser);
+  idleDetector.importState(st.idle);
+  return true;
+}
+let countersDay = localDate();
+async function rolloverIfNewDay() {
+  const today = localDate();
+  if (today === countersDay) return;
+  console.log(`[agent] New day (${today}): sending ${countersDay} and starting again from zero`);
+  try { await syncAll(); } catch (e) { console.warn('[agent] Could not send the finished day:', e.message); }
+  activityTracker.reset(today);
+  browserTracker.resetReport(today);
+  idleDetector.reset();
+  countersDay = today;
+  try { saveDayCounters(); } catch {}
 }
 
 async function processOfflineQueue() {
@@ -517,8 +588,10 @@ app.get('/health', (req, res) => {
       'idle-detection', 'productivity', 'notifications',
       'offline-queue', 'auto-update', 'system-tray',
       'cross-platform', 'encrypted-storage', 'admin-rules', 'consent', 'screenshots', 'remote-commands',
+      'computer-activity',
     ],
     platform: process.platform,
+    computer_activity: computerActivity.status(),
     consent: { ...policy.getConsent(), text: undefined },
     health: healthMonitor.getStatus(),
   });
@@ -732,6 +805,9 @@ app.get('/update/check', async (req, res) => {
 
 function startAllModules() {
   policy.loadCached();
+  try { restoreDayCounters(); } catch (e) { console.warn('[agent] Could not restore today\'s numbers:', e.message); }
+  setInterval(() => { try { saveDayCounters(); } catch {} }, 60 * 1000).unref();
+  setInterval(() => { rolloverIfNewDay().catch(() => {}); }, 30 * 1000).unref();
   // 1. Offline queue
   offlineQueue.init();
 
@@ -931,6 +1007,8 @@ function trayCommand(cmd) {
 }
 
 function stopAllModules() {
+  try { saveDayCounters(); } catch {}
+  try { computerActivity.stop(); } catch {}
   activityTracker.stop();
   browserTracker.stop();
   usbMonitor.stop();

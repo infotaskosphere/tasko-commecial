@@ -42,6 +42,10 @@ CONSENT_TEXT = {
     "title": "Taskosphere Agent - what this computer shares",
     "points": [
         "Your firm can see which applications and websites you use during work, and how long you are idle.",
+        "Your firm can see when this computer was turned on and off, and when it went to sleep or was locked, and the periods when the keyboard and mouse were not used.",
+        "If your firm turns it on, your firm can see which folders and files were created, changed or deleted (names and places only, never what is inside them), including on USB drives and cloud folders.",
+        "If your firm turns it on, your firm can see which documents were printed, whether the antivirus was turned off, whether a VPN was used, and which new software was installed.",
+        "If your firm turns it on, your firm can see the titles of the windows you have open (for example the name of a document or a page).",
         "Your firm can see when a DSC token, USB drive or smart card is connected.",
         "If your firm turns screenshots on, a picture of your screen is taken every few minutes and kept for a limited time. A notice is shown on your computer each time.",
         "Your firm may lock this computer or ask it to sync from the admin screen.",
@@ -58,6 +62,9 @@ DEFAULT_POLICY: Dict[str, Any] = {
     "track_activity": True,
     "track_browser": True,
     "track_usb": True,
+    "track_files": False,
+    "track_security": False,
+    "track_titles": False,
     "idle_threshold_sec": 60,
     "work_hours_only": False,
     "work_start": "09:00",
@@ -78,6 +85,9 @@ class PolicyUpdate(BaseModel):
     track_activity: Optional[bool] = None
     track_browser: Optional[bool] = None
     track_usb: Optional[bool] = None
+    track_files: Optional[bool] = None
+    track_security: Optional[bool] = None
+    track_titles: Optional[bool] = None
     idle_threshold_sec: Optional[int] = Field(default=None, ge=15, le=3600)
     work_hours_only: Optional[bool] = None
     work_start: Optional[str] = None

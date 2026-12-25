@@ -29,6 +29,10 @@ function Tick({ checked, onChange, label, hint }) {
   );
 }
 
+function NewTag() {
+  return <span className="ml-1.5 bg-amber-100 px-1.5 py-px text-[10px] font-extrabold text-amber-800">NEW</span>;
+}
+
 function Card({ title, right, children }) {
   return (
     <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
@@ -117,6 +121,12 @@ function RulesEditor({ people }) {
           <Tick checked={form.track_activity} onChange={(v) => set('track_activity', v)} label="Applications used and idle time" />
           <Tick checked={form.track_browser} onChange={(v) => set('track_browser', v)} label="Websites visited" />
           <Tick checked={form.track_usb} onChange={(v) => set('track_usb', v)} label="USB, DSC and smart-card devices" />
+          <Tick checked={form.track_files} onChange={(v) => set('track_files', v)} label={<>Folders and files <NewTag /></>}
+            hint="Created, changed, deleted, copied to a USB drive or a cloud folder. Names and places only, never what is inside a file." />
+          <Tick checked={form.track_security} onChange={(v) => set('track_security', v)} label={<>Printing, antivirus, VPN and new software <NewTag /></>}
+            hint="Print jobs, antivirus switched off, a VPN connected, programs installed." />
+          <Tick checked={form.track_titles} onChange={(v) => set('track_titles', v)} label={<>Window titles <NewTag /></>}
+            hint={'Shows which document or Tally company was open (for example "Tally Prime - Sharma Traders"). Leave off to record only the program name.'} />
           <Tick checked={form.allow_remote_lock} onChange={(v) => set('allow_remote_lock', v)} label="Allow remote lock of this computer" />
           <label className="block text-sm">
             <span className="mb-1 block text-xs font-medium text-slate-500">Count as idle after (seconds)</span>

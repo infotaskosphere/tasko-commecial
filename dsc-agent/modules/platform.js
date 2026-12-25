@@ -427,6 +427,195 @@ function notifyDesktop(title, text) {
   } catch { /* notices are best effort */ }
 }
 
+
+// ── Computer-activity signals (Windows first; macOS / Linux where the system offers it) ──────────────────────────
+
+/** `tasklist /FI "IMAGENAME eq LogonUI.exe"` prints the process only while the lock / sign-in screen is up. */
+function parseTasklistLocked(text) {
+  return /LogonUI\.exe/i.test(String(text || ''));
+}
+
+/** loginctl `LockedHint=yes` */
+function parseLockedHint(text) {
+  const m = /LockedHint=(\w+)/.exec(String(text || ''));
+  return m ? m[1].toLowerCase() === 'yes' : null;
+}
+
+/** true / false, or null when this computer cannot say. */
+function isScreenLocked() {
+  const p = PLATFORM();
+  try {
+    if (p === 'win32') return parseTasklistLocked(run('tasklist', ['/FI', 'IMAGENAME eq LogonUI.exe', '/NH'], { timeout: 4000 }));
+    if (p === 'linux') {
+      const sid = process.env.XDG_SESSION_ID;
+      return sid ? parseLockedHint(tryRun('loginctl', ['show-session', sid, '-p', 'LockedHint'])) : null;
+    }
+  } catch { /* unknown */ }
+  return null;
+}
+
+const WIN_DRIVES = String.raw`
+$usb = @{}
+Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object {
+  Get-CimAssociatedInstance -InputObject $_ -ResultClassName Win32_DiskPartition -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-CimAssociatedInstance -InputObject $_ -ResultClassName Win32_LogicalDisk -ErrorAction SilentlyContinue | ForEach-Object { $usb[$_.DeviceID] = $true } } }
+$rows = @(Get-CimInstance Win32_LogicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
+  [PSCustomObject]@{ id = $_.DeviceID; type = [int]$_.DriveType; label = $_.VolumeName; usb = [bool]($usb.ContainsKey($_.DeviceID) -or $_.DriveType -eq 2) } })
+ConvertTo-Json -InputObject $rows -Compress
+`;
+
+function asArray(text) {
+  let v;
+  try { v = JSON.parse(String(text || '').trim() || '[]'); } catch { return []; }
+  return Array.isArray(v) ? v : (v && typeof v === 'object' ? [v] : []);
+}
+
+/** [{ id: 'D:', type: 3, label, usb }] type: 2 removable, 3 fixed, 4 network, 5 CD */
+function listDrives() {
+  const p = PLATFORM();
+  try {
+    if (p === 'win32') return asArray(psRun(WIN_DRIVES, 15000)).filter((d) => d && d.id);
+    if (p === 'darwin' || p === 'linux') {
+      const base = p === 'darwin' ? '/Volumes' : `/media/${os.userInfo().username}`;
+      return fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory() || e.isSymbolicLink())
+        .map((e) => ({ id: path.join(base, e.name), type: 2, label: e.name, usb: true, mount: path.join(base, e.name) }));
+    }
+  } catch { /* none */ }
+  return [];
+}
+
+/** Windows "System" log lines about the computer starting and stopping (readable without administrator rights). */
+function parsePowerLog(text) {
+  const out = [];
+  for (const r of asArray(text)) {
+    const at = Date.parse(r && r.at);
+    if (!r || !Number.isFinite(at)) continue;
+    const kind = { 6005: 'on', 6006: 'off', 6008: 'crash', 1074: 'off_requested' }[Number(r.Id)];
+    if (kind) out.push({ id: Number(r.Id), kind, at: new Date(at).toISOString() });
+  }
+  return out.sort((a, b) => (a.at < b.at ? -1 : 1));
+}
+
+function getPowerLog(sinceIso) {
+  if (PLATFORM() !== 'win32') return [];
+  const since = String(sinceIso || '').replace(/[^0-9TZ:.\-+]/g, '');
+  if (!since) return [];
+  const script = String.raw`
+$since = [datetime]::Parse('${since}', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+$ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 6005, 6006, 6008, 1074; StartTime = $since } -ErrorAction SilentlyContinue |
+  ForEach-Object { [PSCustomObject]@{ Id = $_.Id; at = $_.TimeCreated.ToUniversalTime().ToString('o') } })
+ConvertTo-Json -InputObject $ev -Compress
+`;
+  try { return parsePowerLog(psRun(script, 20000)); } catch { return []; }
+}
+
+/** Windows Security Center `productState` -> is the antivirus switched on? */
+function parseAvState(productState) {
+  const n = Number(productState);
+  if (!Number.isFinite(n)) return { enabled: null, upToDate: null };
+  const mid = (n >> 8) & 0xff;
+  const low = n & 0xff;
+  return { enabled: mid === 0x10 || mid === 0x11, upToDate: low === 0x00 };
+}
+
+function parseAntivirus(text) {
+  return asArray(text).filter((r) => r && r.displayName).map((r) => ({ name: String(r.displayName), ...parseAvState(r.productState) }));
+}
+
+/** null when this computer has no Security Center (servers, macOS, Linux): not knowing is not "off". */
+function getAntivirus() {
+  if (PLATFORM() !== 'win32') return null;
+  try {
+    const out = psRun("ConvertTo-Json -InputObject @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | Select-Object displayName, productState) -Compress", 10000);
+    const list = parseAntivirus(out);
+    return list.length ? list : null;
+  } catch { return null; }
+}
+
+const VPN_NAME = /vpn|tap-windows|openvpn|wireguard|wintun|anyconnect|fortinet|forticlient|globalprotect|nordlynx|nordvpn|protonvpn|expressvpn|surfshark|private internet access|cyberghost|tunnelbear|hotspot shield|windscribe|softether|zerotier|tailscale|hamachi|pulse secure|sonicwall|check point/i;
+
+function parseVpnAdapters(text) {
+  return asArray(text).filter((r) => r && VPN_NAME.test(`${r.Name || ''} ${r.InterfaceDescription || ''}`))
+    .map((r) => String(r.InterfaceDescription || r.Name).slice(0, 80));
+}
+
+function listVpnAdapters() {
+  if (PLATFORM() !== 'win32') return [];
+  try {
+    return parseVpnAdapters(psRun("ConvertTo-Json -InputObject @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object Name, InterfaceDescription) -Compress", 10000));
+  } catch { return []; }
+}
+
+function parseSoftware(text) {
+  const seen = new Set();
+  const out = [];
+  for (const r of asArray(text)) {
+    const name = String((r && r.DisplayName) || '').trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({ name: name.slice(0, 120), version: String(r.DisplayVersion || '').slice(0, 40), publisher: String(r.Publisher || '').slice(0, 80) });
+  }
+  return out;
+}
+
+function listInstalledSoftware() {
+  if (PLATFORM() !== 'win32') return [];
+  const script = String.raw`
+$paths = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+$rows = @(Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and -not $_.SystemComponent -and -not $_.ParentKeyName } |
+  Select-Object DisplayName, DisplayVersion, Publisher)
+ConvertTo-Json -InputObject $rows -Compress
+`;
+  try { return parseSoftware(psRun(script, 30000)); } catch { return []; }
+}
+
+/** One line of JSON per look at the print queue. */
+function parsePrintJobs(text) {
+  return asArray(text).filter((r) => r && r.JobId != null).map((r) => ({
+    jobId: Number(r.JobId), document: String(r.Document || '').slice(0, 160), printer: String(r.printer || '').slice(0, 80),
+    owner: String(r.Owner || '').slice(0, 60), pages: Number(r.TotalPages) || 0,
+  }));
+}
+
+/**
+ * Windows: ONE background PowerShell looks at the print queue every 3 seconds (starting a new one every 3 seconds
+ * would use far more of the computer). Calls onJobs(jobs[]) for each look that finds jobs. Returns a stop function.
+ */
+function watchPrintJobs(onJobs, spawnFn) {
+  if (PLATFORM() !== 'win32') return () => {};
+  const spawn = spawnFn || require('child_process').spawn;
+  const script = String.raw`
+while ($true) {
+  try {
+    $j = @(Get-CimInstance Win32_PrintJob -ErrorAction Stop | Select-Object JobId, Document, Owner, TotalPages, @{ n = 'printer'; e = { ($_.Name -split ',')[0] } })
+    if ($j.Count -gt 0) { [Console]::Out.WriteLine((ConvertTo-Json -InputObject $j -Compress)); [Console]::Out.Flush() }
+  } catch { }
+  Start-Sleep -Seconds 3
+}
+`;
+  let child = null;
+  let stopped = false;
+  let restarts = 0;
+  const start = () => {
+    if (stopped) return;
+    const enc = Buffer.from(script, 'utf16le').toString('base64');
+    child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d.toString();
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (line) { try { const jobs = parsePrintJobs(line); if (jobs.length) onJobs(jobs); } catch { /* skip a bad line */ } }
+      }
+    });
+    child.on('exit', () => { child = null; if (!stopped && restarts++ < 20) setTimeout(start, 30000).unref(); });
+    child.on('error', () => { child = null; });
+  };
+  start();
+  return () => { stopped = true; try { if (child) child.kill(); } catch { /* gone */ } };
+}
+
 function describe() {
   return { platform: PLATFORM(), tracking: PLATFORM() === 'win32' || PLATFORM() === 'darwin' || PLATFORM() === 'linux' };
 }
@@ -436,4 +625,6 @@ module.exports = {
   getBrowserUrl, notifyDesktop, getDiskInfo, getOsVersion, parseDf,
   parseMacIdle, parseMutterIdle, parsePipePair, parseXActiveWindow, parseXProps,
   parseLsusb, parseMacUsb, listLinuxSysfsUsb,
+  isScreenLocked, listDrives, getPowerLog, getAntivirus, listVpnAdapters, listInstalledSoftware, watchPrintJobs,
+  parseTasklistLocked, parseLockedHint, parsePowerLog, parseAvState, parseAntivirus, parseVpnAdapters, parseSoftware, parsePrintJobs,
 };

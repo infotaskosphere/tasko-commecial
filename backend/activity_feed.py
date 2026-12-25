@@ -6,6 +6,9 @@ which nothing writes any more, so it showed 0% and "No events" for everyone:
     activity_logs      the web app (and the OneNexa software's window): page, app, time spent      POST /activity/log
     computer_activity  the desktop agent's daily report: apps used and active time on the PC        POST /activity/report
     desktop_activity   the desktop agent's full report: active and idle time, apps, websites        POST /desktop/activity
+    desktop_browser    the desktop agent's websites for the day (time on each site)                 POST /desktop/browser
+    desktop_computer_activity  what was done on the computer, event by event (folders and files,
+                       websites, idle periods, turned on / off, printing)       POST /desktop/computer-activity
     security_events    sign-ins and sign-outs (in the central database)
     staff_activity     older records, if any
 
@@ -124,8 +127,143 @@ async def events(user_id: str, *, date_from: Optional[str] = None, date_to: Opti
                 out.append({"type": "login", "event_type": "login", "timestamp": _iso(s.get("start")), "source": "computer"})
                 if s.get("end"):
                     out.append({"type": "logout", "event_type": "logout", "timestamp": _iso(s.get("end")), "source": "computer"})
+    out.extend(await _computer_events(user_id, start, end, days))
     out.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+    if len(out) > limit:
+        # A busy day must not push out the few events that matter most (turned on / off, locked, printing, antivirus,
+        # new software): the many small ones (files changed, pages, program changes) give way first.
+        keep = [e for e in out if e.get("type") in RARE_TYPES]
+        rest = [e for e in out if e.get("type") not in RARE_TYPES][: max(0, limit - len(keep))]
+        out = sorted(keep + rest, key=lambda e: e.get("timestamp") or "", reverse=True)
     return out[:limit]
+
+
+RARE_TYPES = {"login", "logout", "power_on", "power_off", "sleep", "wake", "lock", "unlock", "idle", "print", "av_disabled",
+              "av_enabled", "vpn", "software_install", "incognito"}
+_WHERE = {"disk": "this computer", "usb": "a USB drive", "cloud": "a cloud folder"}
+_POWER = {"power_on": "Computer turned on", "power_off": "Computer turned off", "sleep": "Computer went to sleep",
+          "wake": "Computer woke up", "lock": "Screen locked", "unlock": "Screen unlocked"}
+
+
+def computer_event(e: Dict[str, Any]) -> Optional[dict]:
+    """One stored computer event in the shape the page reads (type, timestamp, app_name, website, ...)."""
+    k, t = e.get("k"), e.get("t")
+    if not k or not t:
+        return None
+    base = {"timestamp": _iso(t), "source": "computer", "idle": False}
+    if k in ("file_create", "file_modify", "file_delete", "folder_create", "folder_delete"):
+        folder = k.startswith("folder_")
+        verb = {"create": "Created", "modify": "Changed", "delete": "Deleted"}[k.split("_")[1]]
+        return {**base, "type": k, "event_type": k, "is_folder": folder, "file_name": e.get("name"), "path": e.get("path"),
+                "folder": e.get("dir"), "where": e.get("where") or "disk", "label": e.get("label"), "size": e.get("size"),
+                "sensitive": bool(e.get("sensitive")), "unsure": bool(e.get("guess")),
+                "details": f"{verb} {'folder' if folder else 'file'} on {_WHERE.get(e.get('where'), 'this computer')}"}
+    if k == "visit":
+        url = e.get("url") or ""
+        return {**base, "type": "web", "app_name": e.get("browser") or "Browser", "window_title": e.get("title"), "url": url,
+                "website": e.get("domain") or _domain(url), "category": "other", "page_seconds": int(e.get("seconds") or 0)}
+    if k == "app_focus":
+        return {**base, "type": "app", "app_name": e.get("app"), "app_group": e.get("group"), "window_title": e.get("title"),
+                "duration_seconds": int(e.get("seconds") or 0)}
+    if k == "idle":
+        return {**base, "type": "idle", "idle": True, "duration_seconds": int(e.get("seconds") or 0), "until": _iso(e.get("end")),
+                "app_name": e.get("app"), "details": "Keyboard and mouse not used"}
+    if k in _POWER:
+        return {**base, "type": k, "event_type": k, "details": _POWER[k] + (" (time estimated)" if e.get("approx") else ""),
+                "until": _iso(e.get("end")) if e.get("end") else None, "duration_seconds": 0}
+    if k == "print":
+        return {**base, "type": "print", "event_type": "print", "file_name": e.get("document"), "printer": e.get("printer"),
+                "pages": e.get("pages"), "details": f"Printed on {e.get('printer') or 'a printer'}"}
+    if k == "av_off":
+        return {**base, "type": "av_disabled", "event_type": "av_disabled", "details": "Antivirus turned off", "product": e.get("product")}
+    if k == "av_on":
+        return {**base, "type": "av_enabled", "event_type": "av_enabled", "details": "Antivirus turned on", "product": e.get("product")}
+    if k == "vpn":
+        return {**base, "type": "vpn", "event_type": "vpn", "vpn": True, "details": f"VPN connection ({e.get('adapter') or 'adapter'})"}
+    if k == "software_install":
+        return {**base, "type": "software_install", "event_type": "software_install", "app_name": e.get("name"),
+                "version": e.get("version"), "publisher": e.get("publisher"), "remote_tool": bool(e.get("remote_tool")),
+                "details": "New software installed" + (" (remote-access tool)" if e.get("remote_tool") else "")}
+    if k == "incognito":
+        return {**base, "type": "incognito", "event_type": "incognito", "incognito": True, "app_name": e.get("browser"),
+                "details": "Private browsing window opened"}
+    return None
+
+
+async def _computer_events(user_id: str, start: datetime, end: datetime, days: List[str]) -> List[dict]:
+    """The computer's own event log for the days asked, within the exact time range."""
+    out: List[dict] = []
+    lo, hi = start.isoformat(), end.isoformat()
+    try:
+        docs = await db.desktop_computer_activity.find({"user_id": user_id, "date": {"$in": days}}, {"_id": 0, "events": 1}).to_list(60)
+    except Exception:
+        return out
+    for doc in docs:
+        for e in doc.get("events") or []:
+            if not isinstance(e, dict) or not (lo <= str(e.get("t") or "") <= hi):
+                continue
+            ev = computer_event(e)
+            if ev:
+                out.append(ev)
+    return out
+
+
+async def _computer_counts(uq: Optional[dict], days: List[str]) -> Dict[str, dict]:
+    """Totals per person from the computer's own counts (right even when the event list was cut)."""
+    q: Dict[str, Any] = {"date": {"$in": days}}
+    if uq:
+        q["user_id"] = uq
+    out: Dict[str, dict] = {}
+    try:
+        cursor = db.desktop_computer_activity.find(q, {"_id": 0, "user_id": 1, "counts": 1, "dropped": 1, "idle_seconds": 1,
+                                                       "longest_idle": 1, "focus_seconds": 1})
+        async for r in cursor:
+            uid = str(r.get("user_id") or "")
+            if not uid:
+                continue
+            c, n = r.get("counts") or {}, out.setdefault(uid, {k: 0 for k in COMPUTER_KEYS})
+            n["files_created"] += int(c.get("file_create") or 0)
+            n["files_modified"] += int(c.get("file_modify") or 0)
+            n["files_deleted"] += int(c.get("file_delete") or 0)
+            n["folders_created"] += int(c.get("folder_create") or 0)
+            n["folders_deleted"] += int(c.get("folder_delete") or 0)
+            n["usb_files"] += int(c.get("usb_files") or 0)
+            n["cloud_files"] += int(c.get("cloud_files") or 0)
+            n["sensitive_files"] += int(c.get("sensitive") or 0)
+            n["idle_breaks"] += int(c.get("idle") or 0)
+            n["idle_seconds"] += int(r.get("idle_seconds") or 0)
+            n["longest_idle"] = max(n["longest_idle"], int(r.get("longest_idle") or 0))
+            n["prints"] += int(c.get("print") or 0)
+            n["websites_visited"] += int(c.get("visit") or 0)
+            n["turned_on"] += int(c.get("power_on") or 0)
+            n["left_out"] += sum(int(v or 0) for v in (r.get("dropped") or {}).values())
+    except Exception:
+        return {}
+    return out
+
+
+async def _computer_site_seconds(uq: Optional[dict], days: List[str]) -> Dict[str, Dict[str, int]]:
+    q: Dict[str, Any] = {"date": {"$in": days}}
+    if uq:
+        q["user_id"] = uq
+    out: Dict[str, Dict[str, int]] = {}
+    try:
+        async for r in db.desktop_computer_activity.find(q, {"_id": 0, "user_id": 1, "events": 1}):
+            uid = str(r.get("user_id") or "")
+            for e in r.get("events") or []:
+                if isinstance(e, dict) and e.get("k") == "visit" and e.get("domain"):
+                    site = _domain(str(e["domain"]))
+                    if uid and site:
+                        d = out.setdefault(uid, {})
+                        d[site] = d.get(site, 0) + int(e.get("seconds") or 0)
+    except Exception:
+        return {}
+    return out
+
+
+COMPUTER_KEYS = ("files_created", "files_modified", "files_deleted", "folders_created", "folders_deleted", "usb_files",
+                 "cloud_files", "sensitive_files", "idle_breaks", "idle_seconds", "longest_idle", "prints", "websites_visited",
+                 "turned_on", "left_out")
 
 
 def _blank(uid: str) -> dict:
@@ -212,6 +350,26 @@ async def summaries(user_ids: Optional[Iterable[str]], *, date_from: Optional[st
             if site:
                 s["websites"][site] = max(s["websites"].get(site, 0), int(w.get("seconds") or 0))
 
+    # 3b. The desktop agent's websites for the day (time on each site). This is what feeds "Web focus".
+    q3b: Dict[str, Any] = {"date": {"$in": days}}
+    if uq:
+        q3b["user_id"] = uq
+    async for r in db.desktop_browser.find(q3b, {"_id": 0, "user_id": 1, "topDomains": 1}):
+        uid = str(r.get("user_id") or "")
+        if not uid:
+            continue
+        s = row(uid)
+        for w in r.get("topDomains") or []:
+            site = _domain(str(w.get("domain") or w.get("name") or ""))
+            if site:
+                s["websites"][site] = max(s["websites"].get(site, 0), int(w.get("seconds") or w.get("duration") or 0))
+
+    # 3c. Websites from the computer's own event log (time on each page), for days the totals above did not arrive.
+    for uid, c in (await _computer_site_seconds(uq, days)).items():
+        s = row(uid)
+        for site, secs in c.items():
+            s["websites"][site] = max(s["websites"].get(site, 0), secs)
+
     # 4. Older records, if any.
     q4: Dict[str, Any] = {}
     if uq:
@@ -231,6 +389,9 @@ async def summaries(user_ids: Optional[Iterable[str]], *, date_from: Optional[st
         if r.get("website"):
             s["websites"][r["website"]] = s["websites"].get(r["website"], 0) + d
 
+    computer = await _computer_counts(uq, days)
+    for uid in computer:
+        row(uid)
     for uid, s in per.items():
         web_apps = s.pop("_web_apps", {})
         web_cats = s.pop("_web_categories", {})
@@ -248,6 +409,10 @@ async def summaries(user_ids: Optional[Iterable[str]], *, date_from: Optional[st
         if web_secs.get(uid) and "web" not in s["sources"]:
             s["sources"].append("web")
         s["total_duration"] = s["active_duration"] + s["idle_duration"]
+        if uid in computer:
+            s["computer"] = computer[uid]
+            if "computer" not in s["sources"]:
+                s["sources"].append("computer")
         # Productive = active time not spent on apps or sites the firm marked unproductive (Settings > Desktop Agent >
         # rules), or on social and video sites. Work apps the firm has not classified count as work.
         unproductive = sum(v for k, v in s["categories"].items() if k.lower() in UNPRODUCTIVE)

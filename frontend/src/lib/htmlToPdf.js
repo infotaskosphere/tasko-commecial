@@ -91,30 +91,60 @@ export async function htmlToPdf(html, { scale = 2, quality = 0.92 } = {}) {
   }
 }
 
+/** A name safe to use as a file name: no slashes, colons, quotes or other characters Windows refuses. */
+export function safeFileTitle(title) {
+  return String(title || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+/** Puts <title> into an HTML document (replacing an empty or existing one). */
+export function withDocumentTitle(html, title) {
+  const t = String(title).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const tag = `<title>${t}</title>`;
+  if (/<title[^>]*>[\s\S]*?<\/title>/i.test(html)) return html.replace(/<title[^>]*>[\s\S]*?<\/title>/i, tag);
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}${tag}`);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${tag}</head>`);
+  return `<!doctype html><html><head><meta charset="utf-8">${tag}</head><body>${html}</body></html>`;
+}
+
 /**
  * Prints a finished HTML document through the browser's print window (which also saves it as a PDF).
  * Uses a hidden frame instead of a pop-up, so a pop-up blocker or the desktop app cannot stop it.
+ *
+ * `title` is the name the saved PDF starts with. The print window takes the file name from the title of what is
+ * being printed, and a hidden frame has none, so the "Save as" box came up empty. The title is set on the printed
+ * page and, while the print window is open, on the app's own window (some print windows read that one instead).
  */
-export function printHtml(html) {
+export function printHtml(html, { title } = {}) {
+  const name = safeFileTitle(title);
+  const page = name ? withDocumentTitle(html, name) : html;
   return new Promise((resolve, reject) => {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
     iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0';
-    const cleanup = () => setTimeout(() => { if (iframe.parentNode) iframe.parentNode.removeChild(iframe); }, 60000);
+    const appTitle = document.title;
+    let restored = false;
+    const restoreTitle = () => { if (!restored) { restored = true; document.title = appTitle; } };
+    const cleanup = () => setTimeout(() => { restoreTitle(); if (iframe.parentNode) iframe.parentNode.removeChild(iframe); }, 60000);
     iframe.onload = async () => {
       try {
         const doc = iframe.contentDocument;
         await waitForImages(doc);
+        if (name) {
+          document.title = name;
+          iframe.contentWindow.addEventListener('afterprint', restoreTitle);
+          window.addEventListener('afterprint', restoreTitle, { once: true });
+        }
         iframe.contentWindow.focus();
         iframe.contentWindow.print();
         cleanup();
         resolve();
       } catch (e) {
+        restoreTitle();
         cleanup();
         reject(e);
       }
     };
-    iframe.srcdoc = html;
+    iframe.srcdoc = page;
     document.body.appendChild(iframe);
   });
 }

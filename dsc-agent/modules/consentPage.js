@@ -22,6 +22,10 @@ function renderPage({ userName }) {
     p.track_activity ? 'Applications used' : null,
     p.track_browser ? 'Websites visited' : null,
     p.track_usb ? 'USB, DSC and smart-card devices' : null,
+    p.track_activity ? 'When this computer is turned on and off, locked, and when the keyboard and mouse are not used' : null,
+    p.track_files ? 'Folders and files created, changed or deleted (names and places only, never what is inside)' : null,
+    p.track_security ? 'Printing, antivirus being switched off, VPN, and new software installed' : null,
+    p.track_titles ? 'Window titles (which document or Tally company was open)' : null,
     p.screenshots_enabled ? `Screenshots about every ${p.screenshot_interval_min} minutes (kept ${p.retention_days} days)` : null,
     p.work_hours_only ? `Only during work hours ${p.work_start} - ${p.work_end}` : null,
   ].filter(Boolean);

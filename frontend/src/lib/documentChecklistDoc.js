@@ -84,4 +84,9 @@ export function checklistFileName(cl, ext = 'pdf') {
   return `${base} - Document Checklist.${ext}`;
 }
 
+/** The title of the printed page = the name the saved PDF starts with ("GST registration - Document Checklist"). */
+export function checklistPrintTitle(cl) {
+  return checklistFileName(cl, '').replace(/\.$/, '');
+}
+
 export { countDocuments };

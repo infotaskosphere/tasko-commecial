@@ -20,6 +20,10 @@ import {
   PieChart, Pie, Cell, Legend, AreaChart, Area,
 } from 'recharts';
 import { getJsPDF, getAutoTable } from '@/lib/lazyLibs';
+import {
+  timeText, lengthText, isSessionEvent, sessionText, SESSION_TONE, idlePeriods, dayStrip, isFileEvent, fileAction,
+  shortFolder, FILE_FILTERS, filterFiles, fileCounters, visitRows, printRows, softwareRows,
+} from '@/lib/computerActivityView';
 
 // ─── Theme ────────────────────────────────────────────────────────────────────
 const tok = (dark) => ({
@@ -171,6 +175,156 @@ const ScoreRing = ({ value, label, color, size = 80, dark }) => {
     </div>
   );
 };
+
+
+// ─── Computer log: badges, notes, tables, day strip ───────────────────────────
+const BADGE = {
+  green:  ['#166534', '#DCFCE7', '#4ade80'], red:    ['#B91C1C', '#FEE2E2', '#f87171'], amber:  ['#92400E', '#FEF3C7', '#fbbf24'],
+  blue:   ['#1D4ED8', '#DBEAFE', '#60a5fa'], cyan:   ['#0E7490', '#CFFAFE', '#22d3ee'], purple: ['#6D28D9', '#EDE9FE', '#a78bfa'],
+  slate:  ['#475569', '#E2E8F0', '#94a3b8'],
+};
+const Badge = ({ tone = 'slate', dark, children }) => {
+  const [fg, bg, fgDark] = BADGE[tone] || BADGE.slate;
+  return (
+    <span className="inline-block text-[10.5px] font-bold px-1.5 py-0.5 whitespace-nowrap"
+      style={{ background: dark ? fgDark + '26' : bg, color: dark ? fgDark : fg }}>{children}</span>
+  );
+};
+
+const Note = ({ dark, children }) => (
+  <div className="text-xs px-3 py-2 mt-3"
+    style={{ background: dark ? '#0f2133' : '#eef6ff', border: '1px solid ' + (dark ? '#1f3a58' : '#bcd9f5'), color: dark ? '#9cc3ee' : C.blue }}>
+    {children}
+  </div>
+);
+
+const LogTable = ({ head, dark, maxHeight = 320, children }) => {
+  const t = tok(dark);
+  return (
+    <div className="overflow-auto" style={{ maxHeight, scrollbarWidth: 'thin' }}>
+      <table className="w-full text-xs" style={{ borderCollapse: 'collapse', tableLayout: 'auto', background: 'transparent', border: 0 }}>
+        <thead>
+          <tr>
+            {head.map((h) => (
+              <th key={h} className="text-left font-bold uppercase text-[10px] tracking-wider px-2 py-1.5 sticky top-0"
+                style={{ color: t.textMute, borderBottom: '1px solid ' + t.border, background: t.card }}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+};
+const Td = ({ dark, children, mute, nowrap }) => {
+  const t = tok(dark);
+  return (
+    <td className={'px-2 py-2 align-middle' + (nowrap ? ' whitespace-nowrap' : '')}
+      style={{ borderBottom: '1px solid ' + t.border2, color: mute ? t.textSub : t.text }}>{children}</td>
+  );
+};
+
+const NothingYet = ({ dark, children }) => (
+  <p className="text-xs text-center py-8 px-4" style={{ color: tok(dark).textMute }}>{children}</p>
+);
+
+/** One day, hour by hour: in use, not used (idle), computer off / locked / not recorded. */
+const DayStrip = ({ strip, dark }) => {
+  const t = tok(dark);
+  if (!strip.hasData) return <NothingYet dark={dark}>Nothing recorded by this person's computer for this date.</NothingYet>;
+  const fill = { 0: dark ? '#1f2d42' : '#e5e9ef', 1: C.green, 2: C.amber };
+  return (
+    <div>
+      <div className="relative flex h-[30px] overflow-hidden" style={{ background: fill[0] }}>
+        {strip.segments.map((s, i) => <i key={i} style={{ display: 'block', height: '100%', width: s.width + '%', background: fill[s.state] }} />)}
+      </div>
+      <div className="relative h-4 mt-1">
+        {strip.ticks.map((k, i) => (
+          <span key={i} className="absolute text-[10px] -translate-x-1/2" style={{ left: k.left + '%', color: t.textMute }}>{k.label}</span>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-4 mt-2 text-[11px]" style={{ color: t.textSub }}>
+        {[[C.green, 'In use'], [C.amber, 'Not used (idle)'], [fill[0], 'Computer off, locked or not recorded']].map(([c, l]) => (
+          <span key={l} className="inline-flex items-center gap-1.5"><u className="inline-block w-2.5 h-2.5" style={{ background: c }} />{l}</span>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+/** Folders and files, newest first, with the filters of the preview. */
+const FilesList = ({ rows, dark }) => {
+  const t = tok(dark);
+  const [filter, setFilter] = useState('all');
+  const shown = filterFiles(rows, filter);
+  return (
+    <Card dark={dark} accentColor={C.blue}>
+      <SectionHeader icon={FolderOpen} label="Folders and files" color={C.blue} count={rows.length} dark={dark} />
+      <div className="flex flex-wrap gap-1.5 mb-3">
+        {FILE_FILTERS.map(([id, label]) => (
+          <button key={id} type="button" onClick={() => setFilter(id)} data-on={filter === id}
+            className="px-2.5 py-1 text-[11px] font-semibold"
+            style={filter === id ? { background: C.blue, color: '#fff', border: '1px solid ' + C.blue }
+              : { background: t.card, color: t.textSub, border: '1px solid ' + t.border }}>{label}</button>
+        ))}
+      </div>
+      {shown.length === 0 ? (
+        <NothingYet dark={dark}>
+          {rows.length === 0
+            ? 'No folders or files recorded for this date. They are recorded only when an Admin turns on "Folders and files" in Settings > Desktop Agent > Rules, and the person\u2019s computer has the latest OneNexa software.'
+            : 'None of these today.'}
+        </NothingYet>
+      ) : (
+        <LogTable head={['Time', 'Action', 'Name', 'Folder']} dark={dark}>
+          {shown.slice(0, 200).map((e, i) => {
+            const a = fileAction(e);
+            return (
+              <tr key={i}>
+                <Td dark={dark} nowrap>{timeText(e.timestamp)}</Td>
+                <Td dark={dark} nowrap><Badge tone={a.tone} dark={dark}>{a.label}</Badge></Td>
+                <Td dark={dark}>
+                  <b style={{ overflowWrap: 'anywhere' }}>{e.file_name || '—'}</b>
+                  {e.sensitive && <> <Badge tone="purple" dark={dark}>name looks sensitive</Badge></>}
+                  {e.unsure && <> <Badge tone="slate" dark={dark}>folder or file not sure</Badge></>}
+                </Td>
+                <Td dark={dark} mute><span style={{ overflowWrap: 'anywhere' }} className="text-[11px]">{shortFolder(e)}</span></Td>
+              </tr>
+            );
+          })}
+        </LogTable>
+      )}
+      {shown.length > 200 && <p className="text-[11px] mt-2" style={{ color: t.textMute }}>Showing the newest 200 of {shown.length}.</p>}
+      <Note dark={dark}>File and folder <b>names and places</b> are recorded, never what is inside a file. Temporary, system and browser-cache files are skipped.</Note>
+    </Card>
+  );
+};
+
+const stateBadge = (c) => (c === 'social' ? ['amber', 'social / video'] : c === 'suspicious' ? ['red', 'suspicious'] : null);
+
+const VisitsList = ({ rows, classify, dark }) => (
+  <Card dark={dark} accentColor={C.cyan}>
+    <SectionHeader icon={Globe} label="Websites visited today" color={C.cyan} count={rows.length} dark={dark} />
+    {rows.length === 0 ? (
+      <NothingYet dark={dark}>No pages recorded for this date by this person’s computer.</NothingYet>
+    ) : (
+      <LogTable head={['Time', 'Website', 'Page', 'Browser', 'Time on page']} dark={dark}>
+        {rows.slice(0, 200).map((r, i) => {
+          const b = r.private ? ['red', 'incognito'] : stateBadge(classify(r.site));
+          return (
+            <tr key={i}>
+              <Td dark={dark} nowrap>{timeText(r.at)}</Td>
+              <Td dark={dark}><b style={{ overflowWrap: 'anywhere' }}>{r.site}</b>{b && <> <Badge tone={b[0]} dark={dark}>{b[1]}</Badge></>}</Td>
+              <Td dark={dark} mute={!r.page}><span style={{ overflowWrap: 'anywhere' }}>{r.private ? 'not recorded by the browser' : r.page || '—'}</span></Td>
+              <Td dark={dark}>{r.browser || '—'}</Td>
+              <Td dark={dark} nowrap>{r.private || !r.seconds ? '—' : lengthText(r.seconds)}</Td>
+            </tr>
+          );
+        })}
+      </LogTable>
+    )}
+    <Note dark={dark}>Only the website name and the page title are kept. Anything after "?" in an address (search words, tokens) is removed.</Note>
+  </Card>
+);
 
 // ─── Staff card ───────────────────────────────────────────────────────────────
 const StaffCard = ({ staff, selected, onClick, data, dark }) => {
@@ -405,7 +559,11 @@ export default function StaffActivity({ embedded = false }) {
           return m;
         }, {})
       ).sort((a, b) => b.seconds - a.seconds);
-  const PRODUCTIVE_SITES = ['github', 'stackoverflow', 'docs', 'sheets', 'drive', 'notion', 'jira', 'gmail', 'outlook'];
+  // The government portals and tools a CA / CS office works in count as work, not as "neutral" (Web Focus was 0% for them).
+  const PRODUCTIVE_SITES = ['github', 'stackoverflow', 'docs', 'sheets', 'drive', 'notion', 'jira', 'gmail', 'outlook',
+    'gst.gov', 'incometax', 'tin-nsdl', 'tdscpc', 'traces', 'mca.gov', 'epfindia', 'esic', 'udyam', 'dgft', 'icegate', 'ecourts',
+    'ipindia', 'sebi.gov', 'rbi.org', 'nseindia', 'bseindia', 'cleartax', 'indiafilings', 'zoho', 'onenexa', 'taskosphere',
+    'calendar.google', 'meet.google', 'office.com', 'onedrive', 'sharepoint'];
   const SOCIAL_SITES     = ['facebook', 'instagram', 'twitter', 'youtube', 'tiktok', 'reddit'];
   const SUSPECT_SITES    = ['torrent', 'vpn', 'proxy'];
   const classifySite = (name) => {
@@ -451,12 +609,26 @@ export default function StaffActivity({ embedded = false }) {
       : 0;
 
   // FILES
-  const fileCreated    = todayEvents.filter(a => a.type === 'file_create'  || a.event_type === 'file_create').length;
-  const fileModified   = todayEvents.filter(a => a.type === 'file_modify'  || a.event_type === 'file_modify').length;
-  const fileDeleted    = todayEvents.filter(a => a.type === 'file_delete'  || a.event_type === 'file_delete').length;
-  const usbTransfers   = todayEvents.filter(a => a.type === 'usb_transfer' || a.event_type === 'usb_transfer').length;
-  const cloudUploads   = todayEvents.filter(a => a.type === 'cloud_upload' || a.event_type === 'cloud_upload').length;
+  // The computer's own totals when the server has them (right even when a busy day's list was cut), else counted here.
+  const fileCounts     = fileCounters(summary.computer || null, todayEvents);
+  const fileCreated    = fileCounts.created;
+  const fileModified   = fileCounts.modified;
+  const fileDeleted    = fileCounts.deleted;
+  const usbTransfers   = fileCounts.usb;
+  const cloudUploads   = fileCounts.cloud;
   const sensitiveFiles = todayEvents.filter(a => a.sensitive === true      || a.event_type === 'sensitive_access');
+  const fileRows       = todayEvents.filter(isFileEvent);
+
+  // INPUT: when the keyboard and mouse were not used (never how many keys or clicks)
+  const idleList     = idlePeriods(todayEvents);
+  const strip        = dayStrip(todayEvents, selDate);
+  const idleBreaks   = summary.computer ? summary.computer.idle_breaks : idleList.length;
+  const longestIdle  = summary.computer ? summary.computer.longest_idle : Math.max(0, ...idleList.map(p => p.seconds));
+  const legacyInput  = keystrokeCount > 0 || mouseClicks > 0;       // older records may still carry counts
+  const visits       = visitRows(todayEvents);
+  const prints       = printRows(todayEvents);
+  const installs     = softwareRows(todayEvents);
+  const sessionEvents = [...loginEvents, ...logoutEvents, ...failedLogins, ...remoteLogins, ...todayEvents.filter(isSessionEvent)];
 
   // SECURITY
   const usbEvents            = todayEvents.filter(a => (a.type || a.event_type || '').includes('usb'));
@@ -663,26 +835,28 @@ export default function StaffActivity({ embedded = false }) {
                   <Card dark={dark} accentColor={C.mid}>
                     <SectionHeader icon={Activity} label="Session Timeline" color={C.mid} dark={dark} />
                     <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto" style={{ scrollbarWidth: 'thin' }}>
-                      {[...loginEvents, ...logoutEvents, ...lockEvents, ...failedLogins, ...remoteLogins]
+                      {[...sessionEvents]
                         .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-                        .slice(0, 15)
+                        .slice(0, 40)
                         .map((e, i) => {
                           const type = e.type || e.event_type || 'event';
-                          const col = type.includes('login') ? C.green : type.includes('logout') ? C.mid : type.includes('lock') ? C.amber : type.includes('failed') ? C.red : C.purple;
+                          const computerTone = { green: C.green, slate: t.textSub, purple: C.purple, amber: C.amber }[SESSION_TONE[type]];
+                          const col = computerTone || (type.includes('login') ? C.green : type.includes('logout') ? C.mid : type.includes('lock') ? C.amber : type.includes('failed') ? C.red : C.purple);
                           return (
                             <div key={i} className="flex items-center gap-2 text-xs p-2 rounded-lg" style={{ background: t.card2 }}>
                               <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: col }} />
-                              <span style={{ color: t.textMute }} className="tabular-nums w-12 flex-shrink-0">
-                                {e.timestamp ? new Date(e.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '—'}
+                              <span style={{ color: t.textMute }} className="tabular-nums w-16 flex-shrink-0">{timeText(e.timestamp)}</span>
+                              <span className={'font-medium' + (isSessionEvent(e) ? '' : ' capitalize')} style={{ color: t.text }}>
+                                {isSessionEvent(e) ? sessionText(e) : type.replace(/_/g, ' ')}
                               </span>
-                              <span className="font-medium capitalize" style={{ color: t.text }}>{type.replace(/_/g, ' ')}</span>
                             </div>
                           );
                         })}
-                      {loginEvents.length + logoutEvents.length + lockEvents.length + failedLogins.length === 0 && (
+                      {sessionEvents.length === 0 && (
                         <p className="text-xs py-8 text-center" style={{ color: t.textMute }}>No events recorded for this date</p>
                       )}
                     </div>
+                    <Note dark={dark}>"Computer turned off" shows the time Windows recorded. After a power cut it shows the last time the computer was seen working, and says "about".</Note>
                   </Card>
                 </div>
 
@@ -861,6 +1035,8 @@ export default function StaffActivity({ embedded = false }) {
                   </div>
                 </div>
 
+                <VisitsList rows={visits} classify={classifySite} dark={dark} />
+
                 {websitesToShow.filter(w => classifySite(w.name) === 'suspicious').length > 0 && (
                   <Card dark={dark} accentColor={C.red}>
                     <SectionHeader icon={ShieldAlert} label="Suspicious Websites" color={C.red}
@@ -885,6 +1061,41 @@ export default function StaffActivity({ embedded = false }) {
             {/* ── INPUT ── */}
             {activeTab === 'input' && (
               <motion.div key="input" variants={cV} initial="hidden" animate="visible" className="space-y-4">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {[
+                    { label: 'Active time',  value: fmtSec(totalActive),     color: C.green },
+                    { label: 'Idle time',    value: fmtSec(totalIdle),       color: C.amber },
+                    { label: 'Idle breaks',  value: idleBreaks,              color: C.blue  },
+                    { label: 'Longest idle', value: lengthText(longestIdle), color: C.red   },
+                  ].map((s, i) => (
+                    <Card key={i} dark={dark}>
+                      <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: t.textMute }}>{s.label}</p>
+                      <p className="text-2xl font-black mt-1" style={{ color: s.color }}>{s.value}</p>
+                    </Card>
+                  ))}
+                </div>
+
+                <Card dark={dark} accentColor={C.mid}>
+                  <SectionHeader icon={Keyboard} label="Keyboard and mouse use through the day" color={C.mid} dark={dark} />
+                  <DayStrip strip={strip} dark={dark} />
+                  {idleList.length > 0 && (
+                    <div className="mt-4">
+                      <LogTable head={['From', 'To', 'Length', 'What was open']} dark={dark} maxHeight={260}>
+                        {idleList.map((p, i) => (
+                          <tr key={i}>
+                            <Td dark={dark} nowrap>{timeText(p.from)}</Td>
+                            <Td dark={dark} nowrap>{timeText(p.to)}</Td>
+                            <Td dark={dark} nowrap><Badge tone={p.seconds >= 1800 ? 'red' : 'amber'} dark={dark}>{lengthText(p.seconds)}</Badge></Td>
+                            <Td dark={dark}>{p.app || '—'}</Td>
+                          </tr>
+                        ))}
+                      </LogTable>
+                    </div>
+                  )}
+                  <Note dark={dark}>Only "was the keyboard or mouse used" is recorded. What was typed is never recorded, and neither is a count of key presses or clicks.</Note>
+                </Card>
+
+                {legacyInput && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <Card dark={dark} accentColor={C.purple}>
                     <SectionHeader icon={Keyboard} label="Keyboard Activity" color={C.purple} dark={dark} />
@@ -915,6 +1126,7 @@ export default function StaffActivity({ embedded = false }) {
                     <StatRow label="Idle Detection"  value={idlePercent > 40 ? 'High Idle' : idlePercent > 20 ? 'Moderate' : 'Good'} color={idlePercent > 40 ? C.red : idlePercent > 20 ? C.amber : C.green} dark={dark} />
                   </Card>
                 </div>
+                )}
 
                 <Card dark={dark} accentColor={productivityScore >= 70 ? C.green : C.amber}>
                   <div className="flex items-center gap-6 flex-wrap">
@@ -924,8 +1136,10 @@ export default function StaffActivity({ embedded = false }) {
                       <p className="text-base font-black mb-3" style={{ color: t.text }}>Engagement Score Breakdown</p>
                       <div className="space-y-2">
                         {[
-                          { label: 'Keyboard activity',  val: Math.min(100, Math.round(keystrokeCount / 30)),   color: C.purple },
-                          { label: 'Mouse engagement',   val: Math.min(100, Math.round(mouseClicks / 20)),      color: C.cyan   },
+                          ...(legacyInput ? [
+                            { label: 'Keyboard activity',  val: Math.min(100, Math.round(keystrokeCount / 30)),   color: C.purple },
+                            { label: 'Mouse engagement',   val: Math.min(100, Math.round(mouseClicks / 20)),      color: C.cyan   },
+                          ] : []),
                           { label: 'Active vs idle',     val: 100 - idlePercent,                               color: C.green  },
                           { label: 'App productivity',   val: pct(
                               appsToShow.filter(a => !BANNED.some(k => (a.name || '').toLowerCase().includes(k))).reduce((s, a) => s + (a.seconds || 0), 0),
@@ -940,7 +1154,7 @@ export default function StaffActivity({ embedded = false }) {
                                 transition={{ duration: 0.8, delay: i * 0.1 }}
                                 style={{ background: m.color }} />
                             </div>
-                            <p className="text-[10px] font-bold w-8 text-right tabular-nums" style={{ color: m.color }}>{m.val}%</p>
+                            <p className="text-[10px] font-bold w-10 text-right tabular-nums" style={{ color: m.color }}>{m.val}%</p>
                           </div>
                         ))}
                       </div>
@@ -958,9 +1172,9 @@ export default function StaffActivity({ embedded = false }) {
                     { label: 'Created',        value: fileCreated,          icon: FileText,   color: C.green                              },
                     { label: 'Modified',       value: fileModified,         icon: TrendingUp, color: C.mid                                },
                     { label: 'Deleted',        value: fileDeleted,          icon: Trash2,     color: C.red                                },
-                    { label: 'USB Transfers',  value: usbTransfers,         icon: Usb,        color: C.amber, flagged: usbTransfers > 0   },
-                    { label: 'Cloud Uploads',  value: cloudUploads,         icon: Cloud,      color: C.cyan                               },
-                    { label: 'Sensitive Files',value: sensitiveFiles.length, icon: Eye,       color: C.purple, flagged: sensitiveFiles.length > 0 },
+                    { label: 'USB copies',      value: usbTransfers,         icon: Usb,        color: C.amber, flagged: usbTransfers > 0   },
+                    { label: 'Cloud',           value: cloudUploads,         icon: Cloud,      color: C.cyan                               },
+                    { label: 'Sensitive names', value: fileCounts.sensitive, icon: Eye,        color: C.purple, flagged: fileCounts.sensitive > 0 },
                   ].map((s, i) => (
                     <Card key={i} dark={dark}>
                       <div className="w-8 h-8 rounded-xl flex items-center justify-center mb-2"
@@ -974,6 +1188,8 @@ export default function StaffActivity({ embedded = false }) {
                     </Card>
                   ))}
                 </div>
+
+                <FilesList rows={fileRows} dark={dark} />
 
                 {sensitiveFiles.length > 0 && (
                   <Card dark={dark} accentColor={C.red}>
@@ -1068,6 +1284,44 @@ export default function StaffActivity({ embedded = false }) {
                   </Card>
                 </div>
 
+                <>
+                  <Card dark={dark} accentColor={C.red}>
+                    <SectionHeader icon={Printer} label="Print jobs" color={C.red} count={prints.length} dark={dark} />
+                    {prints.length === 0 ? (
+                      <NothingYet dark={dark}>No print jobs recorded for this date. They are recorded only when an Admin turns on "Printing, antivirus, VPN and new software" in Settings &gt; Desktop Agent &gt; Rules.</NothingYet>
+                    ) : (
+                      <LogTable head={['Time', 'Document', 'Printer', 'Pages']} dark={dark} maxHeight={260}>
+                        {prints.map((e, i) => (
+                          <tr key={i}>
+                            <Td dark={dark} nowrap>{timeText(e.timestamp)}</Td>
+                            <Td dark={dark}><span style={{ overflowWrap: 'anywhere' }}>{e.file_name || '—'}</span></Td>
+                            <Td dark={dark}>{e.printer || '—'}</Td>
+                            <Td dark={dark} nowrap>{e.pages || '—'}</Td>
+                          </tr>
+                        ))}
+                      </LogTable>
+                    )}
+                  </Card>
+                  <Card dark={dark} accentColor={C.purple}>
+                    <SectionHeader icon={Download} label="New software installed" color={C.purple} count={installs.length} dark={dark} />
+                    {installs.length === 0 ? (
+                      <NothingYet dark={dark}>No new software recorded for this date.</NothingYet>
+                    ) : (
+                      <div className="max-h-64 overflow-y-auto" style={{ scrollbarWidth: 'thin' }}>
+                        {installs.map((e, i) => (
+                          <div key={i} className="flex items-center justify-between gap-3 py-2.5 text-xs" style={{ borderBottom: '1px solid ' + t.border2 }}>
+                            <span style={{ color: t.textSub }}>
+                              <b style={{ color: t.text }}>{e.app_name}</b>{e.version ? ' ' + e.version : ''}{e.publisher ? ' · ' + e.publisher : ''}
+                              <span className="ml-2 tabular-nums" style={{ color: t.textMute }}>{timeText(e.timestamp)}</span>
+                            </span>
+                            {e.remote_tool && <Badge tone="red" dark={dark}>Remote-access tool</Badge>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                </>
+
                 {[...usbEvents, ...avDisabled, ...vpnUsage, ...suspiciousTransfers, ...unauthorizedInstalls].length > 0 && (
                   <Card dark={dark} accentColor={C.red}>
                     <SectionHeader icon={AlertTriangle} label="Security Event Timeline" color={C.red} dark={dark} />
@@ -1082,7 +1336,7 @@ export default function StaffActivity({ embedded = false }) {
                               style={{ background: col + '0e', border: '1px solid ' + col + '20' }}>
                               <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" style={{ color: col }} />
                               <span className="flex-1 capitalize font-medium" style={{ color: t.text }}>
-                                {type.replace(/_/g, ' ')}{e.device ? ' — ' + e.device : ''}
+                                {type.replace(/_/g, ' ')}{(e.device || e.app_name || e.product || (type === 'vpn' ? e.details : '')) ? ' — ' + (e.device || e.app_name || e.product || e.details) : ''}
                               </span>
                               <span className="tabular-nums" style={{ color: t.textMute }}>
                                 {e.timestamp ? new Date(e.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '—'}

@@ -29,7 +29,7 @@ import {
   toSavePayload, withKeys,
 } from '@/lib/documentChecklists';
 import {
-  CHECKLIST_TEMPLATE_IDS, generateChecklistHTML, resolveChecklistDesign,
+  CHECKLIST_TEMPLATE_IDS, checklistPrintTitle, generateChecklistHTML, resolveChecklistDesign,
 } from '@/lib/documentChecklistDoc';
 import { printHtml } from '@/lib/htmlToPdf';
 import { getChecklistSettings, rememberCompany, rememberedCompany, saveChecklistSettings } from '@/lib/checklistSettings';
@@ -256,7 +256,7 @@ export default function DocumentChecklist() {
     if (!selected) return;
     setBusy('print');
     try {
-      await printHtml(docHtml(selected, {}));
+      await printHtml(docHtml(selected, {}), { title: checklistPrintTitle(selected) });
     } catch (e) {
       toast.error(`Could not open the print window: ${errorText(e)}`);
     } finally {

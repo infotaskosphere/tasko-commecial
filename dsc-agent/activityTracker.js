@@ -16,9 +16,14 @@ const platform     = require('./modules/platform');
 const policy       = require('./modules/policy');
 const config       = require('./config');
 const apiClient    = require('./apiClient');
+const idleDetector = require('./modules/idleDetector');
+const appCatalog   = require('./modules/computerActivity/apps');
+const { localDate } = require('./modules/computerActivity/util');
 
 // ── State ─────────────────────────────────────────────────────────────────────
-const appSeconds = {};   // { [processName]: { name, windowTitle, seconds, count } }
+const appSeconds = {};   // { [friendly name]: { name, process, group, windowTitle, titles, seconds, count } }
+let day          = localDate();   // the computer's own day the numbers above belong to
+const listeners  = [];   // fn({ app, title, idle, at }) for every look at the front window
 let lastTick     = Date.now();
 let isRunning    = false;
 let token        = null;
@@ -43,35 +48,58 @@ function collectTick() {
   const now     = Date.now();
   const elapsed = (now - lastTick) / 1000;
   lastTick      = now;
-  if (!policy.allows('activity')) return; // firm's rule for this employee: not tracked now
 
   const { app, title } = getActiveWindowInfo();
-  const key = app.toLowerCase();
+  const isIdle = idleDetector.isIdleNow();
+  listeners.forEach((fn) => { try { fn({ app, title, idle: isIdle, at: now }); } catch { /* a listener never stops the tracker */ } });
 
+  if (!policy.allows('activity')) return; // firm's rule for this employee: not tracked now
+  if (isIdle) return;                      // time with no keyboard or mouse use is idle time, not time in an app
+
+  // "WINWORD" and "Acrobat" are shown as what people call them ("Microsoft Word", "Adobe Acrobat").
+  const { name, group } = appCatalog.resolveApp(app, title);
+  const key = name.toLowerCase();
   if (!appSeconds[key]) {
-    appSeconds[key] = { name: app, windowTitle: title, seconds: 0, count: 0 };
+    appSeconds[key] = { name, process: app, group, windowTitle: title, titles: {}, seconds: 0, count: 0 };
   }
-  appSeconds[key].seconds += elapsed;
-  appSeconds[key].count   += 1;
-  appSeconds[key].windowTitle = title; // keep most recent title
+  const a = appSeconds[key];
+  a.seconds += elapsed;
+  a.count   += 1;
+  a.windowTitle = title; // keep most recent title
+  if (group !== 'Browser' && title) {            // which document / Tally company was open (the page title of a browser is in the history instead)
+    const t = appCatalog.keepTitle(title);
+    if (a.titles[t] !== undefined || Object.keys(a.titles).length < 40) a.titles[t] = (a.titles[t] || 0) + elapsed;
+  }
 }
 
 // ── Build report object ───────────────────────────────────────────────────────
 function getReport() {
+  const withTitles = policy.get().track_titles === true;
   const topApps = Object.values(appSeconds)
     .filter(a => a.seconds > 2)
     .sort((a, b) => b.seconds - a.seconds)
-    .map(a => ({
-      name:    a.name,
-      category: policy.classifyApp(a.name),
-      seconds: Math.round(a.seconds),
-      human:   formatSeconds(a.seconds),
-    }));
+    .map(a => {
+      // the firm's lists may name the program either way ("winword" or "word")
+      const byProcess = policy.classifyApp(a.process);
+      const entry = {
+        name:    a.name,
+        process: a.process,
+        group:   a.group,
+        category: byProcess !== 'neutral' ? byProcess : policy.classifyApp(a.name),
+        seconds: Math.round(a.seconds),
+        human:   formatSeconds(a.seconds),
+      };
+      if (withTitles && a.group !== 'Browser') {
+        entry.titles = Object.entries(a.titles).sort((x, y) => y[1] - x[1]).slice(0, 5)
+          .filter(([, secs]) => secs >= 10).map(([title, secs]) => ({ title, seconds: Math.round(secs) }));
+      }
+      return entry;
+    });
 
   const activeSeconds = topApps.reduce((s, a) => s + a.seconds, 0);
 
   return {
-    date:          new Date().toISOString().slice(0, 10),
+    date:          day,
     machine:       os.hostname(),
     totalActive:   formatSeconds(activeSeconds),
     activeSeconds,
@@ -79,6 +107,24 @@ function getReport() {
     source:        'taskosphere-agent',
   };
 }
+
+/** A new day on this computer: start counting from zero (the old day was already sent). */
+function reset(newDay) {
+  Object.keys(appSeconds).forEach((k) => delete appSeconds[k]);
+  day = newDay || localDate();
+  lastTick = Date.now();
+}
+function getDay() { return day; }
+/** Kept on disk by the agent, so restarting it (an update) does not lose the morning's numbers. */
+function exportState() { return { day, apps: appSeconds }; }
+function importState(st) {
+  if (!st || st.day !== localDate() || !st.apps) return false;
+  Object.keys(appSeconds).forEach((k) => delete appSeconds[k]);
+  Object.assign(appSeconds, st.apps);
+  day = st.day;
+  return true;
+}
+function onSample(fn) { listeners.push(fn); }
 
 // ── Push report to backend ────────────────────────────────────────────────────
 async function pushReport() {
@@ -127,4 +173,4 @@ function stop() {
   console.log('[activity] Tracker stopped');
 }
 
-module.exports = { start, stop, setAuth, getReport, pushReport };
+module.exports = { start, stop, setAuth, getReport, pushReport, reset, getDay, exportState, importState, onSample, _tick: collectTick };

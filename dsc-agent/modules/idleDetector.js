@@ -19,6 +19,8 @@ let totalActiveSeconds = 0;
 let lastTickTime       = Date.now();
 let isRunning          = false;
 let tickTimer          = null;
+let lastIdleSec        = 0;      // the latest reading, so others can ask "idle right now?" without asking the computer again
+const listeners        = [];     // fn(idleSec, atMs) for every reading (the idle-period recorder listens here)
 
 // ── Idle seconds (Windows, macOS, Linux: see platform.js) ───────────────────
 
@@ -33,8 +35,10 @@ function tick() {
   const elapsed = (now - lastTickTime) / 1000;
   lastTickTime  = now;
 
-  if (!policy.allows('activity')) return; // outside the firm's work hours / tracking switched off
   const idleSec = getIdleSeconds();
+  lastIdleSec = idleSec;
+  listeners.forEach((fn) => { try { fn(idleSec, now); } catch { /* a listener never stops the detector */ } });
+  if (!policy.allows('activity')) return; // outside the firm's work hours / tracking switched off
 
   if (idleSec >= threshold()) {
     totalIdleSeconds += elapsed;
@@ -77,6 +81,18 @@ function getMetrics() {
   };
 }
 
+/** Idle right now, from the last reading (no new question to the computer). */
+function isIdleNow() { return lastIdleSec >= threshold(); }
+function onSample(fn) { listeners.push(fn); }
+
+/** Today's totals, kept on disk so a restart of the agent does not lose the morning. */
+function exportState() { return { idleSeconds: totalIdleSeconds, activeSeconds: totalActiveSeconds }; }
+function importState(st) {
+  if (!st) return;
+  totalIdleSeconds   = Number(st.idleSeconds) || 0;
+  totalActiveSeconds = Number(st.activeSeconds) || 0;
+}
+
 function reset() {
   totalIdleSeconds   = 0;
   totalActiveSeconds = 0;
@@ -84,4 +100,4 @@ function reset() {
   lastTickTime       = Date.now();
 }
 
-module.exports = { start, stop, getMetrics, reset };
+module.exports = { start, stop, getMetrics, reset, isIdleNow, onSample, exportState, importState, _tick: tick };

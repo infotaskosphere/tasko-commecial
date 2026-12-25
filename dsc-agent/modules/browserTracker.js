@@ -23,11 +23,14 @@ const policy       = require('./policy');
 const fs           = require('fs');
 const path         = require('path');
 const os           = require('os');
+const { localDate } = require('./computerActivity/util');
 
 // ── State ────────────────────────────────────────────────────────────────────
 const visitLog      = {};   // { [domain]: { domain, title, seconds, count, lastTitle } }
 let   lastDomain    = null;
 let   lastTickTime  = Date.now();
+let   day           = localDate();    // the computer's own day the numbers belong to
+let   resolver      = null;           // fn(windowTitle) -> domain|null, from the browser history (computerActivity)
 let   isRunning     = false;
 let   collectTimer  = null;
 
@@ -132,9 +135,12 @@ function collectTick() {
     return;
   }
 
-  // Try to get actual URL
+  // The real address when the address bar was read; else the site the browser's own history says this page title
+  // belongs to; else a guess from the words in the title.
   const url    = getActiveUrl(browser, app);
-  const domain = url ? extractDomain(url) : extractDomainFromTitle(title);
+  let fromHistory = null;
+  if (!url && resolver) { try { fromHistory = resolver(title); } catch { fromHistory = null; } }
+  const domain = url ? extractDomain(url) : (fromHistory || extractDomainFromTitle(title));
 
   if (!domain) {
     lastDomain = null;
@@ -167,17 +173,28 @@ function getReport() {
   const totalBrowseSeconds = topDomains.reduce((s, v) => s + v.seconds, 0);
 
   return {
-    date:               new Date().toISOString().slice(0, 10),
+    date:               day,
     topDomains,
     totalBrowseSeconds: Math.round(totalBrowseSeconds),
     visits:             topDomains,
   };
 }
 
-function resetReport() {
+function resetReport(newDay) {
   Object.keys(visitLog).forEach(k => delete visitLog[k]);
   lastDomain   = null;
   lastTickTime = Date.now();
+  day          = newDay || localDate();
+}
+
+function setDomainResolver(fn) { resolver = fn; }
+function exportState() { return { day, visitLog }; }
+function importState(st) {
+  if (!st || st.day !== localDate() || !st.visitLog) return false;
+  Object.keys(visitLog).forEach(k => delete visitLog[k]);
+  Object.assign(visitLog, st.visitLog);
+  day = st.day;
+  return true;
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
@@ -196,4 +213,4 @@ function stop() {
   console.log('[browser] Tracker stopped');
 }
 
-module.exports = { start, stop, getReport, resetReport, browserOf, extractDomainFromTitle };
+module.exports = { start, stop, getReport, resetReport, browserOf, extractDomainFromTitle, setDomainResolver, exportState, importState, _tick: collectTick };

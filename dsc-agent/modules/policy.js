@@ -13,6 +13,7 @@ const secureStore = require('./secureStore');
 
 const DEFAULTS = {
   track_activity: true, track_browser: true, track_usb: true,
+  track_files: false, track_security: false, track_titles: false,
   idle_threshold_sec: 60,
   work_hours_only: false, work_start: '09:00', work_end: '19:00', work_days: [0, 1, 2, 3, 4, 5],
   screenshots_enabled: false, screenshot_interval_min: 15, retention_days: 30,
@@ -55,7 +56,7 @@ function inWorkHours(now = new Date(), p = current) {
 }
 
 function allows(kind, now = new Date()) {
-  const key = { activity: 'track_activity', browser: 'track_browser', usb: 'track_usb' }[kind];
+  const key = { activity: 'track_activity', browser: 'track_browser', usb: 'track_usb', files: 'track_files', security: 'track_security' }[kind];
   return (key ? current[key] : true) && inWorkHours(now);
 }
 
