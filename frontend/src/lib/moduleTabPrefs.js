@@ -3,6 +3,7 @@
 // arrangement follows them to other devices.
 import { useCallback, useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
+import { fetchUiPreferences } from "@/lib/uiPreferences";
 
 const keyFor = (userId) => `tasko_module_tabs_${userId || "anon"}`;
 
@@ -46,7 +47,7 @@ export function useModuleTabPrefs(userId) {
     setPrefs(readLocal(userId));
     if (!userId) return undefined;
     let alive = true;
-    api.get("/ui-preferences", { _silent: true })
+    fetchUiPreferences(userId)
       .then((res) => {
         if (!alive) return;
         const server = { order: res?.data?.module_tab_order || [], hidden: res?.data?.module_tab_hidden || [] };

@@ -437,7 +437,8 @@ def test_whatsapp_chats_older_than_7_days_move_to_the_office_computer_and_come_b
         {"_id": ObjectId(), "company_id": CO, "jid": jid, "body": "six days ago", "timestamp": datetime.now(timezone.utc) - timedelta(days=6)},
     ]))
     # Only the office computer may take them.
-    assert api.get(f"/api/desktop/wa-archive/batch?agent_id={STAFF_AGENT}", headers=H(env, "viewer")).status_code in (403, 404)
+    refused = api.get(f"/api/desktop/wa-archive/batch?agent_id={STAFF_AGENT}", headers=H(env, "viewer"))
+    assert refused.status_code == 404 or (refused.json()["success"] is False and "messages" not in refused.json())
     batch = api.get(f"/api/desktop/wa-archive/batch?agent_id={AGENT}", headers=AG(env)).json()
     assert [m["body"] for m in batch["messages"]] == ["old one", "old two"]          # not starred, not recent
     kept = api.post("/api/desktop/wa-archive/kept", json={"agent_id": AGENT, "ids": [str(o1)]}, headers=AG(env)).json()

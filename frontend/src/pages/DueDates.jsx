@@ -1,4 +1,5 @@
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import React, { useState, useEffect } from 'react';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -656,6 +657,7 @@ export default function DueDates() {
   }, [user]);
 
   const fetchDueDates = async () => { try { const r=await api.get('/duedates'); setDueDates(r.data); } catch { toast.error('Failed to fetch due dates'); } };
+  useReadCacheRefresh(['/duedates'], fetchDueDates);
   const fetchClients  = async () => { try { const r=await api.get('/clients'); setClients(r.data); } catch {} };
   const fetchUsers    = async () => { try { const r=await api.get('/users');   setUsers(r.data);   } catch {} };
 

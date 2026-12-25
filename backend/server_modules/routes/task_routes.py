@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/task_routes.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.data_scope import owner_ids_of
 from backend.score_card import licensee_scope
 from backend.task_visibility import task_query
@@ -318,17 +319,11 @@ async def get_tasks(
         total = None
         if page is not None:
             page_size = page_size or 100
-            total = await db.tasks.count_documents(query)
-            skip = (page - 1) * page_size
-            tasks = (
-                await db.tasks.find(query, {"_id": 0})
-                .sort("created_at", -1)
-                .skip(skip)
-                .limit(page_size)
-                .to_list(page_size)
-            )
+            total = await read_cache.count(db, "tasks", query)
+            tasks = await read_cache.rows(db, "tasks", query, {"_id": 0}, sort=("created_at", -1),
+                                          skip=(page - 1) * page_size, limit=page_size)
         else:
-            tasks = await db.tasks.find(query, {"_id": 0}).to_list(length=None)
+            tasks = await read_cache.rows(db, "tasks", query, {"_id": 0})
 
         user_ids = {
             task.get("assigned_to") for task in tasks if task.get("assigned_to")
@@ -345,9 +340,7 @@ async def get_tasks(
         client_ids = {task.get("client_id") for task in tasks if task.get("client_id")}
         visible_client_ids = set()
         if client_ids:
-            visible_clients = await db.clients.find(
-                {"id": {"$in": list(client_ids)}}, {"_id": 0, "id": 1}
-            ).to_list(length=None)
+            visible_clients = await read_cache.rows(db, "clients", {"id": {"$in": sorted(client_ids)}}, {"_id": 0, "id": 1})
             visible_client_ids = {c["id"] for c in visible_clients if c.get("id")}
         for task in tasks:
             task["created_at"] = safe_dt(task.get("created_at"))

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from bson import ObjectId
 import uuid
 import logging
+from backend import client_list_cache as read_cache
 from backend.lazy_modules import pd  # loads pandas on first use
 from io import BytesIO
 
@@ -350,8 +351,7 @@ async def get_leads(
     if status_filter:
         query["status"] = status_filter
 
-    cursor = db.leads.find(query).sort("updated_at", -1)
-    leads_raw = await cursor.to_list(length=20000)  # was 1000: leads past that vanished from lists and the LeadSense counts
+    leads_raw = await read_cache.rows(db, "leads", query, sort=("updated_at", -1), limit=20000)  # was 1000: leads past that vanished from lists and the LeadSense counts
     return [normalize_lead_doc(lead) for lead in leads_raw]
 
 

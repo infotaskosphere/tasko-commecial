@@ -172,7 +172,7 @@ class AgentBrowserPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
     agent_id: str
     user_id: str
-    machine_name: str
+    machine_name: str = ""                              # left out by the app's offline resend
     date: Optional[str] = None
     visits: Optional[List[Dict[str, Any]]] = None
     topDomains: Optional[List[Dict[str, Any]]] = None
@@ -183,7 +183,7 @@ class AgentDscPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
     agent_id: str
     user_id: str
-    machine_name: str
+    machine_name: str = ""                              # left out by the app's offline resend
     plugged: bool = False
     cert: Optional[Dict[str, Any]] = None
     certs: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=20)   # every DSC plugged in (several tokens)
@@ -205,7 +205,7 @@ class AgentProductivityPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
     agent_id: str
     user_id: str
-    machine_name: str
+    machine_name: str = ""                              # left out by the app's offline resend
     date: Optional[str] = None
     focusTime: Optional[float] = 0
     idleTime: Optional[float] = 0
@@ -424,6 +424,8 @@ async def push_browser(
     """
     company_id = enforce_company_value(current_user, None)
     _validate_agent_user(current_user, payload.user_id)
+    if not payload.machine_name:
+        return {"success": True, "message": "Old offline snapshot ignored"}
     try:
         report_date = payload.date or _today()
         now = _now_iso()
@@ -497,6 +499,8 @@ async def push_dsc(
     """
     company_id = enforce_company_value(current_user, None)
     _validate_agent_user(current_user, payload.user_id)
+    if not payload.machine_name:
+        return {"success": True, "message": "Old offline snapshot ignored"}
     try:
         now = _now_iso()
         doc = {
@@ -598,6 +602,8 @@ async def push_productivity(
     """
     company_id = enforce_company_value(current_user, None)
     _validate_agent_user(current_user, payload.user_id)
+    if not payload.machine_name:
+        return {"success": True, "message": "Old offline snapshot ignored"}
     try:
         report_date = payload.date or _today()
         now = _now_iso()

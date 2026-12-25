@@ -1,4 +1,5 @@
 import { PageStatCards } from '@/components/layout/PageHeader';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import React, { useState, useEffect, useRef } from 'react';
 import GifLoader, { MiniLoader } from "@/components/ui/GifLoader.jsx";
 import { useDark } from '@/hooks/useDark';
@@ -340,6 +341,8 @@ export default function DocumentRegister() {
       setLoading(false);
     }
   };
+
+  useReadCacheRefresh(['/documents'], () => api.get('/documents').then(r => setDocumentList(r.data)).catch(() => {}));
 
   // ── Submit ────────────────────────────────────────────────────────────────
   const handleSubmit = async (e) => {

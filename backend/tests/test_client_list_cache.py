@@ -2,16 +2,18 @@ import asyncio
 from types import SimpleNamespace
 
 from backend import client_list_cache as cache
+from backend import report_cache
 
 
-def _event(name, target, rid=1):
-    return SimpleNamespace(command_name=name, command={name: target}, request_id=rid)
+def _write(watch, name, target, reply, rid=1):
+    watch.started(SimpleNamespace(command_name=name, command={name: target}, request_id=rid))
+    watch.succeeded(SimpleNamespace(command_name=name, reply=reply, request_id=rid))
 
 
-def test_list_is_reused_until_a_client_is_written(monkeypatch):
+def test_list_is_reused_until_something_in_it_changes(monkeypatch):
     monkeypatch.setattr(cache, "_watching", False)
+    monkeypatch.setattr(report_cache, "_watched", False)
     watch = cache.watcher()
-    cache.changed()
     reads = []
 
     async def read():
@@ -19,19 +21,21 @@ def test_list_is_reused_until_a_client_is_written(monkeypatch):
         return [{"id": "c1"}]
 
     async def run():
-        first = await cache.get(("db", "q"), read)
+        first = await cache.get(("reuse",), read)
         first[0]["id"] = "changed by caller"
-        assert (await cache.get(("db", "q"), read)) == [{"id": "c1"}]
-        await cache.get(("db", "other person"), read)
+        assert (await cache.get(("reuse",), read)) == [{"id": "c1"}]
+        _write(watch, "update", "tasks", {"nModified": 1})
+        _write(watch, "update", "clients", {"n": 1, "nModified": 0})     # same value saved again
+        await cache.get(("reuse",), read)
+        assert len(reads) == 1
+        _write(watch, "update", "clients", {"n": 1, "nModified": 1})
+        await cache.get(("reuse",), read)
         assert len(reads) == 2
-        watch.started(_event("update", "tasks"))
-        await cache.get(("db", "q"), read)
-        assert len(reads) == 2
-        watch.started(_event("update", "clients", 7))
-        await cache.get(("db", "q"), read)          # read while the write is running...
-        watch.succeeded(_event("update", "clients", 7))
-        await cache.get(("db", "q"), read)          # ...so read again once it has finished
-        assert len(reads) == 4
+        await cache.get(("reuse",), read, collection="journal_lines")    # kept apart from the client list
+        before = report_cache.revision()
+        _write(watch, "insert", "journal_lines", {"n": 2})
+        await cache.get(("reuse",), read, collection="journal_lines")
+        assert len(reads) == 4 and report_cache.revision() > before
 
     asyncio.run(run())
 

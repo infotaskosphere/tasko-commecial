@@ -17,11 +17,14 @@ Rules this module follows:
 """
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
+from backend import client_list_cache as read_cache
 from backend.dependencies import db
 
 NON_REVENUE_TYPES = ("proforma", "estimate")
@@ -160,11 +163,18 @@ class Ledger:
         return out
 
 
+async def _whole_book(collection: str, company_id: str, fields: dict) -> list:
+    """Every row of one book's collection. All the AI panels need the same ones at once, so one read is shared."""
+    query = {"company_id": company_id}
+    return await read_cache.rows(db, collection, query, fields)
+
+
 async def load_ledger(company_id: str) -> Ledger:
-    accounts = await db.chart_of_accounts.find({"company_id": company_id}, {"_id": 0}).to_list(20000)
-    entries = {e["id"]: date_key(e.get("entry_date")) for e in
-               await db.journal_entries.find({"company_id": company_id}, {"_id": 0, "id": 1, "entry_date": 1}).to_list(500000)}
-    raw = await db.journal_lines.find({"company_id": company_id}, {"_id": 0}).to_list(1000000)
+    accounts, heads, raw = await asyncio.gather(
+        _whole_book("chart_of_accounts", company_id, {"_id": 0}),
+        _whole_book("journal_entries", company_id, {"_id": 0, "id": 1, "entry_date": 1}),
+        _whole_book("journal_lines", company_id, {"_id": 0}))
+    entries = {e["id"]: date_key(e.get("entry_date")) for e in heads}
     lines = [l for l in raw if l.get("entry_id") in entries]
     ledger = Ledger(accounts, entries, lines)
     ledger.orphan_line_count = len(raw) - len(lines)

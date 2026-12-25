@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/users_todos_admin.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.data_scope import scope_allows
 from backend.dependencies import check_module_permission
 from backend.dependencies import client
@@ -107,7 +108,7 @@ async def get_todos(
         raise HTTPException(status_code=403, detail="A company workspace is required.")
     # Enforce tenant scope explicitly even for the admin "all users" view.
     query = {"$and": [query, {"company_id": tenant_company_id}]}
-    todos = await db.todos.find(query).to_list(1000)
+    todos = await read_cache.rows(db, "todos", query, limit=1000)
     # Resolve Todo owners only within this company. A historical foreign/deleted
     # user reference is not treated as a member of this workspace.
     todo_user_ids = {str(t.get("user_id")) for t in todos if t.get("user_id")}

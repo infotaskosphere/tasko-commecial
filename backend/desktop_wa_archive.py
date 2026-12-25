@@ -91,12 +91,28 @@ async def _office_computer(request: Request, current_user: User, agent_id: str) 
     await local._media_agent(request, current_user, agent_id)
 
 
+# Every computer's desktop app asks these two, every few seconds. An error made it ask again at once; a plain "no"
+# makes it wait (dsc-agent/modules/waArchive.js).
+NOT_OFFICE = {"success": False, "detail": "Only the office computer keeps WhatsApp files."}
+
+
+async def _is_office_computer(request: Request, current_user: User, agent_id: str) -> bool:
+    try:
+        await _office_computer(request, current_user, agent_id)
+    except HTTPException as e:
+        if e.status_code != 403:
+            raise
+        return False
+    return True
+
+
 # ── The office computer's side ───────────────────────────────────────────────
 
 @desktop_router.get("/wa-archive/batch")
 async def archive_batch(request: Request, agent_id: str = Query(...), current_user: User = Depends(get_current_user)):
     """The oldest messages that can move to the computer, oldest first."""
-    await _office_computer(request, current_user, agent_id)
+    if not await _is_office_computer(request, current_user, agent_id):
+        return NOT_OFFICE
     rows = await db.whatsapp_hub_messages.find(_movable()).sort("timestamp", 1).limit(BATCH).to_list(BATCH)
     return {"success": True, "messages": [_plain(r) for r in rows], "keep_days": KEEP_DAYS}
 
@@ -135,7 +151,8 @@ async def archive_kept(request: Request, body: KeptIn, current_user: User = Depe
 @desktop_router.get("/wa-archive/work")
 async def archive_work(request: Request, agent_id: str = Query(...), current_user: User = Depends(get_current_user)):
     """Asks waiting for the computer: older messages someone scrolled up to, chats deleted in OneNexa."""
-    await _office_computer(request, current_user, agent_id)
+    if not await _is_office_computer(request, current_user, agent_id):
+        return NOT_OFFICE
     asks = await db.wa_chat_requests.find({"status": "waiting"}, {"_id": 0, "id": 1, "jid": 1, "before": 1, "limit": 1}).to_list(10)
     forget = await db.wa_chat_forget.find({}, {"_id": 0, "jid": 1}).to_list(50)
     return {"success": True, "asks": asks, "forget": [f["jid"] for f in forget]}

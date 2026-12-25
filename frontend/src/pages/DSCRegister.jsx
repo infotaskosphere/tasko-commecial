@@ -1,4 +1,5 @@
 import { PageStatCards } from '@/components/layout/PageHeader';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { flushSync } from 'react-dom';
@@ -1857,6 +1858,8 @@ export default function DSCRegister() {
       if (updated) setEditingDSC(updated);
     }
   };
+
+  useReadCacheRefresh(['/dsc'], () => refetchAndSync().catch(() => {}));
 
   // ── Submit ────────────────────────────────────────────────────────────────
   const handleSubmit = async (e) => {

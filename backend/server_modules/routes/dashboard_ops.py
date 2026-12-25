@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/dashboard_ops.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.score_card import licensee_scope
 from backend.task_visibility import task_query
 from backend.compliance_due_feed import compliance_due_entries
@@ -144,7 +145,7 @@ async def _get_dashboard_stats_impl(current_user: User = Depends(get_current_use
         async def _visible_tasks(fields):
             async with licensee_scope(current_user) as companies:
                 query = task_query(current_user, companies, shared_with, team_ids, everything=see_all)
-                return await db.tasks.find(query, fields).to_list(length=None)
+                return await read_cache.rows(db, "tasks", query, fields)
 
         # PERF FIX: these six queries are independent of one another (none depends
         # on another's result), but were previously awaited one-at-a-time in series
@@ -178,20 +179,19 @@ async def _get_dashboard_stats_impl(current_user: User = Depends(get_current_use
                 "_id": 0, "id": 1, "status": 1, "due_date": 1,
                 "assigned_to": 1, "sub_assignees": 1, "created_by": 1,
             }),
-            db.dsc_register.find({}, {
+            read_cache.rows(db, "dsc_register", {}, {
                 "_id": 0, "id": 1, "holder_name": 1,
                 "certificate_number": 1, "expiry_date": 1,
-            }).to_list(length=None),
-            db.clients.find(client_query, {
+            }),
+            read_cache.rows(db, "clients", client_query, {
                 "_id": 0, "id": 1, "birthday": 1, "client_type": 1,
                 "contact_persons": 1, "company_name": 1,
-            }).to_list(length=None),
-            db.compliance_masters.find(
-                {"is_closed": True}, {"_id": 0, "name": 1, "calendar_due_date_id": 1}
-            ).to_list(length=None),
-            db.due_dates.find(due_date_query, {
+            }),
+            read_cache.rows(db, "compliance_masters", {"is_closed": True},
+                            {"_id": 0, "name": 1, "calendar_due_date_id": 1}),
+            read_cache.rows(db, "due_dates", due_date_query, {
                 "_id": 0, "id": 1, "title": 1, "due_date": 1, "department": 1,
-            }).to_list(length=None),
+            }),
             db.users.find(
                 await _scope_users_query_by_company(current_user, {}),
                 {"_id": 0, "id": 1, "full_name": 1},

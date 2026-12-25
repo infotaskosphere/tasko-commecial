@@ -9,8 +9,8 @@ A cached answer is reused only while nothing it could depend on has changed:
 * every write to a finance collection (invoices, payments, journals, chart of
   accounts, bank accounts...) bumps one process-wide revision number, and a
   cached answer from an older revision is never served;
-* an answer also expires after REPORT_CACHE_TTL_SECONDS (default 60) as a
-  backstop for writes made by another server process, which this process
+* an answer also expires after REPORT_CACHE_TTL_SECONDS (10 minutes when the
+  database commands are watched, else 60 seconds) as a backstop for writes made by another server process, which this process
   cannot see. Set it to 0 to switch the cache off;
 * identical requests that arrive while one is already being computed share that
   one computation instead of each scanning the ledger.
@@ -40,11 +40,21 @@ _entries: Dict[Tuple, Tuple[float, int, Any]] = {}
 _inflight: Dict[Tuple, Tuple[int, "asyncio.Future"]] = {}
 
 
+_watched = False
+
+
+def writes_are_watched() -> None:
+    """Every write of this server is now seen (client_list_cache.watcher), so answers may be kept longer."""
+    global _watched
+    _watched = True
+
+
 def ttl_seconds() -> float:
+    default = 600.0 if _watched else 60.0
     try:
-        return max(0.0, float(os.environ.get("REPORT_CACHE_TTL_SECONDS", "60")))
+        return max(0.0, float(os.environ.get("REPORT_CACHE_TTL_SECONDS", default)))
     except (TypeError, ValueError):
-        return 60.0
+        return default
 
 
 def bump(collection: str) -> None:

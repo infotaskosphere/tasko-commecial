@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/document_routes.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.dependencies import check_module_permission
 from backend.dependencies import check_permission
 from backend.dependencies import db
@@ -51,14 +52,14 @@ async def create_document(
 
 @api_router.get("/documents/count")
 async def count_documents(current_user: User = Depends(check_permission("can_view_documents"))):
-    return {"total": await db.documents.count_documents({})}
+    return {"total": await read_cache.count(db, "documents", {})}
 
 
 @api_router.get("/documents", response_model=List[Document])
 async def get_documents(
     current_user: User = Depends(check_permission("can_view_documents")),
 ):
-    documents = await db.documents.find({}, {"_id": 0}).to_list(20000)
+    documents = await read_cache.rows(db, "documents", {}, {"_id": 0}, limit=20000)
     for d in documents:
         if isinstance(d["created_at"], str):
             d["created_at"] = datetime.fromisoformat(d["created_at"])

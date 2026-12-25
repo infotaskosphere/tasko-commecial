@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/holiday_trademark_misc.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.dependencies import db
 from backend.dependencies import get_current_user
 from backend.dependencies import get_user_permissions
@@ -36,7 +37,7 @@ from backend.upload_limits import read_upload
 async def get_holidays(current_user: User = Depends(get_current_user)):
     # Return all non-rejected holidays to all users — no manual confirmation step
     query = {"status": {"$ne": "rejected"}}
-    holidays = await db.holidays.find(query, {"_id": 0}).sort("date", 1).to_list(500)
+    holidays = await read_cache.rows(db, "holidays", query, {"_id": 0}, sort=("date", 1), limit=500)
     return holidays
 
 

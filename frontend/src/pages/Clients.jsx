@@ -5135,24 +5135,11 @@ export default function Clients() {
         return;
       }
 
-      // Background: fetch remaining pages
-      let page = 2;
-      while (true) {
-        const r = await api.get('/clients', { params: { page, page_size: PAGE_SIZE } });
-        const batch = r.data || [];
-        if (batch.length > 0) {
-          setClients(prev => {
-            const existingIds = new Set(prev.map(c => c.id));
-            const fresh = batch.filter(c => !existingIds.has(c.id));
-            return fresh.length ? [...prev, ...fresh] : prev;
-          });
-        }
-        if (batch.length < PAGE_SIZE) {
-          setAllClientsFetched(true);
-          break;
-        }
-        page++;
-      }
+      // Then everything in one request. The server keeps this list ready, so it is much quicker than
+      // asking for the remaining pages one after another.
+      const all = (await api.get('/clients')).data;
+      if (Array.isArray(all)) setClients(all);
+      setAllClientsFetched(true);
     } catch {
       toast.error('Failed to fetch clients');
       setClientsLoading(false);

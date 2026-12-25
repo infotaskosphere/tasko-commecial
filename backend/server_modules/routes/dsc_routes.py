@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/dsc_routes.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.dependencies import check_module_permission
 from backend.dependencies import check_permission
 from backend.dependencies import db
@@ -636,14 +637,8 @@ async def get_dsc_list(
         ]
     sort_dir = 1 if order.lower() == "asc" else -1
     skip = (page - 1) * limit
-    total = await db.dsc_register.count_documents(query)
-    cursor = (
-        db.dsc_register.find(query, {"_id": 0})
-        .sort(sort_by, sort_dir)
-        .skip(skip)
-        .limit(limit)
-    )
-    dsc_list = await cursor.to_list(length=limit)
+    total = await read_cache.count(db, "dsc_register", query)
+    dsc_list = await read_cache.rows(db, "dsc_register", query, {"_id": 0}, sort=(sort_by, sort_dir), skip=skip, limit=limit)
     now = datetime.now(IST)
 
     for dsc in dsc_list:

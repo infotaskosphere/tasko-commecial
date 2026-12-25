@@ -1,0 +1,94 @@
+"""Says in the server log which database commands are slow, and how busy the database is.
+
+Screens can be slow because of the data a command moves, or because the database plan is holding requests back.
+The log tells the two apart: command, collection and time only (never the filter or the records), and once a minute
+the number of commands sent. Set DB_SLOW_MS=0 to switch it off.
+
+A third cause is the server itself stuck in one long step, which holds up every request, small ones too. A watcher
+thread notices that and logs where the code was (file, line and function only). SERVER_STALL_MS=0 switches it off.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sys
+import threading
+import time
+import traceback
+
+from pymongo import monitoring
+
+logger = logging.getLogger("db_timing")
+SLOW_MS = float(os.environ.get("DB_SLOW_MS", "700"))
+
+
+class _Timing(monitoring.CommandListener):
+    def __init__(self):
+        self._names: dict = {}
+        self._since = time.monotonic()
+        self._count = 0
+        self._slow = 0
+
+    def started(self, event):
+        value = event.command.get("collection" if event.command_name == "getMore" else event.command_name)
+        if len(self._names) < 1000:
+            self._names[event.request_id] = str(value)[:60] if isinstance(value, str) else ""
+
+    def succeeded(self, event):
+        self._done(event, "")
+
+    def failed(self, event):
+        self._done(event, " failed")
+
+    def _done(self, event, note):
+        collection = self._names.pop(event.request_id, "")
+        ms = event.duration_micros / 1000
+        self._count += 1
+        if ms >= SLOW_MS:
+            self._slow += 1
+            logger.warning("slow database command %s %s %d ms%s", event.command_name, collection, ms, note)
+        elapsed = time.monotonic() - self._since
+        if elapsed >= 60:
+            if self._slow:
+                logger.warning("database commands: %d in %d s (%d per second), %d slow",
+                               self._count, elapsed, self._count / elapsed, self._slow)
+            self._since, self._count, self._slow = time.monotonic(), 0, 0
+
+
+def listeners() -> list:
+    return [_Timing()] if SLOW_MS > 0 else []
+
+
+STALL_MS = float(os.environ.get("SERVER_STALL_MS", "1000"))
+_watching_stalls = False
+
+
+async def watch_stalls() -> None:
+    """Call once from the server's startup."""
+    global _watching_stalls
+    if _watching_stalls or STALL_MS <= 0:
+        return
+    _watching_stalls = True
+    beat = [time.monotonic()]
+    server_thread = threading.get_ident()
+    loop = asyncio.get_running_loop()
+
+    def tick():
+        beat[0] = time.monotonic()
+        loop.call_later(0.2, tick)
+
+    def watch():
+        reported = None
+        while not loop.is_closed():
+            time.sleep(0.25)
+            seen = beat[0]
+            if seen != reported and (time.monotonic() - seen) * 1000 >= STALL_MS:
+                reported = seen
+                frame = sys._current_frames().get(server_thread)
+                where = traceback.extract_stack(frame)[-8:] if frame else []
+                logger.warning("server busy for over %d ms in: %s", STALL_MS,
+                               " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(where)))
+
+    tick()
+    threading.Thread(target=watch, name="stall-watch", daemon=True).start()

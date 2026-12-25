@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/compliance_due_dates.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.compliance_due_feed import compliance_due_entries
 from backend.dependencies import check_permission
 from backend.dependencies import db
@@ -505,7 +506,7 @@ async def get_upcoming_due_dates(
         else:
             return []
 
-    due_dates = await db.due_dates.find(query, {"_id": 0}).to_list(1000)
+    due_dates = await read_cache.rows(db, "due_dates", query, {"_id": 0}, limit=1000)
 
     # Build a set of compliance names/titles that are closed so we can
     # exclude their matching due_dates entries from the dashboard widget.
@@ -568,7 +569,7 @@ async def get_due_dates(
                 query["department"] = {"$in": current_user.departments}
             else:
                 return []
-    due_dates = await db.due_dates.find(query, {"_id": 0}).to_list(1000)
+    due_dates = await read_cache.rows(db, "due_dates", query, {"_id": 0}, limit=1000)
     for dd in due_dates:
         if isinstance(dd.get("created_at"), str):
             dd["created_at"] = datetime.fromisoformat(dd["created_at"])

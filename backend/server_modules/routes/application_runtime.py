@@ -850,6 +850,8 @@ async def _startup_licensing_indexes():
 
 
 app.on_event("startup")(_startup_licensing_indexes)
+from backend import db_timing  # noqa: E402
+app.on_event("startup")(db_timing.watch_stalls)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CLIENT MERGE — merge two or more duplicate clients into one

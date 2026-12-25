@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/attendance_routes.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache as read_cache
 from backend.attendance_rules import is_late_punch_in
 from backend.dependencies import db
 from backend.dependencies import get_current_user
@@ -526,7 +527,7 @@ async def get_attendance_history(
                 )
         query["user_id"] = user_id if user_id else current_user.id
     attendance_list = (
-        await db.attendance.find(query, {"_id": 0}).sort("date", -1).to_list(1000)
+        await read_cache.rows(db, "attendance", query, {"_id": 0}, sort=("date", -1), limit=1000)
     )
     for attendance in attendance_list:
         attendance["punch_in"] = safe_dt(attendance.get("punch_in"))
@@ -1000,7 +1001,7 @@ async def get_absent_summary(
             "status": "absent",
         }
 
-    absent_records = await db.attendance.find(query, {"_id": 0}).to_list(5000)
+    absent_records = await read_cache.rows(db, "attendance", query, {"_id": 0}, limit=5000)
     summary: dict = {}
     for rec in absent_records:
         uid = rec["user_id"]
@@ -1054,7 +1055,7 @@ async def get_leave_summary(
             "status": "leave",
         }
 
-    leave_records = await db.attendance.find(query, {"_id": 0}).to_list(5000)
+    leave_records = await read_cache.rows(db, "attendance", query, {"_id": 0}, limit=5000)
     summary: dict = {}
     for rec in leave_records:
         uid = rec["user_id"]
@@ -1125,7 +1126,7 @@ async def get_location_summary(
         visible_ids = list(set(cross_ids + [current_user.id]))
         query = {"user_id": {"$in": visible_ids}, **base_filter}
 
-    location_records = await db.attendance.find(query, {"_id": 0}).to_list(5000)
+    location_records = await read_cache.rows(db, "attendance", query, {"_id": 0}, limit=5000)
     summary: dict = {}
     for rec in location_records:
         uid = rec["user_id"]

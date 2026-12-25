@@ -4,6 +4,7 @@
 // page added later) keep their standard position after the placed ones.
 import { useCallback, useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
+import { fetchUiPreferences } from "@/lib/uiPreferences";
 
 const keyFor = (userId) => `tasko_sidebar_order_${userId || "anon"}`;
 
@@ -28,7 +29,7 @@ export function useSidebarOrder(userId) {
     setOrder(readLocal(userId));
     if (!userId) return undefined;
     let alive = true;
-    api.get("/ui-preferences", { _silent: true })
+    fetchUiPreferences(userId)
       .then((res) => {
         if (!alive) return;
         const server = res?.data?.sidebar_order;

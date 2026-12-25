@@ -1,4 +1,5 @@
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
+import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
@@ -965,6 +966,8 @@ export default function LeadsPage() {
       setLoading(false);
     }
   };
+
+  useReadCacheRefresh(['/leads'], fetchLeads);
 
   useEffect(() => {
     fetchLeads();

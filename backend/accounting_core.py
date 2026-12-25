@@ -24,6 +24,7 @@ from typing import Dict, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from backend.ledger_read import journal_lines
 from backend import report_cache
 from backend.finix_action_permissions import require_finix_action
 from backend.dependencies import db, get_current_user
@@ -1241,8 +1242,8 @@ async def _trial_balance_impl(company_id: str, as_of: Optional[str], date_from: 
 
     # Fire both queries in parallel to keep response time low.
     bs_lines, pl_lines = await asyncio.gather(
-        db.journal_lines.find(bs_q, {"_id": 0}).to_list(200000) if bs_ids else _empty_coro([]),
-        db.journal_lines.find(pl_q, {"_id": 0}).to_list(200000) if pl_ids else _empty_coro([]),
+        journal_lines(db, bs_q) if bs_ids else _empty_coro([]),
+        journal_lines(db, pl_q) if pl_ids else _empty_coro([]),
     )
 
     totals: dict = {}
@@ -1323,7 +1324,7 @@ async def _income_split_impl(company_id: str, date_from: Optional[str], date_to:
     q: dict = {"company_id": company_id, "account_id": {"$in": list(by_id.keys())}}
     if date_from or date_to:
         q["entry_date"] = {k: v for k, v in (("$gte", date_from), ("$lte", date_to)) if v}
-    lines = await db.journal_lines.find(q, {"_id": 0, "entry_id": 1, "account_id": 1, "debit": 1, "credit": 1, "entry_date": 1}).to_list(None)
+    lines = await journal_lines(db, q)
     if not lines:
         return empty
     entry_ids = list({l["entry_id"] for l in lines})
@@ -1388,7 +1389,8 @@ async def income_split(
 ):
     if not _perm_reports(current_user):
         raise HTTPException(403, "Access denied. Request access from your admin in Permission Governance.")
-    return await _income_split_impl(company_id, date_from, date_to, detail)
+    return await report_cache.cached("income_split", (company_id, date_from, date_to, detail),
+                                     lambda: _income_split_impl(company_id, date_from, date_to, detail))
 
 
 @router.get("/reports/sales-audit")
@@ -1576,7 +1578,7 @@ async def _balance_sheet_impl(company_id: str, as_of: Optional[str]):
     line_q: dict = {"account_id": {"$in": list(acct_by_id.keys())}, "entry_date": {"$lte": as_of}}
     if not all_companies:
         line_q["company_id"] = company_id
-    lines = await db.journal_lines.find(line_q, {"_id": 0}).to_list(200000)
+    lines = await journal_lines(db, line_q)
     balances: dict = {}
     for l in lines:
         # Roll up by code (not account_id) when aggregating across companies,

@@ -1513,10 +1513,10 @@ async def _rebuild(company_id, prepared_by):
     now = _now()
 
     # Replace the generated Company Summary document, retaining other vault docs.
-    await DOCS.delete_many({"company_id": company_id, "doc_type": "company_summary"})
+    await DOCS.delete_many({"roc_company_id": company_id, "doc_type": "company_summary"})
     summary_doc_record = {
         "id": _uid(),
-        "company_id": company_id,
+        "roc_company_id": company_id,
         "doc_type": "company_summary",
         "filename": f"Company_Summary_{_safe_name(company.get('company_name'))}.docx",
         "generated_at": now,

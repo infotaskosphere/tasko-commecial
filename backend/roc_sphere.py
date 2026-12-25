@@ -1210,7 +1210,7 @@ async def delete_company(company_id: str, current_user: User = Depends(DELETE)):
     res = await COMPANIES.delete_one({"id": company_id})
     if not res.deleted_count:
         raise HTTPException(404, "Company not found")
-    await DOCS_LOG.delete_many({"company_id": company_id})
+    await DOCS_LOG.delete_many({"roc_company_id": company_id})
     return {"deleted": True}
 
 
@@ -3246,7 +3246,7 @@ async def get_record_history(company_id: str, current_user: User = Depends(VIEW)
     # Reconcile documents generated before the persistent meeting-register
     # feature was introduced. This makes existing Board/AGM/EGM documents
     # immediately visible without requiring users to regenerate them.
-    generated_docs = await DOCS_LOG.find({"company_id": company_id}).to_list(5000)
+    generated_docs = await DOCS_LOG.find({"roc_company_id": company_id}).to_list(5000)
     for doc in generated_docs:
         doc_type = str(doc.get("doc_type") or "")
         if not (doc_type == "board_resolution" or doc_type.startswith("general_resolution_") or doc_type.startswith("notice_") or doc_type.startswith("minutes_")):
@@ -4473,9 +4473,10 @@ def _safe(text: str) -> str:
 
 
 async def _log_doc(company_id: str, doc_type: str, filename: str, user: User, content: Optional[bytes] = None):
+    # `company_id` belongs to the tenant wrapper (which firm owns the row); the ROC company goes in its own field.
     doc = {
         "id": _uid(),
-        "company_id": company_id,
+        "roc_company_id": company_id,
         "doc_type": doc_type,
         "filename": filename,
         "generated_at": _now(),
@@ -4483,8 +4484,20 @@ async def _log_doc(company_id: str, doc_type: str, filename: str, user: User, co
     }
     if content:
         doc["content_b64"] = base64.b64encode(content).decode("ascii")
+    await DOCS_LOG.delete_many({"roc_company_id": company_id, "filename": filename})   # regenerated: keep the newest
     await DOCS_LOG.insert_one(doc)
+    await _trim_stored_documents()
     return doc
+
+
+# The database is small (512 MB in all), so only the latest generated files are kept.
+MAX_STORED_DOCUMENTS = 200
+
+
+async def _trim_stored_documents():
+    old = await DOCS_LOG.find({}, {"id": 1}).sort("generated_at", -1).skip(MAX_STORED_DOCUMENTS).to_list(100)
+    if old:
+        await DOCS_LOG.delete_many({"id": {"$in": [d["id"] for d in old]}})
 
 
 async def _upsert_generated_meeting_record(
@@ -4807,7 +4820,7 @@ async def generate_checklist_doc(company_id: str, current_user: User = Depends(V
 
 @router.get("/companies/{company_id}/documents/{document_id}/download")
 async def download_generated_document(company_id: str, document_id: str, current_user: User = Depends(VIEW)):
-    doc = await DOCS_LOG.find_one({"id": document_id, "company_id": company_id})
+    doc = await DOCS_LOG.find_one({"id": document_id, "roc_company_id": company_id})
     if not doc:
         raise HTTPException(404, "Generated document not found")
     encoded = doc.get("content_b64")
@@ -4829,7 +4842,7 @@ async def download_generated_document(company_id: str, document_id: str, current
 
 @router.delete("/companies/{company_id}/documents/{document_id}")
 async def delete_generated_document(company_id: str, document_id: str, current_user: User = Depends(DELETE)):
-    result = await DOCS_LOG.delete_one({"id": document_id, "company_id": company_id})
+    result = await DOCS_LOG.delete_one({"id": document_id, "roc_company_id": company_id})
     if not result.deleted_count:
         raise HTTPException(404, "Generated document not found")
     return {"deleted": document_id}
@@ -4837,7 +4850,7 @@ async def delete_generated_document(company_id: str, document_id: str, current_u
 
 @router.get("/companies/{company_id}/documents")
 async def list_generated_documents(company_id: str, current_user: User = Depends(VIEW)):
-    cursor = DOCS_LOG.find({"company_id": company_id}).sort("generated_at", -1)
+    cursor = DOCS_LOG.find({"roc_company_id": company_id}).sort("generated_at", -1)
     items = [x async for x in cursor]
     for x in items:
         x.pop("_id", None)
