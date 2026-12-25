@@ -19,6 +19,7 @@ import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import api from '@/lib/api';
 import useReadCacheRefresh from '@/lib/useReadCacheRefresh';
+import RevenueLineChart from '@/components/invoicing/RevenueLineChart';
 import { fetchOrgEmailStatus } from '@/components/SendFromSelect';
 import { lookupPincode, isInterState } from '@/lib/pincode';
 import { fetchCompanies, normalizeCompanies, recordBelongsToCompany } from "@/lib/companies";
@@ -2953,7 +2954,6 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
   const [selectedPoint, setSelectedPoint] = useState(null);
 
   // ── Pure helpers (no hooks) ──
-  const fmtAxis = (v) => v >= 10000000 ? `${(v/10000000).toFixed(1)}Cr` : v >= 100000 ? `${(v/100000).toFixed(1)}L` : v >= 1000 ? `${(v/1000).toFixed(0)}k` : v.toFixed(0);
 
   // ── useCallback: getRange (stable, used by memos) ──
   const getRange = useCallback(() => {
@@ -3046,20 +3046,6 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
   const prevTotal = useMemo(() => prevData.reduce((s, d) => s + d.revenue, 0), [prevData]);
   const growthPct = useMemo(() => prevTotal > 0 ? Math.round((totalRevenue - prevTotal) / prevTotal * 100) : null, [totalRevenue, prevTotal]);
 
-  // SVG chart params (derived, no hooks needed)
-  const W = 700, H = 160, pad = { t: 20, b: 34, l: 58, r: 16 };
-  const allVals = [...currentData.map(d => d.revenue), ...(compareEnabled ? prevData.map(d => d.revenue) : [])];
-  const maxVal = Math.max(...allVals, 1);
-  const n = currentData.length;
-  const xStep = n > 1 ? (W - pad.l - pad.r) / (n - 1) : 0;
-  const yS = (v) => H - pad.b - (v / maxVal) * (H - pad.t - pad.b);
-  const pts = currentData.map((d, i) => [pad.l + i * xStep, yS(d.revenue)]);
-  const colPts = currentData.map((d, i) => [pad.l + i * xStep, yS(d.collected)]);
-  const svcPts = selectedServices.length > 0 ? currentData.map((d, i) => [pad.l + i * xStep, yS(d.serviceRevenue)]) : [];
-  const chartPoint = selectedPoint !== null ? currentData[selectedPoint] : null;
-  const prevAligned = compareEnabled ? currentData.map((_, i) => prevData[i] || { revenue: 0 }) : [];
-  const prevPts = prevAligned.map((d, i) => [pad.l + i * xStep, yS(d.revenue)]);
-
   const RANGE_BTNS = [{ v:'1m',l:'1M' },{ v:'3m',l:'3M' },{ v:'6m',l:'6M' },{ v:'12m',l:'12M' },{ v:'custom',l:'Custom' }];
 
   if (!(invoices || []).some(i => (i.grand_total||0) > 0)) return null;
@@ -3069,7 +3055,7 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 flex-wrap">
         <div className="flex items-center gap-2.5">
-          <div className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/40"><BarChart3 className="h-4 w-4 text-blue-500" /></div>
+          <div className="p-1.5 bg-blue-50 dark:bg-blue-900/40"><BarChart3 className="h-4 w-4 text-blue-500" /></div>
           <div>
             <h3 className={`font-semibold text-sm ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>Revenue Trend</h3>
             <p className="text-xs text-slate-400">
@@ -3079,7 +3065,7 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
           </div>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
-          <div className={`flex rounded-xl overflow-hidden border ${isDark ? 'border-slate-600' : 'border-slate-200'}`}>
+          <div className={`flex overflow-hidden border ${isDark ? 'border-slate-600' : 'border-slate-200'}`}>
             {RANGE_BTNS.map(b => (
               <button key={b.v} onClick={() => setTrendRange(b.v)}
                 className={`px-2.5 py-1.5 text-[10px] font-bold transition-all whitespace-nowrap ${trendRange === b.v ? 'bg-blue-600 text-white' : isDark ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
@@ -3088,11 +3074,11 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
             ))}
           </div>
           <button onClick={() => setCompareEnabled(c => !c)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[10px] font-bold border transition-all ${compareEnabled ? 'bg-purple-600 text-white border-purple-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold border transition-all ${compareEnabled ? 'bg-purple-600 text-white border-purple-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
             <ArrowRightLeft className="h-3 w-3" /> Compare
           </button>
           <button onClick={() => setShowServiceBreakdown(s => !s)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[10px] font-bold border transition-all ${showServiceBreakdown ? 'bg-emerald-600 text-white border-emerald-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold border transition-all ${showServiceBreakdown ? 'bg-emerald-600 text-white border-emerald-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
             <PieChart className="h-3 w-3" /> By Service
           </button>
         </div>
@@ -3103,10 +3089,10 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
         <div className="flex items-center gap-2 mb-4 flex-wrap">
           <CalendarDays className="h-3.5 w-3.5 text-slate-400" />
           <input type="date" value={customFrom} onChange={e => setCustomFrom(e.target.value)}
-            className={`h-8 px-2 rounded-lg text-xs border ${isDark ? 'bg-slate-700 border-slate-600 text-slate-100 [color-scheme:dark]' : 'bg-white border-slate-200 text-slate-800'}`} />
+            className={`h-8 px-2 text-xs border ${isDark ? 'bg-slate-700 border-slate-600 text-slate-100 [color-scheme:dark]' : 'bg-white border-slate-200 text-slate-800'}`} />
           <span className="text-slate-400 text-xs">to</span>
           <input type="date" value={customTo} onChange={e => setCustomTo(e.target.value)}
-            className={`h-8 px-2 rounded-lg text-xs border ${isDark ? 'bg-slate-700 border-slate-600 text-slate-100 [color-scheme:dark]' : 'bg-white border-slate-200 text-slate-800'}`} />
+            className={`h-8 px-2 text-xs border ${isDark ? 'bg-slate-700 border-slate-600 text-slate-100 [color-scheme:dark]' : 'bg-white border-slate-200 text-slate-800'}`} />
         </div>
       )}
 
@@ -3133,13 +3119,13 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
           <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-2">Filter by Service (multi-select — also highlights on chart)</p>
           <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
             <button onClick={() => setSelectedServices([])}
-              className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-all ${selectedServices.length === 0 ? 'bg-blue-600 text-white border-blue-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
+              className={`px-2.5 py-1 text-[10px] font-semibold border transition-all ${selectedServices.length === 0 ? 'bg-blue-600 text-white border-blue-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
               All
             </button>
             {allServices.map(name => (
               <button key={name} title={name}
                 onClick={() => setSelectedServices(prev => prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name])}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-all max-w-[180px] truncate ${selectedServices.includes(name) ? 'bg-emerald-600 text-white border-emerald-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
+                className={`px-2.5 py-1 text-[10px] font-semibold border transition-all max-w-[180px] truncate ${selectedServices.includes(name) ? 'bg-emerald-600 text-white border-emerald-600' : isDark ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-white text-slate-600 border-slate-200'}`}>
                 {name}
               </button>
             ))}
@@ -3147,171 +3133,24 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
         </div>
       )}
 
-      {/* Chart mode + interactive Revenue Trend chart */}
       {currentData.length > 0 && (
         <div>
-          <div className="flex items-center justify-between mb-2">
-            <p className={`text-[10px] font-semibold ${isDark ? 'text-slate-300' : 'text-slate-500'}`}>
-              Click any {chartType === 'line' ? 'point' : 'bar'} to view the exact turnover.
-            </p>
-            <div className={`flex rounded-lg overflow-hidden border ${isDark ? 'border-slate-600' : 'border-slate-200'}`}>
-              <button
-                type="button"
-                onClick={() => { setChartType('line'); setSelectedPoint(null); }}
-                className={`px-2.5 py-1 text-[10px] font-bold transition-all ${chartType === 'line' ? 'bg-blue-600 text-white' : isDark ? 'bg-slate-700 text-slate-300' : 'bg-white text-slate-600'}`}
-              >
-                Line
-              </button>
-              <button
-                type="button"
-                onClick={() => { setChartType('bar'); setSelectedPoint(null); }}
-                className={`px-2.5 py-1 text-[10px] font-bold transition-all ${chartType === 'bar' ? 'bg-blue-600 text-white' : isDark ? 'bg-slate-700 text-slate-300' : 'bg-white text-slate-600'}`}
-              >
-                Bar
-              </button>
+          <div className="flex items-center justify-end mb-1">
+            <div className={`flex border ${isDark ? 'border-slate-600' : 'border-slate-200'}`}>
+              <button type="button" onClick={() => setChartType('line')}
+                className={`px-2.5 py-1 text-[10px] font-bold ${chartType === 'line' ? 'bg-blue-600 text-white' : isDark ? 'bg-slate-700 text-slate-300' : 'bg-white text-slate-600'}`}>Line</button>
+              <button type="button" onClick={() => setChartType('bar')}
+                className={`px-2.5 py-1 text-[10px] font-bold ${chartType === 'bar' ? 'bg-blue-600 text-white' : isDark ? 'bg-slate-700 text-slate-300' : 'bg-white text-slate-600'}`}>Bar</button>
             </div>
           </div>
-          <svg viewBox={`0 0 ${W} ${H}`} width="100%" preserveAspectRatio="none" style={{ overflow: 'visible' }}>
-            <defs>
-              <linearGradient id="trendAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={COLORS.mediumBlue} stopOpacity="0.28" />
-                <stop offset="65%" stopColor={COLORS.mediumBlue} stopOpacity="0.07" />
-                <stop offset="100%" stopColor={COLORS.mediumBlue} stopOpacity="0" />
-              </linearGradient>
-              <linearGradient id="collectedAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={COLORS.emeraldGreen} stopOpacity="0.18" />
-                <stop offset="100%" stopColor={COLORS.emeraldGreen} stopOpacity="0" />
-              </linearGradient>
-              <filter id="glowBlue" x="-30%" y="-30%" width="160%" height="160%">
-                <feGaussianBlur stdDeviation="3" result="blur" />
-                <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-              </filter>
-              <filter id="glowGreen" x="-30%" y="-30%" width="160%" height="160%">
-                <feGaussianBlur stdDeviation="2" result="blur" />
-                <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-              </filter>
-            </defs>
-            {[0.25, 0.5, 0.75, 1].map(f => {
-              const y = H - pad.b - f * (H - pad.t - pad.b);
-              return (
-                <g key={f}>
-                  <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke={isDark ? '#1e293b' : '#f1f5f9'} strokeWidth="1" strokeDasharray="4 4" />
-                  <text x={pad.l - 6} y={y + 3.5} textAnchor="end" fontSize="8" fill={isDark ? '#475569' : '#94a3b8'} fontFamily="monospace">{fmtAxis(maxVal * f)}</text>
-                </g>
-              );
-            })}
-            {chartType === 'bar' ? (
-              currentData.map((d, i) => {
-                const x = currentData.length > 1 ? pad.l + i * xStep : W / 2;
-                const barW = Math.min(30, Math.max(12, xStep * 0.55));
-                const y = yS(d.revenue);
-                const barH = Math.max(0, H - pad.b - y);
-                const selected = selectedPoint === i;
-                return (
-                  <g key={`bar-${d.month}`} role="button" tabIndex={0} onClick={() => setSelectedPoint(i)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSelectedPoint(i); }} style={{ cursor: 'pointer' }}>
-                    <rect x={x - barW/2} y={y} width={barW} height={barH} rx="5" fill={COLORS.mediumBlue} opacity={selected ? 1 : 0.86} />
-                    {selected && <rect x={x - barW/2 - 2} y={y - 2} width={barW + 4} height={barH + 2} rx="6" fill="none" stroke={COLORS.mediumBlue} strokeWidth="2" opacity="0.45" />}
-                    {d.revenue > 0 && i === currentData.length - 1 && (
-                      <>
-                        <rect x={x-30} y={Math.max(2, y-22)} width="60" height="14" rx="4" fill={COLORS.mediumBlue} opacity="0.92" />
-                        <text x={x} y={Math.max(12, y-12)} textAnchor="middle" fontSize="7.5" fill="white" fontFamily="monospace" fontWeight="bold">{fmtAxis(d.revenue)}</text>
-                      </>
-                    )}
-                    <text x={x} y={H-6} textAnchor="middle" fontSize="8" fill={isDark ? '#475569' : '#94a3b8'}>{d.label}</text>
-                  </g>
-                );
-              })
-            ) : (
-              (() => {
-                const smooth = (pp) => {
-                  if (pp.length < 2) return '';
-                  let d = `M${pp[0][0]},${pp[0][1]}`;
-                  for (let i = 0; i < pp.length - 1; i++) {
-                    const x0 = i > 0 ? pp[i-1][0] : pp[i][0], y0 = i > 0 ? pp[i-1][1] : pp[i][1];
-                    const x1 = pp[i][0], y1 = pp[i][1];
-                    const x2 = pp[i+1][0], y2 = pp[i+1][1];
-                    const x3 = i < pp.length-2 ? pp[i+2][0] : x2, y3 = i < pp.length-2 ? pp[i+2][1] : y2;
-                    const cp1x = x1 + (x2-x0)/5, cp1y = y1 + (y2-y0)/5;
-                    const cp2x = x2 - (x3-x1)/5, cp2y = y2 - (y3-y1)/5;
-                    d += ` C${cp1x},${cp1y} ${cp2x},${cp2y} ${x2},${y2}`;
-                  }
-                  return d;
-                };
-                const smoothArea = (pp) => {
-                  if (pp.length < 2) return '';
-                  return `${smooth(pp)} L${pp[pp.length-1][0]},${H-pad.b} L${pp[0][0]},${H-pad.b} Z`;
-                };
-                return (
-                  <>
-                    {colPts.length > 1 && <path d={smoothArea(colPts)} fill="url(#collectedAreaGrad)" />}
-                    {pts.length > 1 && <path d={smoothArea(pts)} fill="url(#trendAreaGrad)" />}
-                    {compareEnabled && prevPts.length > 1 && <path d={smooth(prevPts)} fill="none" stroke={COLORS.purple} strokeWidth="2" strokeDasharray="6 3" opacity="0.75" strokeLinecap="round" strokeLinejoin="round" />}
-                    {selectedServices.length > 0 && svcPts.length > 1 && <path d={smooth(svcPts)} fill="none" stroke={COLORS.amber} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />}
-                    {colPts.length > 1 && <path d={smooth(colPts)} fill="none" stroke={COLORS.emeraldGreen} strokeWidth="2" strokeDasharray="5 3" strokeLinecap="round" strokeLinejoin="round" filter="url(#glowGreen)" />}
-                    {pts.length > 1 && <path d={smooth(pts)} fill="none" stroke={COLORS.mediumBlue} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" filter="url(#glowBlue)" />}
-                    {pts.map(([x, y], i) => {
-                      const selected = selectedPoint === i;
-                      return (
-                        <g key={i} role="button" tabIndex={0} onClick={() => setSelectedPoint(i)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSelectedPoint(i); }} style={{ cursor: 'pointer' }}>
-                          <circle cx={x} cy={y} r={selected ? 9 : 7} fill={COLORS.mediumBlue} opacity={selected ? 0.18 : 0.10} />
-                          <circle cx={x} cy={y} r={selected ? 5 : 3.5} fill="white" stroke={COLORS.mediumBlue} strokeWidth="2.5" />
-                          {selected && (
-                            <g>
-                              <rect x={x-70} y={Math.max(2, y-46)} width="140" height="34" rx="7" fill={isDark ? '#0f172a' : '#0f172a'} opacity="0.96" />
-                              <text x={x} y={Math.max(16, y-30)} textAnchor="middle" fontSize="8" fill="#cbd5e1" fontWeight="600">{currentData[i]?.label}</text>
-                              <text x={x} y={Math.max(28, y-16)} textAnchor="middle" fontSize="10" fill="white" fontFamily="monospace" fontWeight="bold">Turnover: {fmtC(currentData[i]?.revenue || 0)}</text>
-                            </g>
-                          )}
-                          {i === pts.length - 1 && currentData[i]?.revenue > 0 && !selected && (
-                            <>
-                              <rect x={x-24} y={y-22} width="48" height="14" rx="4" fill={COLORS.mediumBlue} opacity="0.92" />
-                              <text x={x} y={y-12} textAnchor="middle" fontSize="7.5" fill="white" fontFamily="monospace" fontWeight="bold">{fmtAxis(currentData[i].revenue)}</text>
-                            </>
-                          )}
-                          <text x={x} y={H-6} textAnchor="middle" fontSize="8" fill={isDark ? '#475569' : '#94a3b8'}>{currentData[i]?.label}</text>
-                        </g>
-                      );
-                    })}
-                  </>
-                );
-              })()
-            )}
-          </svg>
-
-          {chartPoint && (
-            <div className={`mt-3 rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3 ${isDark ? 'bg-slate-700/50 border-slate-600' : 'bg-slate-50 border-slate-200'}`}>
-              <div>
-                <p className="text-[9px] uppercase tracking-wider font-bold text-slate-400">Selected period</p>
-                <p className={`text-sm font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{chartPoint.label}</p>
-              </div>
-              <div>
-                <p className="text-[9px] uppercase tracking-wider font-bold text-slate-400">Exact turnover</p>
-                <p className="text-lg font-black" style={{ color: COLORS.mediumBlue }}>{fmtC(chartPoint.revenue)}</p>
-              </div>
-              <div>
-                <p className="text-[9px] uppercase tracking-wider font-bold text-slate-400">Collected</p>
-                <p className="text-sm font-bold" style={{ color: COLORS.emeraldGreen }}>{fmtC(chartPoint.collected)}</p>
-              </div>
-              <div>
-                <p className="text-[9px] uppercase tracking-wider font-bold text-slate-400">Invoices</p>
-                <p className={`text-sm font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{chartPoint.count}</p>
-              </div>
-              <button type="button" onClick={() => setSelectedPoint(null)} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">Clear</button>
-            </div>
-          )}
-
-          <div className="flex flex-wrap gap-4 text-[10px] mt-2 text-slate-400">
-            <span className="flex items-center gap-1.5"><span className="w-5 h-0.5 inline-block rounded-full" style={{ background: COLORS.mediumBlue }} />Revenue / Turnover</span>
-            <span className="flex items-center gap-1.5"><span className="w-5 h-0.5 inline-block rounded-full border-t-2 border-dashed" style={{ borderColor: COLORS.emeraldGreen }} />Collected</span>
-            {compareEnabled && <span className="flex items-center gap-1.5"><span className="w-5 h-0.5 inline-block border-t-2 border-dashed" style={{ borderColor: COLORS.purple }} />Prev Period</span>}
-            {selectedServices.length > 0 && <span className="flex items-center gap-1.5"><span className="w-5 h-0.5 inline-block rounded-full" style={{ background: COLORS.amber }} />Selected Services</span>}
-          </div>
+          <RevenueLineChart data={currentData} previous={compareEnabled ? prevData : []} showServices={selectedServices.length > 0}
+            type={chartType} selected={selectedPoint} onSelect={setSelectedPoint} formatAmount={fmtC} isDark={isDark} />
         </div>
       )}
 
       {/* Comparative table */}
       {compareEnabled && currentData.length > 0 && (
-        <div className={`mt-4 rounded-xl border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+        <div className={`mt-4 border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
           <div className={`px-4 py-2 border-b ${isDark ? 'bg-slate-700/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
             <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Month-by-Month Comparison</p>
           </div>
@@ -3346,7 +3185,7 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
 
       {/* Service breakdown table */}
       {showServiceBreakdown && serviceBreakdown.length > 0 && (
-        <div className={`mt-4 rounded-xl border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+        <div className={`mt-4 border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
           <div className={`px-4 py-2.5 border-b ${isDark ? 'bg-slate-700/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
             <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Revenue by Service / Item — click to toggle chart highlight</p>
           </div>
@@ -3358,14 +3197,14 @@ const EnhancedRevenueTrend = ({ invoices = [], isDark }) => {
                 <div key={s.description}
                   onClick={() => setSelectedServices(prev => prev.includes(s.description) ? prev.filter(n => n !== s.description) : [...prev, s.description])}
                   className={`flex items-center gap-3 px-4 py-2.5 border-b last:border-0 cursor-pointer transition-colors ${isSelected ? (isDark ? 'bg-emerald-900/20' : 'bg-emerald-50') : (isDark ? 'hover:bg-slate-700/30' : 'hover:bg-slate-50')} ${isDark ? 'border-slate-700' : 'border-slate-50'}`}>
-                  <div className="w-5 h-5 rounded flex items-center justify-center text-[9px] font-bold text-white flex-shrink-0"
+                  <div className="w-5 h-5 flex items-center justify-center text-[9px] font-bold text-white flex-shrink-0"
                     style={{ background: isSelected ? COLORS.emeraldGreen : `linear-gradient(135deg,${COLORS.deepBlue},${COLORS.mediumBlue})` }}>
                     {isSelected ? '✓' : i + 1}
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className={`text-xs font-semibold truncate ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>{s.description}</p>
-                    <div className={`h-1 rounded-full mt-1 ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
-                      <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: `linear-gradient(90deg,${COLORS.deepBlue},${COLORS.mediumBlue})` }} />
+                    <div className={`h-1 mt-1 ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
+                      <div className="h-full transition-all" style={{ width: `${pct}%`, background: `linear-gradient(90deg,${COLORS.deepBlue},${COLORS.mediumBlue})` }} />
                     </div>
                   </div>
                   <div className="text-right flex-shrink-0">
