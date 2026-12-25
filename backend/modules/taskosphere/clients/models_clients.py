@@ -40,10 +40,15 @@ class ClientDSC(BaseModel):
         return data
 
 
+# The constitutions offered on the client form. Adding and editing a client must accept the same ones.
+CLIENT_TYPES = ("proprietor", "pvt_ltd", "llp", "public_ltd", "section_8", "partnership", "huf", "trust", "other")
+LEGACY_CLIENT_TYPES = {"LLP": "llp", "PVT_LTD": "pvt_ltd"}   # spellings still in old records
+
+
 class ClientBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     company_name: str = Field(..., min_length=3, max_length=255)
-    client_type: str = Field(..., pattern="^(proprietor|pvt_ltd|llp|partnership|huf|trust|other|LLP|PVT_LTD|public_ltd|section_8)$")
+    client_type: str = Field(..., pattern="^(" + "|".join((*CLIENT_TYPES, *LEGACY_CLIENT_TYPES)) + ")$")
     client_type_label: Optional[str] = None
     contact_persons: List[ContactPerson] = Field(default_factory=list)
     email: Optional[EmailStr] = None

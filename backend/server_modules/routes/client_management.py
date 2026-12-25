@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/client_management.py via backend.server_modules.routes.load_into().
 """
+from backend.modules.taskosphere.clients.models_clients import CLIENT_TYPES, LEGACY_CLIENT_TYPES
 from backend import client_list_cache
 from backend.data_scope import owner_ids_of
 from backend.data_scope import scope_allows
@@ -1059,28 +1060,14 @@ async def update_client(
             update_data[field] = None
 
     # ── Validate and normalise client_type ──────────────────────────
-    VALID_CLIENT_TYPES = {
-        "proprietor",
-        "pvt_ltd",
-        "llp",
-        "partnership",
-        "huf",
-        "trust",
-        "other",
-        # Accept legacy uppercase variants from old data
-        "LLP",
-        "PVT_LTD",
-    }
     if "client_type" in update_data:
-        ct = update_data["client_type"]
-        if ct not in VALID_CLIENT_TYPES:
+        ct = LEGACY_CLIENT_TYPES.get(update_data["client_type"], update_data["client_type"])
+        if ct not in CLIENT_TYPES:
             raise HTTPException(
                 status_code=422,
-                detail=f"Invalid client_type '{ct}'. Must be one of: proprietor, pvt_ltd, llp, partnership, huf, trust, other",
+                detail=f"Invalid client_type '{ct}'. Must be one of: {', '.join(CLIENT_TYPES)}",
             )
-        # Normalise to lowercase for consistent storage
-        lower_map = {"LLP": "llp", "PVT_LTD": "pvt_ltd"}
-        update_data["client_type"] = lower_map.get(ct, ct)
+        update_data["client_type"] = ct
 
     # ── Validate company_name length ────────────────────────────────
     if "company_name" in update_data:
