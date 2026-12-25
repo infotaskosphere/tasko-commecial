@@ -57,12 +57,17 @@ MODULE_HIERARCHY = {
     "compliance": {
         "flag": "can_access_compliance",
         "label": "CompliGenie",
-        "description": "Compliance Dashboard, Compliance Tracker, GST Sphere, Trademark Sphere, ROC Sphere, MIS Report and Salary Slip Generator.",
+        "description": "Compliance Dashboard, Compliance Tracker, GST Sphere, Trademark Sphere, Trademark Document, ROC Sphere, MIS Report and Salary Slip Generator.",
         "pages": [
             {"flag": "can_view_compliance_dashboard", "label": "Compliance Dashboard", "actions": ["view"]},
             {"flag": "can_view_compliance", "label": "Compliance Tracker", "actions": ["view", "create", "edit", "delete", "approve", "export", "print"]},
             {"flag": "can_view_gst_reconciliation", "label": "GST Sphere", "actions": ["view", "export"]},
             {"flag": "can_view_trademark_sphere", "label": "Trademark Sphere", "actions": ["view", "create", "edit", "export", "print"]},
+            # Affidavit and Power of Attorney documents (the "Trademark Document" tab). Comes with the Trademark Sphere
+            # licence and stays off for a user until their admin ticks it. Actions: view = open and preview,
+            # edit = save the firm's agent details, export = download Word / PDF, print = print.
+            {"flag": "can_view_trademark_document", "label": "Trademark Document", "actions": ["view", "edit", "export", "print"],
+             "included": True, "default_off": True},
             # Comes with the licence; off for each user until ticked. Lets them add the firm's TM agent codes,
             # sync portfolios, upload application lists and run look-alike / journal checks.
             {"flag": "can_manage_tm_agents", "label": "Trademark Sphere — Agent codes and syncs",

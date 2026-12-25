@@ -5,6 +5,7 @@ import { FileText, Loader2, Pencil, Plus, Printer, Search, Trash2 } from 'lucide
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
+import { useAuth } from '@/contexts/AuthContext';
 import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
 import WordEditor, { DEFAULT_FONT } from './wordEditor/WordEditor';
 import { firstFamily } from './wordEditor/fonts';
@@ -171,6 +172,12 @@ function ClientPicker({ look, onPick }) {
 
 export default function DocumentTab() {
   const look = useLook();
+  // What this person may do here, from the "Trademark Document" row of the Permission Matrix (an admin may do everything;
+  // a person with no custom row may too). The server checks the same actions, so these only hide buttons that would be refused.
+  const { user } = useAuth();
+  const rowActions = user?.permissions?.governance_matrix?.['compliance.can_view_trademark_document'];
+  const may = (action) => String(user?.role || '').toLowerCase() === 'admin' || !Array.isArray(rowActions) || rowActions.includes(action);
+  const canExport = may('export'); const canPrint = may('print'); const canEditAgent = may('edit');
   const editorRef = useRef(null);
   const [form, setForm] = useState(() => DRAFT.form || { ...EMPTY_FORM, place: recall('place'), agent_code: recall('agent') });
   const [options, setOptions] = useState(() => DRAFT.options || EMPTY_OPTIONS);
@@ -288,7 +295,7 @@ export default function DocumentTab() {
     }
     setBusy(format);
     try {
-      const { data, headers } = await api.post(`${BASE}/generate`, { pages, options, mark: form.mark }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
+      const { data, headers } = await api.post(`${BASE}/download`, { pages, options, mark: form.mark }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
       const mark = String(form.mark || '').replace(/[^A-Za-z0-9 ._-]+/g, '').trim() || 'Documents';
       downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `TM Documents - ${mark}.${format}`));
       toast.success(format === 'pdf' ? 'PDF downloaded.' : 'Word file downloaded.');
@@ -307,13 +314,13 @@ export default function DocumentTab() {
 
   const actions = (
     <>
-      <button type="button" onClick={printNow} className={look.btn} style={{ height: 32 }}><Printer className="w-3.5 h-3.5" />Print</button>
-      <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('pdf')} className={look.btn} style={{ height: 32 }}>
+      {canPrint && <button type="button" onClick={printNow} className={look.btn} style={{ height: 32 }}><Printer className="w-3.5 h-3.5" />Print</button>}
+      {canExport && <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('pdf')} className={look.btn} style={{ height: 32 }}>
         {busy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Download PDF
-      </button>
-      <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('docx')} className={look.primary} style={{ background: NAVY, height: 32 }}>
+      </button>}
+      {canExport && <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('docx')} className={look.primary} style={{ background: NAVY, height: 32 }}>
         {busy === 'docx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Download Word
-      </button>
+      </button>}
     </>
   );
 
@@ -405,7 +412,7 @@ export default function DocumentTab() {
                     {agents.map((a) => <option key={a.code} value={a.code}>{a.code}{a.name ? ` — ${a.name}` : ''}</option>)}
                     <option value="__new">Another agent code…</option>
                   </select>
-                  {agent?.complete && !editAgent && <button type="button" className={look.btn} onClick={() => setEditAgent(true)}><Pencil className="w-3.5 h-3.5" />Edit</button>}
+                  {agent?.complete && !editAgent && canEditAgent && <button type="button" className={look.btn} onClick={() => setEditAgent(true)}><Pencil className="w-3.5 h-3.5" />Edit</button>}
                 </div>
               </Field>
               {(otherCode || (form.agent_code && !agent)) && (

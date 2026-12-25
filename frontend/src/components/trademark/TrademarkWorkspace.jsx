@@ -1050,7 +1050,7 @@ function ExaminationPage({ overview, reloadKey, onChanged, onBack }) {
 
 /* ── workspace ────────────────────────────────────────────────────────────── */
 
-export default function TrademarkWorkspace({ tab, onTab, children }) {
+export default function TrademarkWorkspace({ tab, onTab, children, canDocument = true }) {
   const t = useTheme();
   const [overview, setOverview] = useState(null);
   const [showConnect, setShowConnect] = useState(false);
@@ -1114,7 +1114,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
     <div className="space-y-3 mb-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="tablist" aria-label="Trademark Sphere parts" className="onx-tabs onx-tabs-compact" data-testid="tm-sections">
-          {TM_SECTIONS.map((x) => (
+          {TM_SECTIONS.filter((x) => x.id !== 'document' || canDocument).map((x) => (
             <button key={x.id} type="button" role="tab" aria-selected={section === x.id} aria-current={section === x.id ? 'page' : undefined} onClick={() => goSection(x.id)}>
               <x.icon className="w-3.5 h-3.5 shrink-0" /><span>{x.label}</span>
             </button>
@@ -1171,7 +1171,7 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
         </>
       )}
       {section === 'search' && children}
-      {section === 'document' && <DocumentTab />}
+      {section === 'document' && canDocument && <DocumentTab />}
 
       {showConnect && <ConnectAgentModal onClose={() => setShowConnect(false)} onStarted={(j) => { setShowConnect(false); watch(j); loadOverview(); }} />}
     </div>

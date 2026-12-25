@@ -382,6 +382,46 @@ def _blocks(parent: Tag, ctx: Ctx, out: List[Any], depth: int = 0) -> None:
 
 MARKERS = ["•", "–", "•"]
 
+# The number / bullet styles of the editor's list library (frontend/.../wordEditor/lists.js uses the same ids).
+NUMBER_STYLES = {
+    "decimal": "{n}.", "tm-paren": "{n})", "tm-both": "({n})",
+    "lower-alpha": "{a}.", "lower-latin": "{a}.", "tm-alpha-paren": "{a})", "tm-alpha-both": "({a})",
+    "upper-alpha": "{A}.", "upper-latin": "{A}.", "lower-roman": "{r}.", "upper-roman": "{R}.",
+}
+BULLET_STYLES = {"disc": "•", "circle": "○", "square": "■", "tm-dash": "–", "tm-arrow": "→", "tm-check": "✓"}
+
+
+def _alpha(n: int) -> str:
+    """1 → a, 26 → z, 27 → aa (the way Word and the browser count past z)."""
+    out = ""
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        out = chr(97 + r) + out
+    return out or "a"
+
+
+def _roman(n: int) -> str:
+    out = ""
+    for value, sym in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+        while n >= value:
+            out, n = out + sym, n - value
+    return out or "i"
+
+
+def _marker(ordered: bool, style: str, n: int, level: int) -> str:
+    """The number or bullet written before an item. The list's own style wins; without one, level 0 is 1. 2. 3. and deeper levels a. b. c."""
+    style = (style or "").strip().lower()
+    if ordered:
+        pattern = NUMBER_STYLES.get(style) or ("{n}." if level == 0 else "{a}.")
+        return pattern.format(n=n, a=_alpha(n), A=_alpha(n).upper(), r=_roman(n), R=_roman(n).upper())
+    return BULLET_STYLES.get(style) or MARKERS[level % 3]
+
+
+def _pdf_marker(marker: str) -> str:
+    """The standard PDF fonts cannot draw ○ ■ → ✓, so those bullets become the nearest plain sign."""
+    swap = {"○": "o", "■": "•", "→": "›", "✓": "+"}
+    return _pdf_text("".join(swap.get(c, c) for c in marker))
+
 
 def _list(tag: Tag, ctx: Ctx, out: List[Any], depth: int) -> None:
     ordered = tag.name == "ol"
@@ -390,7 +430,7 @@ def _list(tag: Tag, ctx: Ctx, out: List[Any], depth: int) -> None:
     css = parse_style(tag.get("style"))
     pad = (read_length(css["padding-left"]) if css.get("padding-left") else None) or 36.0
     for li in tag.find_all("li", recursive=False):
-        marker = (f"{n}." if level == 0 else f"{chr(96 + (n - 1) % 26 + 1)}.") if ordered else MARKERS[level % 3]
+        marker = _marker(ordered, css.get("list-style-type") or css.get("list-style", ""), n, level)
         nested = [c for c in li.children if isinstance(c, Tag) and c.name in ("ul", "ol")]
         holder = copy(li)
         for sub in holder.find_all(["ul", "ol"], recursive=False):
@@ -755,7 +795,7 @@ def make_pdf(flow: List[Any], opt: PageOptions) -> bytes:
                                borderWidth=0.75 if p.border else 0, borderPadding=3 if p.border else 0)
         if not body:
             body = "&nbsp;"
-        return Paragraph(body, style, bulletText=_pdf_text(p.marker) if p.marker else None)
+        return Paragraph(body, style, bulletText=_pdf_marker(p.marker) if p.marker else None)
 
     def flow_to_flowables(items, avail):
         out: List[Any] = []

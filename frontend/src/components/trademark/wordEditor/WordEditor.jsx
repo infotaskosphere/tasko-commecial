@@ -8,6 +8,7 @@ import WordRibbon from './WordRibbon';
 import { COMMON_FONTS, SIZES, loadLocalFonts } from './fonts';
 import { MARGINS, PAPERS } from './styles';
 import * as C from './commands';
+import { LIST_CSS, markerCss } from './lists';
 
 const NAVY = '#0D3B66';
 const DEFAULT_FONT = 'Cambria';
@@ -18,6 +19,7 @@ const PAGE_CSS = `
 .tm-page h1{font-size:20pt;font-weight:700}.tm-page h2{font-size:16pt;font-weight:700}.tm-page h3{font-size:14pt;font-weight:700}
 .tm-page h4{font-size:12pt;font-weight:700}.tm-page h5{font-size:11pt;font-weight:700}.tm-page h6{font-size:10pt;font-weight:700}
 .tm-page ul,.tm-page ol{margin:0 0 10pt;padding-left:36pt}
+${markerCss('.tm-page')}${LIST_CSS}
 .tm-page blockquote{margin:0 0 0 30pt;padding:0;border:0}
 .tm-page table{border-collapse:collapse}.tm-page td,.tm-page th{vertical-align:top;min-width:12px}
 .tm-page hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}
@@ -207,6 +209,7 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
     border: () => withRoot((r) => C.toggleBorders(r)),
     marks: () => setMarks((m) => !m),
     blockStyle: (s) => withRoot((r) => C.applyBlockStyle(r, s)),
+    listFormat: (kind, id) => withRoot((r) => C.setListFormat(r, kind, id)),
     charStyle: (s) => withRoot((r) => { if (!C.applyCharStyle(r, s)) toast.info('Select some words first.'); }),
     table: (rows, cols) => withRoot(() => C.insertTable(rows, cols)),
     pageBreak: () => withRoot(() => C.insertPageBreak()),
@@ -400,7 +403,7 @@ function printPages(htmls, options, title) {
     @page{size:${paper} ${options.landscape ? 'landscape' : 'portrait'};margin:${m}}
     body{margin:0;font-family:"${options.base_font}",Caladea,Carlito,Georgia,serif;font-size:${options.base_size}pt;line-height:1.15;color:#000}
     .pg{page-break-after:always}.pg:last-child{page-break-after:auto}
-    p,div,h1,h2,h3,h4,h5,h6{margin:0}ul,ol{margin:0 0 10pt;padding-left:36pt}blockquote{margin:0 0 0 30pt;padding:0;border:0}
+    p,div,h1,h2,h3,h4,h5,h6{margin:0}ul,ol{margin:0 0 10pt;padding-left:36pt}${markerCss()}${LIST_CSS}blockquote{margin:0 0 0 30pt;padding:0;border:0}
     table{border-collapse:collapse}td{vertical-align:top}hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}hr[data-pb]{display:none}
   </style></head><body>${htmls.map((h) => `<div class="pg">${h}</div>`).join('')}</body></html>`);
   win.document.close();

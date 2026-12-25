@@ -367,6 +367,7 @@ FEATURE_PREFIXES = {
             "/add", "/add-manual", "/bulk", "/check", "/combined-pdf", "/import-attorney",
             "/portal-sync", "/report", "/search", "/send-otp", "/watchlist",
         ),
+        "can_view_trademark_document": ("/trademark-sphere/documents",),      # more specific than /trademark-sphere
         "can_view_roc_sphere": ("/roc-sphere",),
         "can_view_mis_report": ("/mis-report",),
         "compliance_mis_data": ("/mis",),

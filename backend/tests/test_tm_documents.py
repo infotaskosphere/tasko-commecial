@@ -310,6 +310,74 @@ def test_agent_details_come_from_the_format_only_for_its_own_agent_code(api):
     assert cfg["today"] and len(cfg["today"]) == 10
 
 
+def _staff(matrix=None, document=True):
+    perms = {"can_access_compliance": True, "can_view_trademark_sphere": True, "can_view_trademark_document": document}
+    if matrix is not None:
+        perms["governance_matrix"] = {"compliance.can_view_trademark_document": matrix}
+    return types.SimpleNamespace(id="u2", role="staff", company_id="C1", licensed_modules=["compliance"], permissions=perms, email="s@b", username="s")
+
+
+def test_trademark_document_is_its_own_row_in_the_permission_matrix():
+    from backend.modules.people_matrix.permissions.catalog import INCLUDED_PAGE_FLAGS, MODULE_HIERARCHY
+    page = next(p for p in MODULE_HIERARCHY["compliance"]["pages"] if p["flag"] == "can_view_trademark_document")
+    assert page["label"] == "Trademark Document" and page["actions"] == ["view", "edit", "export", "print"]
+    assert page["included"] and page["default_off"]                    # comes with the licence; each user is ticked by their admin
+    assert "can_view_trademark_document" in INCLUDED_PAGE_FLAGS["compliance"]
+    from backend.modules.people_matrix.models_users import UserPermissions
+    assert UserPermissions().can_view_trademark_document is False
+    assert tm.DOC_FLAG == page["flag"]
+
+
+def test_the_page_and_the_tab_are_two_ticks(api):
+    # Trademark Sphere without the Trademark Document tick: the tab stays closed, with a plain message
+    nodoc = _staff(document=False)
+    for call in (lambda: run(api.config(nodoc)), lambda: run(api.preview(body(), nodoc))):
+        with pytest.raises(HTTPException) as e:
+            call()
+        assert e.value.status_code == 403 and "Trademark Document" in e.value.detail and "Permission Matrix" in e.value.detail
+    assert run(api.config(_staff()))["agents"]                          # both ticks: open
+    assert run(api.config(USER))["agents"]                              # an admin always has it
+
+
+def test_the_permission_matrix_actions_are_honoured(api):
+    pages = [api.PageIn(key="affidavit-29", html="<p>AFFIDAVIT of <b>Sunrise</b></p>")]
+    agent = api.AgentIn(name="Mr. Ravi Shah", residence="1 A Road, Surat", office="2 B Road, Surat")
+    # ticked with no custom matrix: everything, as on every other Trademark Sphere tab
+    plain = _staff()
+    assert run(api.config(plain))["agents"] and run(api.save_agent("31000", agent, plain))["complete"]
+    assert run(api.generate(api.GenerateIn(pages=pages), "docx", plain)).status_code == 200
+    # "view" only: the tab and the preview open, nothing is downloaded and agent details are not changed
+    view_only = _staff(["view"])
+    assert run(api.config(view_only))["agents"] and run(api.preview(body(), view_only))["documents"]
+    with pytest.raises(HTTPException) as e:
+        run(api.generate(api.GenerateIn(pages=pages), "docx", view_only))
+    assert e.value.status_code == 403 and "download the documents" in e.value.detail and "Permission Matrix" in e.value.detail
+    with pytest.raises(HTTPException) as e:
+        run(api.save_agent("31000", agent, view_only))
+    assert e.value.status_code == 403 and "agent details" in e.value.detail
+    # each action is its own tick
+    assert run(api.generate(api.GenerateIn(pages=pages), "pdf", _staff(["view", "export"]))).status_code == 200
+    assert run(api.save_agent("31000", agent, _staff(["view", "edit"])))["complete"]
+    with pytest.raises(HTTPException):
+        run(api.generate(api.GenerateIn(pages=pages), "docx", _staff(["view", "edit"])))
+
+
+def test_the_licence_guard_treats_the_document_routes_as_their_own_page():
+    import backend.commercial_module_guard as g
+    base = "/api/trademark-sphere/documents"
+    # the guard turns the request into a Permission Matrix action: reading and the live preview are "view",
+    # the Word / PDF download is "export" and saving the agent details is "edit" — the same ones the routes check
+    assert g._required_action("GET", f"{base}/config") == "view"
+    assert g._required_action("POST", f"{base}/preview") == "view"
+    assert g._required_action("POST", f"{base}/download") == "export"
+    assert g._required_action("PUT", f"{base}/agents/25092") == "edit"
+    # the documents belong to the "Trademark Document" page (more specific than Trademark Sphere), the rest of the sphere does not
+    for path in ("config", "preview", "download", "agents/25092"):
+        assert g.feature_for_path(f"{base}/{path}") == ("compliance", "can_view_trademark_document")
+    assert g.feature_for_path("/api/trademark-sphere/drafting/grounds") == ("compliance", "can_view_trademark_sphere")
+    assert g._matches("/trademark-sphere/documents/config", g.MODULE_PREFIXES["compliance"])
+
+
 def test_a_firm_saves_its_agent_details_once(api):
     saved = run(api.save_agent("31000", api.AgentIn(name="Mr. Ravi Shah", residence="1 A Road, Surat", office="2 B Road, Surat"), USER))
     assert saved["complete"] is True

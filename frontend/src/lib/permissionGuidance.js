@@ -47,6 +47,7 @@ export const PAGE_GUIDANCE = {
   can_manage_compliance: 'Change compliance status, add/delete due dates and approve filings.',
   can_view_gst_reconciliation: 'GSTR-2A/2B vs books reconciliation. Give to the GST desk.',
   can_view_trademark_sphere: 'Trademark portfolio, deadlines and portal sync.',
+  can_view_trademark_document: 'Affidavit and Power of Attorney documents. Needs Trademark Sphere too. View opens the tab, Edit saves agent details, Export downloads Word / PDF, Print prints.',
   can_view_mis_report: 'Read MIS reports prepared for clients/management.',
   can_manage_mis_report: 'Create, edit, delete and upload MIS report data.',
   can_view_salary_slips: 'View generated salary slips — exposes colleague pay.',

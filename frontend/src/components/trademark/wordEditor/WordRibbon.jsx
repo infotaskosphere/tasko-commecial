@@ -1,6 +1,6 @@
 // The ribbon of the Trademark Document editor, laid out like Word's Home tab:
 // Clipboard · Font · Paragraph · Styles · Editing (+ Insert). It only draws buttons; WordEditor does the work.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowUpDown, Bold, CaseSensitive, ChevronDown, ClipboardPaste, Copy, Eraser,
   Highlighter, IndentDecrease, IndentIncrease, Italic, List, ListOrdered, Loader2, MousePointer2, PaintBucket, Paintbrush, Pilcrow, Redo2, Replace,
@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { BLOCK_STYLES, CASES, CHAR_STYLES, LINE_SPACINGS } from './styles';
 import { SIZES, FONT_GROUPS, stackFor } from './fonts';
+import { BULLET_FORMATS, NUMBER_FORMATS } from './lists';
 
 const NAVY = '#0D3B66';
 // Word's standard colour grid (first row: the usual standard colours)
@@ -34,7 +35,35 @@ function Btn({ title, on, onClick, children, className = '', disabled, wide }) {
   );
 }
 
-function Menu({ trigger, children, align = 'left', title, wide, keepOpen }) {
+/**
+ * A drop-down panel under its button. The ribbon scrolls sideways on a very narrow window, and a scrolling box would cut a
+ * panel that hangs below it, so the panel is placed with position:fixed under the button and closes when anything scrolls.
+ */
+function Popup({ anchor, onClose, width = 200, align = 'left', className = '', children, ...rest }) {
+  const box = useRef(null);
+  const [pos, setPos] = useState({ top: -9999, left: -9999 });
+  useLayoutEffect(() => {
+    const r = anchor.current?.getBoundingClientRect();
+    if (!r) return;
+    const left = align === 'right' ? r.right - width : r.left;
+    const h = box.current?.offsetHeight || 0;
+    // under the button; above it when the window is not tall enough below (the ribbon can sit near the bottom of the screen)
+    let top = r.bottom + 2;
+    if (top + h > window.innerHeight - 8) top = r.top - h - 2 >= 8 ? r.top - h - 2 : Math.max(8, window.innerHeight - h - 8);
+    setPos({ top, left: Math.max(8, Math.min(left, window.innerWidth - width - 8)) });
+  }, [anchor, width, align]);
+  useEffect(() => {
+    const born = Date.now();
+    // scrolling the list itself is fine, and so is the tail of the scroll that brought the button into view
+    const away = (e) => { if (e.type === 'scroll' && (box.current?.contains(e.target) || Date.now() - born < 400)) return; onClose(); };
+    window.addEventListener('resize', away);
+    window.addEventListener('scroll', away, true);
+    return () => { window.removeEventListener('resize', away); window.removeEventListener('scroll', away, true); };
+  }, [onClose]);
+  return <div ref={box} style={{ position: 'fixed', top: pos.top, left: pos.left }} className={`z-[60] ${className}`} {...rest}>{children}</div>;
+}
+
+function Menu({ trigger, children, align = 'left', title, wide, keepOpen, width = 190, anchorRef }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useOutside(ref, () => setOpen(false));
@@ -45,10 +74,10 @@ function Menu({ trigger, children, align = 'left', title, wide, keepOpen }) {
         {trigger}<ChevronDown className="w-3 h-3 opacity-70" />
       </button>
       {open && (
-        <div onMouseDown={keepOpen ? undefined : stop} onClick={keepOpen ? undefined : () => setOpen(false)} role="menu"
-          className={`absolute z-[60] top-full mt-0.5 min-w-[160px] whitespace-nowrap bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg py-1 ${align === 'right' ? 'right-0' : 'left-0'}`}>
+        <Popup anchor={anchorRef || ref} onClose={() => setOpen(false)} width={width} align={align} onMouseDown={keepOpen ? undefined : stop} onClick={keepOpen ? undefined : () => setOpen(false)} role="menu"
+          className="min-w-[160px] whitespace-nowrap bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg py-1">
           {typeof children === 'function' ? children(() => setOpen(false)) : children}
-        </div>
+        </Popup>
       )}
     </span>
   );
@@ -57,6 +86,41 @@ function Menu({ trigger, children, align = 'left', title, wide, keepOpen }) {
 const Item = ({ children, onClick, active }) => (
   <button type="button" role="menuitem" onClick={onClick} className={`block w-full text-left px-3 py-1.5 text-[12.5px] whitespace-nowrap hover:bg-slate-100 dark:hover:bg-slate-800 ${active ? 'font-bold text-[#0D3B66] dark:text-blue-300' : 'text-slate-700 dark:text-slate-200'}`}>{children}</button>
 );
+
+/** Bullets / Numbering: the button toggles the list, the arrow opens the library of number and bullet styles (like Word). */
+function ListButton({ kind, on, current, onToggle, onPick }) {
+  const numbered = kind === 'ol';
+  const formats = numbered ? NUMBER_FORMATS : BULLET_FORMATS;
+  const active = current || (numbered ? 'decimal' : 'disc');
+  const box = useRef(null);
+  return (
+    <span ref={box} className="inline-flex items-center" data-testid={numbered ? 'tm-numbering' : 'tm-bullets'}>
+      <Btn title={numbered ? 'Numbering' : 'Bullets'} on={on} onClick={onToggle} className="!w-[26px]">{numbered ? <ListOrdered className="w-4 h-4" /> : <List className="w-4 h-4" />}</Btn>
+      <Menu title={numbered ? 'Numbering library — choose 1. 2. 3., a) b) c), i. ii. iii. …' : 'Bullet library'} trigger={null} keepOpen width={258} anchorRef={box}>
+        {(close) => (
+          <div className="p-2 w-[258px]">
+            <div className="px-1 pb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">{numbered ? 'Numbering library' : 'Bullet library'}</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {formats.map((x) => (
+                <button key={x.id} type="button" title={x.label} aria-label={x.label} data-format={x.id} onMouseDown={stop} onClick={() => { onPick(x.id); close(); }}
+                  className={`border px-1.5 py-1 text-left hover:border-[#0D3B66] hover:bg-slate-50 dark:hover:bg-slate-800 ${active === x.id ? 'border-[#0D3B66] bg-[#DCE8F5] dark:bg-slate-800' : 'border-slate-300 dark:border-slate-600'}`}>
+                  {x.sample.map((m, i) => (
+                    <span key={i} className="flex items-center gap-1 text-[10.5px] leading-[15px] text-slate-700 dark:text-slate-200">
+                      <span className="w-[18px] text-right shrink-0">{m}</span><span className="h-[3px] flex-1 bg-slate-400/80" />
+                    </span>
+                  ))}
+                </button>
+              ))}
+            </div>
+            <button type="button" onMouseDown={stop} onClick={() => { onToggle(); close(); }} className="mt-2 block w-full text-left px-1 py-1 text-[12px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+              {on ? (numbered ? 'Remove numbering' : 'Remove bullets') : (numbered ? 'Start a numbered list' : 'Start a bulleted list')}
+            </button>
+          </div>
+        )}
+      </Menu>
+    </span>
+  );
+}
 
 function ColorButton({ icon: Icon, title, color, onPick, noneLabel }) {
   const [open, setOpen] = useState(false);
@@ -71,7 +135,7 @@ function ColorButton({ icon: Icon, title, color, onPick, noneLabel }) {
       <button type="button" title={`${title} — more colours`} aria-label={`${title} — more colours`} aria-expanded={open} onMouseDown={stop} onClick={() => setOpen((o) => !o)}
         className="inline-flex items-center justify-center w-3.5 h-[26px] border border-transparent hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"><ChevronDown className="w-3 h-3" /></button>
       {open && (
-        <div onMouseDown={stop} className="absolute z-[60] top-full mt-0.5 left-0 w-[188px] p-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg">
+        <Popup anchor={ref} onClose={() => setOpen(false)} width={188} onMouseDown={stop} className="w-[188px] p-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg">
           <button type="button" onClick={() => { onPick(''); setOpen(false); }} className="block w-full text-left text-[12px] px-1 py-1 mb-1 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200">{noneLabel}</button>
           <div className="grid grid-cols-12 gap-[2px]">
             {PALETTE.map((c) => <button key={c} type="button" title={c} aria-label={c} onClick={() => { onPick(c); setOpen(false); }} className="w-3.5 h-3.5 border border-slate-300" style={{ background: c }} />)}
@@ -79,7 +143,7 @@ function ColorButton({ icon: Icon, title, color, onPick, noneLabel }) {
           <label className="mt-2 flex items-center gap-2 text-[12px] text-slate-700 dark:text-slate-200">More colours…
             <input type="color" value={color || '#000000'} onChange={(e) => onPick(e.target.value)} className="w-6 h-6 p-0 border-0 bg-transparent" />
           </label>
-        </div>
+        </Popup>
       )}
     </span>
   );
@@ -101,7 +165,7 @@ function FontPicker({ current, extra, recent, loading, canLoadAll, onLoadAll, on
         <button type="button" aria-label="Show fonts" onMouseDown={stop} onClick={() => setOpen((o) => !o)} className="px-1 text-slate-600"><ChevronDown className="w-3 h-3" /></button>
       </div>
       {open && (
-        <div onMouseDown={stop} className="absolute z-[60] top-full mt-0.5 left-0 w-[260px] max-h-[320px] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg">
+        <Popup anchor={ref} onClose={() => setOpen(false)} width={260} onMouseDown={stop} className="w-[260px] max-h-[320px] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg">
           {q.trim() && !FONT_GROUPS.some((g) => g.fonts.some((f) => f.toLowerCase() === q.toLowerCase())) && (
             <button type="button" onClick={() => { onPick(q.trim()); setOpen(false); }} className="block w-full text-left px-3 py-1.5 text-[12.5px] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200">Use “{q.trim()}”</button>
           )}
@@ -118,7 +182,7 @@ function FontPicker({ current, extra, recent, loading, canLoadAll, onLoadAll, on
               {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}Load every font on this computer…
             </button>
           )}
-        </div>
+        </Popup>
       )}
     </span>
   );
@@ -143,9 +207,9 @@ function SizeBox({ value, onPick }) {
         <button type="button" aria-label="Show sizes" onMouseDown={stop} onClick={() => setOpen((o) => !o)} className="px-0.5 text-slate-600"><ChevronDown className="w-3 h-3" /></button>
       </div>
       {open && (
-        <div onMouseDown={stop} className="absolute z-[60] top-full mt-0.5 left-0 w-[64px] max-h-[260px] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg">
+        <Popup anchor={ref} onClose={() => setOpen(false)} width={64} onMouseDown={stop} className="w-[64px] max-h-[260px] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 shadow-lg">
           {SIZES.map((s) => <button key={s} type="button" onClick={() => { onPick(s); setOpen(false); }} className={`block w-full text-left px-3 py-1 text-[12.5px] hover:bg-slate-100 dark:hover:bg-slate-800 ${s === value ? 'font-bold' : ''} text-slate-800 dark:text-slate-100`}>{s}</button>)}
-        </div>
+        </Popup>
       )}
     </span>
   );
@@ -201,8 +265,8 @@ export default function WordRibbon({ fmt, act, painter, marks, fonts }) {
 
       <Group label="Paragraph">
         <Row>
-          <Btn title="Bullets" on={f.ul} onClick={() => act.cmd('insertUnorderedList')}><List className="w-4 h-4" /></Btn>
-          <Btn title="Numbering" on={f.ol} onClick={() => act.cmd('insertOrderedList')}><ListOrdered className="w-4 h-4" /></Btn>
+          <ListButton kind="ul" on={f.ul} current={f.ul ? f.listFormat : ''} onToggle={() => act.cmd('insertUnorderedList')} onPick={(id) => act.listFormat('ul', id)} />
+          <ListButton kind="ol" on={f.ol} current={f.ol ? f.listFormat : ''} onToggle={() => act.cmd('insertOrderedList')} onPick={(id) => act.listFormat('ol', id)} />
           <Btn title="Decrease indent" onClick={() => act.cmd('outdent')}><IndentDecrease className="w-4 h-4" /></Btn>
           <Btn title="Increase indent" onClick={() => act.cmd('indent')}><IndentIncrease className="w-4 h-4" /></Btn>
           <Btn title="Show / hide paragraph marks" on={marks} onClick={act.marks}><Pilcrow className="w-4 h-4" /></Btn>

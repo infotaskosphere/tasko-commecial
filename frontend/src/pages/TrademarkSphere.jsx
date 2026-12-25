@@ -1879,12 +1879,14 @@ function ReportSkeleton({ T }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function TrademarkSphere() {
   const [tmParams, setTmParams] = useSearchParams();
+  const { user } = useAuth();
+  // The Trademark Document tab is its own tick in the Permission Matrix (CompliGenie → Trademark Document); an admin always has it.
+  const canDocument = String(user?.role || '').toLowerCase() === 'admin' || user?.permissions?.can_view_trademark_document === true;
   // ?tab= is a service of Trademark Agent, or one of the other two parts: "search" (Search & Report) / "document" (Trademark Document)
-  const tsTab = (TM_TABS.some((t) => t.id === tmParams.get('tab')) || TM_PAGES.includes(tmParams.get('tab')) || ['search', 'document'].includes(tmParams.get('tab'))) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
+  const tsTab = (TM_TABS.some((t) => t.id === tmParams.get('tab')) || TM_PAGES.includes(tmParams.get('tab')) || ['search', ...(canDocument ? ['document'] : [])].includes(tmParams.get('tab'))) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
   const setTsTab = (id) => setTmParams((p) => { const n = new URLSearchParams(p); n.set('tab', id); return n; }, { replace: true });
   const isDark = useDark();
   const T = useTokens(isDark);
-  const { user } = useAuth();
 
   const [report, setReport]             = useState(null);
   const [activeId, setActiveId]         = useState(null);
@@ -2052,7 +2054,7 @@ export default function TrademarkSphere() {
                 ? "Prepare the Affidavit and Power of Attorney from a few details, then download Word or PDF"
                 : <>Your firm's agent portfolio, look-alike marks and journal alerts · <TradeMarxAttribution className="text-white" /></>}
           />
-          <TrademarkWorkspace tab={tsTab} onTab={setTsTab}>
+          <TrademarkWorkspace tab={tsTab} onTab={setTsTab} canDocument={canDocument}>
           <>
           {report && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>

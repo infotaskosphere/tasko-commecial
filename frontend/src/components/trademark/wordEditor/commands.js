@@ -7,6 +7,8 @@ const LEAF_BLOCKS = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, div, td, th';
 const BLOCKS = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, div, td, th, ul, ol, table, tr';
 
 export const exec = (cmd, value = null) => document.execCommand(cmd, false, value);
+/** Edits made straight on the page (not through the browser's editing engine) must still count as an edit, so they are kept with the draft. */
+const commit = (root) => root.dispatchEvent(new Event('input', { bubbles: true }));
 const css = () => exec('styleWithCSS', true);
 
 export function getRange(root) {
@@ -127,10 +129,12 @@ export function setAlign(kind) {
 
 export function setLineSpacing(root, n) {
   blocksIn(root, getRange(root)).forEach((b) => { b.style.lineHeight = String(n); });
+  commit(root);
 }
 
 export function setShading(root, color) {
   blocksIn(root, getRange(root)).forEach((b) => { b.style.backgroundColor = color || ''; });
+  commit(root);
 }
 
 export function toggleBorders(root) {
@@ -140,6 +144,7 @@ export function toggleBorders(root) {
     b.style.border = all ? '' : '1px solid #000000';
     b.style.padding = all ? '' : '2px 4px';
   });
+  commit(root);
 }
 
 export function applyBlockStyle(root, spec) {
@@ -148,6 +153,23 @@ export function applyBlockStyle(root, spec) {
     // words already sized or coloured by hand would hide the style, so the style wins
     b.querySelectorAll('span').forEach((s) => { s.style.fontSize = ''; s.style.color = ''; s.style.letterSpacing = ''; if (spec.css.fontWeight === '') s.style.fontWeight = ''; });
   });
+  commit(root);
+}
+
+/** Choose the number / bullet style of the list(s) the selection is in — making it a list first when it is not one yet. */
+export function setListFormat(root, kind, id) {
+  const tag = kind === 'ol' ? 'OL' : 'UL';
+  const cmd = kind === 'ol' ? 'insertOrderedList' : 'insertUnorderedList';
+  exec('styleWithCSS', false);
+  const inRightList = () => { let n = window.getSelection()?.anchorNode; while (n && n !== root) { if (n.nodeType === 1 && n.tagName === tag) return true; n = n.parentNode; } return false; };
+  if (!inRightList()) exec(cmd);                    // not a list (or the other kind): make it one
+  const range = getRange(root);
+  if (!range) return false;
+  const hit = [...root.querySelectorAll(tag.toLowerCase())].filter((l) => range.intersectsNode(l));
+  const lists = hit.filter((l) => !hit.some((o) => o !== l && l.contains(o)));       // the innermost ones, not the lists around them
+  lists.forEach((l) => { l.style.listStyleType = id || ''; });
+  commit(root);
+  return lists.length > 0;
 }
 
 export function insertTable(rows, cols) {
@@ -247,6 +269,7 @@ export function readFormat(root) {
     bold: q('bold'), italic: q('italic'), underline: q('underline'), strike: q('strikeThrough'), sub: q('subscript'), sup: q('superscript'),
     align: q('justifyCenter') ? 'center' : q('justifyRight') ? 'right' : q('justifyFull') ? 'justify' : 'left',
     ul: q('insertUnorderedList'), ol: q('insertOrderedList'),
+    listFormat: (n.closest('ol,ul') && n.closest('ol,ul').style.listStyleType) || '',
     line: Math.round((parseFloat(bs.lineHeight) / parseFloat(bs.fontSize) || 1.15) * 100) / 100,
   };
 }

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.tm_doc_render import PageOptions, fonts_substituted, make_docx, make_pdf, parse_pages
+from backend.governance_core import has_action_access, has_page_access
 from backend.trademark_portfolio import _need_view
 
 logger = logging.getLogger(__name__)
@@ -412,9 +413,31 @@ async def _agent_for(code: str) -> Optional[Dict[str, Any]]:
 
 # ── routes ─────────────────────────────────────────────────────────────────────
 
+# ── permissions ────────────────────────────────────────────────────────────────
+# Two ticks in the Permission Matrix (CompliGenie): "Trademark Sphere" for the page and "Trademark Document" for this tab.
+# The matrix's own actions of the "Trademark Document" row are honoured, so an admin can let someone open the tab
+# without letting them download or change things:
+#   view   → open the tab, see the preview          edit   → save the firm's agent details
+#   export → download Word / PDF                    print  → print (the button is hidden without it)
+DOC_FLAG = "can_view_trademark_document"
+_ACTION_WORDS = {"edit": "save the agent details", "export": "download the documents"}
+
+
+def _need(user: User, action: str = "view") -> None:
+    _need_view(user)                                            # the Trademark Sphere page
+    if getattr(user, "role", None) == "admin":                  # an admin always has everything, as everywhere in Trademark Sphere
+        return
+    if not has_page_access(user, "compliance", DOC_FLAG):
+        raise HTTPException(403, "You don't have access to Trademark Document. "
+                                 "Ask your admin to tick \"Trademark Document\" for you in the Permission Matrix.")
+    if action != "view" and not has_action_access(user, "compliance", DOC_FLAG, action):
+        raise HTTPException(403, f"You can open Trademark Document but not {_ACTION_WORDS.get(action, action)}. "
+                                 f"Ask your admin to tick \"{action.title()}\" for Trademark Document in the Permission Matrix.")
+
+
 @router.get("/config")
 async def config(user: User = Depends(get_current_user)):
-    _need_view(user)
+    _need(user, "view")
     saved = await _saved_profiles()
     agents = []
     async for a in db.tm_agents.find({}):
@@ -431,7 +454,7 @@ async def config(user: User = Depends(get_current_user)):
 
 @router.put("/agents/{code}")
 async def save_agent(code: str, body: AgentIn, user: User = Depends(get_current_user)):
-    _need_view(user)
+    _need(user, "edit")
     code = _text(code)
     if not re.fullmatch(r"[A-Za-z0-9-]{1,20}", code):
         raise HTTPException(400, "Enter the agent code as it appears on the Trade Marks Registry.")
@@ -453,16 +476,16 @@ class GenerateIn(BaseModel):
 
 @router.post("/preview")
 async def preview(body: DocIn, user: User = Depends(get_current_user)):
-    _need_view(user)
+    _need(user, "view")
     agent = await _agent_for(body.agent_code)
     docs = build_documents(body, agent)
     return {"documents": [{"key": d["key"], "title": d["title"], "html": to_html(d)} for d in docs], "missing": missing_details(body, agent)}
 
 
-@router.post("/generate")
+@router.post("/download")
 async def generate(body: GenerateIn, format: str = Query("docx", pattern="^(docx|pdf)$"), user: User = Depends(get_current_user)):
     """Write the pages exactly as they are in the editor (including the person's own formatting) to Word or PDF."""
-    _need_view(user)
+    _need(user, "export")
     pages = [p.html for p in body.pages if _text(re.sub(r"<[^>]*>", " ", p.html))]
     if not pages:
         raise HTTPException(422, "There is nothing to download yet. Fill in the details on the left first.")
