@@ -1633,7 +1633,7 @@ async def _load_statements(company_id: str, lower: str, upper: str, tax_rate: fl
     acct_q = _book_filter(company_id)
     accounts = await db.chart_of_accounts.find(acct_q, {"_id": 0}).to_list(20000)
     line_q = {**_book_filter(company_id), "entry_date": {"$lte": upper}}
-    lines = await db.journal_lines.find(line_q, {"_id": 0}).to_list(500000)
+    lines = await journal_lines(db, line_q)
     assets = await db.fixed_assets.find(acct_q, {"_id": 0}).to_list(5000)
     return build_statements(accounts, lines, assets, lower, upper, tax_rate=tax_rate)
 

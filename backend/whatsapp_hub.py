@@ -1303,6 +1303,22 @@ async def hub_contact_names(request: Request):
 
 # ── Webhook: bulk history sync ───────────────────────────────────────────────
 
+def _utc(value: Any) -> Optional[datetime]:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _chat_unchanged(saved: Optional[Dict[str, Any]], chat: Dict[str, Any], name: str, session_id: str) -> bool:
+    """True when saving this chat from a sync would change nothing."""
+    if not saved or saved.get("display_name") != name or saved.get("phone") != chat["phone"]:
+        return False
+    if saved.get("is_group") != chat["is_group"] or saved.get("session_id") != session_id:
+        return False
+    last = _utc(saved.get("last_message_at"))
+    return not chat["timed"] or (last is not None and last >= chat["last_at"])
+
+
 @router.post("/webhook/bulk-sync")
 async def hub_bulk_sync(request: Request):
     """Chats and message history pushed by the bridge after a number connects or on Force Sync.
@@ -1339,23 +1355,29 @@ async def hub_bulk_sync(request: Request):
         entry = {
             "jid": jid, "is_group": bool(c.get("is_group")) or jid.endswith("@g.us"),
             "phone": c.get("phone") or jid.split("@")[0], "name": c.get("display_name"),
-            "last_at": last_at or datetime.now(timezone.utc),
+            "last_at": last_at or datetime.now(timezone.utc), "timed": last_at is not None,
         }
         # The same chat can be listed twice (a phone number and its hidden id); merge so two writes never race for one chat.
         prev = seen_contacts.get(jid)
         if prev:
             prev["name"] = entry["name"] or prev["name"]
             prev["last_at"] = max(prev["last_at"], entry["last_at"])
+            prev["timed"] = prev["timed"] or entry["timed"]
             continue
         seen_contacts[jid] = entry
         parsed.append(entry)
 
     # Names already saved, for every jid in this push, in a few queries instead of one per contact.
     names: Dict[str, Optional[str]] = {}
+    saved: Dict[str, Dict[str, Any]] = {}
     contact_jids = list({p["jid"] for p in parsed})
     for part in chunks(contact_jids, 500):
-        for d in await db["whatsapp_hub_contacts"].find({"jid": {"$in": part}}, {"_id": 0, "jid": 1, "display_name": 1}).to_list(len(part) + 5):
+        for d in await db["whatsapp_hub_contacts"].find(
+                {"jid": {"$in": part}},
+                {"_id": 0, "jid": 1, "display_name": 1, "phone": 1, "is_group": 1, "session_id": 1,
+                 "last_message_at": 1}).to_list(len(part) + 5):
             names[d["jid"]] = d.get("display_name")
+            saved[d["jid"]] = d
 
     contact_ops = []
     for p in parsed:
@@ -1365,6 +1387,10 @@ async def hub_bulk_sync(request: Request):
         else:
             display_name = _better_name(p["name"], existing_name, p["phone"])
         names[p["jid"]] = display_name
+        # The bridge sends its whole list again after every reconnect. Writing the unchanged chats one by one used
+        # up the database's allowance and slowed every screen.
+        if _chat_unchanged(saved.get(p["jid"]), p, display_name, session_id):
+            continue
         # $set (not $setOnInsert) for display_name so contacts get their real name on every sync; the merge above makes
         # sure this can only ever upgrade a name, never replace a real one with a worse value.
         contact_ops.append(db["whatsapp_hub_contacts"].update_one(
@@ -1374,7 +1400,7 @@ async def hub_bulk_sync(request: Request):
              "$setOnInsert": {"unread_count": 0},
              "$max":         {"last_message_at": p["last_at"]}},
             upsert=True))
-    contacts_upserted = len(contact_ops)
+    contacts_upserted = len(parsed)
     await gather_limited(contact_ops, 24, "chat saves")
 
     # ── messages ──

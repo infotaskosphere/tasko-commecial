@@ -11,6 +11,4 @@ def test_lines_are_picked_as_the_database_would():
 
 
 def test_unusual_queries_go_to_the_database():
-    assert _picker({"account_id": {"$in": ["a"]}}) is None
-    assert _picker({"company_id": {"$in": ["c", "d"]}}) is None
     assert _picker({"company_id": "c", "debit": {"$gt": 0}}) is None

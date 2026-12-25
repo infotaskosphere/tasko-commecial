@@ -15,8 +15,8 @@ def _picker(query: dict):
     """A test for one line, or None when the query asks for something this module does not understand."""
     tests = []
     for field, want in query.items():
-        if field == "company_id" and isinstance(want, str) and want:
-            continue
+        if field == "company_id":
+            continue                    # already applied by the shared read
         if field == "account_id" and isinstance(want, dict) and set(want) == {"$in"}:
             wanted = set(want["$in"])
             tests.append(lambda line, wanted=wanted: line.get("account_id") in wanted)
@@ -27,14 +27,13 @@ def _picker(query: dict):
                              and _RANGE[op](line["entry_date"], limit))
         else:
             return None
-    if not (isinstance(query.get("company_id"), str) and query["company_id"]):
-        return None
     return lambda line: all(test(line) for test in tests)
 
 
 async def journal_lines(db, query: dict) -> list:
     pick = _picker(query)
-    if pick is None:                    # "All companies" and anything unusual: ask the database as before
+    if pick is None:                    # anything unusual: ask the database as before
         return await read_cache.rows(db, "journal_lines", query, {"_id": 0})
-    book = await read_cache.rows(db, "journal_lines", {"company_id": query["company_id"]}, {"_id": 0})
+    base = {"company_id": query["company_id"]} if "company_id" in query else {}
+    book = await read_cache.rows(db, "journal_lines", base, {"_id": 0})
     return [line for line in book if pick(line)]
