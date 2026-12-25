@@ -25,7 +25,9 @@ const PAGE_CSS = `
 .tm-page hr[data-pb]::after{content:'Page break';position:absolute;left:50%;top:-9px;transform:translateX(-50%);background:#fff;color:#64748b;font:11px Arial,sans-serif;padding:0 8px}
 .tm-page ::selection{background:#b3d4fc}
 .tm-marks p::after,.tm-marks li::after,.tm-marks h1::after,.tm-marks h2::after,.tm-marks h3::after,.tm-marks blockquote::after{content:'¶';color:#94a3b8;font-family:Arial,sans-serif;font-weight:400;font-style:normal}
+@media (max-width:1599px){.tmw-ribbon .tmw-label{display:none}}
 @media (max-width:1100px){.tmw-ribbon .tmw-group{padding-left:4px;padding-right:4px}}
+.tmw-ribbon{scrollbar-width:thin}
 `;
 
 const makeStyle = (options, zoomPx) => {

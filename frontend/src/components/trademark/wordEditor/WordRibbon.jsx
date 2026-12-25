@@ -153,8 +153,8 @@ function SizeBox({ value, onPick }) {
 
 function Group({ label, children, className = '' }) {
   return (
-    <div className={`tmw-group flex flex-col justify-between px-2 border-r border-slate-300 dark:border-slate-600 last:border-r-0 ${className}`}>
-      <div className="flex-1 flex flex-col justify-center gap-0.5">{children}</div>
+    <div className={`tmw-group shrink-0 flex flex-col justify-between px-2 border-r border-slate-300 dark:border-slate-600 last:border-r-0 ${className}`}>
+      <div className="flex-1 min-w-0 flex flex-col justify-center gap-0.5">{children}</div>
       <div className="text-center text-[10.5px] text-slate-500 dark:text-slate-400 pt-0.5">{label}</div>
     </div>
   );
@@ -166,14 +166,14 @@ export default function WordRibbon({ fmt, act, painter, marks, fonts }) {
   const [tbl, setTbl] = useState({ r: 3, c: 2 });
   const lineLabel = useMemo(() => (f.line ? String(f.line) : ''), [f.line]);
   return (
-    <div role="toolbar" aria-label="Formatting" className="tmw-ribbon flex flex-wrap items-stretch bg-slate-50 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-600 py-1 min-h-[88px]">
+    <div role="toolbar" aria-label="Formatting" className="tmw-ribbon flex flex-nowrap items-stretch overflow-x-auto bg-slate-50 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-600 py-1 min-h-[88px]">
       <Group label="Clipboard">
         <Row>
           <Btn title="Paste (plain text)" wide onClick={act.paste} className="flex-col !h-[56px] !w-[54px]"><ClipboardPaste className="w-6 h-6" style={{ color: NAVY }} /><span>Paste</span></Btn>
           <div className="flex flex-col">
-            <Btn title="Cut" wide onClick={() => act.cmd('cut')}><Scissors className="w-3.5 h-3.5" /><span>Cut</span></Btn>
-            <Btn title="Copy" wide onClick={() => act.cmd('copy')}><Copy className="w-3.5 h-3.5" /><span>Copy</span></Btn>
-            <Btn title="Format Painter — copy the look of the selected text, then select the text to apply it to" wide on={painter} onClick={act.painter}><Paintbrush className="w-3.5 h-3.5" /><span>Format Painter</span></Btn>
+            <Btn title="Cut" wide onClick={() => act.cmd('cut')}><Scissors className="w-3.5 h-3.5" /><span className="tmw-label">Cut</span></Btn>
+            <Btn title="Copy" wide onClick={() => act.cmd('copy')}><Copy className="w-3.5 h-3.5" /><span className="tmw-label">Copy</span></Btn>
+            <Btn title="Format Painter — copy the look of the selected text, then select the text to apply it to" wide on={painter} onClick={act.painter}><Paintbrush className="w-3.5 h-3.5" /><span className="tmw-label">Format Painter</span></Btn>
           </div>
         </Row>
       </Group>
@@ -220,7 +220,7 @@ export default function WordRibbon({ fmt, act, painter, marks, fonts }) {
         </Row>
       </Group>
 
-      <Group label="Styles" className="max-w-[470px]">
+      <Group label="Styles" className="!shrink flex-1 min-w-[150px] max-w-[640px]">
         <div className="flex gap-1 overflow-x-auto pb-1" role="listbox" aria-label="Styles">
           {BLOCK_STYLES.map((s) => (
             <button key={s.id} type="button" onMouseDown={stop} onClick={() => act.blockStyle(s)} title={s.label}
@@ -259,9 +259,9 @@ export default function WordRibbon({ fmt, act, painter, marks, fonts }) {
       </Group>
 
       <Group label="Editing">
-        <Btn title="Find (Ctrl+F)" wide onClick={() => act.find(false)} className="!justify-start"><Search className="w-3.5 h-3.5" /><span>Find</span></Btn>
-        <Btn title="Replace (Ctrl+H)" wide onClick={() => act.find(true)} className="!justify-start"><Replace className="w-3.5 h-3.5" /><span>Replace</span></Btn>
-        <Btn title="Select all (Ctrl+A)" wide onClick={() => act.cmd('selectAll')} className="!justify-start"><MousePointer2 className="w-3.5 h-3.5" /><span>Select</span></Btn>
+        <Btn title="Find (Ctrl+F)" wide onClick={() => act.find(false)} className="!justify-start"><Search className="w-3.5 h-3.5" /><span className="tmw-label">Find</span></Btn>
+        <Btn title="Replace (Ctrl+H)" wide onClick={() => act.find(true)} className="!justify-start"><Replace className="w-3.5 h-3.5" /><span className="tmw-label">Replace</span></Btn>
+        <Btn title="Select all (Ctrl+A)" wide onClick={() => act.cmd('selectAll')} className="!justify-start"><MousePointer2 className="w-3.5 h-3.5" /><span className="tmw-label">Select</span></Btn>
       </Group>
     </div>
   );
