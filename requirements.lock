@@ -280,7 +280,7 @@ pyparsing==3.1.2
     # via
     #   -r requirements.txt
     #   httplib2
-pypdf==6.21.4
+pypdf==7.4.2
     # via -r requirements.txt
 pypdfium2==5.14.0
     # via pdfplumber
