@@ -1879,7 +1879,8 @@ function ReportSkeleton({ T }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function TrademarkSphere() {
   const [tmParams, setTmParams] = useSearchParams();
-  const tsTab = (TM_TABS.some((t) => t.id === tmParams.get('tab')) || TM_PAGES.includes(tmParams.get('tab'))) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
+  // ?tab= is a service of Trademark Agent, or one of the other two parts: "search" (Search & Report) / "document" (Trademark Document)
+  const tsTab = (TM_TABS.some((t) => t.id === tmParams.get('tab')) || TM_PAGES.includes(tmParams.get('tab')) || ['search', 'document'].includes(tmParams.get('tab'))) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
   const setTsTab = (id) => setTmParams((p) => { const n = new URLSearchParams(p); n.set('tab', id); return n; }, { replace: true });
   const isDark = useDark();
   const T = useTokens(isDark);
@@ -2047,12 +2048,9 @@ export default function TrademarkSphere() {
             title="Trademark Sphere"
             subtitle={tsTab === 'search'
               ? "Search trademark classes, see verdicts and build ready-to-share reports · data: quickcompany.in"
-              : <>Your firm's agent portfolio, look-alike marks and journal alerts · <TradeMarxAttribution className="text-white" /></>}
-            actions={[
-              <button key="refresh" type="button" onClick={() => window.location.reload()} className="inline-flex items-center gap-2">
-                <RefreshCw size={15} /> Refresh
-              </button>,
-            ]}
+              : tsTab === 'document'
+                ? "Prepare the Affidavit and Power of Attorney from a few details, then download Word or PDF"
+                : <>Your firm's agent portfolio, look-alike marks and journal alerts · <TradeMarxAttribution className="text-white" /></>}
           />
           <TrademarkWorkspace tab={tsTab} onTab={setTsTab}>
           <>

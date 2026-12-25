@@ -61,7 +61,7 @@ TENANT_COLLECTIONS = {
     # Compliance & Filings
     "compliances", "compliance_records", "compliance_masters", "compliance_assignments",
     "compliance_comments", "trademark_sphere", "trademark_sphere_reminders",
-    "tm_agents", "tm_lookalikes", "tm_journal_hits", "tm_portfolio_settings", "tm_hearings", "tm_deadlines", "tm_client_settings", "tm_boards", "tm_cards", "tm_drafts", "tm_reminders", "tm_task_links",
+    "tm_agents", "tm_lookalikes", "tm_journal_hits", "tm_portfolio_settings", "tm_hearings", "tm_deadlines", "tm_client_settings", "tm_boards", "tm_cards", "tm_drafts", "tm_reminders", "tm_task_links", "tm_doc_settings",
     "trademark_qc_reports", "trademark_qc_branding", "roc_companies", "roc_documents",
     "databridge_documents", "databridge_files", "databridge_statements", "databridge_bank_lines", "databridge_batches",
     "databridge_rules", "databridge_settings", "databridge_ledgers", "databridge_clients",

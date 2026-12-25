@@ -46,3 +46,10 @@ html.dark body :is(#root#root#root, [role="dialog"]) :is([role="tablist"]:not([a
 
 /* an action button that sits in a tab row keeps its own colour */
 html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs > button[data-tab-action] { background: #059669 !important; color: #fff !important; }
+
+/* Compact tabs (a little shorter than the standard row): add "onx-tabs-compact" next to "onx-tabs" */
+html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs-compact.onx-tabs-compact { gap: 3px !important; padding: 3px !important; }
+html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs-compact.onx-tabs-compact > :is(button, a, [role="tab"]) {
+  min-height: 30px !important; padding: 4px 12px !important; gap: 6px !important; font-size: 12.5px !important; line-height: 1.2 !important;
+}
+html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs-compact.onx-tabs-fill > :is(button, a, [role="tab"]) { padding: 4px 4px !important; }

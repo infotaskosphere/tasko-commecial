@@ -1,12 +1,13 @@
-// Trademark Sphere workspace — the firm's TM agent portfolio, look-alike marks, journal watch,
-// and (as the last tab) the existing name search and reports tool passed in as children.
+// Trademark Sphere workspace, in three parts: Trademark Agent (the firm's TM agent portfolio, look-alike marks, journal watch
+// and every other service), Trademark Search & Report (the existing name search and reports tool, passed in as children)
+// and Trademark Document (Affidavit and Power of Attorney, prepared from a few details).
 //
 // Agent codes are firm-wide. Anyone with Trademark Sphere sees everything here; adding codes, syncing,
 // uploading lists and running checks needs "Trademark Sphere — Agent codes and syncs" (can_manage_tm_agents).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgeCheck, BarChart3, Briefcase, Check, KanbanSquare, CalendarDays, CheckCircle2, Copy as CopyIcon, ExternalLink, Eye, EyeOff, FileSpreadsheet, Gavel, IdCard, KeyRound, Loader2, Newspaper,
-  Pencil, Plus, RefreshCw, Share2, ListChecks, CheckSquare, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, Wrench, X,
+  FileText, Pencil, Plus, RefreshCw, Share2, ListChecks, CheckSquare, Search, ShieldAlert, Sparkles, Trash2, Upload, Users, Wrench, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
@@ -17,6 +18,7 @@ import AnalyticsTab from './AnalyticsTab';
 import BoardTab from './BoardTab';
 import ClientsTab from './ClientsTab';
 import ToolsTab from './ToolsTab';
+import DocumentTab from './DocumentTab';
 import { IconBtn, ShareModal, TaskModal, useTaskGate } from './ShareTaskModals';
 import { PageStatCards } from '@/components/layout/PageHeader';
 import { extractApplicationNumbers, parseApplicationSheet, statusTone } from '@/lib/trademarkPortfolio';
@@ -25,12 +27,20 @@ const BLUE = '#1F6FB2';
 const BASE = '/trademark-sphere/portfolio';
 const err = (e, fallback) => e?.response?.data?.detail || fallback;
 
+/** The three parts of the page. Every service of the agent portfolio lives under "agent"; "search" and "document" are their own parts. */
+export const TM_SECTIONS = [
+  { id: 'agent', label: 'Trademark Agent', icon: IdCard },
+  { id: 'search', label: 'Trademark Search & Report', icon: Search },
+  { id: 'document', label: 'Trademark Document', icon: FileText },
+];
+export const sectionOf = (tab) => (tab === 'search' ? 'search' : tab === 'document' ? 'document' : 'agent');
+
+/** The services inside Trademark Agent (the open one is the page's ?tab=). */
 export const TM_TABS = [
   { id: 'portfolio', label: 'My portfolio', icon: Briefcase },
   { id: 'lookalikes', label: 'Look-alike marks', icon: CopyIcon },
   { id: 'journal', label: 'Journal watch', icon: Newspaper },
   { id: 'hearings', label: 'Hearings & oppositions', icon: Gavel },
-  { id: 'search', label: 'Search and reports', icon: Search },
   { id: 'drafting', label: 'AI drafting', icon: Sparkles },
   { id: 'calendar', label: 'Renewals & calendar', icon: CalendarDays },
   { id: 'board', label: 'Task board', icon: KanbanSquare },
@@ -1048,6 +1058,10 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
   const [reloadKey, setReloadKey] = useState(0);
   const [jump, setJump] = useState(null);       // {value, n}: a status card was clicked
   const goStatus = (value) => { setJump({ value, n: Date.now() }); onTab('portfolio'); };
+  const section = sectionOf(tab);
+  const lastAgentTab = useRef('portfolio');                 // coming back to Trademark Agent reopens the service you were on
+  if (section === 'agent') lastAgentTab.current = tab;
+  const goSection = (id) => onTab(id === 'agent' ? lastAgentTab.current : id);
 
   const loadOverview = useCallback(async () => {
     try { const { data } = await api.get(`${BASE}/overview`); setOverview(data); } catch { /* the page still offers search */ }
@@ -1098,8 +1112,19 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
 
   return (
     <div className="space-y-3 mb-4">
-      {overview && <PageStatCards stats={stats} />}
-      {overview?.status_counts?.length > 0 && (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="tablist" aria-label="Trademark Sphere parts" className="onx-tabs onx-tabs-compact" data-testid="tm-sections">
+          {TM_SECTIONS.map((x) => (
+            <button key={x.id} type="button" role="tab" aria-selected={section === x.id} aria-current={section === x.id ? 'page' : undefined} onClick={() => goSection(x.id)}>
+              <x.icon className="w-3.5 h-3.5 shrink-0" /><span>{x.label}</span>
+            </button>
+          ))}
+        </div>
+        <button type="button" onClick={() => window.location.reload()} className={t.btn} title="Reload this page"><RefreshCw className="w-3.5 h-3.5" />Refresh</button>
+      </div>
+
+      {section === 'agent' && overview && <PageStatCards stats={stats} />}
+      {section === 'agent' && overview?.status_counts?.length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2" data-testid="status-cards">
           {overview.status_counts.map((x) => (
             <button key={x.label} type="button" onClick={() => goStatus(x.label)} title={`Show ${x.label} (${x.count})`}
@@ -1111,27 +1136,21 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
         </div>
       )}
 
-      <nav className={`border overflow-hidden ${t.card}`} aria-label="Trademark Sphere sections" data-testid="tm-tabs">
-        {[TM_TABS.slice(0, Math.ceil(TM_TABS.length / 2)), TM_TABS.slice(Math.ceil(TM_TABS.length / 2))].map((row, ri) => (
-          <div key={ri} className={`flex ${ri === 0 ? `border-b ${t.line}` : ''}`}>
-            {row.map((x) => {
+      {section === 'agent' && (
+        <>
+          <div role="tablist" aria-label="Trademark Agent services" className="onx-tabs onx-tabs-compact" data-testid="tm-tabs">
+            {TM_TABS.map((x) => {
               const on = x.id === tab;
               const badge = x.id === 'lookalikes' ? s.lookalikes_new : x.id === 'journal' ? s.journal_new : x.id === 'hearings' ? s.hearings_new : 0;
               return (
-                <button key={x.id} type="button" aria-current={on ? 'page' : undefined} onClick={() => onTab(x.id)}
-                  className={`flex-auto min-w-0 flex items-center justify-center gap-1.5 h-8 px-2 text-[13px] font-semibold whitespace-nowrap border-r last:border-r-0 ${t.line} ${on ? 'text-white' : t.dark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-50'}`}
-                  style={on ? { background: '#0D3B66' } : undefined}>
-                  <x.icon className="w-3.5 h-3.5 shrink-0" /><span className="truncate">{x.label}</span>
+                <button key={x.id} type="button" role="tab" aria-selected={on} aria-current={on ? 'page' : undefined} onClick={() => onTab(x.id)}>
+                  <x.icon className="w-3.5 h-3.5 shrink-0" /><span>{x.label}</span>
                   {badge ? <span className="px-1.5 text-[11px] bg-red-600 text-white">{badge}</span> : null}
                 </button>
               );
             })}
           </div>
-        ))}
-      </nav>
 
-      {tab !== 'search' && (
-        <>
           {overview && !overview.trademarx_ready && (
             <div className="border border-amber-300 bg-amber-50 text-amber-800 px-3 py-2 text-[12px]">TradeMarx isn't connected on the server, so statuses come from the older lookup and look-alike checks are paused.</div>
           )}
@@ -1151,7 +1170,8 @@ export default function TrademarkWorkspace({ tab, onTab, children }) {
           {tab === 'examination' && <ExaminationPage overview={overview} reloadKey={reloadKey} onChanged={changed} onBack={() => onTab('portfolio')} />}
         </>
       )}
-      {tab === 'search' && children}
+      {section === 'search' && children}
+      {section === 'document' && <DocumentTab />}
 
       {showConnect && <ConnectAgentModal onClose={() => setShowConnect(false)} onStarted={(j) => { setShowConnect(false); watch(j); loadOverview(); }} />}
     </div>
