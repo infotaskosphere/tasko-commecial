@@ -402,6 +402,7 @@ FEATURE_PREFIXES = {
         "can_view_proposals_dashboard": ("/client-proposals-dashboard",),
         "can_view_all_leads": ("/leads",),
         "can_view_quotations": ("/quotations",),
+        "can_view_document_checklist": ("/document-checklists",),
         "can_create_quotations": ("/quotations/create",),
         "can_view_client_discussion": ("/client-discussion",),
         "can_manage_client_discussion": ("/client-discussion/manage",),

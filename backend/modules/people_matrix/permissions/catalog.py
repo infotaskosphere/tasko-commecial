@@ -101,6 +101,7 @@ MODULE_HIERARCHY = {
             {"flag": "can_view_proposals_dashboard", "label": "Client Proposals Dashboard", "actions": ["view"]},
             {"flag": "can_view_all_leads", "label": "Lead Management", "actions": ["view", "create", "edit", "delete", "export"]},
             {"flag": "can_view_quotations", "label": "Quotations", "actions": ["view", "create", "edit", "delete", "export", "print", "share", "approve"]},
+            {"flag": "can_view_document_checklist", "label": "Document Checklist", "actions": ["view", "edit", "delete", "print", "share"]},
             {"flag": "can_view_client_discussion", "label": "Client Discussion", "actions": ["view", "create", "edit", "delete"]},
         ],
     },
@@ -165,11 +166,13 @@ LEGACY_PAGE_SELECTION_ALIASES = {
 
 # Pages that used to share another page's permission and are now listed on their own.
 # Until an admin saves the Permission Matrix for a user, the new flag follows the old one (value never set = inherit).
-INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents"}
+INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents", "can_view_document_checklist": "can_view_quotations"}
 # Licences saved before such a page existed keep it when they had the page it came from.
 # A licence saved after (marked with SPLIT_PAGE_MARKER) chooses the page explicitly.
-SPLIT_OUT_LICENSE_PAGES = {"records": {"can_view_documents_depot": "can_view_documents"}}
+SPLIT_OUT_LICENSE_PAGES = {"records": {"can_view_documents_depot": "can_view_documents"}, "proposals": {"can_view_document_checklist": "can_view_quotations"}}
 SPLIT_PAGE_MARKER = "documents_depot_explicit"
+# Each split-out page has its own marker, so adding a page never changes how an older split page behaves.
+SPLIT_PAGE_MARKERS = {"can_view_documents_depot": SPLIT_PAGE_MARKER, "can_view_document_checklist": "document_checklist_explicit"}
 
 # Pages that come with a licensed module instead of being picked on the licence (e.g. Taskosphere's Activity Tracker).
 # Any module that has at least one licensed page also gets these; each user still needs their admin to tick them.

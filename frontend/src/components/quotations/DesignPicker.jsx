@@ -8,8 +8,13 @@ import { cn } from '@/lib/utils';
 import { COLOR_THEMES, INVOICE_TEMPLATES } from '@/pages/InvoiceTemplates';
 import { templateName, themeColor, themeName } from '@/lib/documentDesign';
 
-export default function DesignPicker({ design, locked, companyName, hasLogo, onPick, onUseSales, salesLabel }) {
-  const [open, setOpen] = useState(false);
+// `templates` limits the choice to the designs a document can use (default: all invoice templates);
+// `lockedLabel` / `sameLabel` rename the two badges for other documents; `defaultOpen` starts with the choices showing.
+export default function DesignPicker({
+  design, locked, companyName, hasLogo, onPick, onUseSales, salesLabel,
+  templates = INVOICE_TEMPLATES, lockedLabel = 'Chosen for this quotation', defaultOpen = false, note = '',
+}) {
+  const [open, setOpen] = useState(defaultOpen);
   const color = themeColor(design.theme, design.customColor);
 
   return (
@@ -20,7 +25,7 @@ export default function DesignPicker({ design, locked, companyName, hasLogo, onP
           {templateName(design.template)} · {themeName(design.theme)}
         </span>
         <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', locked ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800')}>
-          {locked ? 'Chosen for this quotation' : 'Same as Sales'}
+          {locked ? lockedLabel : 'Same as Sales'}
         </span>
         <span className="text-slate-500">
           {hasLogo ? `Logo: ${companyName || 'company'}` : 'No logo uploaded for this company yet (initials are shown)'}
@@ -43,12 +48,14 @@ export default function DesignPicker({ design, locked, companyName, hasLogo, onP
         </div>
       </div>
 
+      {note && <p className="border-t border-emerald-200 px-3 py-1.5 text-[11px] text-amber-800" data-testid="design-note">{note}</p>}
+
       {open && (
         <div className="max-h-[190px] space-y-3 overflow-y-auto border-t border-emerald-200 bg-white px-3 py-3 rounded-b-xl" data-testid="qtn-design-panel">
           <div>
-            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">Template ({INVOICE_TEMPLATES.length})</p>
+            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">Template ({templates.length})</p>
             <div className="flex flex-wrap gap-1.5">
-              {INVOICE_TEMPLATES.map((t) => (
+              {templates.map((t) => (
                 <button
                   key={t.id}
                   type="button"

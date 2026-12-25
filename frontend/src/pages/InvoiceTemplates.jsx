@@ -19,6 +19,7 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/compone
 import { Button } from '@/components/ui/button';
 import { Input }  from '@/components/ui/input';
 import { X, Printer, Eye, Check, Palette, Layout } from 'lucide-react';
+import { checklistTableHTML, checklistPartyHTML } from '@/lib/documentChecklistHtml';
 
 // ═══════════════════════════════════════════════════════════════
 // 1. COLOR THEMES  — IDs match Invoicing.jsx invoice_theme field
@@ -298,6 +299,8 @@ function itemTableCSS(p, light) {
 }
 
 function itemsTableHTML(inv, p, light) {
+  // a Document Checklist is drawn by the same designs: its rows replace the item table (lib/documentChecklistHtml.js)
+  if (inv && inv.invoice_type === 'checklist') return checklistTableHTML(inv.checklist, p, light);
   const isInter = inv.is_interstate;
   const items   = inv.items || [];
   var rows = '';
@@ -341,6 +344,7 @@ function itemsTableHTML(inv, p, light) {
 }
 
 function totalsHTML(inv) {
+  if (inv && inv.invoice_type === 'checklist') return '';
   var isInter = inv.is_interstate;
   var html = '<table class="ttbl">'
     + '<tr><td class="lbl">Sub Total</td><td class="val">' + fmtC(inv.subtotal) + '</td></tr>';
@@ -372,6 +376,7 @@ function totalsHTML(inv) {
 }
 
 function bankQrHTML(company, inv) {
+  if (inv && inv.invoice_type === 'checklist') return '';
   if (!company || !company.upi_id) return '';
   if (company.show_qr_code === false) return '';
   const pendingAmt = parseFloat((inv && inv.amount_due) || 0);
@@ -449,6 +454,7 @@ function signRow(company, inv) {
 }
 
 function partyBoxes(inv, p) {
+  if (inv && inv.invoice_type === 'checklist') return checklistPartyHTML(inv, p);
   return '<div style="display:grid;grid-template-columns:1fr 1fr;border:1px solid #E0E0E0;border-radius:4px;overflow:hidden;margin-bottom:8px">'
     + '<div style="padding:9px 12px;border-right:1px solid #E0E0E0">'
       + '<div style="font-size:8px;font-weight:800;text-transform:uppercase;letter-spacing:1.5px;color:' + p + ';margin-bottom:5px;padding-bottom:3px;border-bottom:1px solid #E0E0E0">Bill To</div>'
@@ -473,6 +479,7 @@ function partyBoxes(inv, p) {
 }
 
 function wordsBox(inv, p, light, accent) {
+  if (inv && inv.invoice_type === 'checklist') return '';
   var html = '<div style="background:' + light + ';border:1px solid ' + accent + ';border-radius:4px;padding:7px 10px;margin-bottom:8px">'
     + '<div style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:' + p + ';margin-bottom:2px">Invoice Amount in Words</div>'
     + '<div style="font-size:10.5px;font-weight:600;color:#212121">' + amountToWords(inv.grand_total||0) + '</div>';
@@ -492,6 +499,7 @@ function docTypeLabel(inv, company) {
     estimate:    'Estimate',
     credit_note: 'Credit Note',
     debit_note:  'Debit Note',
+    checklist:   'Document Checklist',
   };
   var type = (inv && inv.invoice_type) || 'tax_invoice';
   return map[type] || ((company && company.invoice_title) || 'Tax Invoice');

@@ -51,6 +51,7 @@ const PasswordRepository = lazy(() => import('./pages/Passvault.jsx'));
 const ClientProposalsDashboard = lazy(() => import('./pages/ClientProposalsDashboard.jsx'));
 const LeadsPage = lazy(() => import('./pages/Leads.jsx'));
 const Quotations = lazy(() => import('./pages/Quotations.jsx'));
+const DocumentChecklist = lazy(() => import('./pages/DocumentChecklist.jsx'));
 const FinixDashboard = lazy(() => import('./pages/FinixDashboard.jsx'));
 const Invoicing = lazy(() => import('./pages/Invoicing.jsx'));
 const Purchase = lazy(() => import('./pages/Purchase.jsx'));
@@ -335,6 +336,7 @@ export default function AppRoutes() {
           <Route path="/client-proposals-dashboard" element={<ModuleGate module="proposals"><ClientProposalsDashboard /></ModuleGate>} />
           <Route path="/leads" element={<ModuleGate module="proposals"><LeadsPage /></ModuleGate>} />
           <Route path="/quotations" element={<ModuleGate module="proposals"><Quotations /></ModuleGate>} />
+          <Route path="/document-checklist" element={<ModuleGate module="proposals"><DocumentChecklist /></ModuleGate>} />
 
           <Route path="/finix-dashboard" element={<ModuleGate module="finix"><FinixDashboard /></ModuleGate>} />
           <Route path="/finix-ai-workspace" element={<Navigate to="/finix-dashboard" replace />} />

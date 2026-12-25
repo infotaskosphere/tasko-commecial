@@ -85,6 +85,7 @@ _MODULE_PAGES = {
     "proposals": (
         "can_view_all_leads",
         "can_create_quotations",
+        "can_view_document_checklist",
         "can_view_client_discussion",
         "can_manage_client_discussion",
     ),

@@ -487,6 +487,7 @@ async def generate_custom_license(payload: Dict[str, Any], current_user: User = 
         # (dashboard vs. page) remain fully independent.
         "page_catalog_version": 2,
         "documents_depot_explicit": True,
+        "document_checklist_explicit": True,
         "implied_modules_resolved": True,
         "package_id": "custom-modules",
         "package_code": "TSO-CUSTOM",
@@ -505,7 +506,7 @@ async def generate_custom_license(payload: Dict[str, Any], current_user: User = 
     })
     await db.commercial_licenses.update_one(
         {"id": license_doc["id"]},
-        {"$set": {k: license_doc[k] for k in ("page_catalog_version", "documents_depot_explicit", "implied_modules_resolved", "package_id", "package_code", "package_name", "modules", "selected_features", "feature_prices", "module_prices", "monthly_module_price", "calculated_amount", "validity_months", "amount_charged", "expires_at", "sales_currency", "notes")}},
+        {"$set": {k: license_doc[k] for k in ("page_catalog_version", "documents_depot_explicit", "document_checklist_explicit", "implied_modules_resolved", "package_id", "package_code", "package_name", "modules", "selected_features", "feature_prices", "module_prices", "monthly_module_price", "calculated_amount", "validity_months", "amount_charged", "expires_at", "sales_currency", "notes")}},
     )
 
     customer = await db.commercial_license_customers.find_one({"id": license_doc["customer_id"]}, {"_id": 0})

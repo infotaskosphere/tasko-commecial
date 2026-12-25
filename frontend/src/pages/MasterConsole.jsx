@@ -99,7 +99,7 @@ const FEATURE_FALLBACKS = Object.freeze({
   aiweave: [["can_view_aiweave","AIWeave"]],
   compliance: [["can_view_compliance_dashboard","Compliance Dashboard"],["can_view_compliance","Compliance Tracker"],["can_view_gst_reconciliation","GST Sphere"],["can_view_trademark_sphere","Trademark Sphere"],["can_view_roc_sphere","ROC Sphere"],["can_view_mis_report","MIS Report"],["can_view_salary_slips","Salary Slip Generator"]],
   records: [["can_view_records_dashboard","ClientSync Dashboard"],["can_view_all_dsc","DSC Register"],["can_view_documents","Document Register"],["can_view_documents_depot","Documents Depot"],["can_view_clients_page","Clients"],["can_view_passwords","Password Vault"],["can_view_client_approvals","Client Approvals"]],
-  proposals: [["can_view_proposals_dashboard","Client Proposals Dashboard"],["can_view_all_leads","Lead Management"],["can_view_quotations","Quotations"],["can_view_client_discussion","Client Discussion"]],
+  proposals: [["can_view_proposals_dashboard","Client Proposals Dashboard"],["can_view_all_leads","Lead Management"],["can_view_quotations","Quotations"],["can_view_document_checklist","Document Checklist"],["can_view_client_discussion","Client Discussion"]],
   people_matrix: [["can_view_people_matrix_dashboard","People Matrix Dashboard"],["can_view_leave","Leave"],["can_view_payroll","Payroll"],["can_view_hr","HR"],["can_view_recruitment","Recruitment"]],
 });
 

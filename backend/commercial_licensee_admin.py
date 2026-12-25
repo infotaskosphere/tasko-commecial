@@ -27,6 +27,7 @@ from backend.modules.people_matrix.permissions.catalog import (
     LEGACY_PAGE_SELECTION_ALIASES,
     SPLIT_OUT_LICENSE_PAGES,
     SPLIT_PAGE_MARKER,
+    SPLIT_PAGE_MARKERS,
     MODULE_HIERARCHY,
 )
 
@@ -174,7 +175,7 @@ def add_split_out_pages(license_doc: Optional[Dict[str, Any]], selected_features
 
     Licences saved before the split keep the new page when they had the old one; a licence saved after it carries
     SPLIT_PAGE_MARKER and chooses the page itself. Works on the raw per-module page lists that licences store."""
-    if not isinstance(selected_features, dict) or (license_doc or {}).get(SPLIT_PAGE_MARKER):
+    if not isinstance(selected_features, dict):
         return selected_features
     out = {key: list(value) if isinstance(value, (list, tuple, set)) else value for key, value in selected_features.items()}
     for module_id, pages in SPLIT_OUT_LICENSE_PAGES.items():
@@ -182,6 +183,8 @@ def add_split_out_pages(license_doc: Optional[Dict[str, Any]], selected_features
         if not isinstance(values, list):
             continue
         for new_flag, old_flag in pages.items():
+            if (license_doc or {}).get(SPLIT_PAGE_MARKERS.get(new_flag, SPLIT_PAGE_MARKER)):
+                continue
             if old_flag in values and new_flag not in values:
                 values.append(new_flag)
     return out
@@ -326,10 +329,11 @@ def normalize_license_selected_features(
 
         # A page that was split out of another page (Documents Depot out of Document Register) stays on for
         # licences saved before it existed; licences saved after it carry the marker and choose it themselves.
-        if not license_doc.get(SPLIT_PAGE_MARKER):
-            for new_flag, old_flag in SPLIT_OUT_LICENSE_PAGES.get(module_id, {}).items():
-                if old_flag in selected and new_flag in all_flags and new_flag not in selected:
-                    selected.append(new_flag)
+        for new_flag, old_flag in SPLIT_OUT_LICENSE_PAGES.get(module_id, {}).items():
+            if license_doc.get(SPLIT_PAGE_MARKERS.get(new_flag, SPLIT_PAGE_MARKER)):
+                continue
+            if old_flag in selected and new_flag in all_flags and new_flag not in selected:
+                selected.append(new_flag)
 
         normalized[module_id] = selected
 

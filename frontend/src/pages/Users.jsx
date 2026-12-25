@@ -540,6 +540,7 @@ const MODULE_TREE = [
     pages: [
       { permKey: 'can_view_all_leads',    label: 'Lead Management', desc: 'Access and manage the global leads dashboard',            icon: Target },
       { permKey: 'can_create_quotations', label: 'Quotations',      desc: 'Create, edit, export and send quotations to clients',     icon: Receipt },
+      { permKey: 'can_view_document_checklist', label: 'Document Checklist', desc: 'Checklists of the documents each service needs; edit them and send them to clients on WhatsApp', icon: FileText },
     ],
   },
   {

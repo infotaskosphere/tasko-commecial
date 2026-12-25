@@ -7,7 +7,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
       can_view_tasks: true, can_view_clients: true,
       can_view_all_tasks: true, can_view_all_clients: true, can_approve_clients: true, can_view_all_dsc: true,
       can_approve_whatsapp_wishes: true, can_approve_email_wishes: true,
-      can_view_documents: true, can_view_documents_depot: true, can_view_all_duedates: true, can_view_reports: true,
+      can_view_documents: true, can_view_documents_depot: true, can_view_document_checklist: true, can_view_all_duedates: true, can_view_reports: true,
       can_manage_users: true, can_assign_tasks: true, can_view_staff_activity: true,
       can_view_attendance: true, can_send_reminders: true, can_view_user_page: true,
       can_receive_popup_reminders: true,
@@ -51,6 +51,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
       can_view_all_dsc: true,         // Manager can view DSCs
       can_view_documents: true,       // Records → VIEW (Own + Team)
       can_view_documents_depot: true, // Records → VIEW (Own + Team)
+      can_view_document_checklist: true, // LeadSense → VIEW (Own + Team)
       can_view_all_duedates: true,    // Compliance Tracker (Calendar panel) → VIEW (Own + Team)
       can_view_reports: true,         // Reports → VIEW (Own + Team)
       can_view_attendance: true,      // Attendance → VIEW (Own + Team)
@@ -139,6 +140,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
       can_view_all_dsc: false,        // admin-granted only
       can_view_documents: false,      // admin-granted only
       can_view_documents_depot: false, // admin-granted only
+      can_view_document_checklist: false, // admin-granted only
       can_view_all_duedates: true,    // Compliance Tracker (Calendar panel) → VIEW (Own)
       can_view_reports: true,         // Reports → VIEW (Own)
       can_view_attendance: true,      // Attendance → VIEW (Own)
@@ -204,7 +206,7 @@ export const EMPTY_PERMISSIONS = {
   can_view_tasks: false, can_view_clients: false,
   can_view_all_tasks: false, can_view_all_clients: false, can_approve_clients: false, can_view_all_dsc: false,
   can_approve_whatsapp_wishes: false, can_approve_email_wishes: false,
-  can_view_documents: false, can_view_documents_depot: false, can_view_all_duedates: false, can_view_reports: false,
+  can_view_documents: false, can_view_documents_depot: false, can_view_document_checklist: false, can_view_all_duedates: false, can_view_reports: false,
   can_manage_users: false, can_assign_tasks: false, can_view_staff_activity: false,
   can_view_attendance: false, can_send_reminders: false, can_view_user_page: false,
   can_receive_popup_reminders: false,

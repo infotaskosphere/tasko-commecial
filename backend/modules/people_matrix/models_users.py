@@ -142,6 +142,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_people_matrix_dashboard": True,
           "can_view_client_approvals": True,
           "can_view_quotations": True,
+          "can_view_document_checklist": True,
           "can_access_compliance": True,
           "can_access_records": True,
           "can_view_clients_page": True,
@@ -260,6 +261,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_people_matrix_dashboard": True,
           "can_view_client_approvals": False,
           "can_view_quotations": True,
+          "can_view_document_checklist": True,
           "can_access_compliance": True,
           "can_access_records": True,
           "can_view_clients_page": True,
@@ -359,6 +361,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_people_matrix_dashboard": False,
           "can_view_client_approvals": False,
           "can_view_quotations": False,
+          "can_view_document_checklist": False,  # ADMIN_GRANTED_ONLY
           "can_access_compliance": False,
           "can_access_records": False,
           "can_view_clients_page": False,
@@ -579,6 +582,8 @@ class UserPermissions(BaseModel):
     can_view_clients_page: bool = False
     can_view_client_approvals: bool = False
     can_view_quotations: bool = False
+    # None = never set by an admin: the user inherits Quotations (can_view_quotations) until the Permission Matrix is saved.
+    can_view_document_checklist: Optional[bool] = None
     can_access_finix: bool = False
     can_access_compliance: bool = False
     can_access_records: bool = False

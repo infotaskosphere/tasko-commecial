@@ -573,6 +573,7 @@ BOOLEAN_PERM_KEYS = [
     "can_view_all_dsc",
     "can_view_documents",
     "can_view_documents_depot",
+    "can_view_document_checklist",
     "can_view_all_duedates",
     "can_view_reports",
     "can_view_attendance",

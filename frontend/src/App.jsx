@@ -48,6 +48,7 @@ const ROUTE_PREFETCHERS = {
   "/client-proposals-dashboard": () => import("./pages/ClientProposalsDashboard.jsx"),
   "/leads": () => import("./pages/Leads.jsx"),
   "/quotations": () => import("./pages/Quotations.jsx"),
+  "/document-checklist": () => import("./pages/DocumentChecklist.jsx"),
   "/finix-dashboard": () => import("./pages/FinixDashboard.jsx"),
   "/invoicing": () => import("./pages/Invoicing.jsx"),
   "/bank-accounts": () => import("./pages/BankAccounts.jsx"),
@@ -95,7 +96,7 @@ const WARM_GROUPS = [
   ["/dashboard", "/tasks", "/todos", "/attendance", "/reminders", "/action-center"],
   ["/compliance-dashboard", "/compliance", "/gst-reconciliation", "/trademark-sphere", "/roc-sphere", "/databridge"],
   ["/records-dashboard", "/clients"],
-  ["/client-proposals-dashboard", "/leads", "/quotations"],
+  ["/client-proposals-dashboard", "/leads", "/quotations", "/document-checklist"],
   ["/finix-dashboard", "/invoicing", "/bank-accounts", "/accounting-reports"],
   ["/people-matrix", "/reports", "/activity-tracker", "/users"],
 ];
@@ -148,7 +149,7 @@ const BUSINESS_PAGE_TITLES = {
   "/compliance-dashboard": "CompliGenie Dashboard", "/tasks": "Tasks", "/todos": "To Do", "/attendance": "Attendance", "/reminders": "Reminders", "/action-center": "Action Center", "/visits": "Client Visits", "/aiweave": "AIWeave",
   "/compliance": "Compliance Tracker", "/gst-reconciliation": "GST Sphere", "/gst-sphere": "GST Sphere", "/trademark-sphere": "Trademark Sphere", "/roc-sphere": "ROC Sphere", "/databridge": "Databridge", "/mis-report": "MIS Report", "/salary-slips": "Salary Slip Generator",
   "/records-dashboard": "ClientSync Dashboard", "/client-approvals": "Client Approvals", "/dsc": "DSC Register", "/documents": "Document Register", "/documents-depot": "Documents Depot", "/clients": "Clients", "/passwords": "Password Vault",
-  "/client-proposals-dashboard": "LeadSense Dashboard", "/leads": "Lead Management", "/quotations": "Quotations", "/finix-dashboard": "Finix", "/invoicing": "Sales & Invoicing", "/purchase": "Purchase", "/bank-accounts": "Bank Accounts", "/chart-of-accounts": "Chart of Accounts", "/journal-entries": "Journal Entries", "/accounting-reports": "Accounting Reports",
+  "/client-proposals-dashboard": "LeadSense Dashboard", "/leads": "Lead Management", "/quotations": "Quotations", "/document-checklist": "Document Checklist", "/finix-dashboard": "Finix", "/invoicing": "Sales & Invoicing", "/purchase": "Purchase", "/bank-accounts": "Bank Accounts", "/chart-of-accounts": "Chart of Accounts", "/journal-entries": "Journal Entries", "/accounting-reports": "Accounting Reports",
   "/people-matrix": "People Matrix", "/users": "Users", "/admin/users": "Users", "/leave": "Leave", "/payroll": "Payroll", "/hr": "Human Resources", "/recruitment": "Recruitment", "/performance": "Performance", "/reports": "Reports", "/activity-tracker": "Activity Tracker", "/settings/general": "General Settings", "/settings/email": "Email Accounts", "/settings/organisation-email": "Organisation Email", "/settings/google-drive": "Google Drive", "/settings/whatsapp": "Message Automation", "/settings/backup": "Backup & Restore", "/admin-dashboard": "Admin Dashboard", "/permission-matrix": "Permission Matrix", "/master-data": "Master Data", "/roles": "Roles & Access", "/contact-details": "Contact Details", "/departments": "Departments", "/admin/business-partners": "Business Partners", "/master-console": "Commercial Console", "/master-console/website": "Website Studio", "/automation/approvals": "Automation Approvals",
 };
 

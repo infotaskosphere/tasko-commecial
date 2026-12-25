@@ -85,6 +85,7 @@ from backend.tm_documents import router as tm_documents_router
 from backend.tm_board import router as tm_board_router
 from backend.tm_clients import router as tm_clients_router
 from backend.tm_share import router as tm_share_router
+from backend.document_checklists import router as document_checklists_router
 from backend.tm_tasks import router as tm_tasks_router
 from backend.tm_tools import router as tm_tools_router
 from backend.tm_analytics import router as tm_analytics_router
@@ -770,6 +771,7 @@ app.include_router(tm_tools_router)  # bulk renewals, class finder, logo match, 
 app.include_router(tm_clients_router)  # per-client status, PDF, email, digests
 app.include_router(tm_tasks_router)  # create Taskosphere tasks from deadlines and hearings (both modules licensed)
 app.include_router(tm_share_router)  # one mark: branded status PDF, download or WhatsApp
+app.include_router(document_checklists_router)  # LeadSense Document Checklist: the firm's edited and added checklists
 app.include_router(tm_board_router)  # task boards (Kanban) with SLA tracking
 app.include_router(tm_drafting_router)  # AI drafting: objection replies, oppositions, counter-statements
 app.include_router(tm_documents_router)  # Trademark Document: Affidavit per class + Power of Attorney, Word and PDF

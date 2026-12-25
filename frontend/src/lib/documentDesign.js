@@ -150,6 +150,32 @@ const PAYMENT_LINE = new RegExp(
 const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
 /**
+ * The company logo in its own colours on a white tile that fits any logo shape. The invoice designs print the logo as a
+ * white silhouette (filter: invert) for coloured headers, which turns an opaque or wide logo into a blank box.
+ */
+function tileLogos(doc) {
+  const logos = Array.from(doc.body.querySelectorAll('img')).filter((img) => /invert\(1\)/.test(img.getAttribute('style') || ''));
+  logos.forEach((img) => {
+    const style = (img.getAttribute('style') || '')
+      .replace(/filter\s*:[^;]*;?/g, '')
+      .replace(/height\s*:\s*\d+px/, 'height:46px')
+      .replace(/max-width\s*:\s*\d+px/, 'max-width:160px');
+    img.setAttribute('style', `${style};object-fit:contain;display:block;`);
+    const tile = doc.createElement('span');
+    tile.setAttribute('style',
+      'display:inline-flex;align-items:center;justify-content:center;background:#fff;border-radius:10px;'
+      + 'padding:6px 10px;box-shadow:0 1px 4px rgba(0,0,0,.18);flex-shrink:0;');
+    img.parentNode.insertBefore(tile, img);
+    tile.appendChild(img);
+    // designs that frame the logo in a fixed circle: let the tile size itself
+    const frame = tile.parentElement;
+    if (frame && frame !== doc.body && /\bring\b|logo/i.test(frame.className || '')) {
+      frame.style.cssText += ';width:auto!important;height:auto!important;background:none!important;border:none!important;border-radius:0!important;padding:0!important;';
+    }
+  });
+}
+
+/**
  * Takes the HTML of an invoice layout and makes it a quotation: invoice wording renamed, paid / balance lines removed,
  * and the company logo shown in its own colours on a white tile that fits any logo shape.
  * The Sales invoice itself is not touched: this runs on the quotation output only.
@@ -180,31 +206,81 @@ export function tidyQuotationDocument(html) {
   });
 
   // 3. logo: own colours on a white tile (an opaque or wide logo can no longer turn into a blank box)
-  const logos = Array.from(doc.body.querySelectorAll('img')).filter((img) => /invert\(1\)/.test(img.getAttribute('style') || ''));
-  logos.forEach((img) => {
-    const style = (img.getAttribute('style') || '')
-      .replace(/filter\s*:[^;]*;?/g, '')
-      .replace(/height\s*:\s*\d+px/, 'height:46px')
-      .replace(/max-width\s*:\s*\d+px/, 'max-width:160px');
-    img.setAttribute('style', `${style};object-fit:contain;display:block;`);
-    const tile = doc.createElement('span');
-    tile.setAttribute('style',
-      'display:inline-flex;align-items:center;justify-content:center;background:#fff;border-radius:10px;'
-      + 'padding:6px 10px;box-shadow:0 1px 4px rgba(0,0,0,.18);flex-shrink:0;');
-    img.parentNode.insertBefore(tile, img);
-    tile.appendChild(img);
-    // designs that frame the logo in a fixed circle: let the tile size itself
-    const frame = tile.parentElement;
-    if (frame && frame !== doc.body && /\bring\b|logo/i.test(frame.className || '')) {
-      frame.style.cssText += ';width:auto!important;height:auto!important;background:none!important;border:none!important;border-radius:0!important;padding:0!important;';
-    }
-  });
+  tileLogos(doc);
 
   return `<!DOCTYPE html>${doc.documentElement.outerHTML}`;
 }
 
 /** Escape text before it goes into generated HTML (document names and terms are typed by people). */
-export function escapeHtml(value) {
-  return String(value == null ? '' : value)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+export { escapeHtml } from './htmlEscape';
+
+// Designs 5 to 8 build their own side cards instead of using the shared boxes. On a checklist the cards that talk about
+// money (summary, payment, bank, totals) are removed and the others are renamed.
+const CHECKLIST_DROP_CARDS = /^(summary|amount summary|payment|bank|bank details|bank & upi|bank and upi)$/i;
+const CHECKLIST_DROP_LINES = /^(terms|type|tax|taxable|gst|total|paid|due|balance|payment)\s*:?$/i;
+const CHECKLIST_RENAMES = [
+  [/^\s*(Bill To|Billed To|Invoice To)\s*$/i, 'Prepared For'],
+  [/^\s*(Invoice Details|Invoice Info(rmation)?)\s*$/i, 'Checklist Details'],
+  [/^\s*Invoice (No\.?|Number)\s*$/i, 'Checklist'],
+  [/^\s*Invoice Date\s*$/i, 'Date'],
+  [/^\s*No\s*:\s*$/i, 'Service:'],
+];
+
+/**
+ * Takes the HTML of an invoice layout that was drawn as a Document Checklist and tidies it: the logo shows in its own
+ * colours on a white tile (as on quotations), and the money cards that designs 5 to 8 add of their own are removed.
+ * The Sales invoice is not touched: this only runs on checklist output.
+ */
+export function tidyChecklistDocument(html, { service = '', count = 0 } = {}) {
+  if (typeof DOMParser === 'undefined' || !html) return html;
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(html, 'text/html');
+  } catch {
+    return html;
+  }
+  // 1. cards about money, and the totals box of the sidebar design
+  Array.from(doc.body.querySelectorAll('h4')).forEach((h) => {
+    const card = h.parentElement;
+    if (card && card !== doc.body && CHECKLIST_DROP_CARDS.test(squash(h.textContent))) card.remove();
+  });
+  Array.from(doc.body.querySelectorAll('.tot-wrap')).forEach((el) => el.remove());
+  // 2. single lines such as "Terms: ..." or "Tax: CGST+SGST" inside the cards that stay
+  Array.from(doc.body.querySelectorAll('p')).forEach((el) => {
+    const label = el.querySelector('strong');
+    if (label && CHECKLIST_DROP_LINES.test(squash(label.textContent))) el.remove();
+  });
+  // 3. a details card that lost its lines gets the service and the number of documents; a row of cards that lost a card
+  //    shares its width between the cards that are left
+  Array.from(doc.body.querySelectorAll('h4')).forEach((h) => {
+    const card = h.parentElement;
+    if (!card || !/^(checklist details|details|invoice details|invoice info(rmation)?)$/i.test(squash(h.textContent))) return;
+    if (card.querySelector('p')) return;
+    const add = (label, value) => {
+      const line = doc.createElement('p');
+      const strong = doc.createElement('strong');
+      strong.textContent = label;
+      line.appendChild(strong);
+      line.appendChild(doc.createTextNode(` ${value}`));
+      card.appendChild(line);
+    };
+    if (service) add('Service:', service);
+    if (count) add('Documents:', String(count));
+  });
+  Array.from(doc.body.querySelectorAll('.cards, .float-cards')).forEach((row) => {
+    const n = row.children.length;
+    if (n) row.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+  });
+  // 4. wording (text only, never attributes, CSS or class names)
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach((node) => {
+    CHECKLIST_RENAMES.forEach(([from, to]) => {
+      if (from.test(node.nodeValue)) node.nodeValue = node.nodeValue.replace(from, to);
+    });
+  });
+  // 5. logo
+  tileLogos(doc);
+  return `<!DOCTYPE html>${doc.documentElement.outerHTML}`;
 }
