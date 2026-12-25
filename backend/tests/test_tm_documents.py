@@ -233,6 +233,21 @@ def test_pdf_reports_fonts_it_cannot_carry():
     assert R.family_kind("Courier New") == "mono" and R.family_kind("Georgia") == "serif" and R.family_kind("Verdana") == "sans"
 
 
+def test_an_individual_and_a_proprietor_are_one_choice():
+    assert "individual" not in tm.APPLICANT_TYPES and tm.APPLICANT_TYPES["proprietor"][0] == "Individual / Proprietor"
+    # with a trade name: the proprietor wording, whichever of the two names the caller sends
+    for kind in ("proprietor", "individual"):
+        b = body(applicant_type=kind, applicant_name="Ravi Traders", registered_office="12 Ring Road, Surat", designation="")
+        text = " ".join(docx_lines(R.make_docx(R.parse_pages(pages_for(b)), R.PageOptions())))
+        assert "proprietor of “RAVI TRADERS” having principal place of business at 12 RING ROAD, SURAT." in text and "Designation: PROPRIETOR" in text
+        assert tm.missing_details(b, AGENT) == []
+    # without a trade name: the person alone, and nothing is asked about a business
+    b = body(applicant_type="proprietor", applicant_name="", registered_office="", designation="")
+    text = " ".join(docx_lines(R.make_docx(R.parse_pages(pages_for(b)), R.PageOptions())))
+    assert "I HASTIMAL MANGILAL, the applicant." in text and "For:" not in text
+    assert tm.missing_details(b, AGENT) == []
+
+
 def test_a_class_listed_twice_gets_one_affidavit_and_a_plain_warning():
     b = body(classes=[{"class": "25", "use": "used", "since": "2024-01-01"}, {"class": "25", "use": "proposed"}, {"class": "30", "use": "proposed"}])
     docs = tm.build_documents(b, AGENT)

@@ -60,8 +60,7 @@ function guessType(clientType) {
   const t = String(clientType || '').toLowerCase();
   if (/llp/.test(t)) return 'llp';
   if (/partner|firm/.test(t)) return 'firm';
-  if (/propri/.test(t)) return 'proprietor';
-  if (/individual|person/.test(t)) return 'individual';
+  if (/propri|individual|person/.test(t)) return 'proprietor';          // an individual and a proprietor are one choice
   if (/compan|pvt|private|limited|ltd|public|section/.test(t)) return 'company';
   return '';                                              // HUF, trust, other: the person chooses
 }
@@ -239,13 +238,14 @@ export default function DocumentTab() {
   const addClass = () => setForm((f) => ({ ...f, classes: [...f.classes, { class: '', use: f.classes.at(-1)?.use || 'used', since: f.classes.at(-1)?.since || '' }] }));
   const removeClass = (i) => setForm((f) => ({ ...f, classes: f.classes.length > 1 ? f.classes.filter((_, k) => k !== i) : f.classes }));
 
-  const type = form.applicant_type;
+  const type = form.applicant_type === 'individual' ? 'proprietor' : form.applicant_type;      // older drafts said "individual"
   const types = config?.applicant_types || [];
   const typeInfo = types.find((x) => x.id === type);
-  const isIndividual = type === 'individual';
+  const isProprietor = type === 'proprietor';
+  const plain = isProprietor && !form.applicant_name.trim();              // an individual with no trade name
   const wording = {
     company: ['Company name', 'Registered office'], llp: ['LLP name', 'Registered office'],
-    firm: ['Firm name', 'Principal place of business'], proprietor: ['Trade name of the business', 'Principal place of business'],
+    firm: ['Firm name', 'Principal place of business'], proprietor: ['Trade name of the business (optional)', 'Principal place of business'],
   }[type] || ['Name', 'Address'];
 
   const pickClient = (c) => {
@@ -326,23 +326,23 @@ export default function DocumentTab() {
       <div className="grid gap-3 lg:grid-cols-2">
         <Section look={look} title="1 · Applicant" note="The owner of the trademark.">
           <div role="group" aria-label="Applicant type" className="onx-tabs onx-tabs-compact">
-            {(types.length ? types : [{ id: 'company', label: 'Company' }, { id: 'llp', label: 'LLP' }, { id: 'firm', label: 'Partnership firm' }, { id: 'proprietor', label: 'Proprietorship' }, { id: 'individual', label: 'Individual' }]).map((x) => (
+            {(types.length ? types : [{ id: 'company', label: 'Company' }, { id: 'llp', label: 'LLP' }, { id: 'firm', label: 'Partnership firm' }, { id: 'proprietor', label: 'Individual / Proprietor' }]).map((x) => (
               <button key={x.id} type="button" aria-pressed={type === x.id} onClick={() => set({ applicant_type: x.id })}>{x.label}</button>
             ))}
           </div>
           <ClientPicker look={look} onPick={pickClient} />
-          {!isIndividual && (
-            <>
-              <Field look={look} label={wording[0]}><input className={look.input} value={form.applicant_name} onChange={(e) => set({ applicant_name: e.target.value })} /></Field>
-              <Field look={look} label={wording[1]}><textarea rows={2} className={look.area} value={form.registered_office} onChange={(e) => set({ registered_office: e.target.value })} /></Field>
-            </>
+          <Field look={look} label={wording[0]} hint={isProprietor ? 'Leave empty if the applicant is an individual with no trade name.' : undefined}>
+            <input className={look.input} value={form.applicant_name} onChange={(e) => set({ applicant_name: e.target.value })} />
+          </Field>
+          {!plain && (
+            <Field look={look} label={wording[1]}><textarea rows={2} className={look.area} value={form.registered_office} onChange={(e) => set({ registered_office: e.target.value })} /></Field>
           )}
         </Section>
 
-        <Section look={look} title="2 · Person who signs" note={isIndividual ? 'The applicant themself.' : 'The director / partner / proprietor who signs the affidavit and the power of attorney.'}>
+        <Section look={look} title="2 · Person who signs" note={isProprietor ? 'The individual or proprietor, who signs the affidavit and the power of attorney.' : 'The director / partner who signs the affidavit and the power of attorney.'}>
           <div className="grid sm:grid-cols-2 gap-3">
-            <Field look={look} label={isIndividual ? "Applicant's full name" : 'Name of the person signing'}><input className={look.input} value={form.signatory_name} onChange={(e) => set({ signatory_name: e.target.value })} /></Field>
-            {!isIndividual && (
+            <Field look={look} label={isProprietor ? 'Full name of the individual / proprietor' : 'Name of the person signing'}><input className={look.input} value={form.signatory_name} onChange={(e) => set({ signatory_name: e.target.value })} /></Field>
+            {!isProprietor && (
               <Field look={look} label="Designation" hint={typeInfo?.designation ? `Leave empty for ${typeInfo.designation}.` : undefined}>
                 <input className={look.input} list="tm-designations" value={form.designation} onChange={(e) => set({ designation: e.target.value })} placeholder={typeInfo?.designation || ''} />
                 <datalist id="tm-designations">{(config?.designations || []).map((d) => <option key={d} value={d} />)}</datalist>

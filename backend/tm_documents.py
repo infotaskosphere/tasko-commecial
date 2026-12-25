@@ -37,9 +37,11 @@ APPLICANT_TYPES = {
     "company": ("Company", "DIRECTOR", "registered office"),
     "llp": ("LLP", "DESIGNATED PARTNER", "registered office"),
     "firm": ("Partnership firm", "PARTNER", "principal place of business at"),
-    "proprietor": ("Proprietorship", "PROPRIETOR", "principal place of business at"),
-    "individual": ("Individual", "", ""),
+    # An individual and a proprietor are the same person in law: one choice. With a trade name the wording is
+    # "I X proprietor of “TRADE NAME” having principal place of business at …"; without one it is "I X, the applicant."
+    "proprietor": ("Individual / Proprietor", "PROPRIETOR", "principal place of business at"),
 }
+APPLICANT_ALIASES = {"individual": "proprietor"}      # older drafts and callers that still send "individual"
 DESIGNATIONS = ["DIRECTOR", "DESIGNATED PARTNER", "PARTNER", "PROPRIETOR", "AUTHORISED SIGNATORY", "MANAGING DIRECTOR", "TRUSTEE", "SECRETARY"]
 
 # The agent block of the firm's own format. Used ONLY when the firm's agent code is the one in that format, so other firms
@@ -170,7 +172,7 @@ def _gap(pt: int) -> Dict[str, Any]:
 def _opening(d: Dict[str, Any]) -> List[Dict[str, Any]]:
     """'I NAME director of “COMPANY” having registered office ADDRESS.' — the first paragraph of both documents."""
     kind = d["applicant_type"]
-    if kind == "individual":
+    if d["plain"]:
         return [_r("I "), _var(d["signatory_name"]), _r(", the applicant.")]
     _label, _desig, office_words = APPLICANT_TYPES[kind]
     lead = [_r("I "), _var(d["signatory_name"]), _r(" "), _r(d["designation"].lower() or BLANK, v=not d["designation"]),
@@ -215,7 +217,7 @@ def _poa(d: Dict[str, Any], agent: Dict[str, str]) -> Dict[str, Any]:
                _var(f"{agent['name'] or BLANK}, residing at {agent['residence'] or BLANK},", b=True), _r(" and having his office at "),
                _var(agent["office"] or BLANK, b=True), _r(", holding "), _var(f"Trade Marks Agent Code No. {agent['code'] or BLANK}.", b=True)]
     left = [[_r("Signature of Applicant(s):", b=True)], [_r("Name: "), _var(d["signatory_name"])]]
-    if d["applicant_type"] != "individual":
+    if not d["plain"]:
         left += [[_r("Designation: "), _var(d["designation"])], [_r("For: "), _var(d["applicant_name"])]]
     right = [[_r("Accepted by:", b=True)], [_r("Name: "), _r(_up(agent["name"]).replace("MR. ", "").replace("MRS. ", "").replace("MS. ", "") or BLANK, b=True)],
              [_r("Agent Code: "), _r(agent["code"] or BLANK, b=True)]]
@@ -237,7 +239,8 @@ def _poa(d: Dict[str, Any], agent: Dict[str, str]) -> Dict[str, Any]:
 
 
 def _normalise(body: DocIn) -> Dict[str, Any]:
-    kind = body.applicant_type if body.applicant_type in APPLICANT_TYPES else "company"
+    kind = APPLICANT_ALIASES.get(body.applicant_type, body.applicant_type)
+    kind = kind if kind in APPLICANT_TYPES else "company"
     classes: List[Dict[str, Any]] = []
     for c in body.classes:
         n = _class_no(c.cls)
@@ -248,6 +251,8 @@ def _normalise(body: DocIn) -> Dict[str, Any]:
     poa_date = _parse_date(body.poa_date) or doc_date
     return {
         "applicant_type": kind,
+        # a proprietor / individual without a trade name signs as the person (no "of the company" wording)
+        "plain": kind == "proprietor" and not _up(body.applicant_name),
         "applicant_name": _up(body.applicant_name),
         "registered_office": _up(body.registered_office),
         "signatory_name": _up(body.signatory_name),
@@ -287,13 +292,13 @@ def missing_details(body: DocIn, agent: Optional[Dict[str, str]]) -> List[str]:
     """Plain-language list of what must still be filled in before a file can be made."""
     d = _normalise(body)
     out: List[str] = []
-    if not d["applicant_name"] and d["applicant_type"] != "individual":
+    if not d["applicant_name"] and d["applicant_type"] != "proprietor":
         out.append("the applicant's name")
     if not d["signatory_name"]:
         out.append("the signatory's name")
-    if d["applicant_type"] != "individual" and not _text(body.designation) and not APPLICANT_TYPES[d["applicant_type"]][1]:
+    if not d["plain"] and not _text(body.designation) and not APPLICANT_TYPES[d["applicant_type"]][1]:
         out.append("the signatory's designation")
-    if not d["registered_office"] and d["applicant_type"] != "individual":
+    if not d["registered_office"] and not d["plain"]:
         out.append("the registered office / principal place of business")
     if not d["signatory_address"]:
         out.append("the signatory's residential address")
