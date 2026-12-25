@@ -233,6 +233,24 @@ SERVICE_CHECKLISTS: Dict[str, List[str]] = {
 ALL_SERVICES = list(SERVICE_CHECKLISTS.keys())
 
 
+def _quotation_documents(q: dict) -> List[str]:
+    """The documents listed on a quotation's checklist, in order.
+
+    An edited quotation (``checklist_customised``) uses its own saved list as is.
+    Any other quotation uses the service's standard list plus its extra items,
+    which is how every quotation made before the editor existed was printed.
+    """
+    if q.get("checklist_customised"):
+        raw = q.get("checklist_items") or []
+    else:
+        base = SERVICE_CHECKLISTS.get(
+            q.get("service") or "",
+            SERVICE_CHECKLISTS.get("Other / Custom Service", []),
+        )
+        raw = list(base) + list(q.get("extra_checklist_items") or [])
+    return [str(d).strip() for d in raw if str(d).strip()]
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # PYDANTIC MODELS
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -300,6 +318,16 @@ class QuotationCreate(BaseModel):
     notes: str = ""
     extra_checklist_items: List[str] = []
     attach_checklist: bool = True
+    # The document list the client sees, edited per quotation. When
+    # `checklist_customised` is true, `checklist_items` IS the final list (it may
+    # be shorter than the service's standard list, or empty). Otherwise the
+    # service's standard list plus `extra_checklist_items` is used, so every
+    # quotation saved before this field existed renders exactly as it did.
+    checklist_items: List[str] = []
+    checklist_customised: bool = False
+    # True only when the user picked a design for this one quotation. Otherwise
+    # the quotation follows the company's current Sales design and logo.
+    design_locked: bool = False
     status: str = "draft"
     # Theme/template selection — persists per quotation so PDF, preview and the
     # converted invoice all stay visually consistent. Falls back to the
@@ -1278,12 +1306,7 @@ def _build_quotation_pdf(q: dict, company: dict) -> BytesIO:
     # ═══════════════════════════════════════════════════════
     # DOCUMENT CHECKLIST  (quotation-specific)
     # ═══════════════════════════════════════════════════════
-    _svc = q.get("service", "Other / Custom Service")
-    _base = SERVICE_CHECKLISTS.get(
-        _svc, SERVICE_CHECKLISTS.get("Other / Custom Service", [])
-    )
-    _extras = [e for e in (q.get("extra_checklist_items") or []) if str(e).strip()]
-    _all_docs = _base + _extras
+    _all_docs = _quotation_documents(q)
 
     if _all_docs and q.get("attach_checklist", True):
         pdf.ln(5)
@@ -1434,12 +1457,7 @@ def _build_checklist_pdf(q: dict, company: dict) -> BytesIO:
     )
 
     # ── Document list ─────────────────────────────────────────────────────────
-    service = q.get("service", "Other / Custom Service")
-    base_docs = SERVICE_CHECKLISTS.get(
-        service, SERVICE_CHECKLISTS["Other / Custom Service"]
-    )
-    extras = q.get("extra_checklist_items", []) or []
-    all_docs = base_docs + extras
+    all_docs = _quotation_documents(q)
 
     pdf.ln(6)
     pdf.set_font("Helvetica", "B", 10)

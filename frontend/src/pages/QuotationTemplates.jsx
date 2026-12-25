@@ -2,6 +2,7 @@
 // Quotation generator that REUSES invoice templates so every theme/template
 // renders a visually distinct layout (was: identical for all themes).
 import { generateInvoiceHTML } from './InvoiceTemplates';
+import { themeIdOf, themeColor, tidyQuotationDocument, escapeHtml as esc } from '@/lib/documentDesign';
 // ─── Theme colour map (mirrors InvoiceTemplates COLOR_THEMES) ─────────────────
 var QTN_THEME_MAP = {
   ocean:        '#0D3B66',
@@ -82,7 +83,7 @@ function lighten(hex, pct) {
 }
 
 // ─── Service document checklists (mirrors backend) ───────────────────────────
-var QTN_SERVICE_CHECKLISTS = {
+export var QTN_SERVICE_CHECKLISTS = {
   "GST Registration": ["PAN Card of Applicant / Business","Aadhaar Card of Proprietor / Partners / Directors","Photograph (Passport Size)","Address Proof of Business Premises (Electricity Bill / Rent Agreement)","Bank Account Statement / Cancelled Cheque","Constitution Proof (Partnership Deed / MOA-AOA / Certificate of Incorporation)","Digital Signature Certificate (for Companies/LLP)","Letter of Authorization / Board Resolution","Mobile Number & Email ID"],
   "GST Return Filing": ["GSTIN","GST Username & Password","Sales Invoices / Register","Purchase Invoices / Register","Bank Statement","Credit / Debit Notes (if any)","Previous Return Copy (GSTR-3B / GSTR-1)","E-way Bill Records (if applicable)"],
   "GST Annual Return (GSTR-9)": ["GSTIN","GSTR-1 Filed Returns (All months)","GSTR-3B Filed Returns (All months)","Audited Financial Statements","Purchase & Sales Ledger","Input Tax Credit (ITC) Reconciliation","HSN/SAC Code Summary"],
@@ -101,6 +102,19 @@ var QTN_SERVICE_CHECKLISTS = {
   "DSC (Digital Signature Certificate)": ["PAN Card","Aadhaar Card","Passport Size Photograph","Mobile Number (linked to Aadhaar)","Email ID","Organisation Certificate (for Class-3 Org DSC)"],
   "Other / Custom Service": ["PAN Card","Aadhaar Card","Address Proof","Bank Account Details","Photograph","Any specific document advised by our team"],
 };
+
+// The documents a quotation lists. An edited quotation prints exactly its saved list (even a short or empty one);
+// every other quotation prints the service's standard list plus its extra items (as before the editor existed).
+export function quotationDocuments(qtn, standardLists) {
+  qtn = qtn || {};
+  if (qtn.checklist_customised) {
+    return (qtn.checklist_items || []).map(function(d){ return String(d || '').trim(); }).filter(Boolean);
+  }
+  var lists = standardLists || QTN_SERVICE_CHECKLISTS;
+  var base = lists[qtn.service || 'Other / Custom Service'] || lists['Other / Custom Service'] || [];
+  var extras = (qtn.extra_checklist_items || []).map(function(e){ return String(e || '').trim(); }).filter(Boolean);
+  return base.concat(extras);
+}
 
 // ─── Build the quotation-only extras block (scope, terms, checklist, notes) ──
 // Returns an HTML fragment that gets appended into invoice templates so that
@@ -128,32 +142,29 @@ function buildQuotationExtrasHTML(qtn, opts) {
   if (scopeItems.length) {
     html += '<div style="margin:14px 0;padding:12px 14px;background:'+brandLight+';border-radius:6px;">'
       + '<p style="margin:0 0 6px;font-size:11px;font-weight:700;color:rgb('+brandRgb+');text-transform:uppercase;letter-spacing:.08em;">Scope of Work / Services</p>'
-      + scopeItems.map(function(s){ return '<p style="margin:0 0 4px;font-size:12px;color:#1e293b;"><span style="color:rgb('+brandRgb+');font-weight:700;">- </span>'+s+'</p>'; }).join('')
+      + scopeItems.map(function(s){ return '<p style="margin:0 0 4px;font-size:12px;color:#1e293b;"><span style="color:rgb('+brandRgb+');font-weight:700;">- </span>'+esc(s)+'</p>'; }).join('')
       + '</div>';
   }
 
   if (allTerms.length) {
     html += '<div style="margin:14px 0;padding-top:10px;border-top:2px solid '+brandLight+';">'
       + '<p style="margin:0 0 6px;font-size:11px;font-weight:700;color:rgb('+brandRgb+');text-transform:uppercase;letter-spacing:.08em;">Terms &amp; Conditions</p>'
-      + allTerms.map(function(t,i){ return '<p style="margin:0 0 3px;font-size:12px;color:#475569;">'+(i+1)+'. '+t+'</p>'; }).join('')
+      + allTerms.map(function(t,i){ return '<p style="margin:0 0 3px;font-size:12px;color:#475569;">'+(i+1)+'. '+esc(t)+'</p>'; }).join('')
       + '</div>';
   }
 
   if (qtn.notes) {
-    html += '<p style="margin:10px 0 0;font-size:11px;color:#64748b;font-style:italic;">'+qtn.notes+'</p>';
+    html += '<p style="margin:10px 0 0;font-size:11px;color:#64748b;font-style:italic;">'+esc(qtn.notes)+'</p>';
   }
 
   if (attachChecklist) {
-    var _svc      = qtn.service || 'Other / Custom Service';
-    var _baseDocs = QTN_SERVICE_CHECKLISTS[_svc] || QTN_SERVICE_CHECKLISTS['Other / Custom Service'] || [];
-    var _extras   = (qtn.extra_checklist_items || []).filter(function(e){ return e && String(e).trim(); });
-    var _allDocs  = _baseDocs.concat(_extras);
+    var _allDocs  = quotationDocuments(qtn, opts.standardLists);
     if (_allDocs.length > 0) {
       var _rows = _allDocs.map(function(doc, i) {
         var bg = i % 2 === 0 ? '#ffffff' : brandLight;
         return '<tr style="background:'+bg+'">'
           + '<td style="padding:5px 8px;border:1px solid #e2e8f0;text-align:center;font-size:11px;color:#64748b;width:32px;">'+(i+1)+'</td>'
-          + '<td style="padding:5px 8px;border:1px solid #e2e8f0;font-size:11px;color:#1e293b;">'+doc+'</td>'
+          + '<td style="padding:5px 8px;border:1px solid #e2e8f0;font-size:11px;color:#1e293b;">'+esc(doc)+'</td>'
           + '</tr>';
       }).join('');
       html += '<div style="margin:14px 0;padding-top:10px;border-top:2px solid '+brandLight+';">'
@@ -178,11 +189,16 @@ export function generateQuotationHTML(qtn, options) {
   const attachChecklist = options.attachChecklist !== false;
   const requestedTemplate = options.template || 'classic_quotation';
 
-  var _themeColor = null;
-  if (options.theme && options.theme !== 'custom' && QTN_THEME_MAP[options.theme]) {
-    _themeColor = QTN_THEME_MAP[options.theme];
+  // Same theme ids and colours as the invoice engine (old quotation ids such as "ocean" are translated), so the
+  // header, the totals and the extra sections below all use one colour.
+  var themeId = themeIdOf(options.theme) || (options.theme === 'custom' ? 'custom' : '');
+  var brandColor;
+  if (themeId) {
+    brandColor = themeColor(themeId, customColor || qtn.invoice_custom_color || company.invoice_custom_color);
+  } else {
+    var _legacyColor = options.theme && QTN_THEME_MAP[options.theme];
+    brandColor = customColor || _legacyColor || qtn.invoice_custom_color || company.invoice_custom_color || company.brand_color || '#0D3B66';
   }
-  var brandColor = customColor || _themeColor || qtn.invoice_custom_color || company.invoice_custom_color || company.brand_color || '#0D3B66';
   const brandLight = lighten(brandColor, 0.92);
   const brandRgb   = hexToRgb(brandColor);
 
@@ -227,6 +243,8 @@ export function generateQuotationHTML(qtn, options) {
         amount_paid:   0,
         notes:         qtn.subject ? ('Subject: ' + qtn.subject) : '',
         terms_conditions: qtn.payment_terms || '',
+        // the invoice layouts print "Due on receipt" when this is empty, which means nothing on a quotation
+        payment_terms: qtn.payment_terms || 'As agreed',
       };
       // Use 'classic' as the base invoice template for the classic quotation
       const invoiceTemplateId = (requestedTemplate === 'classic_quotation' || !requestedTemplate)
@@ -235,14 +253,16 @@ export function generateQuotationHTML(qtn, options) {
       var html = generateInvoiceHTML(invShape, {
         company: company,
         template: invoiceTemplateId,
-        theme: options.theme,
+        theme: themeId || 'custom',
         customColor: brandColor,
       });
       html = html.replace(/>\s*INVOICE\s*</g, '>QUOTATION<')
                  .replace(/>\s*Tax Invoice\s*</gi, '>Quotation<');
+      html = tidyQuotationDocument(html);
       const extras = buildQuotationExtrasHTML(qtn, {
         brandLight: brandLight, brandRgb: brandRgb,
         attachChecklist: attachChecklist,
+        standardLists: options.standardLists,
       });
       if (html.indexOf('</body>') !== -1) {
         html = html.replace('</body>', extras + '</body>');
@@ -319,7 +339,7 @@ export function generateQuotationHTML(qtn, options) {
   var scopeHTML = scopeItems.length
     ? '<div style="margin:16px 0;padding:14px 16px;background:'+brandLight+';border-radius:6px;">'
       + '<p style="margin:0 0 8px;font-size:11px;font-weight:700;color:rgb('+brandRgb+');text-transform:uppercase;letter-spacing:.08em;">Scope of Work / Services</p>'
-      + scopeItems.map(function(s){ return '<p style="margin:0 0 4px;font-size:12px;color:#1e293b;"><span style="color:rgb('+brandRgb+');font-weight:700;">- </span>'+s+'</p>'; }).join('')
+      + scopeItems.map(function(s){ return '<p style="margin:0 0 4px;font-size:12px;color:#1e293b;"><span style="color:rgb('+brandRgb+');font-weight:700;">- </span>'+esc(s)+'</p>'; }).join('')
       + '</div>'
     : '';
 
@@ -343,17 +363,14 @@ export function generateQuotationHTML(qtn, options) {
     : '';
 
   // ── Document Checklist ────────────────────────────────────────────────
-  var _svc      = qtn.service || 'Other / Custom Service';
-  var _baseDocs = QTN_SERVICE_CHECKLISTS[_svc] || QTN_SERVICE_CHECKLISTS['Other / Custom Service'] || [];
-  var _extras   = (qtn.extra_checklist_items || []).filter(function(e){ return e && String(e).trim(); });
-  var _allDocs  = _baseDocs.concat(_extras);
+  var _allDocs  = quotationDocuments(qtn, options.standardLists);
   var checklistHTML = '';
   if (attachChecklist && _allDocs.length > 0) {
     var _rows = _allDocs.map(function(doc, i) {
       var bg = i % 2 === 0 ? '#ffffff' : brandLight;
       return '<tr style="background:'+bg+'">'
         + '<td style="padding:5px 8px;border:1px solid #e2e8f0;text-align:center;font-size:11px;color:#64748b;width:32px;">'+(i+1)+'</td>'
-        + '<td style="padding:5px 8px;border:1px solid #e2e8f0;font-size:11px;color:#1e293b;">'+doc+'</td>'
+        + '<td style="padding:5px 8px;border:1px solid #e2e8f0;font-size:11px;color:#1e293b;">'+esc(doc)+'</td>'
         + '</tr>';
     }).join('');
     checklistHTML = '<div style="margin:16px 0;padding-top:12px;border-top:2px solid '+brandLight+';">'

@@ -20,6 +20,9 @@ import {
 } from 'lucide-react';
 import { COLOR_THEMES, INVOICE_TEMPLATES, generateInvoiceHTML } from './InvoiceTemplates';
 import { generateQuotationHTML } from './QuotationTemplates';
+import { getInvSettings } from './InvoiceSettings';
+import OnOffToggle from '@/components/ui/OnOffToggle';
+import { buildDocCompany, resolveQuotationDesign, salesDesign, templateIdOf, themeIdOf, themeColor, templateName, themeName } from '@/lib/documentDesign';
 
 // ─── Storage ──────────────────────────────────────────────────────────────────
 const STORAGE_KEY = 'taskosphere_qtn_settings_v2';
@@ -73,9 +76,10 @@ export const DEFAULT_QTN_SETTINGS = {
   upi_id:              '',
   linked_bank_account_id: '',
 
-  // Design
+  // Design — by default quotations look exactly like the company's Sales invoices
+  follow_sales: true,
   template:     'classic',
-  theme:        'ocean',
+  theme:        'classic_blue',
   custom_color: '#0D3B66',
 };
 
@@ -235,30 +239,16 @@ export default function QuotationSettings({ open, onClose, companies = [], isDar
     if (tab !== 'preview' || !cid) return;
 
     const sampleQtn = makeSampleQuotationForSettings(cid, form);
-    const company   = {
-      ...(companies.find(c => c.id === cid) || {}),
-      bank_name:        form.bank_name,
-      bank_account_no:  form.bank_account_no,
-      bank_account:     form.bank_account_no,
-      bank_ifsc:        form.bank_ifsc,
-      bank_branch:      form.bank_branch,
-      upi_id:           form.upi_id,
-      show_qr_code:     form.show_qr_code,
-      invoice_title:    form.quotation_title || 'Quotation',
-      signatory_name:   form.signatory_name,
-      signatory_label:  form.signatory_label,
-      footer_line:      form.footer_line,
-    };
-
-    const resolvedColor = form.theme === 'custom'
-      ? (form.custom_color || '#0D3B66')
-      : ((COLOR_THEMES || []).find(t => t.id === form.theme)?.primary || form.custom_color || '#0D3B66');
+    const baseCompany = companies.find(c => c.id === cid) || {};
+    const sales = getInvSettings(cid);
+    const company = buildDocCompany(baseCompany, { sales, own: form });
+    const design = resolveQuotationDesign({}, { company: baseCompany, sales, own: form });
 
     const html = generateQuotationHTML(sampleQtn, {
       company,
-      template:    form.template || company.invoice_template || 'classic',
-      theme:       form.theme    || 'custom',
-      customColor: resolvedColor,
+      template:    design.template,
+      theme:       design.theme,
+      customColor: design.customColor,
     });
 
     setSettingsPreviewHtml(html);
@@ -316,6 +306,12 @@ export default function QuotationSettings({ open, onClose, companies = [], isDar
   };
 
   const selectedCompany = companies.find(c => c.id === cid);
+  // The design quotations really use for this company: the Sales design while "Same design as Sales invoices" is on
+  const salesD = salesDesign(getInvSettings(cid), selectedCompany);
+  const following = form.follow_sales !== false;
+  const shownTemplate = following ? salesD.template : (templateIdOf(form.template) || salesD.template);
+  const shownTheme = following ? salesD.theme : (themeIdOf(form.theme) || salesD.theme);
+  const shownColor = following ? salesD.customColor : (form.custom_color || salesD.customColor);
 
   // ── Style helpers ───────────────────────────────────────────────────────
   const D = isDark;
@@ -913,52 +909,64 @@ export default function QuotationSettings({ open, onClose, companies = [], isDar
                       </div>
                       <div className="flex items-center gap-2 flex-shrink-0">
                         <div className="w-8 h-8 rounded-lg shadow-sm"
-                          style={{ background: form.theme === 'custom' ? form.custom_color : ((COLOR_THEMES || []).find(t => t.id === form.theme)?.primary || '#0D3B66') }} />
+                          style={{ background: themeColor(shownTheme, shownColor) }} />
                         <div>
                           <p className={`text-[9px] font-bold uppercase tracking-wide ${D ? 'text-slate-400' : 'text-slate-500'}`}>Active Theme</p>
                           <p className={`text-xs font-semibold ${D ? 'text-slate-200' : 'text-slate-700'}`}>
-                            {form.theme === 'custom' ? 'Custom' : ((COLOR_THEMES || []).find(t => t.id === form.theme)?.name || form.theme)}
+                            {themeName(shownTheme)}
                           </p>
                         </div>
                       </div>
                     </div>
 
                     <div className={card}>
-                      {secH('Quotation Template', 'Default template when printing for this company')}
+                      <div className="flex items-center justify-between gap-4">
+                        <div>
+                          {secH('Same design as Sales invoices', 'Quotations use this company\'s Sales template, colour and logo, so both look alike.')}
+                          {form.follow_sales !== false && (() => {
+                            return <p className="text-xs font-semibold text-emerald-600 -mt-2">Currently: {templateName(salesD.template)} · {themeName(salesD.theme)}</p>;
+                          })()}
+                        </div>
+                        <OnOffToggle on={form.follow_sales !== false} onChange={(v) => { if (!v) setForm(p => ({ ...p, follow_sales: false, template: salesD.template, theme: salesD.theme, custom_color: salesD.customColor })); else set('follow_sales', true); }} label="Use the same design as Sales invoices" onText="Yes" offText="No" />
+                      </div>
+                    </div>
+
+                    <div className={`${card} ${form.follow_sales !== false ? 'opacity-50 pointer-events-none' : ''}`} aria-disabled={form.follow_sales !== false}>
+                      {secH('Quotation Template', form.follow_sales !== false ? 'Switch off "Same design as Sales invoices" above to choose a different template for quotations' : 'Default template when printing for this company')}
                       <div className="flex flex-wrap gap-3">
                         {(INVOICE_TEMPLATES || []).map(t => (
                           <button key={t.id} onClick={() => set('template', t.id)}
                             className={[
                               'flex flex-col items-center gap-2 rounded-xl border-2 p-3 transition-all',
-                              form.template === t.id
+                              shownTemplate === t.id
                                 ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/30'
                                 : (D ? 'border-slate-600 hover:border-slate-500 bg-slate-700/30' : 'border-slate-200 hover:border-blue-300 bg-white'),
                             ].join(' ')}>
                             <div className={`w-14 h-18 rounded-lg overflow-hidden border flex flex-col gap-1 p-1.5 ${D ? 'bg-slate-600 border-slate-500' : 'bg-slate-100 border-slate-200'}`}
                               style={{ height: '4.5rem' }}>
-                              <div className="h-3 rounded w-full" style={{ background: form.template === t.id ? '#1F6FB2' : (D ? '#4b5563' : '#cbd5e1') }} />
+                              <div className="h-3 rounded w-full" style={{ background: shownTemplate === t.id ? '#1F6FB2' : (D ? '#4b5563' : '#cbd5e1') }} />
                               {[...Array(3)].map((_, i) => (
                                 <div key={i} className={`h-1 rounded ${i === 2 ? 'w-2/3' : 'w-full'}`}
                                   style={{ background: D ? '#374151' : '#e2e8f0' }} />
                               ))}
                             </div>
-                            <p className={`text-[10px] font-semibold text-center leading-tight ${form.template === t.id ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500'}`}>
+                            <p className={`text-[10px] font-semibold text-center leading-tight ${shownTemplate === t.id ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500'}`}>
                               {t.name}
                             </p>
-                            {form.template === t.id && <Check className="h-3 w-3 text-blue-500" />}
+                            {shownTemplate === t.id && <Check className="h-3 w-3 text-blue-500" />}
                           </button>
                         ))}
                       </div>
                     </div>
 
-                    <div className={card}>
+                    <div className={`${card} ${form.follow_sales !== false ? 'opacity-50 pointer-events-none' : ''}`} aria-disabled={form.follow_sales !== false}>
                       {secH('Color Theme', 'Primary color used in the quotation template')}
                       <div className="flex flex-wrap gap-3">
                         {(COLOR_THEMES || []).map(t => (
                           <button key={t.id} onClick={() => set('theme', t.id)}
                             className={[
                               'flex flex-col items-center gap-2 p-3 rounded-xl border-2 transition-all',
-                              form.theme === t.id
+                              shownTheme === t.id
                                 ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
                                 : (D ? 'border-slate-600 hover:border-slate-500 bg-slate-700/30' : 'border-slate-200 hover:border-blue-300 bg-white'),
                             ].join(' ')}>
@@ -966,10 +974,10 @@ export default function QuotationSettings({ open, onClose, companies = [], isDar
                               <div className="absolute inset-0" style={{ background: t.primary }} />
                               <div className="absolute right-0 bottom-0 w-4 h-4 rounded-tl-lg" style={{ background: t.secondary }} />
                             </div>
-                            <p className={`text-[9px] font-semibold text-center leading-tight ${form.theme === t.id ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'}`}>
+                            <p className={`text-[9px] font-semibold text-center leading-tight ${shownTheme === t.id ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'}`}>
                               {t.name}
                             </p>
-                            {form.theme === t.id && <Check className="h-3 w-3 text-blue-500" />}
+                            {shownTheme === t.id && <Check className="h-3 w-3 text-blue-500" />}
                           </button>
                         ))}
                       </div>
@@ -983,7 +991,7 @@ export default function QuotationSettings({ open, onClose, companies = [], isDar
                             className="w-10 h-9 rounded-lg cursor-pointer border border-slate-300 p-0.5 bg-transparent" />
                           <Input className={`${inp} w-32 font-mono uppercase`} value={form.custom_color}
                             onChange={e => { set('custom_color', e.target.value); set('theme', 'custom'); }} />
-                          {form.theme === 'custom' && (
+                          {shownTheme === 'custom' && (
                             <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400">
                               ✓ Active
                             </span>

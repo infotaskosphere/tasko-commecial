@@ -200,9 +200,11 @@ function buildUpiUrl(company, inv) {
   // UPI apps and the bank switch use the transaction reference to identify a
   // merchant collection. Keep it short and deterministic so rescanning the
   // same invoice does not create a different payment request.
-  let reference = String((inv && inv.invoice_no) || 'Invoice');
-  reference = reference.replace(/[^a-zA-Z0-9.\-]/g, '').slice(0, 35) || 'Invoice';
-  const rawTn = ('Invoice ' + reference).slice(0, 80);
+  // (a quotation's payment note says "Quotation", an invoice's says "Invoice")
+  const docWord = (inv && inv.invoice_type === 'quotation') ? 'Quotation' : 'Invoice';
+  let reference = String((inv && inv.invoice_no) || docWord);
+  reference = reference.replace(/[^a-zA-Z0-9.\-]/g, '').slice(0, 35) || docWord;
+  const rawTn = (docWord + ' ' + reference).slice(0, 80);
   
   const am = pendingAmount > 0 ? '&am=' + pendingAmount.toFixed(2) : '';
 
@@ -547,7 +549,8 @@ function tplClassic(inv, company, theme) {
 
 function tplTheme2(inv, company, theme) {
   const {primary:p, secondary:s, light:l, accent:a} = theme;
-  const logo = getLogoHTML(company, theme, 48, 'rounded', 'on-color');
+  // the logo sits on a light band here, so it must keep its own colours (on-color made it white on pale)
+  const logo = getLogoHTML(company, theme, 48, 'rounded', 'on-white');
   return '<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>' + (inv.invoice_no||'Invoice') + '</title>'
     + '<style>' + BASE_CSS
     + '.page{max-width:210mm;margin:0 auto}'
@@ -761,7 +764,7 @@ function tplTheme6(inv, company, theme) {
     + '.inv-r{text-align:right;position:relative}'
     + '.inv-no{font-size:26px;font-weight:900;color:white;line-height:1}'
     + '.inv-dt{font-size:9.5px;color:rgba(255,255,255,0.65);margin-top:4px;line-height:1.7}'
-    + '.float-cards{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;padding:0 14px;margin-top:-22px;margin-bottom:10px}'
+    + '.float-cards{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;padding:0 14px;margin-top:-22px;margin-bottom:10px;position:relative;z-index:1}'
     + '.fc{background:white;border-radius:8px;padding:12px 13px;box-shadow:0 3px 14px rgba(0,0,0,0.10)}'
     + '.fc h4{font-size:8px;font-weight:800;text-transform:uppercase;letter-spacing:1.5px;color:' + s + ';margin-bottom:5px}'
     + '.fc .cn{font-size:12px;font-weight:700;color:#212121;margin-bottom:2px}'
@@ -947,7 +950,8 @@ function tplTheme8(inv, company, theme) {
 
 function tplFrenchElite(inv, company, theme) {
   const {primary:p, secondary:s, light:l, accent:a} = theme;
-  const logo = getLogoHTML(company, theme, 54, 'rounded', 'on-color');
+  // the logo sits on a light panel here, so it must keep its own colours (on-color made it white on pale)
+  const logo = getLogoHTML(company, theme, 54, 'rounded', 'on-white');
   return '<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>' + (inv.invoice_no||'Invoice') + '</title>'
     + '<style>' + BASE_CSS
     + '.page{max-width:210mm;margin:0 auto;border:3px solid ' + p + ';outline:1px solid ' + a + ';outline-offset:-6px;min-height:297mm}'

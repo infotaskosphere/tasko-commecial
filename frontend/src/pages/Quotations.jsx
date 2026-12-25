@@ -26,18 +26,44 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { scrollShadow } from '@/lib/scrollShadow';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { generateQuotationHTML } from './QuotationTemplates';
+import { generateQuotationHTML, QTN_SERVICE_CHECKLISTS } from './QuotationTemplates';
 import QuotationSettings, { getQtnSettings } from './QuotationSettings';
+import { getInvSettings } from './InvoiceSettings';
+import { buildDocCompany, resolveQuotationDesign, salesDesign, templateName, themeName } from '@/lib/documentDesign';
+import ChecklistEditor, { buildRows, rowsToSave, rowsEdited, includedDocuments } from '@/components/quotations/ChecklistEditor';
+import DesignPicker from '@/components/quotations/DesignPicker';
 import WhatsAppSendDialog from '@/components/ui/WhatsAppSendDialog';
 import { getWASettings } from '@/hooks/useWhatsApp';
 import { mirrorBankToSettings } from '@/lib/bankSync';
 import { CompanyListModal } from '@/components/CompanyProfiles';
 import SendFromSelect from '@/components/SendFromSelect';
+
+const money = (n) => (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// ─── One place that draws a quotation (form preview, Preview, Print, PDF) ───────
+// The company comes from the company created in Master Data (logo, address, bank…), and the design is the
+// company's Sales design unless this quotation has its own. `standardLists` are the service document lists from
+// the server (the built-in copy is used until they arrive).
+function renderQuotationHTML(q, baseCompany, standardLists) {
+  const cid = q.company_id;
+  const sales = getInvSettings(cid);
+  const own = getQtnSettings(cid);
+  const design = resolveQuotationDesign(q, { company: baseCompany, sales, own });
+  return generateQuotationHTML(q, {
+    company: buildDocCompany(baseCompany, { sales, own }),
+    template: design.template,
+    theme: design.theme,
+    customColor: design.customColor,
+    attachChecklist: q.attach_checklist !== false,
+    standardLists: standardLists && Object.keys(standardLists).length ? standardLists : QTN_SERVICE_CHECKLISTS,
+  });
+}
 
 // ─── Brand Colors ─────────────────────────────────────────────────────────────
 const COLORS = {
@@ -62,7 +88,7 @@ const STATUS_META = {
   rejected: { label: 'Rejected', bg: 'bg-red-50 dark:bg-red-900/20',        text: 'text-red-600 dark:text-red-400',        dot: 'bg-red-500',     hex: '#EF4444', darkBg: 'rgba(239,68,68,0.15)'   },
 };
 
-const STEPS = ['Client & Lead', 'Services & Items', 'Terms', 'Preview'];
+const STEPS = ['Client & Lead', 'Services & Items', 'Terms & Documents', 'Preview'];
 const UNIT_OPTIONS = ['service','month','hour','year','session','document','return','filing','visit','item'];
 
 const fmt  = (n) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(n ?? 0);
@@ -357,10 +383,14 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
     scope_of_work: [''],
     items: [{ description: '', quantity: 1, unit: 'service', unit_price: 0, amount: 0 }],
     gst_rate: 18.0, payment_terms: '', timeline: '', validity_days: 30,
-    advance_terms: '', extra_terms: [''], notes: '', extra_checklist_items: [''],
+    advance_terms: '', extra_terms: [''], notes: '', extra_checklist_items: [],
     attach_checklist: true,
+    // the editable document list (rows are built when the form opens) and this quotation's own design, if any
+    checklist_rows: null, checklist_service: '', checklist_items: [], checklist_customised: false,
+    design_locked: false, invoice_template: '', invoice_theme: '', invoice_custom_color: '',
     status: 'draft',
   });
+  const [checklists, setChecklists] = useState({});
   const [companies, setCompanies] = useState([]);
   const [leads,     setLeads]     = useState([]);
   const [clients,   setClients]   = useState([]);
@@ -381,6 +411,7 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
         ]);
         setCompanies(companyList); setLeads(lRes.data);
         setServices(sRes.data.services); setClients(clRes.data);
+        setChecklists(sRes.data.checklists || {});
         if (editingQuotation) {
           setForm({
             company_id: editingQuotation.company_id || '',
@@ -401,8 +432,15 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
             advance_terms: editingQuotation.advance_terms || '',
             extra_terms: editingQuotation.extra_terms?.length ? editingQuotation.extra_terms : [''],
             notes: editingQuotation.notes || '',
-            extra_checklist_items: editingQuotation.extra_checklist_items?.length ? editingQuotation.extra_checklist_items : [''],
+            extra_checklist_items: (editingQuotation.extra_checklist_items || []).filter(Boolean),
             attach_checklist: editingQuotation.attach_checklist !== false,
+            checklist_rows: null, checklist_service: '',
+            checklist_items: editingQuotation.checklist_items || [],
+            checklist_customised: !!editingQuotation.checklist_customised,
+            design_locked: !!editingQuotation.design_locked,
+            invoice_template: editingQuotation.invoice_template || '',
+            invoice_theme: editingQuotation.invoice_theme || '',
+            invoice_custom_color: editingQuotation.invoice_custom_color || '',
             status: editingQuotation.status || 'draft',
           });
         } else if (companyList.length > 0) {
@@ -438,6 +476,31 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
 
   const handleChange = e => setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
 
+  // The service's standard document list (server copy first, built-in copy as a fallback; same rule as the server).
+  const standardList = useMemo(() => (
+    checklists[form.service] || QTN_SERVICE_CHECKLISTS[form.service]
+    || checklists['Other / Custom Service'] || QTN_SERVICE_CHECKLISTS['Other / Custom Service'] || []
+  ), [checklists, form.service]);
+
+  // Build the editable rows once the form has loaded; follow a change of service unless the list was edited.
+  useEffect(() => {
+    if (loading) return;
+    setForm(prev => {
+      if (prev.checklist_rows == null) {
+        return {
+          ...prev, checklist_service: prev.service,
+          checklist_rows: buildRows(standardList, { customised: prev.checklist_customised, items: prev.checklist_items, extras: prev.extra_checklist_items }),
+        };
+      }
+      if (prev.checklist_service !== prev.service && !rowsEdited(prev.checklist_rows)) {
+        return { ...prev, checklist_service: prev.service, checklist_rows: buildRows(standardList, { customised: false }) };
+      }
+      return prev;
+    });
+  }, [loading, standardList, form.service, form.checklist_rows == null]); // eslint-disable-line
+
+  const resetChecklist = (rows) => setForm(prev => ({ ...prev, checklist_service: prev.service, checklist_rows: rows }));
+
   const handleClientSelect = (clientId) => {
     if (!clientId || clientId === 'none') { setForm(prev => ({ ...prev, client_id: '' })); return; }
     const c = clients.find(c => c.id === clientId); if (!c) return;
@@ -471,24 +534,28 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
     if (!form.service.trim()) { toast.error('Service is required — please select a service in Step 2'); setStep(2); return; }
     setSaving(true);
     try {
-      // Snapshot the active template/theme so the quotation always renders
-      // with the same look in preview, PDF, print and the converted invoice
-      // (independent of later company-default changes).
-      const _qtnSettingsForSave = getQtnSettings(form.company_id);
+      // The document list: an untouched list is saved as "not customised" (the server keeps using the service's
+      // standard list); an edited list is saved exactly as it is.
+      const rows = form.checklist_rows
+        || buildRows(standardList, { customised: form.checklist_customised, items: form.checklist_items, extras: form.extra_checklist_items });
+      // The design is saved as information (the converted invoice reads it). It only overrides the company's
+      // Sales design when the user picked one for this quotation (design_locked).
       const _companyForSave = companies.find(c => c.id === form.company_id) || {};
-      const _resolvedColorForSave = _qtnSettingsForSave.theme === 'custom'
-        ? (_qtnSettingsForSave.custom_color || '#0D3B66')
-        : (_qtnSettingsForSave.custom_color || _companyForSave.invoice_custom_color || '#0D3B66');
+      const _design = resolveQuotationDesign(form, {
+        company: _companyForSave, sales: getInvSettings(form.company_id), own: getQtnSettings(form.company_id),
+      });
+      const { checklist_rows: _rows, checklist_service: _svc, ...rest } = form;
       const payload = {
-        ...form,
+        ...rest,
         scope_of_work: form.scope_of_work.filter(s => s.trim()),
         extra_terms: form.extra_terms.filter(t => t.trim()),
-        extra_checklist_items: form.extra_checklist_items.filter(c => c.trim()),
+        ...rowsToSave(rows),
         lead_id: form.lead_id || null,
         client_id: form.client_id || null,
-        invoice_template:     _qtnSettingsForSave.template || _companyForSave.invoice_template || 'classic',
-        invoice_theme:        _qtnSettingsForSave.theme    || 'custom',
-        invoice_custom_color: _resolvedColorForSave,
+        design_locked: !!form.design_locked,
+        invoice_template:     _design.template,
+        invoice_theme:        _design.theme,
+        invoice_custom_color: _design.customColor,
       };
       editingQuotation
         ? await api.put(`/quotations/${editingQuotation.id}`, payload)
@@ -533,7 +600,7 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
           ))}
         </div>
 
-        <div className="max-h-[58vh] overflow-y-auto pr-1">
+        <div className="h-[min(62vh,640px)] min-h-[340px] overflow-y-auto px-1 pb-1" style={scrollShadow('#f8fafc')} data-testid="qtn-body">
 
           {/* Step 1 */}
           {step === 1 && (
@@ -546,6 +613,23 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
                     <SelectContent>{companies.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
                   </Select>
                   {companies.length === 0 && <p className="text-xs text-amber-600">No companies found. Add a company first.</p>}
+                  {(() => {
+                    const co = companies.find(c => c.id === form.company_id);
+                    if (!co) return null;
+                    const d = resolveQuotationDesign(form, { company: co, sales: getInvSettings(co.id), own: getQtnSettings(co.id) });
+                    const logo = co.logo_base64 || co.logo_url || co.logo;
+                    return (
+                      <div className="flex items-center gap-2 pt-1 text-[11px] text-slate-500" data-testid="qtn-company-design">
+                        {logo
+                          ? <img src={logo} alt="" className="h-6 max-w-[80px] flex-none rounded border border-slate-200 bg-white object-contain p-0.5" />
+                          : <Building2 className="h-4 w-4 flex-none text-slate-300" />}
+                        <span>
+                          {logo ? 'Logo and details come from this company.' : 'No logo uploaded for this company yet.'}{' '}
+                          Design: <strong className="text-slate-700">{templateName(d.template)} · {themeName(d.theme)}</strong>{d.source === 'sales' ? ' (same as Sales)' : ''}
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">Link to Lead (Optional)</Label>
@@ -584,12 +668,12 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">Service *</Label>
-                  <div className="flex gap-2">
+                  <div className="space-y-2">
                     <Select value={services.includes(form.service) ? form.service : ''} onValueChange={v => setForm(p => ({ ...p, service: v }))}>
                       <SelectTrigger className={`h-9 rounded-xl text-sm ${!form.service ? 'border-red-300' : ''}`}><SelectValue placeholder="Select a service" /></SelectTrigger>
                       <SelectContent>{services.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
                     </Select>
-                    <Input value={form.service} onChange={e => setForm(p => ({ ...p, service: e.target.value }))} placeholder="Or type custom service *" className={`h-9 rounded-xl text-sm flex-1 ${!form.service ? 'border-red-300 ring-1 ring-red-200' : ''}`} />
+                    <Input value={services.includes(form.service) ? '' : form.service} onChange={e => setForm(p => ({ ...p, service: e.target.value }))} placeholder="Or type a custom service name" className={`h-9 rounded-xl text-sm ${!form.service ? 'border-red-300 ring-1 ring-red-200' : ''}`} />
                   </div>
                   {!form.service && <p className="text-[11px] text-red-500 font-medium">⚠ Service is required</p>}
                 </div>
@@ -615,7 +699,7 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
                   <div className="col-span-2">Qty</div>
                   <div className="col-span-2">Unit</div>
                   <div className="col-span-2 text-right">Unit Price</div>
-                  <div className="col-span-2 text-right">Amount</div>
+                  <div className="col-span-2 text-right pr-9">Amount</div>
                 </div>
                 {form.items.map((item, i) => (
                   <div key={i} className="grid grid-cols-12 gap-1 items-center">
@@ -626,110 +710,122 @@ function QuotationManager({ onClose, onSaved, editingQuotation }) {
                       <SelectContent>{UNIT_OPTIONS.map(u => <SelectItem key={u} value={u}>{u}</SelectItem>)}</SelectContent>
                     </Select>
                     <Input value={item.unit_price} onChange={e => handleItemChange(i, 'unit_price', parseFloat(e.target.value) || 0)} type="number" step="0.01" className="col-span-2 h-8 rounded-lg text-sm text-right" />
-                    <div className="col-span-1 text-right text-sm text-slate-600 font-medium">{item.amount.toFixed(0)}</div>
-                    {form.items.length > 1 && <Button variant="ghost" size="icon" className="col-span-1 h-8 w-8" onClick={() => removeItem(i)}><Trash2 className="h-3.5 w-3.5 text-red-400" /></Button>}
+                    <div className="col-span-1 text-right text-sm text-slate-700 font-semibold tabular-nums whitespace-nowrap">{money((Number(item.quantity) || 0) * (Number(item.unit_price) || 0))}</div>
+                    {form.items.length > 1 ? <Button variant="ghost" size="icon" className="col-span-1 h-8 w-8 justify-self-end" onClick={() => removeItem(i)}><Trash2 className="h-3.5 w-3.5 text-red-400" /></Button> : <span className="col-span-1" />}
                   </div>
                 ))}
                 <Button variant="outline" size="sm" onClick={addItem} className="rounded-xl gap-1 text-blue-600 border-blue-200 hover:bg-blue-50"><Plus className="h-3.5 w-3.5" />Add Item</Button>
               </div>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-600" data-testid="qtn-totals">
+                <span>Subtotal <strong className="text-slate-900">₹{money(subtotal)}</strong></span>
+                {form.gst_rate > 0 && <span>GST ({form.gst_rate}%) <strong className="text-slate-900">₹{money(gstAmount)}</strong></span>}
+                <span className="ml-auto text-base font-extrabold text-emerald-700">Total ₹{money(total)}</span>
+              </div>
             </div>
           )}
 
-          {/* Step 3 */}
+          {/* Step 3 — terms on the left, the document list on the right */}
           {step === 3 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {[
-                { label: 'GST Rate (%)',   name: 'gst_rate',      type: 'number' },
-                { label: 'Validity (Days)',name: 'validity_days',  type: 'number' },
-                { label: 'Timeline',       name: 'timeline',       type: 'text', placeholder: 'e.g., 7 working days' },
-                { label: 'Advance Terms',  name: 'advance_terms',  type: 'text', placeholder: 'e.g., 50% advance required' },
-              ].map(f => (
-                <div key={f.name} className="space-y-1.5">
-                  <Label className="text-xs font-semibold">{f.label}</Label>
-                  <Input name={f.name} value={form[f.name]} onChange={handleChange} type={f.type} placeholder={f.placeholder || ''} className="h-9 rounded-xl text-sm" />
-                </div>
-              ))}
-              <div className="md:col-span-2 space-y-1.5">
-                <Label className="text-xs font-semibold">Payment Terms</Label>
-                <Textarea name="payment_terms" value={form.payment_terms} onChange={handleChange} rows={2} className="resize-none rounded-xl text-sm" />
-              </div>
-              <div className="md:col-span-2 space-y-2">
-                <Label className="text-xs font-semibold">Extra Terms &amp; Conditions</Label>
-                {form.extra_terms.map((t, i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    <Input value={t} onChange={e => handleListChange('extra_terms', i, e.target.value)} className="h-9 rounded-xl text-sm" placeholder="Additional term..." />
-                    {form.extra_terms.length > 1 && <Button variant="ghost" size="icon" onClick={() => removeListItem('extra_terms', i)}><Trash2 className="h-4 w-4 text-red-400" /></Button>}
-                  </div>
-                ))}
-                <Button variant="outline" size="sm" onClick={() => addListItem('extra_terms')} className="rounded-xl gap-1 text-blue-600 border-blue-200 hover:bg-blue-50"><Plus className="h-3.5 w-3.5" />Add Term</Button>
-              </div>
-              <div className="md:col-span-2 space-y-1.5">
-                <Label className="text-xs font-semibold">Notes</Label>
-                <Textarea name="notes" value={form.notes} onChange={handleChange} rows={2} className="resize-none rounded-xl text-sm" />
-              </div>
-              <div className="md:col-span-2 flex items-center justify-between gap-3 p-3 rounded-xl border border-blue-100 bg-blue-50/50">
-                <div className="space-y-0.5">
-                  <Label className="text-xs font-semibold flex items-center gap-1.5"><FileCheck className="h-3.5 w-3.5 text-blue-600" />Attach Document Checklist</Label>
-                  <p className="text-[11px] text-slate-500">When ON, the document checklist for this service is included in the quotation PDF, preview, and print.</p>
-                </div>
-                <Switch
-                  checked={!!form.attach_checklist}
-                  onCheckedChange={(v) => setForm(prev => ({ ...prev, attach_checklist: !!v }))}
-                />
-              </div>
-              {form.attach_checklist && (
-                <div className="md:col-span-2 space-y-2">
-                  <Label className="text-xs font-semibold">Extra Document Checklist Items</Label>
-                  {form.extra_checklist_items.map((item, i) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <Input value={item} onChange={e => handleListChange('extra_checklist_items', i, e.target.value)} className="h-9 rounded-xl text-sm" placeholder="e.g., Latest Bank Statement" />
-                      {form.extra_checklist_items.length > 1 && <Button variant="ghost" size="icon" onClick={() => removeListItem('extra_checklist_items', i)}><Trash2 className="h-4 w-4 text-red-400" /></Button>}
+            <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  {[
+                    { label: 'GST Rate (%)',    name: 'gst_rate',     type: 'number' },
+                    { label: 'Validity (Days)', name: 'validity_days', type: 'number' },
+                    { label: 'Timeline',        name: 'timeline',     type: 'text', placeholder: 'e.g., 7 working days' },
+                    { label: 'Advance Terms',   name: 'advance_terms', type: 'text', placeholder: 'e.g., 50% advance' },
+                  ].map(f => (
+                    <div key={f.name} className="space-y-1.5">
+                      <Label className="text-xs font-semibold">{f.label}</Label>
+                      <Input name={f.name} value={form[f.name]} onChange={handleChange} type={f.type} placeholder={f.placeholder || ''} className="h-9 rounded-xl text-sm" />
                     </div>
                   ))}
-                  <Button variant="outline" size="sm" onClick={() => addListItem('extra_checklist_items')} className="rounded-xl gap-1 text-blue-600 border-blue-200 hover:bg-blue-50"><Plus className="h-3.5 w-3.5" />Add Checklist Item</Button>
                 </div>
-              )}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Payment Terms</Label>
+                  <Textarea name="payment_terms" value={form.payment_terms} onChange={handleChange} rows={2} placeholder="e.g., 50% advance, balance on completion" className="!min-h-0 resize-none rounded-xl text-sm" />
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold">Extra Terms &amp; Conditions</Label>
+                  {form.extra_terms.map((t, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <Input value={t} onChange={e => handleListChange('extra_terms', i, e.target.value)} className="h-9 rounded-xl text-sm" placeholder="Additional term..." />
+                      {form.extra_terms.length > 1
+                        ? <Button variant="ghost" size="icon" className="flex-none" onClick={() => removeListItem('extra_terms', i)}><Trash2 className="h-4 w-4 text-red-400" /></Button>
+                        : <span className="h-9 w-9 flex-none" />}
+                    </div>
+                  ))}
+                  <Button variant="outline" size="sm" onClick={() => addListItem('extra_terms')} className="rounded-xl gap-1 text-blue-600 border-blue-200 hover:bg-blue-50"><Plus className="h-3.5 w-3.5" />Add Term</Button>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Notes</Label>
+                  <Textarea name="notes" value={form.notes} onChange={handleChange} rows={2} placeholder="Anything else the client should know…" className="!min-h-0 resize-none rounded-xl text-sm" />
+                </div>
+              </div>
+
+              <ChecklistEditor
+                className="w-full"
+                service={form.service}
+                standard={standardList}
+                rows={form.checklist_rows}
+                onRows={resetChecklist}
+                attach={!!form.attach_checklist}
+                onAttach={(v) => setForm(prev => ({ ...prev, attach_checklist: !!v }))}
+                staleFor={form.checklist_rows && form.checklist_service && form.checklist_service !== form.service && rowsEdited(form.checklist_rows) ? form.checklist_service : ''}
+              />
             </div>
           )}
 
-          {/* Step 4 — Live PDF Preview */}
+          {/* Step 4 — live preview (same company logo and design as the Sales page) */}
           {step === 4 && (() => {
-            const previewCompany = companies.find(c => c.id === form.company_id) || {};
+            const baseCompany = companies.find(c => c.id === form.company_id) || {};
+            const sales = getInvSettings(form.company_id);
+            const own = getQtnSettings(form.company_id);
+            const rows = form.checklist_rows
+              || buildRows(standardList, { customised: form.checklist_customised, items: form.checklist_items, extras: form.extra_checklist_items });
             const previewQtn = {
               ...form,
               quotation_no: editingQuotation?.quotation_no || 'QTN-PREVIEW',
               date: editingQuotation?.date || new Date().toISOString().slice(0, 10),
+              ...rowsToSave(rows),
             };
-            const _qtnSettings  = getQtnSettings(form.company_id);
-            const _activeColor  = _qtnSettings.theme === 'custom'
-              ? _qtnSettings.custom_color
-              : (_qtnSettings.custom_color || previewCompany.invoice_custom_color || '#0D3B66');
-            const previewHTML = generateQuotationHTML(previewQtn, {
-              company:     previewCompany,
-              template:    _qtnSettings.template    || previewCompany.invoice_template    || 'classic',
-              theme:       _qtnSettings.theme       || 'custom',
-              customColor: _activeColor,
-              attachChecklist: form.attach_checklist !== false,
+            const design = resolveQuotationDesign(previewQtn, { company: baseCompany, sales, own });
+            const salesNow = salesDesign(sales, baseCompany);
+            const previewHTML = renderQuotationHTML(previewQtn, baseCompany, checklists);
+            const pick = (patch) => setForm(prev => {
+              const cur = resolveQuotationDesign(prev, { company: baseCompany, sales, own });
+              return {
+                ...prev, design_locked: true,
+                invoice_template: patch.template || cur.template,
+                invoice_theme: patch.theme || cur.theme,
+                invoice_custom_color: patch.customColor || cur.customColor,
+              };
             });
             return (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-blue-50 border border-blue-100 text-xs text-blue-700">
-                  <Eye className="h-3.5 w-3.5 flex-shrink-0" />
-                  <span><strong>Live preview</strong> — uses real template engine, reflects every setting change. This is pixel-identical to the PDF &amp; printed output.</span>
-                </div>
-                <div className="rounded-xl border border-slate-200 overflow-hidden shadow-sm" style={{ height: '52vh' }}>
+              <div className="flex h-full flex-col gap-2">
+                <DesignPicker
+                  design={design}
+                  locked={design.source === 'quotation'}
+                  companyName={baseCompany.name}
+                  hasLogo={!!(baseCompany.logo_base64 || baseCompany.logo_url || baseCompany.logo)}
+                  onPick={pick}
+                  onUseSales={() => setForm(prev => ({ ...prev, design_locked: false }))}
+                  salesLabel={`${templateName(salesNow.template)} · ${themeName(salesNow.theme)}`}
+                />
+                <div className="min-h-[220px] flex-1 overflow-hidden rounded-xl border border-slate-200 shadow-sm">
                   <iframe
-                    key={JSON.stringify(form)}
+                    key={`${previewHTML.length}-${design.template}-${design.theme}-${design.customColor}`}
                     title="Quotation Preview"
-                    style={{ width: '100%', height: '100%', border: 'none' }}
+                    data-testid="qtn-preview-frame"
+                    style={{ width: '100%', height: '100%', border: 'none', background: '#fff' }}
                     srcDoc={previewHTML}
                   />
                 </div>
-                {/* Quick totals bar */}
-                <div className="flex items-center justify-between px-4 py-2 rounded-xl bg-slate-800 text-white text-sm">
-                  <span className="text-slate-400 text-xs">Subtotal: <strong className="text-white">₹{subtotal.toFixed(2)}</strong></span>
-                  {form.gst_rate > 0 && <span className="text-slate-400 text-xs">GST ({form.gst_rate}%): <strong className="text-white">₹{gstAmount.toFixed(2)}</strong></span>}
-                  <span className="font-bold text-base" style={{ color: '#4ade80' }}>Total: ₹{total.toFixed(2)}</span>
+                <div className="flex flex-none flex-wrap items-center gap-x-6 gap-y-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-600" data-testid="qtn-totals">
+                  <span>Subtotal <strong className="text-slate-900">₹{money(subtotal)}</strong></span>
+                  {form.gst_rate > 0 && <span>GST ({form.gst_rate}%) <strong className="text-slate-900">₹{money(gstAmount)}</strong></span>}
+                  {form.attach_checklist !== false && <span>Documents <strong className="text-slate-900">{includedDocuments(rows).length}</strong></span>}
+                  <span className="ml-auto text-base font-extrabold text-emerald-700">Total ₹{money(total)}</span>
                 </div>
               </div>
             );
@@ -1289,6 +1385,7 @@ export default function Quotations() {
   // ── State ──────────────────────────────────────────────────────────────────
   const [quotations,    setQuotations]    = useState([]);
   const [companies,     setCompanies]     = useState([]);
+  const [checklists,    setChecklists]    = useState({});
   const [services,      setServices]      = useState([]);
   const [loading,       setLoading]       = useState(true);
   const [viewMode,      setViewMode]      = useState('list');
@@ -1370,7 +1467,7 @@ export default function Quotations() {
   const fetchMeta = async () => {
     try {
       const [companyList, sRes] = await Promise.all([fetchCompanies(), api.get('/quotations/services')]);
-      setCompanies(companyList); setServices(sRes.data.services);
+      setCompanies(companyList); setServices(sRes.data.services); setChecklists(sRes.data.checklists || {});
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn('[quotations] failed to load meta:', err?.response?.status || err?.message);
@@ -1484,55 +1581,19 @@ export default function Quotations() {
   };
 
   const handlePreview = (q) => {
-    const company  = getCompany(q.company_id) || {};
-    const settings = getQtnSettings(q.company_id);
-    const activeColor = q.invoice_custom_color
-      || (settings.theme === 'custom'
-            ? settings.custom_color
-            : (settings.custom_color || company.invoice_custom_color || '#0D3B66'));
-    const html = generateQuotationHTML(q, {
-      company,
-      template:    q.invoice_template || settings.template || company.invoice_template || 'classic',
-      theme:       q.invoice_theme    || settings.theme    || 'custom',
-      customColor: activeColor,
-      attachChecklist: q.attach_checklist !== false,
-    });
+    const html = renderQuotationHTML(q, getCompany(q.company_id) || {}, checklists);
     const win = window.open('', '_blank'); win.document.write(html); win.document.close();
   };
 
   const handlePrint = (q) => {
-    const company  = getCompany(q.company_id) || {};
-    const settings = getQtnSettings(q.company_id);
-    const activeColor = q.invoice_custom_color
-      || (settings.theme === 'custom'
-            ? settings.custom_color
-            : (settings.custom_color || company.invoice_custom_color || '#0D3B66'));
-    const html = generateQuotationHTML(q, {
-      company,
-      template:    q.invoice_template || settings.template || company.invoice_template || 'classic',
-      theme:       q.invoice_theme    || settings.theme    || 'custom',
-      customColor: activeColor,
-      attachChecklist: q.attach_checklist !== false,
-    });
+    const html = renderQuotationHTML(q, getCompany(q.company_id) || {}, checklists);
     const win = window.open('', '_blank'); win.document.write(html); win.document.close(); win.print();
   };
 
   const handleDownloadPdf = (qtnId, qtnNo, companyId) => {
     const q = quotations.find(x => x.id === qtnId);
     if (!q) { toast.error('Quotation not found'); return; }
-    const company  = getCompany(q.company_id) || {};
-    const settings = getQtnSettings(q.company_id);
-    const activeColor = q.invoice_custom_color
-      || (settings.theme === 'custom'
-            ? settings.custom_color
-            : (settings.custom_color || company.invoice_custom_color || '#0D3B66'));
-    const html = generateQuotationHTML(q, {
-      company,
-      template:    q.invoice_template || settings.template || company.invoice_template || 'classic',
-      theme:       q.invoice_theme    || settings.theme    || 'custom',
-      customColor: activeColor,
-      attachChecklist: q.attach_checklist !== false,
-    });
+    const html = renderQuotationHTML(q, getCompany(q.company_id) || {}, checklists);
     const win = window.open('', '_blank');
     if (!win) { toast.error('Pop-up blocked — please allow pop-ups for this site'); return; }
     win.document.write(html);
