@@ -34,7 +34,14 @@ jobs:
         run: python -m compileall -q backend
 
       - name: Audit Python dependencies
-        run: pip-audit -r requirements.txt
+        # Known, accepted exception (added 2026-12-25) - remove it when Pillow ships a fix:
+        #   GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940 (Pillow 13.0.0): ImageMath integer
+        #   divide of INT32_MIN by -1 on a crafted TIFF. No fixed Pillow release exists
+        #   (13.0.0 is the newest), and this code never calls PIL.ImageMath.
+        #   Every other advisory still fails this step.
+        # To re-check: pip index versions pillow, then drop --ignore-vuln below and
+        # bump Pillow in requirements.txt and requirements.lock.
+        run: pip-audit -r requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
       - name: Audit WhatsApp bridge dependencies
         run: |
