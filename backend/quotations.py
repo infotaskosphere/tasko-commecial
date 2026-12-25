@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from io import BytesIO
 from typing import List, Optional, Any, Dict
 
+from backend import client_list_cache as read_cache
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -2510,10 +2511,7 @@ async def list_quotations(
     if lead_id:
         query["lead_id"] = lead_id
 
-    quotations = (
-        await db.quotations.find(query, {"_id": 0}).sort("created_at", -1).to_list(20000)
-    )
-    return quotations
+    return await read_cache.rows(db, "quotations", query, {"_id": 0}, sort=("created_at", -1), limit=20000)
 
 
 @router.get("/quotations/{quotation_id}")

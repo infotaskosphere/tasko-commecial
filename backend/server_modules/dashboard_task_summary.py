@@ -10,6 +10,7 @@ import asyncio
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from backend import answer_cache
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend.tenant_runtime import firm_company_filter
@@ -409,6 +410,12 @@ async def _enrich_task_rows(rows: list[dict]) -> list[dict]:
 async def get_dashboard_task_summary(
     current_user=Depends(check_module_permission("tasks", "view")),
 ):
+    return await answer_cache.answer(
+        db, "task_summary", current_user, ("tasks", "users", "clients"),
+        lambda: _task_summary(current_user), ttl=60)
+
+
+async def _task_summary(current_user):
     """Return bounded Dashboard task rows plus exact scope-aware aggregates."""
     task_query, allowed_users = await _task_scope(current_user)
     now_utc = datetime.now(timezone.utc)

@@ -7,10 +7,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronDown, ChevronUp, Mail, MessageCircle, X } from 'lucide-react';
 import { engagexApi } from '@/lib/engagexApi';
+import { READ_CACHE_CLEARED_EVENT } from '@/lib/api';
 import { campaignPagePath, dismissCampaign, minimisedCampaigns, subscribeDock } from '@/lib/campaignDock';
 
 const ACTIVE = 'queued,running,scheduled';
 const POLL_MS = 30000;
+// The dock is on every page. When nothing is being sent, asking again on each page change only slows the app.
+const QUIET_MS = 5 * 60 * 1000;
+let quietUntil = 0;
+try { window.addEventListener(READ_CACHE_CLEARED_EVENT, () => { quietUntil = 0; }); } catch { /* no window */ }
 
 function statusLine(c) {
   const st = c.stats || {};
@@ -33,6 +38,7 @@ export default function CampaignDock() {
   useEffect(() => subscribeDock(setPinned), []);
 
   const load = useCallback(async () => {
+    if (!pinned.length && Date.now() < quietUntil) return;
     const found = new Map();
     for (const channel of ['email', 'whatsapp']) {
       if (denied.current.has(channel)) continue;
@@ -49,6 +55,7 @@ export default function CampaignDock() {
       try { const res = await engagexApi.campaign(p.channel, p.id, { page_size: 10 }); if (res?.campaign) found.set(p.id, { ...res.campaign, channel: p.channel }); }
       catch { dismissCampaign(p.id); }
     }
+    quietUntil = found.size ? 0 : Date.now() + QUIET_MS;
     setItems([...found.values()]);
   }, [pinned]);
 

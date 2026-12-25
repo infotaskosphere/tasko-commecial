@@ -1176,19 +1176,10 @@ export default function Tasks() {
   }, [isAdmin, users, tasks, user, crossVisibilityUserIds]);
 
   useEffect(() => {
-    // Fetch every page of clients until exhausted — identical to Clients.jsx strategy
+    // without page_size the server sends the whole list in one answer
     const fetchAllClients = async () => {
-      const PAGE = 200;
-      let page = 1;
-      let all = [];
-      while (true) {
-        const res = await api.get('/clients', { params: { page, page_size: PAGE } });
-        const batch = Array.isArray(res.data) ? res.data : [];
-        all = [...all, ...batch];
-        if (batch.length < PAGE) break;
-        page++;
-      }
-      return all;
+      const res = await api.get('/clients');
+      return Array.isArray(res.data) ? res.data : [];
     };
 
     // Always hits the network, updates state + cache. Used both for the

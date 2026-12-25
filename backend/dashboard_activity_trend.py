@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from backend import answer_cache
 from fastapi import APIRouter, Depends
 
 from backend.data_scope import explicit_scope
@@ -66,6 +67,12 @@ async def _attendance_people(user):
 
 @router.get("/dashboard/activity-trend")
 async def activity_trend(current_user=Depends(check_module_permission("tasks", "view"))):
+    return await answer_cache.answer(
+        db, "activity_trend", current_user, ("leads", "attendance", "users"),
+        lambda: _activity_trend(current_user), ttl=120)
+
+
+async def _activity_trend(current_user):
     today = datetime.now(IST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
 

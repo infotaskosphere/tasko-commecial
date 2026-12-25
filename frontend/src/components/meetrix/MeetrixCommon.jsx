@@ -35,12 +35,8 @@ export function useClients() {
     (async () => {
       const all = [];
       try {
-        for (let page = 1; page <= 50; page += 1) {
-          const r = await api.get('/clients', { params: { page, page_size: 200 } });
-          const d = r.data; const batch = Array.isArray(d) ? d : (d?.clients || d?.data || []);
-          all.push(...batch.map((c) => ({ id: String(c.id || c._id || ''), name: String(c.company_name || c.name || '').trim() })).filter((c) => c.name));
-          if (batch.length < 200) break;
-        }
+        const d = (await api.get('/clients')).data; const batch = Array.isArray(d) ? d : (d?.clients || d?.data || []);
+        all.push(...batch.map((c) => ({ id: String(c.id || c._id || ''), name: String(c.company_name || c.name || '').trim() })).filter((c) => c.name));
       } catch { /* the picker still accepts a typed name */ }
       clientCache = all.sort((a, b) => a.name.localeCompare(b.name));
       if (live) setClients(clientCache);

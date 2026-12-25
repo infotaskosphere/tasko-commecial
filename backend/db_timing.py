@@ -10,6 +10,7 @@ thread notices that and logs where the code was (file, line and function only). 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 import sys
@@ -21,6 +22,39 @@ from pymongo import monitoring
 
 logger = logging.getLogger("db_timing")
 SLOW_MS = float(os.environ.get("DB_SLOW_MS", "700"))
+REQUEST_SLOW_MS = float(os.environ.get("REQUEST_SLOW_MS", "300"))
+# [commands, milliseconds in the database] of the request being answered
+_request: "contextvars.ContextVar[list | None]" = contextvars.ContextVar("db_timing_request", default=None)
+
+
+class SlowRequestLog:
+    """One line for a slow request: how long until the answer began, and how much of that was the database.
+
+    Plain ASGI, so long-lived streams pass through untouched (they are timed to their first byte)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or REQUEST_SLOW_MS <= 0:
+            return await self.app(scope, receive, send)
+        tally = [0, 0.0]
+        token = _request.set(tally)
+        began = time.monotonic()
+
+        async def timed_send(message):
+            if message["type"] == "http.response.start":
+                ms = (time.monotonic() - began) * 1000
+                if ms >= REQUEST_SLOW_MS:
+                    route = scope.get("route")          # the pattern, so no record ids reach the log
+                    logger.warning("slow request %s %s %d ms, %d database commands taking %d ms",
+                                   scope.get("method"), getattr(route, "path", "?"), ms, tally[0], tally[1])
+            await send(message)
+
+        try:
+            await self.app(scope, receive, timed_send)
+        finally:
+            _request.reset(token)
 
 
 class _Timing(monitoring.CommandListener):
@@ -45,6 +79,10 @@ class _Timing(monitoring.CommandListener):
         collection = self._names.pop(event.request_id, "")
         ms = event.duration_micros / 1000
         self._count += 1
+        tally = _request.get()
+        if tally is not None:
+            tally[0] += 1
+            tally[1] += ms
         if ms >= SLOW_MS:
             self._slow += 1
             logger.warning("slow database command %s %s %d ms%s", event.command_name, collection, ms, note)

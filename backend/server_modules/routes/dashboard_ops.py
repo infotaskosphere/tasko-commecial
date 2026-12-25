@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/dashboard_ops.py via backend.server_modules.routes.load_into().
 """
+from backend import answer_cache
 from backend import client_list_cache as read_cache
 from backend.score_card import licensee_scope
 from backend.task_visibility import task_query
@@ -40,6 +41,11 @@ from backend.server_modules.routes.users_todos_admin import _scope_users_query_b
 
 @api_router.get("/dashboard/dept-members")
 async def get_dept_member_count(current_user: User = Depends(get_current_user)):
+    return await answer_cache.answer(
+        db, "dept_members", current_user, ("users",), lambda: _dept_members(current_user), ttl=300)
+
+
+async def _dept_members(current_user):
     """
     Returns count + basic info of users in the same department(s) as the current user.
     Accessible by all roles (admin, manager, staff).

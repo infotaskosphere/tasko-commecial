@@ -510,9 +510,8 @@ async def get_upcoming_due_dates(
 
     # Build a set of compliance names/titles that are closed so we can
     # exclude their matching due_dates entries from the dashboard widget.
-    closed_masters = await db.compliance_masters.find(
-        {"is_closed": True}, {"_id": 0, "name": 1, "calendar_due_date_id": 1}
-    ).to_list(1000)
+    closed_masters = await read_cache.rows(
+        db, "compliance_masters", {"is_closed": True}, {"_id": 0, "name": 1, "calendar_due_date_id": 1}, limit=1000)
     closed_names = {m["name"].strip().lower() for m in closed_masters if m.get("name")}
     closed_cal_ids = {
         m["calendar_due_date_id"]

@@ -6439,7 +6439,7 @@ const fetchAll = useCallback(async () => {
       const [invR, compR, clientR, leadR, statR, otherIncR, accountsR] = await Promise.allSettled([
         api.get('/invoices', { params: { page: 1, page_size: 5000 } }),
         fetchCompanies({ silent: false }),
-        api.get('/clients', { params: { page: 1, page_size: 100 } }),
+        api.get('/clients'),
         api.get('/leads'),
         api.get('/invoices/stats'),
         api.get('/unprepared-incomes'),
@@ -6459,30 +6459,7 @@ const fetchAll = useCallback(async () => {
       else { console.error('Failed to load companies:', compR.reason); setCompanies([]); }
 
       if (clientR.status === 'fulfilled') {
-        // Load first page immediately, then fetch remaining pages in background
-        const firstPage = clientR.value.data || [];
-        setClients(firstPage);
-        const PAGE_SIZE = 100;
-        if (firstPage.length >= PAGE_SIZE) {
-          (async () => {
-            let page = 2;
-            while (true) {
-              try {
-                const r = await api.get('/clients', { params: { page, page_size: PAGE_SIZE } });
-                const batch = r.data || [];
-                if (batch.length > 0) {
-                  setClients(prev => {
-                    const ids = new Set(prev.map(c => c.id));
-                    const fresh = batch.filter(c => !ids.has(c.id));
-                    return fresh.length ? [...prev, ...fresh] : prev;
-                  });
-                }
-                if (batch.length < PAGE_SIZE) break;
-                page++;
-              } catch { break; }
-            }
-          })();
-        }
+        setClients(clientR.value.data || []);
       } else { console.error('Failed to load clients:', clientR.reason); setClients([]); }
 
       if (leadR.status === 'fulfilled') setLeads(leadR.value.data || []);

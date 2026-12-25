@@ -2336,20 +2336,9 @@ function EmailComposePanel({ isDark }) {
   const fetchAllClients = React.useCallback(async () => {
     setClientsLoading(true);
     try {
-      let all = [];
-      let page = 1;
-      const PAGE_SIZE = 200;
-      while (true) {
-        const r = await api.get('/clients', { params: { page, page_size: PAGE_SIZE } });
-        const d = r.data;
-        const batch = Array.isArray(d) ? d : (d?.clients || d?.data || []);
-        all = all.concat(batch);
-        // Stop if we got fewer than PAGE_SIZE (last page) or empty
-        if (batch.length < PAGE_SIZE) break;
-        page++;
-        if (page > 50) break; // safety cap
-      }
-      setClients(all);
+      // without page_size the server sends the whole list in one answer
+      const d = (await api.get('/clients')).data;
+      setClients(Array.isArray(d) ? d : (d?.clients || d?.data || []));
     } catch { setClients([]); }
     finally { setClientsLoading(false); }
   }, []);

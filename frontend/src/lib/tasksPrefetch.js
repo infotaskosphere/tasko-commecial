@@ -35,23 +35,14 @@ export const setTasksCache = (data) => {
   }
 };
 
+// without page_size the server sends the whole list in one answer
 const fetchAllClients = async () => {
-  const PAGE = 200;
-  let page = 1;
-  let all = [];
   try {
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-      const res = await api.get('/clients', { params: { page, page_size: PAGE } });
-      const batch = Array.isArray(res.data) ? res.data : [];
-      all = [...all, ...batch];
-      if (batch.length < PAGE) break;
-      page++;
-    }
+    const res = await api.get('/clients');
+    return Array.isArray(res.data) ? res.data : [];
   } catch {
-    return all;
+    return [];
   }
-  return all;
 };
 
 const safeGet = async (endpoint) => {

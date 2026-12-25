@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import Optional, List, Any, Dict
 from zoneinfo import ZoneInfo
 
+from backend import dependencies as _dependencies
+from backend import answer_cache
 from backend.lazy_modules import pd  # loads pandas on first use
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from pydantic import BaseModel, Field, ConfigDict
@@ -374,6 +376,12 @@ async def compliance_dashboard(current_user: User = Depends(_compliance_summary_
             }
         scope_filter = {"category": {"$in": allowed_cats}}
 
+    return await answer_cache.answer(
+        _dependencies.db, "compliance_summary", current_user, ("compliance_masters", "compliance_assignments"),
+        lambda: _compliance_figures(allowed_cats, scope_filter), ttl=300)
+
+
+async def _compliance_figures(allowed_cats, scope_filter: dict):
     total_types = await db.compliance_masters.count_documents(scope_filter)
 
     # For assignments, first gather scoped compliance IDs

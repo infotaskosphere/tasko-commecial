@@ -3636,21 +3636,11 @@ export default function CompliancePage(){
     fetchAdhocFees();
     fetchLinkedFees();
     if (!adhocClients.length) {
-      // Backend caps page_size at 500 (server.py: le=500) — requesting 2000
-      // in one call gets a silent 422 rejection. Page through in chunks of
-      // 500 instead to reliably fetch the full client list.
+      // without page_size the server sends the whole list in one answer
       (async () => {
-        const PAGE_SIZE = 500;
-        let page = 1;
-        let all = [];
         try {
-          while (true) {
-            const r = await api.get('/clients', { params: { page, page_size: PAGE_SIZE } });
-            const batch = r.data?.clients || r.data || [];
-            all = all.concat(batch);
-            if (batch.length < PAGE_SIZE) break; // last page
-            page += 1;
-          }
+          const r = await api.get('/clients');
+          const all = r.data?.clients || r.data || [];
           setAdhocClients(all.map(c => ({ id: c.id, name: c.company_name || c.name })));
         } catch (err) {
           console.error('Failed to load clients for Govt Fee dialog:', err?.response?.status, err?.response?.data);

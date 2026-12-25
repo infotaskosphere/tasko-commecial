@@ -5,6 +5,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Literal, Optional
 
+from backend import dependencies as _dependencies
+from backend import answer_cache
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
@@ -518,13 +520,24 @@ async def ask(body: AskIn, user: User = Depends(get_current_user)):
 
 
 # ── dashboard ────────────────────────────────────────────────────────────
+# only what the dashboard counts: a session also holds its recording's text and more, which is slow to fetch
+_DASHBOARD_FIELDS = {"id": 1, "type": 1, "title": 1, "created_at": 1, "duration_sec": 1, "applied": 1,
+                     "minutes.action_items": 1, "minutes.leads": 1}
+
+
 @router.get("/dashboard")
 async def dashboard(user: User = Depends(get_current_user)):
+    _ctx(user)                      # who may open this is checked on every request
+    return await answer_cache.answer(
+        _dependencies.db, "meetrix_dashboard", user, (SESSIONS, VOCAB), lambda: _dashboard(user), ttl=300)
+
+
+async def _dashboard(user):
     cid, uid = _ctx(user)
     q = scoped(cid)
     if not is_admin(user):
         q["owner_id"] = uid
-    docs = [_strip(d) async for d in raw_db()[SESSIONS].find(q, {"segments": 0, "transcript": 0}).sort("created_at", -1).limit(2000)]
+    docs = [_strip(d) async for d in raw_db()[SESSIONS].find(q, _DASHBOARD_FIELDS).sort("created_at", -1).limit(2000)]
     now = utcnow()
     month = now.strftime("%Y-%m")
     meetings = [d for d in docs if d.get("type") == "meeting"]

@@ -37,6 +37,8 @@ import uuid
 from datetime import datetime, timezone, date, timedelta
 from typing import Optional, List, Any, Dict
 
+from backend import dependencies as _dependencies
+from backend import answer_cache
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
@@ -1056,6 +1058,12 @@ async def list_companies(
     q: Optional[str] = Query(None),
     current_user: User = Depends(VIEW),
 ):
+    return await answer_cache.answer(
+        _dependencies.db, "roc_companies", current_user, ("roc_companies", "clients"),
+        lambda: _list_companies(q), params=(q,), ttl=300)
+
+
+async def _list_companies(q: Optional[str]):
     clients = await _all_clients()                      # read once, used for both steps below
     await _sync_companies_from_clients(clients)
     query: Dict[str, Any] = {}

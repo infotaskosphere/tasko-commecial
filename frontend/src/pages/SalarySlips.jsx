@@ -751,19 +751,9 @@ export default function SalarySlips() {
 
   const fetchClients = useCallback(async () => {
     try {
-      const PAGE_SIZE = 500;
-      let page = 1;
-      let all = [];
-      // /clients paginates (default page_size=100) — loop until a short page tells us we're done
-      // so firms with 100+ clients aren't silently truncated in this dropdown.
-      while (true) {
-        const r = await api.get('/clients', { params: { page, page_size: PAGE_SIZE } });
-        const list = Array.isArray(r.data) ? r.data : (r.data?.items || r.data?.data || []);
-        all = all.concat(list);
-        if (list.length < PAGE_SIZE) break;
-        page += 1;
-      }
-      setClients(all);
+      // without page_size the server sends the whole list in one answer
+      const r = await api.get('/clients');
+      setClients(Array.isArray(r.data) ? r.data : (r.data?.items || r.data?.data || []));
     } catch { /* silent — Add Company still works */ }
   }, []);
 

@@ -21,6 +21,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
+from backend import dependencies as _dependencies
+from backend import answer_cache
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -604,6 +606,13 @@ async def _history_rows(user: User, company_id: str, *, channel: Optional[str], 
 async def overview(days: int = Query(30, ge=1, le=365), current_user: User = Depends(get_current_user)):
     require_page(current_user, PAGE_DASHBOARD)
     company_id = workspace_company_id(current_user)
+    return await answer_cache.answer(
+        _dependencies.db, "engagex_overview", current_user,
+        ("whatsapp_messages", "whatsapp_sessions", RECIPIENTS, "email_delivery_logs", CAMPAIGNS, SUPPRESSIONS, "users"),
+        lambda: _overview(days, current_user, company_id), params=(days, company_id), ttl=120)
+
+
+async def _overview(days: int, current_user: User, company_id: str):
     since_dt = utcnow() - timedelta(days=days - 1)
     since = since_dt.strftime("%Y-%m-%d")
 

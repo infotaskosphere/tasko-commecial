@@ -21,6 +21,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from zoneinfo import ZoneInfo
 
+from backend import dependencies as _dependencies
+from backend import answer_cache
 from backend.lazy_modules import pd  # loads pandas on first use
 from backend.lazy_modules import np  # loads numpy on first use
 from fastapi import (
@@ -1594,6 +1596,13 @@ async def client_sessions(client_key: str, current_user: User = Depends(get_curr
 
 @router.get("/dashboard-summary")
 async def dashboard_summary(current_user: User=Depends(get_current_user)):
+    """Aggregated stats for the GST dashboard."""
+    return await answer_cache.answer(
+        _dependencies.db, "gst_summary", current_user, ("gst_reconciliation_sessions", "gst_vendor_profiles"),
+        _dashboard_figures, ttl=300)
+
+
+async def _dashboard_figures():
     """Aggregated stats for the GST dashboard."""
     total_sessions = await db.gst_reconciliation_sessions.count_documents({"type":{"$exists":False}})
     recent = await db.gst_reconciliation_sessions.find(

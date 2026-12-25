@@ -1648,6 +1648,12 @@ async def mis_compliance_report(
 ):
     if not _perm_reports(current_user):
         raise HTTPException(403, "Access denied.")
+    return await report_cache.cached(
+        "mis_compliance", (company_id, date_from, date_to, tax_rate_pct, date.today().isoformat()),
+        lambda: _mis_compliance(company_id, date_from, date_to, tax_rate_pct))
+
+
+async def _mis_compliance(company_id, date_from, date_to, tax_rate_pct):
     all_companies = not company_id
     upper = date_to or date.today().isoformat()
     lower = date_from or _fy_start_iso(upper)
@@ -1754,6 +1760,10 @@ async def list_ledger_parties(company_id: str = Query(""), current_user: User = 
     or payment — used to populate the Party Ledger picker."""
     if not _perm_reports(current_user):
         raise HTTPException(403, "Access denied.")
+    return await report_cache.cached("parties", (company_id,), lambda: _ledger_parties(company_id))
+
+
+async def _ledger_parties(company_id):
     inv_q, pur_q = {}, {}
     if company_id:
         inv_q["company_id"] = company_id

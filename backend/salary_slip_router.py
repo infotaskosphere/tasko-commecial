@@ -43,6 +43,8 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
+from backend import dependencies as _dependencies
+from backend import answer_cache
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
@@ -1079,6 +1081,12 @@ def _salary_summary_user(current_user: User = Depends(get_current_user)) -> User
 async def dashboard_summary(
     current_user: User = Depends(_salary_summary_user),
 ):
+    return await answer_cache.answer(
+        _dependencies.db, "salary_summary", current_user,
+        ("salary_employees", "salary_slips", "salary_manual_companies"), _salary_figures, ttl=300)
+
+
+async def _salary_figures():
     now = datetime.now(timezone.utc)
     total_employees = await db.salary_employees.count_documents({"status": "active"})
     total_slips = await db.salary_slips.count_documents({})

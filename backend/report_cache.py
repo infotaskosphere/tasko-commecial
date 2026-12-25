@@ -29,7 +29,7 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 FINANCE_COLLECTIONS = frozenset({
     "journal_entries", "journal_lines", "chart_of_accounts",
     "invoices", "purchase_invoices", "payments", "purchase_payments",
-    "bank_accounts", "bank_transactions", "credit_notes", "debit_notes",
+    "bank_accounts", "bank_transactions", "credit_notes", "debit_notes", "fixed_assets",
     "customers", "vendors", "party_ledgers", "tds_entries", "gst_returns",
 })
 
