@@ -90,17 +90,21 @@ async def activity_trend(current_user=Depends(check_module_permission("tasks", "
     query = {"date": {"$in": days}}
     if people is not None:
         query["user_id"] = {"$in": people}
-    rows = await db.attendance.find(query, {"_id": 0, "user_id": 1, "date": 1, "punch_in": 1}).to_list(length=20000)
+    rows = await db.attendance.find(query, {"_id": 0, "user_id": 1, "date": 1, "punch_in": 1, "is_late": 1}).to_list(length=20000)
     present = {day: set() for day in days}
+    late = {day: set() for day in days}
     for row in rows:
         if row.get("punch_in") and row.get("date") in present:
             present[row["date"]].add(row.get("user_id"))
+            if row.get("is_late"):
+                late[row["date"]].add(row.get("user_id"))
 
     return {
         "own_leads_only": own_leads,
         "own_attendance_only": people == [current_user.id],
         "days": [
-            {"date": day, "leads_added": added[day], "leads_closed": closed[day], "present": len(present[day])}
+            {"date": day, "leads_added": added[day], "leads_closed": closed[day], "present": len(present[day]),
+             "late": len(late[day])}
             for day in days
         ],
     }

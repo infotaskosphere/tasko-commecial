@@ -1,16 +1,9 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { TrendingUp, TrendingDown } from 'lucide-react';
-import { ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import api from '../../lib/api';
 
-const SERIES = [
-  { key: 'created',      name: 'Tasks created',   color: '#1F6FB2' },
-  { key: 'completed',    name: 'Tasks completed', color: '#1FAF5A' },
-  { key: 'leads_added',  name: 'Leads added',     color: '#F59E0B' },
-  { key: 'leads_closed', name: 'Leads closed',    color: '#8B5CF6' },
-  { key: 'present',      name: 'Staff present',   color: '#0891B2' },
-];
+// One card, six panels on one line on a wide screen: Tasks, Leads and Attendance for the last 7 days
+// (first series above the middle line, second below), then the three round task charts.
 
 function lastSevenDays() {
   const days = [];
@@ -23,11 +16,102 @@ function lastSevenDays() {
   return days;
 }
 
-// Tasks, leads and attendance for the last 7 days. Click a line (or its name below) to see only that
-// line; click it again to see all of them.
-function SevenDaysTrend({ isDark, tasks = [], trendData, onOpenTasks }) {
-  const [response, setResponse] = useState(null);
+const BAR = 56; // tallest bar, px
+
+function Panel({ isDark, title, children }) {
+  return (
+    <div className={`min-w-0 px-3 py-3 flex flex-col ${isDark ? 'bg-slate-800' : 'bg-white'}`}>
+      <h4 className={`text-xs font-bold mb-2 ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{title}</h4>
+      {children}
+    </div>
+  );
+}
+
+// Click a bar or its name to see only that one; click again to see both.
+function TwinBars({ isDark, title, rows, up, down }) {
   const [only, setOnly] = useState(null);
+  const toggle = (key) => setOnly((current) => (current === key ? null : key));
+  const max = Math.max(1, ...rows.flatMap((r) => [r[up.key] || 0, r[down.key] || 0]));
+  const muted = isDark ? 'text-slate-500' : 'text-slate-400';
+  const bar = (row, series, isUp) => {
+    const value = row[series.key] || 0;
+    const hidden = only && only !== series.key;
+    return (
+      <div className={`flex flex-col items-center ${isUp ? 'justify-end' : 'justify-start'}`} style={{ height: BAR + 14 }}>
+        {value > 0 && !hidden && (
+          <>
+            {isUp && <span className={`text-[10px] leading-[14px] ${muted}`}>{value}</span>}
+            <button type="button" onClick={() => toggle(series.key)} aria-label={`${series.name} ${row.label}: ${value}`}
+              title={`${series.name}: ${value}`} className="w-[70%] max-w-[26px] rounded-[3px] cursor-pointer"
+              style={{ height: Math.max(3, (value / max) * BAR), background: series.color }} />
+            {!isUp && <span className={`text-[10px] leading-[14px] ${muted}`}>{value}</span>}
+          </>
+        )}
+      </div>
+    );
+  };
+  return (
+    <Panel isDark={isDark} title={title}>
+      <div className="grid grid-cols-7 flex-1 items-center">
+        {rows.map((row) => (
+          <div key={row.date} className="min-w-0">
+            {bar(row, up, true)}
+            <div className={`text-center text-[10px] py-0.5 ${muted}`}>{row.label}</div>
+            {bar(row, down, false)}
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[11px]">
+        {[up, down].map((s) => (
+          <button key={s.key} type="button" onClick={() => toggle(s.key)} aria-pressed={only === s.key}
+            className={`flex items-center gap-1.5 ${only && only !== s.key ? 'opacity-40' : ''} ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+            <span className="w-2 h-2 rounded-sm" style={{ background: s.color }} />{s.legend}
+          </button>
+        ))}
+      </div>
+    </Panel>
+  );
+}
+
+function Ring({ isDark, title, value, label, data, onSelect }) {
+  const total = data.reduce((sum, d) => sum + (d.value || 0), 0);
+  const R = 50;
+  const LENGTH = 2 * Math.PI * R;
+  let start = 0;
+  return (
+    <Panel isDark={isDark} title={title}>
+      <svg viewBox="0 0 130 130" className="w-[124px] h-[124px] mx-auto" role="img" aria-label={`${title}: ${value} ${label}`}>
+        <circle cx="65" cy="65" r={R} fill="none" stroke={isDark ? '#334155' : '#eef2f7'} strokeWidth="15" />
+        {data.filter((d) => d.value > 0).map((d) => {
+          const length = (LENGTH * d.value) / total;
+          const offset = start;
+          start += length;
+          return (
+            <circle key={d.name} cx="65" cy="65" r={R} fill="none" stroke={d.color} strokeWidth="15"
+              strokeDasharray={`${Math.max(1, length - 1.5)} ${LENGTH}`} strokeDashoffset={-offset} transform="rotate(-90 65 65)"
+              className="cursor-pointer" onClick={() => onSelect?.(d)}>
+              <title>{`${d.name}: ${d.value}`}</title>
+            </circle>
+          );
+        })}
+        <text x="65" y="68" textAnchor="middle" fontSize="22" fontWeight="700" fill={isDark ? '#f1f5f9' : '#1e293b'}>{value}</text>
+        <text x="65" y="83" textAnchor="middle" fontSize="9" fill="#94a3b8">{label}</text>
+      </svg>
+      <div className="mt-2 space-y-0.5">
+        {data.map((d) => (
+          <button key={d.name} type="button" onClick={() => onSelect?.(d)}
+            className={`w-full flex items-center justify-between gap-2 text-[11px] rounded px-1 py-0.5 ${isDark ? 'text-slate-400 hover:bg-slate-700/60' : 'text-slate-500 hover:bg-slate-50'}`}>
+            <span className="flex items-center gap-1.5 min-w-0"><span className="w-2 h-2 rounded-sm flex-shrink-0" style={{ background: d.color }} /><span className="truncate">{d.name}</span></span>
+            <b className={`tabular-nums ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{d.value}</b>
+          </button>
+        ))}
+      </div>
+    </Panel>
+  );
+}
+
+function SevenDaysTrend({ isDark, tasks = [], trendData, rings = [] }) {
+  const [response, setResponse] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -37,7 +121,7 @@ function SevenDaysTrend({ isDark, tasks = [], trendData, onOpenTasks }) {
     return () => { alive = false; };
   }, []);
 
-  const data = useMemo(() => {
+  const rows = useMemo(() => {
     const taskByDate = Array.isArray(trendData) ? new Map(trendData.map((i) => [i.date, i])) : null;
     const activityByDate = new Map((response?.days || []).map((i) => [i.date, i]));
     return lastSevenDays().map((day) => {
@@ -56,92 +140,39 @@ function SevenDaysTrend({ isDark, tasks = [], trendData, onOpenTasks }) {
       }
       const other = activityByDate.get(date);
       return {
-        label: format(day, 'EEE'), created, completed,
-        leads_added: other?.leads_added ?? null,
-        leads_closed: other?.leads_closed ?? null,
-        present: other?.present ?? null,
+        date, label: format(day, 'EEE'), created, completed,
+        leads_added: other?.leads_added || 0,
+        leads_closed: other?.leads_closed || 0,
+        present: other?.present || 0,
+        late: other?.late || 0,
       };
     });
   }, [tasks, trendData, response]);
 
-  // A line the person may not see (or that has not loaded) has no numbers, so it is left out.
+  const total = (key) => rows.reduce((sum, r) => sum + r[key], 0);
+  const today = rows[rows.length - 1];
   // Without access to other people's records the server counts only your own, and the names say so.
-  const ownName = {
-    ...(response?.own_leads_only ? { leads_added: 'My leads added', leads_closed: 'My leads closed' } : {}),
-    ...(response?.own_attendance_only ? { present: 'My attendance' } : {}),
-  };
-  const available = SERIES.filter((s) => data.some((d) => d[s.key] !== null))
-    .map((s) => (ownName[s.key] ? { ...s, name: ownName[s.key] } : s));
-  const focus = available.some((s) => s.key === only) ? only : null;
-  const shown = focus ? available.filter((s) => s.key === focus) : available;
-  const toggle = (key) => setOnly((current) => (current === key ? null : key));
-  const total = (key) => data.reduce((sum, d) => sum + (d[key] || 0), 0);
-  const legendText = (s) => {
-    if (s.key !== 'present') return `${s.name} (${total(s.key)})`;
-    return response?.own_attendance_only
-      ? `${s.name} (${total('present')} days)`
-      : `${s.name} (today ${data[data.length - 1].present || 0})`;
-  };
-
-  const totalCreated = total('created');
-  const netTrend = totalCreated === 0 ? 0 : Math.round(((total('completed') - totalCreated) / totalCreated) * 100);
-  const muted = isDark ? 'text-slate-500' : 'text-slate-400';
-  const tick = { fontSize: 10, fill: isDark ? '#64748b' : '#94a3b8' };
+  const myLeads = response?.own_leads_only;
+  const myDays = response?.own_attendance_only;
+  const series = (key, name, color, legend) => ({ key, name, color, legend });
 
   return (
-    <div className={`rounded-xl shadow-sm border p-5 min-w-0 h-full flex flex-col ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
-      <div className="flex items-start justify-between mb-1">
-        <div>
-          <h3 className={`text-sm font-semibold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>7 Days Trend</h3>
-          <p className={`text-[11px] mt-0.5 ${muted}`}>
-            {focus ? 'Click the line again to see all lines' : 'Click a line to see it on its own'}
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {onOpenTasks && (
-            <button type="button" onClick={onOpenTasks} className={`text-[11px] font-medium hover:underline ${isDark ? 'text-blue-300' : 'text-blue-600'}`}>
-              Open Tasks
-            </button>
-          )}
-          <div title="Tasks completed compared with tasks created" className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-full ${
-            netTrend >= 0
-              ? isDark ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-600'
-              : isDark ? 'bg-red-900/30 text-red-400' : 'bg-red-50 text-red-600'
-          }`}>
-            {netTrend >= 0 ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
-            {Math.abs(netTrend)}%
-          </div>
-        </div>
+    <div className={`rounded-xl shadow-sm border overflow-hidden min-w-0 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+      <div className="px-4 pt-3 pb-1">
+        <h3 className={`text-sm font-semibold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>7 Days Trend</h3>
+        <p className={`text-[11px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>Last 7 days for the first three; overall totals for the others</p>
       </div>
-      <div className="flex-1 min-h-[180px] -ml-2 mt-2">
-        <ResponsiveContainer width="100%" height="100%" minHeight={180}>
-          <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-            <CartesianGrid vertical={false} stroke={isDark ? '#1e293b' : '#f1f5f9'} />
-            <XAxis dataKey="label" tick={tick} axisLine={false} tickLine={false} />
-            <YAxis tick={tick} axisLine={false} tickLine={false} width={22} allowDecimals={false} />
-            <Tooltip contentStyle={{ background: isDark ? '#1e293b' : '#fff', border: `1px solid ${isDark ? '#334155' : '#e2e8f0'}`, borderRadius: 10, fontSize: 12 }} />
-            {shown.map((s) => (
-              <Area key={s.key} type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={focus ? 2.5 : 2}
-                fill={s.color} fillOpacity={focus ? 0.16 : 0.06} isAnimationActive={false}
-                style={{ pointerEvents: 'none' }} activeDot={{ r: 4, style: { pointerEvents: 'none' } }} />
-            ))}
-            {/* wide invisible copy of each line, so a thin line is easy to click */}
-            {shown.map((s) => (
-              <Line key={`hit-${s.key}`} type="monotone" dataKey={s.key} stroke="transparent" strokeWidth={16}
-                dot={false} activeDot={false} isAnimationActive={false} legendType="none" tooltipType="none"
-                style={{ cursor: 'pointer' }} onClick={() => toggle(s.key)} />
-            ))}
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-[11px]">
-        {available.map((s) => (
-          <button key={s.key} type="button" onClick={() => toggle(s.key)} aria-pressed={focus === s.key}
-            className={`flex items-center gap-1.5 transition-opacity ${focus && focus !== s.key ? 'opacity-40' : ''}`}>
-            <span className="w-2 h-2 rounded-full" style={{ background: s.color }} />
-            <span className={focus === s.key ? `font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}` : isDark ? 'text-slate-400' : 'text-slate-500'}>{legendText(s)}</span>
-          </button>
-        ))}
+      <div className={`grid gap-px grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 min-[1600px]:grid-cols-6 ${isDark ? 'bg-slate-700' : 'bg-slate-100'}`}>
+        <TwinBars isDark={isDark} title="Tasks" rows={rows}
+          up={series('created', 'Tasks created', '#1F6FB2', `Created ${total('created')}`)}
+          down={series('completed', 'Tasks completed', '#1FAF5A', `Completed ${total('completed')}`)} />
+        <TwinBars isDark={isDark} title={myLeads ? 'My Leads' : 'Leads'} rows={rows}
+          up={series('leads_added', 'Leads added', '#F59E0B', `Added ${total('leads_added')}`)}
+          down={series('leads_closed', 'Leads closed', '#8B5CF6', `Closed ${total('leads_closed')}`)} />
+        <TwinBars isDark={isDark} title={myDays ? 'My Attendance' : 'Attendance'} rows={rows}
+          up={series('present', 'Present', '#0891B2', myDays ? `Present ${total('present')} days` : `Present ${today.present}`)}
+          down={series('late', 'Came late', '#EF4444', myDays ? `Late ${total('late')} days` : `Late ${today.late}`)} />
+        {rings.map((ring) => <Ring key={ring.title} isDark={isDark} {...ring} />)}
       </div>
     </div>
   );

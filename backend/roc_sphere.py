@@ -871,8 +871,78 @@ def _client_entity_category(c: dict) -> Optional[str]:
     return None
 
 
+# Only what ROC Sphere reads from a client. Loading whole client records made the company list very slow.
+CLIENT_FIELDS = {
+    "_id": 0, "id": 1, "company_name": 1, "name": 1, "client_type": 1, "pan": 1, "date_of_incorporation": 1,
+    "address": 1, "contact_persons": 1,
+    **{k: 1 for k in ("cin", "company_cin", "cin_number", "corporate_identity_number",
+                      "llpin", "llpin_number", "llp_identification_number")},
+    **{f"master_data.{k}": 1 for k in ("cin", "company_cin", "cin_number", "corporate_identity_number",
+                                       "llpin", "llpin_number", "llp_identification_number")},
+}
+
+
+async def _all_clients() -> list:
+    return [c async for c in CLIENTS.find({}, CLIENT_FIELDS)]
+
+
 async def _registered_entity_clients() -> list:
-    return [c async for c in CLIENTS.find({}) if _client_entity_category(c)]
+    return [c for c in await _all_clients() if _client_entity_category(c)]
+
+
+def _name_key(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+def _adds_nothing(old: dict, kept: dict) -> bool:
+    """True when a left-over record holds nothing that the current record of the same company lacks."""
+    if old.get("roc_form_uploads"):
+        return False
+    return all(not old.get(k) or kept.get(k) for k in ("cin", "llpin", "directors", "designated_partners", "shareholders", "auditor"))
+
+
+def _without_leftovers(items: list, live_ids: set) -> list:
+    """When clients are imported again they get new ids, and the old ROC records stay behind. Leave those
+    second copies out of the list (nothing is deleted)."""
+    if not live_ids:
+        return items
+    def leftover(c):
+        return bool(c.get("client_id")) and c["client_id"] not in live_ids
+    current: Dict[str, dict] = {}
+    for c in items:
+        if not leftover(c):
+            current.setdefault(_name_key(c.get("company_name")), c)
+    out = []
+    for c in items:
+        key = _name_key(c.get("company_name"))
+        if leftover(c):
+            kept = current.get(key)
+            if kept is not None and _adds_nothing(c, kept):
+                continue
+            current.setdefault(key, c)
+        out.append(c)
+    return out
+
+
+async def _relink_to_reimported_clients(clients: list) -> None:
+    """A record whose client was imported again (same name, new id) is pointed at the new client."""
+    live_ids = {c.get("id") for c in clients if c.get("id")}
+    if not live_ids:
+        return
+    rows = [r async for r in COMPANIES.find({}, {"_id": 0, "id": 1, "client_id": 1, "company_name": 1})]
+    taken = {r.get("client_id") for r in rows if r.get("client_id") in live_ids}
+    names_done = {_name_key(r.get("company_name")) for r in rows if r.get("client_id") in live_ids}
+    free: Dict[str, str] = {}
+    for c in clients:
+        if c.get("id") and c["id"] not in taken:
+            free.setdefault(_name_key(c.get("company_name")), c["id"])
+    for r in rows:
+        key = _name_key(r.get("company_name"))
+        if not key or not r.get("client_id") or r["client_id"] in live_ids or key in names_done:
+            continue
+        if key in free:
+            await COMPANIES.update_one({"id": r["id"]}, {"$set": {"client_id": free.pop(key)}})
+            names_done.add(key)
 
 
 def _normalize_roc_category(company: dict, client: Optional[dict] = None) -> str:
@@ -902,7 +972,7 @@ def _normalize_roc_category(company: dict, client: Optional[dict] = None) -> str
     return CLIENT_CATEGORY_MAP.get(raw, raw or "private")
 
 
-async def _sync_companies_from_clients() -> int:
+async def _sync_companies_from_clients(all_clients: Optional[list] = None) -> int:
     """Auto-provision a ROC Sphere company master for every Client record
     that is a registered entity (Pvt/Public Ltd, LLP, OPC, Section 8) and
     doesn't have one yet, prefilled from that client's CIN/PAN/address/
@@ -910,7 +980,10 @@ async def _sync_companies_from_clients() -> int:
     has since edited on them) are never touched -- this only fills the gap
     for clients that have no linked record at all. Returns count created.
     """
-    clients = await _registered_entity_clients()
+    if all_clients is None:
+        all_clients = await _all_clients()
+    await _relink_to_reimported_clients(all_clients)
+    clients = [c for c in all_clients if _client_entity_category(c)]
     if not clients:
         return 0
     existing_client_ids, known_cin, known_name = set(), set(), set()
@@ -983,7 +1056,8 @@ async def list_companies(
     q: Optional[str] = Query(None),
     current_user: User = Depends(VIEW),
 ):
-    await _sync_companies_from_clients()
+    clients = await _all_clients()                      # read once, used for both steps below
+    await _sync_companies_from_clients(clients)
     query: Dict[str, Any] = {}
     if q:
         query["company_name"] = {"$regex": re.escape(q), "$options": "i"}
@@ -994,11 +1068,8 @@ async def list_companies(
     # category='private' although their linked Client/name is an LLP. Doing
     # this here makes the API response and the stored value agree, so the UI
     # filter/count cannot show LLP (0) while LLP records are visible.
-    client_ids = [c.get("client_id") for c in items if c.get("client_id")]
-    clients_by_id = {}
-    if client_ids:
-        client_cursor = CLIENTS.find({"id": {"$in": client_ids}}, {"_id": 0})
-        clients_by_id = {c.get("id"): c async for c in client_cursor if c.get("id")}
+    clients_by_id = {c.get("id"): c for c in clients if c.get("id")}
+    items = _without_leftovers(items, set(clients_by_id))
 
     for c in items:
         client = clients_by_id.get(c.get("client_id"))

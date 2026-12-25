@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/client_management.py via backend.server_modules.routes.load_into().
 """
+from backend import client_list_cache
 from backend.data_scope import owner_ids_of
 from backend.data_scope import scope_allows
 from backend.dependencies import assert_module_permission
@@ -21,6 +22,7 @@ from backend.models import ClientCreate
 from backend.models import User
 from backend.server_modules.helpers import convert_objectids
 from backend.server_modules.helpers import create_audit_log
+from backend.tenant_runtime import records_key
 from datetime import date
 from datetime import datetime
 from datetime import timezone
@@ -746,11 +748,15 @@ async def get_clients(
 
     query = _build_clients_access_query(current_user, permissions, team_ids)
 
-    cursor = db.clients.find(query, {"_id": 0}).sort("company_name", 1)
-    if page_size:
-        clients = await cursor.skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    else:
-        clients = await cursor.to_list(length=None)
+    async def read():
+        cursor = db.clients.find(query, {"_id": 0}).sort("company_name", 1)
+        if page_size:
+            return await cursor.skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+        return await cursor.to_list(length=None)
+
+    # Which database, and which of its records this person may see, are both part of the key.
+    key = (records_key("clients", query), page if page_size else 0, page_size or 0)
+    clients = await client_list_cache.get(key, read)
 
     return [_normalize_client_dates(c) for c in clients]
 

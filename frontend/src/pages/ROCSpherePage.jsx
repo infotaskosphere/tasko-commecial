@@ -17,6 +17,13 @@ import api from '@/lib/api';
 import ROCMcaButton from '@/components/roc/ROCMcaButton';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
+import AnnualDocsTab from '@/components/roc/AnnualDocsTab';
+
+const ROC_SECTIONS = [
+  { id: 'yearly', label: 'ROC Yearly Compliance' },
+  { id: 'pvt', label: 'Pvt Annual Compliance' },
+  { id: 'llp', label: 'LLP Annual Compliance' },
+];
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
 import ROCAnnualTab from '@/components/roc/ROCAnnualTab.jsx';
 import PartnerPicker from '@/components/PartnerPicker';
@@ -177,6 +184,10 @@ const NAV_GROUPS = [
 const TABS = NAV_GROUPS.flatMap((group) => group.tabs);
 
 export default function ROCSpherePage() {
+  const [part, setPart] = useState(() => {
+    const p = new URLSearchParams(window.location.search).get('part');
+    return ROC_SECTIONS.some((x) => x.id === p) ? p : 'yearly';
+  });
   const isDark = useDark();
   const [companies, setCompanies] = useState([]);
   const [eligibleClients, setEligibleClients] = useState([]);
@@ -262,8 +273,8 @@ export default function ROCSpherePage() {
     (async () => {
       setLoading(true);
       const list = await loadCompanies();
-      await loadEligibleClients();
       if (list.length) setSelectedId(list[0].id);
+      void loadEligibleClients();        // only the "add company" picker needs it, so the page does not wait
       setLoading(false);
     })();
   }, [loadCompanies, loadEligibleClients]);
@@ -335,9 +346,10 @@ export default function ROCSpherePage() {
   };
 
   return (
-    <div className={`min-h-screen ${isDark ? 'bg-slate-950' : 'bg-slate-50'}`}>
+    <div className={`${part === 'yearly' ? 'min-h-screen ' : ''}${isDark ? 'bg-slate-950' : 'bg-slate-50'}`}>
       {/* Banner and the card grid use the layout's own edges (no extra
           gutter), the same as every other page. */}
+      {part === 'yearly' && (
       <div>
         <HubBanner
           icon={Landmark}
@@ -353,8 +365,21 @@ export default function ROCSpherePage() {
           ]}
         />
       </div>
+      )}
 
-      <div className="pb-8 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5">
+      <div role="tablist" aria-label="ROC Sphere parts" className="onx-tabs onx-tabs-compact mb-2">
+        {ROC_SECTIONS.map((x) => (
+          <button key={x.id} type="button" role="tab" aria-selected={part === x.id} aria-current={part === x.id ? 'page' : undefined} onClick={() => setPart(x.id)}>
+            <span>{x.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {part !== 'yearly' && (
+        <AnnualDocsTab key={part} entity={part} companies={companies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />
+      )}
+
+      <div className={`pb-8 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5 ${part === 'yearly' ? '' : 'hidden'}`}>
         {/* ── Company list / picker ───────────────────────────────────── */}
         <aside className={`lg:sticky lg:top-4 self-start rounded-xl border ${card} p-3 h-fit`}>
           <div className="flex items-center justify-between mb-3">

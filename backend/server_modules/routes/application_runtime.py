@@ -64,6 +64,7 @@ from backend.roc_forms_dump import resume_pending_roc_dump_jobs
 from backend.roc_sphere import router as roc_sphere_router
 from backend.roc_mca import router as roc_mca_router
 from backend.roc_annual import router as roc_annual_router
+from backend.roc_compliance import router as roc_compliance_router
 from backend.roles_admin import router as roles_admin_router
 from backend.salary_slip_router import create_salary_slip_indexes
 from backend.salary_slip_router import router as salary_slip_router
@@ -778,6 +779,7 @@ app.include_router(tm_documents_router)  # Trademark Document: Affidavit per cla
 app.include_router(salary_slip_router)        # already has /api/compliance/salary-slips prefix
 api_router.include_router(compliance_router)
 api_router.include_router(roc_annual_router)  # ROC Sphere annual filing assistant
+api_router.include_router(roc_compliance_router)  # ROC Sphere: Pvt and LLP annual compliance papers
 api_router.include_router(roc_mca_router)  # FileSure MCA lookup (key from server env)
 api_router.include_router(roc_sphere_router)  # already has /roc-sphere prefix -> /api/roc-sphere
 api_router.include_router(gst_reconciliation_router)

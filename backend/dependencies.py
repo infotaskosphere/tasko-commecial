@@ -123,10 +123,14 @@ if not MONGO_URL:
         raise RuntimeError("MONGO_URL/MONGODB_URI environment variable is not set. Refusing to start in production without a valid database connection.")
     print("[AI Studio] MONGO_URL/MONGODB_URI not provided. Using fallback in-memory MongoDB client.");client=MockMongoClient();db=client[DB_NAME]
 else:
+    # Compress what travels between this server and the database. The free plan limits that traffic (10 GB a week,
+    # then it is slowed down), and records such as the client list shrink several times when compressed.
+    MONGO_COMPRESSORS="zlib"
+    from backend import client_list_cache
     # Give up on an unreachable database after 10 s (driver default 30 s): requests then fail
     # fast with a clear "database unreachable" answer instead of hanging until the browser
     # times out and the login page blames the password.
-    try:client=AsyncIOMotorClient(MONGO_URL,serverSelectionTimeoutMS=int(os.getenv("MONGO_SERVER_SELECTION_TIMEOUT_MS","10000")));db=client[DB_NAME]
+    try:client=AsyncIOMotorClient(MONGO_URL,serverSelectionTimeoutMS=int(os.getenv("MONGO_SERVER_SELECTION_TIMEOUT_MS","10000")),compressors=MONGO_COMPRESSORS,event_listeners=[client_list_cache.watcher()]);db=client[DB_NAME]
     except Exception as e:
         if not _in_memory_db_allowed() or os.getenv("ENV_MODE") == "production":
             raise RuntimeError(f"Failed to connect to MongoDB in production: {e}")

@@ -492,10 +492,11 @@ def parse_html(html: str) -> List[Any]:
     return out
 
 
-def parse_pages(pages: List[str]) -> List[Any]:
+def parse_pages(pages: List[str], limit: int = 0) -> List[Any]:
     """Several pages in one flow, a page break between them."""
-    if len(pages) > MAX_PAGES:
-        raise ValueError(f"At most {MAX_PAGES} documents can be exported at once.")
+    limit = limit or MAX_PAGES
+    if len(pages) > limit:
+        raise ValueError(f"At most {limit} documents can be exported at once.")
     flow: List[Any] = []
     for i, html in enumerate(pages):
         if i:

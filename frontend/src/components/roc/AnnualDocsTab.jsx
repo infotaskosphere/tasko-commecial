@@ -1,0 +1,386 @@
+// ROC Sphere → Pvt Annual Compliance / LLP Annual Compliance. Choose a company (filled from Clients), add the few things
+// that change each year, and the papers appear in the firm's wording, editable like Word, then Word / PDF / print.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, FileText, Loader2, Pencil, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
+import api from '@/lib/api';
+import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
+import WordEditor, { DEFAULT_FONT, printPages } from '@/components/trademark/wordEditor/WordEditor';
+import PagePreview from './PagePreview';
+
+const BASE = '/roc-sphere/compliance';
+const NAVY = '#0D3B66';
+
+const AUDITOR = { name: '', title: 'CHARTERED ACCOUNTANT', mem_no: '', address: '', proceedings: '' };
+const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '' };
+const FIGURE_LABELS = [['revenue', 'Revenue from operations'], ['other_income', 'Other income'], ['total_expenses', 'Total expenses'],
+  ['prior_period', 'Prior period expense'], ['exceptional', 'Exceptional items'], ['current_tax', 'Current tax'], ['deferred_tax', 'Deferred tax']];
+
+/** The year that has just ended: FY 2025-26 from April 2026 to March 2027. */
+const lastFyStart = () => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() - 1 : d.getFullYear() - 2; };
+
+const emptyForm = (entity) => ({
+  entity, name: '', cin: '', office: '', email: '', fy_start: lastFyStart(), place: '', report_date: '', request_date: '', consent_date: '',
+  agm_date: '', agm_time: '11:00', auditor_bm_date: '', meeting_dates: ['', '', '', ''], meeting_date: '', face_value: '10',
+  people: [], members: [], signer1: 0, signer2: 1, auditor: { ...AUDITOR }, figures: { ...FIGURES }, documents: null,
+});
+
+// Kept outside the component so moving to another tab and back loses nothing.
+const DRAFTS = {};
+
+const errMsg = (e, fallback) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fallback);
+async function blobError(e, fallback) {
+  const d = e?.response?.data;
+  if (d instanceof Blob) {
+    try { const j = JSON.parse(await d.text()); if (typeof j.detail === 'string') return j.detail; } catch { /* not JSON */ }
+    return fallback;
+  }
+  return errMsg(e, fallback);
+}
+
+const belongs = (entity, c) => {
+  const llp = c.category === 'llp' || (!!c.llpin && !c.cin);
+  return entity === 'llp' ? llp : !llp;
+};
+
+const fromCompany = (entity, c) => {
+  const list = entity === 'llp' ? (c.designated_partners?.length ? c.designated_partners : c.directors) : c.directors;
+  return {
+    name: c.company_name || '', cin: c.cin || c.llpin || '', office: c.registered_office_address || '', email: c.email || '',
+    people: (list || []).filter((p) => !p.date_of_cessation).map((p) => ({ name: p.name || '', din: p.din || '', appointed: p.date_of_appointment || '', contribution: '' })),
+    members: (c.shareholders || []).map((m) => ({ name: m.name || '', folio: m.folio_no || '', shares: String(m.shares_held || m.shares || '') })),
+    signer1: 0, signer2: 1,
+  };
+};
+
+const Field = ({ label, hint, children, className = '', muted }) => (
+  <label className={`block min-w-0 ${className}`}>
+    <span className={`block text-[11.5px] font-semibold mb-1 ${muted}`}>{label}</span>
+    {children}
+    {hint ? <span className={`block text-[11px] mt-0.5 ${muted}`}>{hint}</span> : null}
+  </label>
+);
+
+export default function AnnualDocsTab({ entity, companies, onSync, syncing, isDark }) {
+  const llp = entity === 'llp';
+  const [form, setForm] = useState(() => DRAFTS[entity]?.form || emptyForm(entity));
+  const [companyId, setCompanyId] = useState(() => DRAFTS[entity]?.companyId || '');
+  const [catalog, setCatalog] = useState([]);
+  const [options, setOptions] = useState(() => DRAFTS[entity]?.options || { paper: 'A4', landscape: false, margins: 'normal', page_numbers: false, base_font: DEFAULT_FONT, base_size: 11 });
+  const [docs, setDocs] = useState([]);
+  const [missing, setMissing] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [step, setStep] = useState('company');
+  const [shown, setShown] = useState('');                 // which document the side preview shows
+  const [editing, setEditing] = useState(false);
+  const editorRef = useRef(null);
+  const edited = useRef(DRAFTS[entity]?.edited || {});
+  const seq = useRef(0);
+
+  useEffect(() => { DRAFTS[entity] = { form, companyId, options, edited: edited.current }; }, [entity, form, companyId, options]);
+
+  useEffect(() => {
+    let live = true;
+    api.get(`${BASE}/config`, { params: { entity }, _silent: true }).then(({ data }) => {
+      if (!live) return;
+      setCatalog(data.documents || []);
+      setForm((f) => ({
+        ...f,
+        documents: f.documents || (data.documents || []).map((d) => d.key),
+        auditor: f.auditor.name ? f.auditor : { ...AUDITOR, ...data.auditor },
+        report_date: f.report_date || data.today,
+      }));
+    }).catch((e) => toast.error(errMsg(e, 'Could not load the annual compliance settings.')));
+    return () => { live = false; };
+  }, [entity]);
+
+  useEffect(() => {
+    if (!form.documents) return undefined;
+    const n = ++seq.current;
+    setLoading(true);
+    const id = setTimeout(async () => {
+      try {
+        const { data } = await api.post(`${BASE}/preview`, form, { _silent: true });
+        if (n !== seq.current) return;
+        setDocs(data.documents || []); setMissing(data.missing || []); setError('');
+      } catch (e) {
+        if (n === seq.current) setError(errMsg(e, 'The preview could not be made just now. Check your connection and try again.'));
+      } finally { if (n === seq.current) setLoading(false); }
+    }, 400);
+    return () => clearTimeout(id);
+  }, [form]);
+
+  const mine = useMemo(() => companies.filter((c) => belongs(entity, c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies, entity]);
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+  const setRow = (key, i, patch) => setForm((f) => ({ ...f, [key]: f[key].map((r, k) => (k === i ? (typeof r === 'string' ? patch : { ...r, ...patch }) : r)) }));
+  const addRow = (key, row) => setForm((f) => ({ ...f, [key]: [...f[key], row] }));
+  const dropRow = (key, i) => setForm((f) => ({ ...f, [key]: f[key].filter((_, k) => k !== i) }));
+
+  const pick = async (id) => {
+    setCompanyId(id);
+    const c = companies.find((x) => String(x.id) === id);
+    if (!c) return;
+    // a new company: drop the pages edited for the previous one
+    Object.keys(edited.current).forEach((k) => delete edited.current[k]);
+    setDocs([]);
+    const patch = fromCompany(entity, c);
+    set(patch);
+    if (c.client_id && (!patch.email || !patch.office)) {
+      try {
+        const { data } = await api.get(`/clients/${c.client_id}`, { _silent: true });
+        setForm((f) => ({ ...f, email: f.email || data.email || '', office: f.office || [data.address, data.city, data.state, data.pincode].filter(Boolean).join(', ') }));
+      } catch { /* this login may not open Clients; the details can be typed */ }
+    }
+    toast.success(`Filled from ${c.company_name}. Please check the details.`);
+  };
+
+  const saveAuditor = async () => {
+    try { await api.put(`${BASE}/auditor`, form.auditor, { _silent: true }); toast.success('Auditor saved. It will be filled in next time.'); }
+    catch (e) { toast.error(errMsg(e, 'Could not save the auditor.')); }
+  };
+
+  // the pages as they stand: from the editor when it is open, otherwise with any changes made in it earlier
+  const currentPages = () => (editing && editorRef.current ? editorRef.current.getPages() : docs.map((d) => ({ key: d.key, html: edited.current[d.key] ?? d.html })));
+  const title = `Annual Compliance - ${form.name || 'Company'}`;
+  const printNow = () => {
+    if (editing && editorRef.current) editorRef.current.print(title);
+    else printPages(currentPages().map((p) => p.html), options, title);
+  };
+
+  const exportAs = async (format) => {
+    const pages = currentPages();
+    if (!pages.length) { toast.error('Choose a company and at least one document first.'); return; }
+    if (missing.length) toast.warning(`Still needed, so check the blanks: ${missing.join('; ')}.`, { duration: 9000 });
+    setBusy(format);
+    try {
+      const { data, headers } = await api.post(`${BASE}/download`, { pages, options, name: form.name }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
+      downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `Annual Compliance - ${form.name || 'Company'}.${format}`));
+      toast.success(format === 'pdf' ? 'PDF downloaded.' : 'Word file downloaded.');
+    } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
+    setBusy('');
+  };
+
+  const card = isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200';
+  const line = isDark ? 'border-slate-700' : 'border-slate-200';
+  const text = isDark ? 'text-slate-100' : 'text-slate-800';
+  const muted = isDark ? 'text-slate-400' : 'text-slate-500';
+  const input = `w-full h-9 px-2.5 text-[13px] border outline-none focus:border-[#1F6FB2] ${isDark ? 'bg-slate-950 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-800'}`;
+  const btn = `inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap h-8 px-2.5 text-[12px] font-semibold border disabled:opacity-50 ${isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-50'}`;
+  const primary = 'inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap h-8 px-2.5 text-[12px] font-semibold text-white disabled:opacity-50';
+
+  const dateInput = (key, label) => (
+    <Field muted={muted} label={label}><input type="date" className={input} value={form[key]} onChange={(e) => set({ [key]: e.target.value })} /></Field>
+  );
+  const textInput = (key, label, extra = {}) => (
+    <Field muted={muted} label={label}><input className={input} value={form[key]} onChange={(e) => set({ [key]: e.target.value })} {...extra} /></Field>
+  );
+  const auditorInput = (key, label, extra = {}) => (
+    <Field muted={muted} label={label}><input className={input} value={form.auditor[key]} onChange={(e) => set({ auditor: { ...form.auditor, [key]: e.target.value } })} {...extra} /></Field>
+  );
+  const remove = (key, i, label) => (
+    <button type="button" className={`${btn} !h-9`} onClick={() => dropRow(key, i)} aria-label={`Remove ${label} ${i + 1}`} title="Remove"><Trash2 className="w-3.5 h-3.5" /></button>
+  );
+  const add = (key, row, label) => <div><button type="button" className={btn} onClick={() => addRow(key, row)}><Plus className="w-3.5 h-3.5" />{label}</button></div>;
+  const note = (t) => <p className={`text-[11.5px] ${muted}`}>{t}</p>;
+
+  const people = (
+    <>
+      {note('The two ticked sign the papers.')}
+      {form.people.map((p, i) => (
+        <div key={i} className={`grid gap-1.5 pb-2 border-b ${line}`}>
+          <div className="flex gap-2 items-center">
+            <input className={input} value={p.name} placeholder="Name" aria-label={`Name ${i + 1}`} onChange={(e) => setRow('people', i, { name: e.target.value })} />
+            <label className={`inline-flex items-center gap-1 text-[11.5px] ${muted}`}>
+              <input type="checkbox" aria-label={`Signs ${i + 1}`} checked={form.signer1 === i || form.signer2 === i}
+                onChange={(e) => set(e.target.checked ? { signer1: form.signer2, signer2: i } : (form.signer1 === i ? { signer1: -1 } : { signer2: -1 }))} />Signs
+            </label>
+            {remove('people', i, 'person')}
+          </div>
+          <div className={`grid gap-2 ${llp ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            <input className={input} value={p.din} placeholder={llp ? 'DPIN' : 'DIN'} aria-label={`DIN ${i + 1}`} onChange={(e) => setRow('people', i, { din: e.target.value })} />
+            <input className={input} type="date" value={p.appointed} title="Date of appointment" aria-label={`Appointed ${i + 1}`} onChange={(e) => setRow('people', i, { appointed: e.target.value })} />
+            {llp && <input className={input} value={p.contribution} placeholder="Contribution Rs." aria-label={`Contribution ${i + 1}`} onChange={(e) => setRow('people', i, { contribution: e.target.value })} />}
+          </div>
+        </div>
+      ))}
+      {add('people', { name: '', din: '', appointed: '', contribution: '' }, llp ? 'Add partner' : 'Add director')}
+    </>
+  );
+
+  const company = (
+    <>
+      {textInput('name', llp ? 'LLP name' : 'Company name')}
+      {textInput('cin', llp ? 'LLPIN' : 'CIN')}
+      {textInput('office', 'Registered office address')}
+      {textInput('email', 'Email')}
+      <div className="grid grid-cols-2 gap-3">{textInput('place', 'Place of signing', { placeholder: 'e.g. Surat' })}{dateInput('report_date', 'Signing date')}</div>
+    </>
+  );
+
+  const documents = (
+    <>
+      {note(llp ? 'Standard drafts: check the wording. Form 8 and Form 11 are still filed on the MCA portal.' : 'The audit report is not made here. The auditor’s consent and certificate are standard drafts.')}
+      {catalog.map((d) => (
+        <label key={d.key} className={`flex items-center gap-2 text-[12.5px] ${text}`}>
+          <input type="checkbox" checked={!!form.documents?.includes(d.key)}
+            onChange={(e) => set({ documents: e.target.checked ? [...form.documents, d.key] : form.documents.filter((k) => k !== d.key) })} />
+          {d.title}
+        </label>
+      ))}
+    </>
+  );
+
+  // one short step at a time; `need` marks the steps that still have something to fill
+  const steps = [
+    { id: 'company', label: llp ? 'LLP' : 'Company', need: /^(name|CIN|LLPIN|registered|email|place)/, body: company },
+    { id: 'people', label: llp ? 'Partners' : 'Directors', need: /^(directors|partners$|DIN|DPIN)/, body: people },
+    !llp && { id: 'members', label: 'Shareholders', need: /^shareholders/, body: (
+      <>
+        {form.members.map((m, i) => (
+          <div key={i} className={`grid gap-1.5 pb-2 border-b ${line}`}>
+            <div className="flex gap-2">
+              <input className={input} value={m.name} placeholder="Name" aria-label={`Shareholder ${i + 1}`} onChange={(e) => setRow('members', i, { name: e.target.value })} />
+              {remove('members', i, 'shareholder')}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input className={input} value={m.folio} placeholder="Folio no." aria-label={`Folio ${i + 1}`} onChange={(e) => setRow('members', i, { folio: e.target.value })} />
+              <input className={input} inputMode="numeric" value={m.shares} placeholder="No. of shares" aria-label={`Shares ${i + 1}`} onChange={(e) => setRow('members', i, { shares: e.target.value })} />
+            </div>
+          </div>
+        ))}
+        {add('members', { name: '', folio: '', shares: '' }, 'Add shareholder')}
+        {textInput('face_value', 'Amount per share (Rs.)')}
+      </>
+    ) },
+    !llp && { id: 'auditor', label: 'Auditor & AGM', need: /^(auditor|AGM|date the auditor)/, body: (
+      <>
+        {auditorInput('name', "Auditor's name", { placeholder: 'CA …' })}
+        {auditorInput('mem_no', 'Membership number')}
+        {auditorInput('address', "Auditor's address")}
+        {auditorInput('proceedings', 'Pending professional proceedings', { placeholder: 'NIL' })}
+        <div><button type="button" className={btn} onClick={saveAuditor} disabled={!form.auditor.name.trim()}>Save auditor for your firm</button></div>
+        <div className="grid grid-cols-2 gap-3">
+          {dateInput('request_date', 'Consent request date')}
+          {dateInput('consent_date', 'Consent date')}
+          {dateInput('agm_date', 'AGM date')}
+          {textInput('agm_time', 'AGM time', { type: 'time' })}
+          {dateInput('auditor_bm_date', 'Board appointed auditor on')}
+        </div>
+      </>
+    ) },
+    { id: 'meetings', label: llp ? 'Meeting' : 'Meetings', need: /meeting/, body: llp ? dateInput('meeting_date', 'Partners’ meeting date') : (
+      <>
+        {note('Board meetings held in the year. One attendance sheet is made for each.')}
+        {form.meeting_dates.map((m, i) => (
+          <div key={i} className="flex gap-2">
+            <input type="date" className={input} value={m} aria-label={`Board meeting ${i + 1}`} onChange={(e) => setRow('meeting_dates', i, e.target.value)} />
+            {remove('meeting_dates', i, 'meeting')}
+          </div>
+        ))}
+        {add('meeting_dates', '', 'Add meeting')}
+      </>
+    ) },
+    !llp && { id: 'figures', label: 'Figures', need: /^revenue/, body: (
+      <>
+        {note('From the audited accounts, in rupees. Totals and profit are worked out for you.')}
+        <div className="grid grid-cols-2 gap-3">
+          {FIGURE_LABELS.map(([k, label]) => (
+            <Field muted={muted} key={k} label={label}><input className={input} inputMode="decimal" value={form.figures[k]} onChange={(e) => set({ figures: { ...form.figures, [k]: e.target.value } })} /></Field>
+          ))}
+        </div>
+      </>
+    ) },
+    { id: 'documents', label: 'Documents', need: /^$/, body: documents },
+  ].filter(Boolean);
+  const at = Math.max(0, steps.findIndex((x) => x.id === step));
+  const pending = (s) => missing.some((m) => s.need.test(m));
+
+  const current = docs.find((d) => d.key === shown) || docs[0];
+  const docAt = docs.indexOf(current);
+
+  const actions = (
+    <>
+      <button type="button" onClick={printNow} disabled={!docs.length} className={btn}><Printer className="w-3.5 h-3.5" />Print</button>
+      <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('pdf')} className={btn}>
+        {busy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}PDF
+      </button>
+      <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('docx')} className={primary} style={{ background: NAVY }}>
+        {busy === 'docx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Word
+      </button>
+    </>
+  );
+
+  const picker = (
+    <div className={`flex flex-wrap items-end gap-2 border p-2 ${card}`}>
+      <select className={`${input} flex-1 min-w-[200px]`} value={companyId} onChange={(e) => pick(e.target.value)} aria-label={llp ? 'LLP from your clients' : 'Company from your clients'}>
+        <option value="">{mine.length ? `Choose ${llp ? 'an LLP' : 'a company'} from your clients…` : `No ${llp ? 'LLP' : 'company'} listed yet. Press “Sync from Clients”.`}</option>
+        {mine.map((c) => <option key={c.id} value={String(c.id)}>{c.company_name}</option>)}
+      </select>
+      <select className={`${input} !w-36`} value={form.fy_start} onChange={(e) => set({ fy_start: Number(e.target.value) })} aria-label="Financial year">
+        {[0, 1, 2, 3, 4].map((k) => { const y = lastFyStart() + 1 - k; return <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2, '0')}</option>; })}
+      </select>
+      <button type="button" className={`${btn} !h-9`} onClick={onSync} disabled={syncing}><RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />Sync from Clients</button>
+    </div>
+  );
+
+  if (editing) {
+    return (
+      <div className="space-y-2 pb-6" data-testid={`roc-annual-${entity}`}>
+        <div><button type="button" className={btn} onClick={() => setEditing(false)}><ChevronLeft className="w-3.5 h-3.5" />Back to details and preview</button></div>
+        <WordEditor ref={editorRef} docs={docs} initialEdited={edited.current} onEditedChange={(m) => { edited.current = { ...m }; }}
+          options={options} onOptions={setOptions} actions={actions} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2" data-testid={`roc-annual-${entity}`}>
+      {picker}
+      <div className="grid gap-2 lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] lg:h-[calc(100vh-256px)] lg:min-h-[460px]">
+        {/* details, one step at a time */}
+        <div className={`flex flex-col min-h-0 border ${card}`}>
+          <div className={`flex flex-wrap gap-1 p-2 border-b ${line}`} role="group" aria-label="Details to fill">
+            {steps.map((s, i) => (
+              <button key={s.id} type="button" aria-pressed={i === at} onClick={() => setStep(s.id)}
+                className={`inline-flex items-center gap-1.5 h-7 px-2 text-[11.5px] font-semibold border ${i === at ? 'text-white border-transparent' : `${line} ${muted}`}`}
+                style={i === at ? { background: NAVY } : undefined}>
+                {s.label}{pending(s) && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="Something is still needed here" />}
+              </button>
+            ))}
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 grid gap-3 content-start">{steps[at].body}</div>
+          <div className={`flex items-center justify-between gap-2 p-2 border-t ${line}`}>
+            <button type="button" className={btn} disabled={at === 0} onClick={() => setStep(steps[at - 1].id)}><ChevronLeft className="w-3.5 h-3.5" />Back</button>
+            <span className={`text-[11px] truncate ${missing.length ? 'text-amber-600' : muted}`} title={missing.join('; ')}>
+              {missing.length ? `${missing.length} detail${missing.length === 1 ? '' : 's'} still needed` : 'All details filled'}
+            </span>
+            <button type="button" className={btn} disabled={at === steps.length - 1} onClick={() => setStep(steps[at + 1].id)}>Next<ChevronRight className="w-3.5 h-3.5" /></button>
+          </div>
+        </div>
+
+        {/* the paper, beside it */}
+        <div className={`flex flex-col min-h-0 h-[70vh] lg:h-auto border ${card}`}>
+          <div className={`flex flex-wrap items-center gap-1.5 p-2 border-b ${line}`}>
+            <button type="button" className={btn} disabled={docAt <= 0} onClick={() => setShown(docs[docAt - 1].key)} aria-label="Previous document"><ChevronLeft className="w-3.5 h-3.5" /></button>
+            <select className={`${input} !h-8 flex-1 min-w-[150px]`} value={current?.key || ''} onChange={(e) => setShown(e.target.value)} aria-label="Document shown">
+              {docs.map((d, i) => <option key={d.key} value={d.key}>{i + 1} of {docs.length} · {d.title.replace(/^\d+\.\s*/, '')}</option>)}
+            </select>
+            <button type="button" className={btn} disabled={docAt < 0 || docAt >= docs.length - 1} onClick={() => setShown(docs[docAt + 1].key)} aria-label="Next document"><ChevronRight className="w-3.5 h-3.5" /></button>
+            <button type="button" className={btn} disabled={!docs.length} onClick={() => setEditing(true)}><Pencil className="w-3.5 h-3.5" />Edit pages</button>
+            {actions}
+          </div>
+          {error && <div role="alert" className="border-b border-red-300 bg-red-50 text-red-800 px-3 py-1.5 text-[12px]">{error}</div>}
+          <div className="flex-1 min-h-0">
+            {current ? <PagePreview html={edited.current[current.key] ?? current.html} options={options} /> : (
+              <div className={`h-full flex items-center justify-center text-[13px] ${muted}`}>
+                {loading ? <span className="inline-flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Preparing the pages…</span> : 'Tick at least one document to see the pages.'}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

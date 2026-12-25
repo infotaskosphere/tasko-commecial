@@ -53,3 +53,16 @@ html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs-compact.onx-t
   min-height: 30px !important; padding: 4px 12px !important; gap: 6px !important; font-size: 12.5px !important; line-height: 1.2 !important;
 }
 html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs-compact.onx-tabs-fill > :is(button, a, [role="tab"]) { padding: 4px 4px !important; }
+
+/* A row that must stay on one line: add "onx-tabs-line" next to "onx-tabs". Tabs share the width; on narrower
+   screens they tighten and drop their icons, and only a very narrow screen has to slide the row sideways. */
+html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs.onx-tabs-line.onx-tabs-line {
+  flex-wrap: nowrap !important; width: 100% !important; overflow-x: auto !important; overflow-y: hidden !important;
+}
+html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs.onx-tabs-line.onx-tabs-line > :is(button, a, [role="tab"]) {
+  flex: 1 0 auto !important; min-width: max-content !important; padding: 4px 8px !important; gap: 5px !important; font-size: 12.5px !important;
+}
+@media (max-width: 1599px) {
+  html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs.onx-tabs-line.onx-tabs-line > :is(button, a, [role="tab"]) { padding: 4px 6px !important; gap: 4px !important; font-size: 11.5px !important; }
+  html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs-line > :is(button, a, [role="tab"]) > svg { display: none !important; }
+}

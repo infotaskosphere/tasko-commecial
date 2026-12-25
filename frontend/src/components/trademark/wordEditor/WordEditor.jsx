@@ -404,11 +404,11 @@ function printPages(htmls, options, title) {
     body{margin:0;font-family:"${options.base_font}",Caladea,Carlito,Georgia,serif;font-size:${options.base_size}pt;line-height:1.15;color:#000}
     .pg{page-break-after:always}.pg:last-child{page-break-after:auto}
     p,div,h1,h2,h3,h4,h5,h6{margin:0}ul,ol{margin:0 0 10pt;padding-left:36pt}${markerCss()}${LIST_CSS}blockquote{margin:0 0 0 30pt;padding:0;border:0}
-    table{border-collapse:collapse}td{vertical-align:top}hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}hr[data-pb]{display:none}
+    table{border-collapse:collapse}td{vertical-align:top}hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}hr[data-pb]{border:0;margin:0;page-break-after:always}
   </style></head><body>${htmls.map((h) => `<div class="pg">${h}</div>`).join('')}</body></html>`);
   win.document.close();
   setTimeout(() => { try { win.focus(); win.print(); } catch { /* the window was closed */ } }, 300);
 }
 
 export default WordEditor;
-export { DEFAULT_FONT };
+export { DEFAULT_FONT, printPages };

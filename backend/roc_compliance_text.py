@@ -1,0 +1,364 @@
+"""Fixed wording of the annual compliance papers (ROC Sphere → Pvt Annual Compliance / LLP Annual Compliance).
+
+The Pvt Ltd wording follows the firm's own formats; only names, dates, numbers and figures change. The auditor's
+consent and certificate, and every LLP paper, are standard drafts for the professional to check.
+Each function returns editable-page HTML. A missing detail shows as a blank line.
+"""
+from __future__ import annotations
+
+import html
+from typing import Any, Dict, List
+
+BLANK = "__________"
+LINE = "1.15"
+
+
+def v(value: Any) -> str:
+    """A filled-in detail, or a blank line so the gap is obvious."""
+    text = str(value if value is not None else "").strip()
+    return html.escape(text, quote=False) if text else BLANK
+
+
+def b(text: str) -> str:
+    return f"<b>{text}</b>"
+
+
+def p(text: str, align: str = "justify", after: int = 8) -> str:
+    return f'<p style="text-align:{align};margin:0 0 {after}pt;line-height:{LINE}">{text}</p>'
+
+
+def center(text: str, after: int = 8) -> str:
+    return p(text, "center", after)
+
+
+def left(text: str, after: int = 0) -> str:
+    return p(text, "left", after)
+
+
+def gap(lines: int = 1) -> str:
+    return '<p style="margin:0"><br></p>' * lines
+
+
+def rule() -> str:
+    return '<hr style="border:0;border-top:1px solid #000;margin:2pt 0 10pt">'
+
+
+def new_page(d: Dict[str, Any]) -> str:
+    """The reference report repeats the company's heading on every page."""
+    return '<hr data-pb="1">' + letterhead(d)
+
+
+def heading(no: int, text: str) -> str:
+    return p(f"<b>{no}&nbsp;&nbsp;&nbsp;<u>{text}:</u></b>", "left", 6)
+
+
+def table(rows: List[List[str]], widths: List[int], head: int = 1, aligns: List[str] | None = None, tall: bool = False) -> str:
+    out = ['<table border="1" style="width:100%;border-collapse:collapse;margin:0 0 10pt;border:1px solid #000">']
+    for r, row in enumerate(rows):
+        out.append("<tr>")
+        for i, cell in enumerate(row):
+            align = "center" if r < head else (aligns[i] if aligns else "left")
+            body = b(cell) if r < head and cell else cell
+            extra = gap(2) if tall and r >= head and i == 0 else ""
+            out.append(f'<td style="width:{widths[i]}%;border:1px solid #000;padding:2pt 4pt;vertical-align:top">'
+                       f'<p style="margin:0;text-align:{align}">{body}</p>{extra}</td>')
+        out.append("</tr>")
+    out.append("</table>")
+    return "".join(out)
+
+
+def letterhead(d: Dict[str, Any], email_label: str = "EMAIL I’D") -> str:
+    lines = [v(d["name"]), f"REG ADD: {v(d['office'])}", f"{d['id_label']}: {v(d['cin'])}", f"{email_label}: {v(d['email'])}"]
+    return center("<b>" + "<br>".join(lines) + "</b>", 0) + rule()
+
+
+def signer(person: Dict[str, str], title: str, id_label: str) -> List[str]:
+    return [b(v(person.get("name"))), b(title), b(f"{id_label}: {v(person.get('din'))}")]
+
+
+def one_signature(d: Dict[str, Any]) -> str:
+    return (gap(4) + left("------------------------------------------") +
+            left("<br>".join(signer(d["sign1"], d["title"], d["din_label"]))))
+
+
+def two_signatures(d: Dict[str, Any]) -> str:
+    def cell(person):
+        lines = "<br>".join(["_______________________________"] + signer(person, d["title"], d["din_label"]))
+        return f'<td style="width:50%;vertical-align:top;border:0"><p style="margin:0;text-align:left">{lines}</p></td>'
+    return gap(4) + f'<table style="width:100%;border-collapse:collapse;border:0"><tr>{cell(d["sign1"])}{cell(d["sign2"])}</tr></table>'
+
+
+def place_date(d: Dict[str, Any]) -> str:
+    return gap() + left(b(f"PLACE: {v(d['place'])}<br>Date: {v(d['report_date'])}"))
+
+
+def auditor_address(d: Dict[str, Any]) -> str:
+    a = d["auditor"]
+    return left(b(f"TO,<br>{v(a['name'])}<br>{v(a['title'])}<br>Add: {v(a['address'])}"), 10)
+
+
+def company_to(d: Dict[str, Any]) -> str:
+    return left(b(f"TO,<br>THE BOARD OF DIRECTORS<br>{v(d['name'])}<br>{v(d['office'])}"), 10)
+
+
+def auditor_signature(d: Dict[str, Any]) -> str:
+    a = d["auditor"]
+    return gap(4) + left("------------------------------------------") + left(
+        b(f"{v(a['name'])}<br>{v(a['title'])}<br>MEM NO: {v(a['mem_no'])}")) + gap() + left(
+        b(f"PLACE: {v(d['place'])}<br>Date: {v(d['consent_date'])}"))
+
+
+# ── auditor appointment ────────────────────────────────────────────────────────
+
+def consent_request(d: Dict[str, Any]) -> str:
+    return (letterhead(d, "Email id") + left(f"Date: {v(d['request_date'])}", 10) + auditor_address(d) +
+            p("<b>Sub:</b> Proposal for appointment as Statutory Auditors of the Company.") +
+            p("Dear Sir,") +
+            p(f"The company is planning to hold <b>Annual General Meeting</b> on <b>{v(d['agm_long'])}</b> and in accordance with "
+              "provisions of Section 139 of Companies Act, 2013, we need your consent and certificate under section 141 of "
+              "Companies Act, 2013 for your appointment as Statutory Auditor of Company.", after=14) +
+            left("Thanking You,<br>Yours Faithfully,", 12) + left(f"For And on Behalf Of<br>{b(v(d['name']))}") + one_signature(d))
+
+
+def auditor_consent(d: Dict[str, Any]) -> str:
+    a = d["auditor"]
+    return (left(b(f"{v(a['name'])}<br>{v(a['title'])}<br>{v(a['address'])}"), 0) + rule() +
+            left(f"Date: {v(d['consent_date'])}", 10) + company_to(d) +
+            p("<b>Sub:</b> Consent to act as Statutory Auditor of the Company.") + p("Dear Sir,") +
+            p(f"With reference to your letter dated {v(d['request_date'])}, I hereby give my consent to be appointed as Statutory "
+              f"Auditor of {b(v(d['name']))} under Section 139(1) of the Companies Act, 2013, to hold office from the conclusion "
+              f"of the Annual General Meeting to be held on {v(d['agm_long'])} till the conclusion of the Annual General Meeting "
+              f"to be held in the year {v(d['until_year'])}, if so appointed by the members.", after=14) +
+            left("Thanking You,<br>Yours Faithfully,") + auditor_signature(d))
+
+
+def auditor_certificate(d: Dict[str, Any]) -> str:
+    a = d["auditor"]
+    items = [
+        "I am eligible for appointment and am not disqualified for appointment under the Companies Act, 2013, the Chartered "
+        "Accountants Act, 1949 and the rules or regulations made thereunder;",
+        "the proposed appointment is as per the term provided under the Act;",
+        "the proposed appointment is within the limits laid down by or under the authority of the Act;",
+        "the list of proceedings against me pending with respect to professional matters of conduct, as disclosed below, is true "
+        "and correct.",
+    ]
+    lis = "".join(f'<li style="text-align:justify;margin:0 0 4pt">{t}</li>' for t in items)
+    return (left(b(f"{v(a['name'])}<br>{v(a['title'])}<br>{v(a['address'])}"), 0) + rule() +
+            left(f"Date: {v(d['consent_date'])}", 10) + company_to(d) +
+            center(b("CERTIFICATE"), 2) +
+            center("[Pursuant to the second proviso to Section 139(1) of the Companies Act, 2013 and Rule 4(1) of the "
+                   "Companies (Audit and Auditors) Rules, 2014]") +
+            p(f"With reference to the proposed appointment as Statutory Auditor of {b(v(d['name']))}, I certify that:") +
+            f'<ol style="margin:0 0 10pt;padding-left:36pt">{lis}</ol>' +
+            p(f"Pending proceedings with respect to professional matters of conduct: {v(a.get('proceedings') or 'NIL')}.") +
+            auditor_signature(d))
+
+
+def resolution(d: Dict[str, Any]) -> str:
+    a = d["auditor"]
+    return (letterhead(d, "Email id") +
+            p(b(f"CERTIFIED TRUE COPY OF RESOLUTION PASSED IN ANNUAL GENERAL MEETING OF THE MEMBERS OF {v(d['name'])} HELD ON "
+                f"{v(d['agm_long'])}, AT {v(d['agm_time'])} AT THE REGISTERED OFFICE OF THE COMPANY SITUATED AT {v(d['office'])}"), after=2) +
+            rule() +
+            p("<b>“RESOLVED THAT</b> pursuant to the provisions of Section 139 and other applicable provisions, if any, of the "
+              f"Companies Act, 2013, and the Rules framed there under, as amended from time to time, {b(v(a['name']) + ' (MEM NO. ' + v(a['mem_no']) + ')')}, "
+              "Chartered Accountants, be and is hereby appointed as Auditor of the Company to hold office from the conclusion of this "
+              "Annual General Meeting (AGM) till the conclusion of the AGM of the Company to be held in the year "
+              f"{v(d['until_year'])}, at such remuneration as may be agreed upon between the Board of Directors and Statutory Auditor.", after=14) +
+            left(b(f"CERTIFIED TRUE COPY OF RESOLUTION<br>{v(d['name'])}")) + one_signature(d))
+
+
+def intimation(d: Dict[str, Any]) -> str:
+    a = d["auditor"]
+    return (letterhead(d, "Email id") + left(b(v(d["agm_long"])), 10) + auditor_address(d) +
+            p("<b>Sub:</b> Intimation of the Appointment as Statutory Auditors of the Company.") + p("Dear Sir,") +
+            p(f"We are pleased to inform you that your firm i.e., {b(v(a['name']))} (MEM No- {v(a['mem_no'])}), Chartered "
+              "Accountants is appointed as Statutory Auditors of the Company in Annual General meeting of the Company, held on "
+              f"{b(v(d['agm_long']))} for the {b('Financial Year ' + v(d['next_fy']) + ' to ' + v(d['last_fy']))}, on such terms and "
+              "conditions and at remuneration as mutually agreed.", after=14) +
+            left("Thanking You,<br>Yours Faithfully,", 12) + left(f"For And On Behalf Of<br>{b(v(d['name']))}") + one_signature(d))
+
+
+# ── annual return papers ───────────────────────────────────────────────────────
+
+def directors_report(d: Dict[str, Any]) -> str:
+    f = d["fin"]
+    fy = v(d["fy"])
+    end = v(d["year_end_long"])
+    end_mixed = v(d["year_end_mixed"])
+    loss = d["is_loss"]
+    result = f"incurred loss of Rs. {v(f['pat_abs'])}/-" if loss else f"earned profit of Rs. {v(f['pat_abs'])}/-"
+    fin_rows = [["Particulars", f"Year ended {end_mixed}"]] + [[label, v(f[key]) if key else ""] for label, key in (
+        ("Revenue from Operations", "revenue"), ("Other Income", "other_income"), ("<b>Total Revenue</b>", "total_revenue"),
+        ("<b>Total Expenses</b>", "total_expenses"), ("<b>Profit/(Loss) before tax and prior period expense</b>", "pbt_before_prior"),
+        ("Prior period expense", "prior_period"), ("<b>Profit/(Loss) before tax &amp; Exceptional Items/Extraordinary items</b>", "pbt_before_exceptional"),
+        ("Less: Exceptional Items/Extraordinary items", "exceptional"), ("<b>Profit/(Loss) before tax</b>", "pbt"),
+        ("Less: Tax Expense", ""), ("Current Tax", "current_tax"), ("Deferred Tax", "deferred_tax"), ("<b>Profit/(Loss) after tax</b>", "pat"))]
+    meetings = d["meetings"]
+    n = len(meetings)
+    strength = len(d["people"])
+    meet_rows = [["Sr. No.", "Date of Meeting", "Board Strength", "No. of directors present"]] + [
+        [f"{i}.", v(m), str(strength), str(strength)] for i, m in enumerate(meetings, 1)]
+    att_rows = [["S.N.", "Name of Director", "No. of meeting held", "No. of meeting attended", "% of attendance"]] + [
+        [str(i), v(x["name"]), str(n), str(n), "100%"] for i, x in enumerate(d["people"], 1)]
+    a = d["auditor"]
+    out = [letterhead(d), center(f"<b><u>DIRECTORS’ REPORT FOR THE FINANCIAL YEAR {fy}</u></b>"),
+           left(b(f"To,<br>The Members,<br>{v(d['name'])}"), 8),
+           p("Your directors have pleasure in presenting their Annual Report on the business and operations of the company together "
+             f"with the Audited Statement of Accounts for the year ended {v(d['year_end_intro'])}."),
+           heading(1, "Financial Summary"),
+           p(f"The Financial Results of the Company during the Financial Year ended on {end_mixed} are as under:"),
+           left(b("(Amount in Rs.)"), 4), table(fin_rows, [72, 28], aligns=["left", "right"]),
+           heading(2, "State of Affairs"),
+           p(f"During the year under review, the revenue from operations of the company was {v(f['revenue'])}/- The total expenses was "
+             f"Rs. {v(f['total_expenses'])}/- The company has {result} at the end of the financial year."),
+           heading(3, "Change in Nature of Business"),
+           p("During the year under review, there was no change in the nature of business activities of the Company."),
+           new_page(d), heading(4, "Dividend"),
+           p("The Board of Directors of your company, after considering holistically the relevant circumstances, has decided that it "
+             "would be prudent, not to recommend any Dividend for the year under review."),
+           heading(5, "Amounts Transferred to Reserves"),
+           p(f"During the year under review the company has {result} and the same has been transferred to the Reserves &amp; Surplus A/c."),
+           heading(6, "Changes in Share Capital, If Any"),
+           p(f"During the Financial Year {fy}, there was no change in the share capital of the Company."),
+           heading(7, "Web link of Annual Return"),
+           p("The Company doesn’t have any website. The extract of the Annual Return of the Company is attached with the Board’s Report."),
+           heading(8, "Meetings"), left(b("Board Meetings:"), 6),
+           p(f"During the Financial Year {fy}, {n} ({v(d['meeting_count_words'])}) meetings of the Board of Directors of the company were held."),
+           table(meet_rows, [12, 30, 26, 32], aligns=["left", "left", "center", "center"]),
+           left("PRESENCE/ATTENDANCE OF DIRECTORS IN THE MEETINGS:", 6),
+           table(att_rows, [8, 34, 20, 20, 18], aligns=["left", "left", "center", "center", "center"])]
+    fixed = [
+        ("Particulars of Loan, Guarantees and Investments under Section 186",
+         "The company has not made any loan or given guarantee or provided security or made investment under section 186 of the Companies Act 2013 during the year under review."),
+        ("Particulars of Contracts or Arrangements with Related Parties",
+         "The Company has not entered into related parties’ transaction as defined under Section 188 of the Companies Act 2013 during the year under review."),
+        ("Details Of Fraud Reported By Auditors",
+         f"There is no fraud reported by auditors under section (12) of Section 143 of the Companies Act, 2013, for the financial year {fy}."),
+        ("Explanation or Comments on Qualifications, Reservations or Adverse Remark Or Disclaimers made by the Auditors and Practicing Company Secretary in their Reports",
+         "There were no qualifications, reservations or adverse remarks made by the Auditors in their report. The provision relating to submission of Secretarial Audit Report is not applicable to the Company."),
+        ("Material changes and commitment if any affecting the financial position of the company occurred between the end of the financial year to which this financial statement relates and the date of the report",
+         "No material changes and commitments affecting the financial position of the Company occurred between the end of the financial year to which this financial statement relates on the date of this report."),
+        ("Details of significant &amp; material orders passed by the regulators or courts or tribunal",
+         "During the year under review no such significant and material orders passed by the regulators or courts or tribunals impacting the going concern status and company’s operations in future."),
+        ("Details of Subsidiary, Joint Venture or Associates", "The Company does not have any Subsidiary, Joint venture or Associate Company."),
+        ("Conservation of Energy, Technology, Absorption, Foreign Exchange Earnings and Outgo",
+         "The particulars as required under the provisions of Section 134(3) (m) of the Companies Act, 2013 in respect of conservation of energy and technology absorption have not been furnished considering the nature of activities undertaken by the company during the year under review."),
+        ("Risk Management Policy",
+         "As the Company being a Private Company, the element of risk threatening the Company’s existence is very minimal and does not have any Risk management Policy. However regular measures have been taken by the Company depending upon the scale and operations of the Company."),
+    ]
+    out.append(new_page(d))
+    out += [heading(no, title) + p(body) for no, (title, body) in enumerate(fixed, 9)]
+    out += [new_page(d), heading(18, "Details of Directors and Key Managerial Personnel"),
+            left("<b>(A) Details of Directors and Key Managerial Personnel</b>"),
+            p("There has been no change in the constitution of Board during the year under review i.e. the structure of the Board remains same."),
+            left("<b>(B) Declaration by Independent Director</b>"),
+            p("The provisions of Section 149 pertaining to the appointment of Independent Directors does not apply to our Company."),
+            heading(19, "Corporate Social Responsibility (CSR) Policy"),
+            p("The Company is not required to constitute a Corporate Social Responsibility Committee as it does not fall within purview of Section 135(1) of the Companies Act, 2013 and hence it is not required to formulate policy on corporate social responsibility."),
+            heading(20, "Company’s Policy Relating to Directors Appointment, Payment of Remuneration and Discharge of their Duties"),
+            p("The provisions of Section 178(1) relating to constitution of Nomination and Remuneration Committee are not applicable to the Company and hence the Company has not devised any policy relating to appointment of Directors, payment of Managerial remuneration, Directors qualifications, positive attributes, independence of Directors and other related matters as provided under Section 178(3) of the Companies Act, 2013."),
+            heading(21, "Directors Responsibility Statement"),
+            p("In accordance with the provisions of Section 134(5) of the Companies Act 2013, your directors confirm that:"),
+            '<ol style="list-style-type:lower-alpha;margin:0 0 10pt;padding-left:36pt">' + "".join(f'<li style="text-align:justify">{t}</li>' for t in (
+                f"in the preparation of the annual accounts for the financial year ended {end_mixed}, the applicable accounting standards had been followed along with proper explanation relating to material departures;",
+                f"the directors had selected such accounting policies and applied them consistently and made judgments and estimates that are reasonable and prudent so as to give a true and fair view of the state of affairs of the Company as at {end_mixed} and of the profit /loss of the Company for that period;",
+                "the directors had taken proper and sufficient care for the maintenance of adequate accounting records in accordance with the provisions of the Companies Act 2013 for safeguarding the assets of the company and for preventing and detecting fraud and other irregularities;",
+                "the directors had prepared the annual accounts on a going concern basis;",
+                "the directors had devised proper systems to ensure compliance with the provisions of all applicable laws and that such systems were adequate and operating effectively.")) + "</ol>",
+            new_page(d), heading(22, "Deposits"), p("The company has neither accepted nor renewed any deposits during the year under review."),
+            heading(23, "Statutory Auditor"),
+            p(f"At the Board Meeting held on {v(a['bm_date_long'])}, M/s. {v(a['name'])}. Chartered Accountants, (M. NO.: {v(a['mem_no'])}) "
+              f"were appointed as Auditors of the Company for financial year {fy} who shall hold office till the conclusion of Annual "
+              f"General Meeting to be held for the financial year {v(d['fy_long'])}."),
+            heading(24, "Cost Record"), p("The provision of cost audit as per section 148 does not apply to our company."),
+            heading(25, "Disclosure of Composition of Audit Committee and providing Vigil Mechanism"),
+            p("The provisions of Section 177 of the Companies Act, 2013 read with Rule 6 and 7 of the Companies (Meetings of the Board and its Powers) Rules, 2013 is not applicable to the Company."),
+            heading(26, "Prevention of Sexual Harassment of women at workplace"),
+            p("As per the requirement of the Sexual Harassment of Women at Workplace (Prevention, Prohibition &amp; Redressal) Act, 2013 and rules made there under, Your Company has adopted a Sexual Harassment Policy for women to ensure healthy working environment without fear of prejudice, gender bias and sexual harassment."),
+            p("The Board states that there were no cases or complaints filed pursuant to the Sexual Harassment of Women at Workplace (Prevention, Prohibition &amp; Redressal) Act, 2013."),
+            heading(27, "Board’s Comment on The Auditors’ Report"),
+            p("The observations/ qualifications/ reservations/ adverse remarks, if any, of the Statutory Auditors, when read together with the relevant notes to the accounts and accounting policies are self-explanatory and do not call for any further comment"),
+            heading(28, "Consolidated Financial Statements"),
+            p(f"Company doesn’t have any subsidiaries so there is no need to prepare consolidated financial statement for the F. Y. {fy}."),
+            heading(29, "Internal Financial Control"),
+            p("The company has in place adequate internal financial controls with reference to financial statements. During the year, such controls were tested and no reportable material weakness in the design and operations was observed."),
+            heading(30, "Acknowledgment"),
+            p("Your directors would like to express their sincere appreciation for the assistance and co-operation received from the banks, Government authorities, customers, vendors and members during the year under review. Your directors also wish to place on record their deep sense of appreciation for the committed services by the Company’s executives, staff and workers."),
+            new_page(d), left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}"), two_signatures(d), place_date(d)]
+    return "".join(out)
+
+
+def list_directors(d: Dict[str, Any]) -> str:
+    rows = [["SR. NO.", "DIN", "NAME OF DIRECTORS", "BEGIN DATE"]] + [
+        [f"{i}.", v(x["din"]), v(x["name"]), v(x["appointed"])] for i, x in enumerate(d["people"], 1)]
+    return (letterhead(d) + gap() + center(f"<b><u>LIST OF DIRECTORS AS ON {v(d['year_end'])}</u></b>", 14) +
+            table(rows, [10, 17, 52, 21]) + gap() + left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") +
+            two_signatures(d) + place_date(d))
+
+
+def list_shareholders(d: Dict[str, Any]) -> str:
+    rows = [["Sr. No.", "Name of Shareholders", "Folio No.", "Type of Shares", "No of Shares", "Amount per Share (In Rs.)", "Total Amount"]]
+    rows += [[f"{i}.", v(m["name"]), v(m["folio"]), "EQUITY", v(m["shares"]), v(d["face_value"]), v(m["amount"])]
+             for i, m in enumerate(d["members"], 1)]
+    rows.append(["", "<b>TOTAL</b>", "", "", b(v(d["total_shares"])), "", b(v(d["total_amount"]))])
+    return (letterhead(d) + center(f"<b>LIST OF SHAREHOLDERS AS ON {v(d['year_end'])}</b>") +
+            table(rows, [8, 30, 9, 13, 13, 12, 15], aligns=["left", "left", "center", "center", "center", "center", "center"]) +
+            left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
+
+
+def _attendance_table(names: List[str]) -> str:
+    rows = [["SR NO", "NAME OF MEMBERS", "SIGNATURE"]] + [[f"{i}.", v(n), ""] for i, n in enumerate(names, 1)]
+    return table(rows, [14, 56, 30], aligns=["center", "left", "left"], tall=True)
+
+
+def agm_attendance(d: Dict[str, Any]) -> str:
+    return (letterhead(d) + center(b("ANNUAL GENERAL MEETING"), 12) + center(b("ATTENDANCE SHEET"), 12) +
+            p(b(f"ATTENDANCE SHEET OF THE ANNUAL GENERAL MEETING OF MEMBERS OF M/S {v(d['name'])} HELD ON {v(d['agm_day'])} AT THE "
+                "REGISTERED OFFICE OF COMPANY."), after=2) + rule() + gap() + _attendance_table([m["name"] for m in d["members"]]))
+
+
+def bm_attendance(d: Dict[str, Any], meeting_day: str) -> str:
+    return (letterhead(d) + gap() + center(b("BOARD MEETING"), 12) + center(b("ATTENDANCE SHEET"), 12) +
+            p(b(f"ATTENDANCE SHEET OF THE MEETING OF BOARD OF DIRECTORS OF M/S {v(d['name'])} HELD ON {v(meeting_day)} AT THE "
+                "REGISTERED OFFICE OF COMPANY."), after=2) + gap(2) + _attendance_table([x["name"] for x in d["people"]]))
+
+
+# ── LLP (standard drafts) ──────────────────────────────────────────────────────
+
+def llp_resolution(d: Dict[str, Any]) -> str:
+    end = v(d["year_end_long"])
+    return (letterhead(d) +
+            p(b(f"CERTIFIED TRUE COPY OF RESOLUTION PASSED AT THE MEETING OF THE DESIGNATED PARTNERS OF {v(d['name'])} HELD ON "
+                f"{v(d['meeting_long'])} AT THE REGISTERED OFFICE OF THE LLP"), after=2) + rule() +
+            p(f"<b>“RESOLVED THAT</b> the Statement of Account and Solvency of the LLP for the financial year {v(d['fy'])}, ending on {end}, "
+              "as placed before the meeting, be and is hereby approved, pursuant to Section 34 of the Limited Liability Partnership Act, 2008 "
+              "and the rules made thereunder.") +
+            p(f"<b>RESOLVED FURTHER THAT</b> {b(v(d['sign1']['name']))} and {b(v(d['sign2']['name']))}, Designated Partners, be and are hereby "
+              "authorised to sign the said statement and to file Form 8 and Form 11 with the Registrar of Companies, and to do all acts "
+              "necessary for this purpose.”", after=14) +
+            left(b(f"CERTIFIED TRUE COPY<br>For {v(d['name'])}")) + two_signatures(d) + place_date(d))
+
+
+def llp_solvency(d: Dict[str, Any]) -> str:
+    return (letterhead(d) + center(b("STATEMENT OF SOLVENCY"), 2) +
+            center("[Declaration of the Designated Partners under Section 34 of the Limited Liability Partnership Act, 2008]") +
+            p(f"We, the Designated Partners of {b(v(d['name']))}, declare that in our opinion the LLP is able to pay its debts in full as "
+              f"they become due in the normal course of business, as at {v(d['year_end_long'])}.") +
+            p("We further declare that we are responsible for maintaining proper books of account, for safeguarding the assets of the "
+              "LLP and for preventing and detecting fraud and other irregularities, and that the Statement of Account has been prepared "
+              "from those books.") + two_signatures(d) + place_date(d))
+
+
+def llp_partners(d: Dict[str, Any]) -> str:
+    rows = [["SR. NO.", "DPIN / DIN", "NAME OF PARTNER", "DATE OF JOINING", "CONTRIBUTION (Rs.)"]] + [
+        [f"{i}.", v(x["din"]), v(x["name"]), v(x["appointed"]), v(x.get("contribution"))] for i, x in enumerate(d["people"], 1)]
+    rows.append(["", "", "<b>TOTAL</b>", "", b(v(d["total_contribution"]))])
+    return (letterhead(d) + center(f"<b><u>LIST OF PARTNERS AND CONTRIBUTION AS ON {v(d['year_end'])}</u></b>", 14) +
+            table(rows, [9, 16, 39, 17, 19]) + gap() + left(f"For and on behalf of<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
+
+
+def llp_attendance(d: Dict[str, Any]) -> str:
+    return (letterhead(d) + center(b("MEETING OF DESIGNATED PARTNERS"), 12) + center(b("ATTENDANCE SHEET"), 12) +
+            p(b(f"ATTENDANCE SHEET OF THE MEETING OF DESIGNATED PARTNERS OF {v(d['name'])} HELD ON {v(d['meeting_day'])} AT THE "
+                "REGISTERED OFFICE OF THE LLP."), after=2) + gap(2) + _attendance_table([x["name"] for x in d["people"]]))

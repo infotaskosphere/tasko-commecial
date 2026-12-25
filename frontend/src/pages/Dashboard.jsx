@@ -12,7 +12,6 @@ import { format, parseISO, isToday, isTomorrow, startOfDay } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 import { toast } from 'sonner';
 
-import { PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -761,124 +760,6 @@ const SectionCard = memo(function SectionCard({ children, className = '' }) {
   );
 });
 
-const DonutMetricCard = memo(function DonutMetricCard({ isDark, title, centerValue, centerLabel, data, footer, onSegmentClick, onCardClick }) {
-  const total   = data.reduce((sum, d) => sum + (d.value || 0), 0);
-  const pieData = total > 0
-    ? data.filter(d => d.value > 0)
-    : [{ name: 'empty', value: 1, color: isDark ? '#334155' : '#e2e8f0', _empty: true }];
-
-  const [activeIndex, setActiveIndex] = React.useState(-1);
-  const dominantColor = (data.find(d => d.value > 0) || {}).color || COLORS.mediumBlue;
-
-  const handleSegmentClick = (entry) => {
-    if (entry && !entry._empty && onSegmentClick) onSegmentClick(entry);
-  };
-
-  return (
-    <div
-      className={`group relative rounded-xl shadow-sm border p-5 min-w-0 h-full flex flex-col overflow-hidden transition-colors duration-200 hover:shadow-md ${
-        isDark ? 'bg-slate-800 border-slate-700 hover:border-slate-600' : 'bg-white border-slate-200 hover:border-slate-300'
-      } ${onCardClick ? 'cursor-pointer' : ''}`}
-      onClick={onCardClick}
-      role={onCardClick ? 'button' : undefined}
-    >
-      {/* flat top accent — solid, not a fading gradient */}
-      <div className="absolute top-0 left-0 right-0 h-[3px]" style={{ background: dominantColor }} />
-
-      <div className="flex items-center justify-between mb-4">
-        <h3 className={`text-sm font-semibold break-words ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{title}</h3>
-        {onCardClick && (
-          <ChevronRight className={`h-3.5 w-3.5 flex-shrink-0 opacity-0 group-hover:opacity-60 transition-opacity ${isDark ? 'text-slate-400' : 'text-slate-400'}`} />
-        )}
-      </div>
-
-      <div className="flex items-center gap-5 flex-1 min-w-0">
-        <div className="relative flex-shrink-0" style={{ width: 148, height: 148 }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <PieChart>
-              <Pie
-                data={pieData}
-                dataKey="value"
-                nameKey="name"
-                innerRadius={50}
-                outerRadius={72}
-                startAngle={90}
-                endAngle={-270}
-                paddingAngle={total > 0 && pieData.length > 1 ? 2 : 0}
-                cornerRadius={2}
-                stroke={isDark ? '#1e293b' : '#ffffff'}
-                strokeWidth={1.5}
-                isAnimationActive={true}
-                animationDuration={500}
-                animationEasing="ease-out"
-                onMouseEnter={(_, i) => setActiveIndex(i)}
-                onMouseLeave={() => setActiveIndex(-1)}
-                onClick={(entry) => handleSegmentClick(entry)}
-              >
-                {pieData.map((d, i) => (
-                  <Cell
-                    key={i}
-                    fill={d.color}
-                    style={{
-                      cursor: !d._empty && onSegmentClick ? 'pointer' : 'default',
-                      opacity: activeIndex === -1 || activeIndex === i ? 1 : 0.55,
-                      transition: 'opacity 150ms ease',
-                    }}
-                  />
-                ))}
-              </Pie>
-              {/* Tooltip removed: side legend already shows values,
-                  and the floating tooltip overlapped the centered total. */}
-            </PieChart>
-          </ResponsiveContainer>
-          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-            <span className={`text-[24px] font-bold leading-none tracking-tight ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
-              {centerValue}
-            </span>
-            <span className={`text-[10px] mt-1.5 font-medium uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
-              {centerLabel}
-            </span>
-          </div>
-        </div>
-        <div className="flex-1 min-w-0 space-y-2.5">
-          {data.map((d, i) => {
-            const pct = total > 0 ? Math.round((d.value / total) * 100) : 0;
-            return (
-              <button
-                type="button"
-                key={i}
-                onMouseEnter={() => setActiveIndex(i)}
-                onMouseLeave={() => setActiveIndex(-1)}
-                onClick={(e) => { e.stopPropagation(); if (onSegmentClick) onSegmentClick(d); }}
-                className={`w-full text-xs px-2 py-1.5 rounded-lg transition-colors ${
-                  onSegmentClick ? (isDark ? 'hover:bg-slate-700/60' : 'hover:bg-slate-50') : 'cursor-default'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: d.color }} />
-                    <span className={`break-words text-left ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>{d.name}</span>
-                  </div>
-                  <span className={`font-semibold flex-shrink-0 tabular-nums ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
-                    {d.value}{d.suffix || ''}
-                  </span>
-                </div>
-                <div className={`mt-1.5 h-[3px] rounded-full overflow-hidden ${isDark ? 'bg-slate-700/50' : 'bg-slate-100'}`}>
-                  <div
-                    className="h-full rounded-full transition-all duration-500"
-                    style={{ width: `${pct}%`, background: d.color }}
-                  />
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      {footer}
-    </div>
-  );
-});
-
 const CardHeaderRow = memo(function CardHeaderRow({ iconBg, icon, title, subtitle, action, badge, compact = false, blue = false }) {
   return (
     <div className={`flex flex-shrink-0 items-center justify-between border-b min-w-0 gap-2 ${blue ? 'border-transparent' : 'border-slate-200 dark:border-slate-700'} ${compact ? 'px-3 py-2' : 'px-4 py-3'}`}
@@ -1088,7 +969,7 @@ export default function Dashboard() {
   const DASHBOARD_SECTIONS = ['metrics','pie_charts','tasks_row','assigned_tasks','performers','quick_access'];
   const DASHBOARD_LABELS = {
     metrics:         { name:'Key Metrics',          icon:'📊', desc:'6 stat cards — tasks, todos, overdue, DSC…' },
-    pie_charts:      { name:'Charts & Trends',      icon:'📈', desc:'Task overview donuts plus the 7 days trend' },
+    pie_charts:      { name:'Charts & Trends',      icon:'📈', desc:'7 days trend of tasks, leads and attendance with the task charts' },
     tasks_row:       { name:'Tasks & Deadlines',    icon:'📋', desc:'Recent tasks and compliance deadlines' },
     assigned_tasks:  { name:'Assigned Tasks',       icon:'✅', desc:'Tasks assigned to you and by you' },
     performers:      { name:'Performers & Todos',   icon:'🌟', desc:'Star performers, to-do list and client visits' },
@@ -2300,20 +2181,8 @@ export default function Dashboard() {
           );
           if (sectionId === 'pie_charts') return (
         <React.Fragment key="pie_charts">
-        {/* 7 DAYS TREND */}
+        {/* 7 DAYS TREND + TASK CHARTS: one card */}
         <motion.div className="grid grid-cols-1 gap-4 [&>*]:min-w-0" variants={itemVariants}>
-          <SevenDaysTrend
-            isDark={isDark}
-            tasks={tasks}
-            trendData={dashboardTaskSummary?.weekly_trend}
-            onOpenTasks={() => navigate('/tasks')}
-          />
-        </motion.div>
-        {/* TASK OVERVIEW / TASKS BY TYPE — INTERACTIVE DONUT CARDS */}
-        <motion.div
-          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 [&>*]:min-w-0 items-stretch"
-          variants={itemVariants}
-        >
           {(() => {
             const totalTasks   = displayedTaskTotal;
             const completedCt  = displayedTaskCompleted;
@@ -2325,61 +2194,38 @@ export default function Dashboard() {
             const teamTasksCt  = hasCrossVisibility ? teamTaskTotal : 0;
 
             const goTasks = (filter) => navigate(`/tasks${filter ? `?filter=${filter}` : ''}`);
-            const goTodos = () => navigate('/todo');
+            const pick = (map) => (d) => (d.name === 'To Do' ? navigate('/todo') : goTasks(map[d.name]));
 
+            const rings = [
+              { title: 'Task Overview', value: totalTasks, label: 'TOTAL TASKS',
+                onSelect: pick({ Pending: 'pending', Completed: 'completed', Overdue: 'overdue' }),
+                data: [
+                  { name: 'Pending',   value: pendingCt,   color: COLORS.mediumBlue },
+                  { name: 'Completed', value: completedCt, color: COLORS.emeraldGreen },
+                  { name: 'Overdue',   value: overdueCt,   color: COLORS.coral },
+                  { name: 'To Do',     value: todoCt,      color: '#8B5CF6' },
+                ] },
+              { title: 'Tasks by Type', value: myTasksCt + teamTasksCt + todoCt, label: 'TOTAL',
+                onSelect: pick({ 'My Tasks': 'mine', 'Team Tasks': 'team' }),
+                data: [
+                  { name: 'My Tasks',   value: myTasksCt,   color: COLORS.mediumBlue },
+                  { name: 'Team Tasks', value: teamTasksCt, color: '#22D3EE' },
+                  { name: 'To Do',      value: todoCt,      color: '#8B5CF6' },
+                ] },
+              { title: 'Task Completion', value: `${completionRate}%`, label: 'COMPLETED',
+                onSelect: pick({ Completed: 'completed', Remaining: 'pending' }),
+                data: [
+                  { name: 'Completed', value: completedCt, color: COLORS.emeraldGreen },
+                  { name: 'Remaining', value: Math.max(0, totalTasks - completedCt), color: isDark ? '#475569' : '#CBD5E1' },
+                ] },
+            ];
             return (
-              <>
-                <DonutMetricCard
-                  isDark={isDark}
-                  title="Task Overview"
-                  centerValue={totalTasks}
-                  centerLabel="Total Tasks"
-                  onCardClick={() => goTasks()}
-                  onSegmentClick={(d) => {
-                    if (d.name === 'To Do') return goTodos();
-                    const map = { Pending: 'pending', Completed: 'completed', Overdue: 'overdue' };
-                    goTasks(map[d.name]);
-                  }}
-                  data={[
-                    { name: 'Pending',   value: pendingCt,   color: COLORS.mediumBlue },
-                    { name: 'Completed', value: completedCt, color: COLORS.emeraldGreen },
-                    { name: 'Overdue',   value: overdueCt,   color: COLORS.coral },
-                    { name: 'To Do',     value: todoCt,      color: '#8B5CF6' },
-                  ]}
-                />
-                <DonutMetricCard
-                  isDark={isDark}
-                  title="Tasks by Type"
-                  centerValue={myTasksCt + teamTasksCt + todoCt}
-                  centerLabel="Total"
-                  onCardClick={() => goTasks()}
-                  onSegmentClick={(d) => {
-                    if (d.name === 'To Do') return goTodos();
-                    const map = { 'My Tasks': 'mine', 'Team Tasks': 'team' };
-                    goTasks(map[d.name]);
-                  }}
-                  data={[
-                    { name: 'My Tasks',   value: myTasksCt,   color: COLORS.mediumBlue },
-                    { name: 'Team Tasks', value: teamTasksCt, color: '#22D3EE' },
-                    { name: 'To Do',      value: todoCt,      color: '#8B5CF6' },
-                  ]}
-                />
-                <DonutMetricCard
-                  isDark={isDark}
-                  title="Task Completion"
-                  centerValue={`${completionRate}%`}
-                  centerLabel="Completed"
-                  onCardClick={() => goTasks()}
-                  onSegmentClick={(d) => {
-                    const map = { Completed: 'completed', Remaining: 'pending' };
-                    goTasks(map[d.name]);
-                  }}
-                  data={[
-                    { name: 'Completed', value: completedCt, color: COLORS.emeraldGreen },
-                    { name: 'Remaining', value: Math.max(0, totalTasks - completedCt), color: isDark ? '#334155' : '#E2E8F0' },
-                  ]}
-                />
-              </>
+              <SevenDaysTrend
+                isDark={isDark}
+                tasks={tasks}
+                trendData={dashboardTaskSummary?.weekly_trend}
+                rings={rings}
+              />
             );
           })()}
         </motion.div>

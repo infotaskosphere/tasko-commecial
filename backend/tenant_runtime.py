@@ -61,7 +61,7 @@ TENANT_COLLECTIONS = {
     # Compliance & Filings
     "compliances", "compliance_records", "compliance_masters", "compliance_assignments",
     "compliance_comments", "trademark_sphere", "trademark_sphere_reminders",
-    "tm_agents", "tm_lookalikes", "tm_journal_hits", "tm_portfolio_settings", "tm_hearings", "tm_deadlines", "tm_client_settings", "tm_boards", "tm_cards", "tm_drafts", "tm_reminders", "tm_task_links", "tm_doc_settings",
+    "tm_agents", "tm_lookalikes", "tm_journal_hits", "tm_portfolio_settings", "tm_hearings", "tm_deadlines", "tm_client_settings", "tm_boards", "tm_cards", "tm_drafts", "tm_reminders", "tm_task_links", "tm_doc_settings", "roc_doc_settings",
     "trademark_qc_reports", "trademark_qc_branding", "roc_companies", "roc_documents",
     "databridge_documents", "databridge_files", "databridge_statements", "databridge_bank_lines", "databridge_batches",
     "databridge_rules", "databridge_settings", "databridge_ledgers", "databridge_clients",
@@ -1239,6 +1239,14 @@ class TenantAwareDatabase:
 
     def __getattr__(self, name):
         return self[name]
+
+
+def records_key(name: str, query: dict) -> str:
+    """What a read of `name` with `query` would really look at for this request: the database and the full filter."""
+    database = authenticated_tenant_database_name() if not in_platform_owner_context() else None
+    if name in TENANT_COLLECTIONS and authenticated_company_id() is not None and not in_system_context():
+        query = _scope_query(dict(query or {}), name, reading=True)
+    return f"{database or ''}|{query!r}"
 
 
 def company_in_request_scope(user: Any, company_id: Any) -> bool:

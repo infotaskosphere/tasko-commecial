@@ -1138,7 +1138,7 @@ export default function TrademarkWorkspace({ tab, onTab, children, canDocument =
 
       {section === 'agent' && (
         <>
-          <div role="tablist" aria-label="Trademark Agent services" className="onx-tabs onx-tabs-compact" data-testid="tm-tabs">
+          <div role="tablist" aria-label="Trademark Agent services" className="onx-tabs onx-tabs-compact onx-tabs-line" data-testid="tm-tabs">
             {TM_TABS.map((x) => {
               const on = x.id === tab;
               const badge = x.id === 'lookalikes' ? s.lookalikes_new : x.id === 'journal' ? s.journal_new : x.id === 'hearings' ? s.hearings_new : 0;
