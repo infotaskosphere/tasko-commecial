@@ -16,6 +16,8 @@ def _body(**over):
         members=[{"name": "Asha Sample", "shares": "5000", "address": "1 A Road"}, {"name": "Vijay Sample", "shares": "2500", "address": "2 B Road"}],
         auditor={"name": "CA Demo Person", "mem_no": "000000", "address": "2 Demo Street, Surat"},
         figures={"revenue": "1,000", "other_income": "100", "total_expenses": "1300"},
+        previous={"revenue": "800", "total_expenses": "700"},
+        certifier={"name": "Demo Secretary", "cp_no": "00000", "mem_no": "00000"},
         documents=[k for k, _, _ in rc.PVT_DOCS],
     )
     data.update(over)
@@ -28,7 +30,7 @@ def _pages(body):
 
 def test_all_papers_with_one_attendance_sheet_per_meeting():
     pages = _pages(_body())
-    assert len(pages) == 20 and {"aoc2", "mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
+    assert len(pages) == 21 and {"aoc2", "s8_declaration", "mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
     assert "15TH DAY OF APRIL, 2025" in pages["bm_attendance_1"]          # earliest meeting first
     assert rc.missing_details(_body()) == []
     assert "audit_report" not in pages
@@ -249,3 +251,55 @@ def test_master_data_decides_who_the_partners_are():
     out = reader.read({"master": master, "names": []}, lambda t: None)
     assert out["found"]["cin"] == "AAA-0002"
     assert [(p["name"], p["designated"]) for p in out["partners"]] == [("ASHA SAMPLE", True), ("KIRAN SAMPLE", False)]
+
+
+def test_the_section_8_declaration_names_the_company_and_who_signs_it():
+    body = _body(documents=["s8_declaration"], name="Sample Care Foundation", cin="U00000GJ2022NPL000000")
+    page = _pages(body)["s8_declaration"]
+    for words in ("DECLARATION", "SAMPLE CARE FOUNDATION", "U00000GJ2022NPL000000", "financial year 2025-26", "Form MGT-7",
+                  "DEMO SECRETARY", "PRACTISING COMPANY SECRETARY", "CP No.: 00000", "Membership No.: 00000", "UDIN:", "Place: SURAT"):
+        assert words in page
+    missing = rc.missing_details(_body(documents=["s8_declaration"], certifier={}))
+    assert [m for m in missing if m.startswith("certifying")] == [
+        "certifying professional's name", "certifying professional's CP number", "certifying professional's membership number"]
+
+
+def test_a_shareholder_who_is_a_director_takes_the_directors_address():
+    body = _body(people=[{"name": "Asha Ravikumar Sample", "din": "00000001", "address": "1 Sample Road, Surat"}],
+                 members=[{"name": "SAMPLE ASHA", "shares": "10"}, {"name": "Kiran Other", "shares": "5"},
+                          {"name": "Asha Ravikumar Sample", "shares": "5", "address": "9 Typed Road"}])
+    assert [m["address"] for m in rc._data(body)["members"]] == ["1 SAMPLE ROAD, SURAT", "", "9 TYPED ROAD"]
+
+
+def test_every_form_downloads_together_with_a_folder_each(monkeypatch):
+    import asyncio
+    import io
+    import zipfile
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(rc.document_log, "record", nothing)
+    body = rc.DownloadIn(company="Sample Traders", name="Sample Traders all forms", pages=[
+        {"key": "resolution", "title": "Board resolution", "html": "<p>One</p>", "folder": "ADT-1"},
+        {"key": "mbp1_1", "title": "Form MBP-1 - ASHA SAMPLE", "html": "<p>Two</p>", "folder": "../MBP-1"},
+        {"key": "return_sheet", "title": "Return sheet", "html": "<p>Three</p>"}])
+
+    async def run():
+        out = await rc.download(body, format="zip", user=None)
+        return b"".join([chunk async for chunk in out.body_iterator])
+
+    names = zipfile.ZipFile(io.BytesIO(asyncio.run(run()))).namelist()
+    assert names == ["ADT-1/01 Board resolution.docx", "MBP-1/02 Form MBP-1 - ASHA SAMPLE.docx", "03 Return sheet.docx"]
+
+
+def test_the_directors_report_shows_both_years():
+    last = {"revenue": "800", "other_income": "50", "total_expenses": "700"}
+    report = lambda **over: plain(_pages(_body(documents=["directors_report"], **over))["directors_report"])
+    both = report(previous=last)
+    assert "Year ended 31st March, 2025" in both and "previous year Rs. 800/-" in both
+    blank = _body(documents=["directors_report"], previous={})
+    assert "Year ended 31st March, 2025" in report(previous={})
+    assert "previous year's revenue and total expenses" in rc.missing_details(blank)
+    new = report(previous={}, details={"date_of_incorporation": "10/05/2025"})
+    assert "previous year" not in new.lower() and "31st March, 2025" not in new

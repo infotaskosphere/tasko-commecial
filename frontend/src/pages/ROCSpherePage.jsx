@@ -18,6 +18,7 @@ import ROCMcaButton from '@/components/roc/ROCMcaButton';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
 import AnnualDocsTab from '@/components/roc/AnnualDocsTab';
+import HistoryTab from '@/components/roc/HistoryTab';
 import PvtAnnualTab from '@/components/roc/pvt/PvtAnnualTab';
 import { SHADES } from '@/components/roc/shades';
 import '@/components/roc/shade.css';
@@ -27,8 +28,11 @@ const ROC_SECTIONS = [
   { id: 'pvt', label: 'Pvt | Public Ltd Annual Compliance' },
   { id: 's8', label: 'Section 8 Annual Compliance' },
   { id: 'llp', label: 'LLP Compliance' },
+  { id: 'history', label: 'History' },
 ];
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
+import { mayRoc } from '@/components/roc/parts';
+import { useAuth } from '@/contexts/AuthContext';
 import PartnerPicker from '@/components/PartnerPicker';
 import Batched from '@/components/Batched';
 import '@/roc-sphere-upload-tabs.css';
@@ -182,10 +186,13 @@ const NAV_GROUPS = [
 const TABS = NAV_GROUPS.flatMap((group) => group.tabs);
 
 export default function ROCSpherePage() {
-  const [part, setPart] = useState(() => {
+  const { user } = useAuth();
+  const sections = ROC_SECTIONS.filter((x) => mayRoc(user, x.id));      // the parts ticked for this person
+  const [wantedPart, setPart] = useState(() => {
     const p = new URLSearchParams(window.location.search).get('part');
     return ROC_SECTIONS.some((x) => x.id === p) ? p : 'yearly';
   });
+  const part = sections.some((x) => x.id === wantedPart) ? wantedPart : 'yearly';
   const isDark = useDark();
   const [companies, setCompanies] = useState([]);
   const [eligibleClients, setEligibleClients] = useState([]);
@@ -365,7 +372,7 @@ export default function ROCSpherePage() {
       </div>
 
       <div role="tablist" aria-label="ROC Sphere parts" className="onx-tabs onx-tabs-compact mb-2">
-        {ROC_SECTIONS.map((x) => (
+        {sections.map((x) => (
           <button key={x.id} type="button" role="tab" aria-selected={part === x.id} aria-current={part === x.id ? 'page' : undefined} onClick={() => setPart(x.id)}>
             <span>{x.label}</span>
           </button>
@@ -374,6 +381,7 @@ export default function ROCSpherePage() {
 
       {(part === 'pvt' || part === 's8') && <PvtAnnualTab key={part} section={part} companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
       {part === 'llp' && <AnnualDocsTab key={part} entity={part} companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
+      {part === 'history' && <HistoryTab isDark={isDark} />}
 
       <div className={`pb-8 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5 ${part === 'yearly' ? '' : 'hidden'}`}>
         {/* ── Company list / picker ───────────────────────────────────── */}

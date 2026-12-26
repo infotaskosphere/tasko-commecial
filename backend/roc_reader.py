@@ -26,10 +26,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from backend import roc_reader_learn as learn
 from backend import roc_reader_review as review_of
 from backend import roc_sphere
+from backend.roc_parts import need_part, part_of
 from backend.roc_errors import ExplainedRoute
-from backend.dependencies import check_module_permission
+from backend.dependencies import check_module_permission, db
 from backend.models import User
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,9 @@ EDIT = check_module_permission("roc_sphere", "edit")
 
 MAX_FILE = 25 * 1024 * 1024
 MAX_CARD = 8 * 1024 * 1024
+MAX_CARDS = 30
+MAX_ALL_CARDS = 40 * 1024 * 1024
+MAX_IN_SLOT = 10                      # files added to one upload card
 KEEP_SECONDS = 3600
 MAX_JOBS = 12
 READ_LIMIT = 20 * 60                           # a reading that takes longer than this is stopped
@@ -46,6 +51,36 @@ WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "roc_reader_wo
 JOBS: Dict[str, Dict[str, Any]] = {}
 _ONE_AT_A_TIME = asyncio.Semaphore(1)          # OCR uses a whole processor core
 _RUNNING: set = set()
+LEARNED = "roc_reader_learned"
+
+
+async def _learned() -> Dict[str, Any]:
+    """What earlier corrections taught the reader: one small record for the firm."""
+    try:
+        saved = await db.roc_doc_settings.find_one({"type": LEARNED}, {"_id": 0}) or {}
+    except Exception:                                    # reading the papers matters more
+        logger.warning("roc reader: what was learnt could not be loaded", exc_info=True)
+        saved = {}
+    return {key: saved.get(key) or {} for key in learn.empty()}
+
+
+async def _learn(result: Dict[str, Any], values: Dict[str, Any], directors: List[Dict[str, Any]]) -> None:
+    """Keeps what the person corrected, for the papers read next."""
+    try:
+        known = await _learned()
+        read = {r["key"]: r["current"] for r in result.get("figures", []) + result.get("balance", [])}
+        typed = {k[4:]: review_of.to_number(v) for k, v in values.items() if k.startswith("row:") and str(v).strip()}
+        words = known["words"]
+        for person in (result.get("kyc") or {}).get("people", []):
+            final = next((d.get("address") for d in directors if d.get("name") == person["director"]), "")
+            if final:
+                words = learn.learn_words(person.get("address_read", ""), final, words)
+        entry = {"labels": learn.learn_labels(result.get("lines", []), typed, read, known["labels"]), "words": words,
+                 "auditors": learn.learn_auditor(values, known["auditors"])}
+        if entry != known:
+            await db.roc_doc_settings.update_one({"type": LEARNED}, {"$set": {"type": LEARNED, **entry}}, upsert=True)
+    except Exception:                                    # the approval itself has been saved
+        logger.warning("roc reader: the corrections could not be kept", exc_info=True)
 
 
 def _forget_old() -> None:
@@ -96,7 +131,37 @@ def _shareholder_rows(name: str, raw: bytes) -> List[Dict[str, Any]]:
     return out
 
 
-def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = ()) -> Dict[str, Any]:
+def _merged_master(files: List[tuple]) -> Dict[str, Any]:
+    """Master data added in more than one file: each field from the first file that has it, lists joined."""
+    out: Dict[str, Any] = {}
+    for name, raw in files:
+        for key, value in roc_sphere.extract_mca_master_data(name, raw).items():
+            if isinstance(value, list):
+                have = {_who(x) for x in out.get(key, [])}
+                out[key] = out.get(key, []) + [x for x in value if _who(x) not in have]
+            elif out.get(key) in (None, "", {}):
+                out[key] = value
+    return out
+
+
+def _who(item: Any) -> str:
+    if isinstance(item, dict):
+        item = item.get("din") or item.get("name") or item
+    return re.sub(r"[^a-z0-9]", "", str(item).lower())
+
+
+def _merged_holders(files: List[tuple]) -> List[Dict[str, Any]]:
+    """Shareholder lists added in more than one file: one row for each person, the later file filling or changing it."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, raw in files:
+        for row in _shareholder_rows(name, raw):
+            had = out.setdefault(_who(row.get("name", "")), {})
+            had.update({k: v for k, v in row.items() if v not in (None, "") or k not in had})
+    return list(out.values())
+
+
+def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (),
+          learned: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The slow part, waited for on a worker thread. The PDFs are read in a process of their own."""
     master: Dict[str, Any] = {}
     holders: List[Dict[str, Any]] = []
@@ -105,17 +170,19 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
             master = roc_sphere.extract_mca_master_data(*uploads["master"])
         return _in_own_process(job, {"llp": {"master": master, "kyc": list(cards), "names": uploads["names"],
                                              "certificate": uploads.get("certificate"), "deed": uploads.get("deed")}})
+    if "cards_for" in uploads:                   # KYC cards on their own
+        return _in_own_process(job, {"cards_for": uploads["cards_for"], "kyc": list(cards), "learned": learned or {}})
     if "master" in uploads:
-        name, raw = uploads["master"]
-        master = roc_sphere.extract_mca_master_data(name, raw)
+        master = _merged_master(uploads["master"])
     if "shareholders" in uploads:
-        holders = _shareholder_rows(*uploads["shareholders"])
-    pdfs = []
+        holders = _merged_holders(uploads["shareholders"])
+    pdfs: List[tuple] = []
     for kind in ("certificate", "audit", "financials"):
-        # the same file in two boxes is read once
-        if kind in uploads and all(uploads[kind][1] != raw for _, raw in pdfs):
-            pdfs.append((kind, uploads[kind][1]))
-    return _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders, "kyc": list(cards)})
+        for _, raw in uploads.get(kind, []):
+            if all(raw != other for _, other in pdfs):          # the same file added twice is read once
+                pdfs.append((kind, raw))
+    return _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders, "kyc": list(cards),
+                                 "learned": learned or {}})
 
 
 def _in_own_process(job: Dict[str, Any], work: Dict[str, Any]) -> Dict[str, Any]:
@@ -152,7 +219,7 @@ async def _run(job_id: str, uploads: Dict[str, tuple], cards: List[tuple]) -> No
         return
     try:
         async with _ONE_AT_A_TIME:
-            job["result"] = await asyncio.to_thread(_read, job, uploads, cards)
+            job["result"] = await asyncio.to_thread(_read, job, uploads, cards, await _learned())
         job.update(status="done", progress="")
     except Exception:
         logger.exception("roc reader: a job failed")
@@ -162,36 +229,56 @@ async def _run(job_id: str, uploads: Dict[str, tuple], cards: List[tuple]) -> No
 
 @router.post("/companies/{company_id}/jobs")
 async def start(company_id: str,
-                master: Optional[UploadFile] = File(None), certificate: Optional[UploadFile] = File(None),
-                audit: Optional[UploadFile] = File(None), financials: Optional[UploadFile] = File(None),
-                shareholders: Optional[UploadFile] = File(None), kyc: Optional[List[UploadFile]] = File(None),
-                user: User = Depends(EDIT)):
-    if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
+                master: Optional[List[UploadFile]] = File(None), certificate: Optional[List[UploadFile]] = File(None),
+                audit: Optional[List[UploadFile]] = File(None), financials: Optional[List[UploadFile]] = File(None),
+                shareholders: Optional[List[UploadFile]] = File(None), kyc: Optional[List[UploadFile]] = File(None),
+                names: str = Form("[]"), user: User = Depends(EDIT)):
+    company = await roc_sphere.COMPANIES.find_one({"id": company_id})
+    if not company:
         raise HTTPException(404, "Company not found")
+    need_part(user, part_of(company.get("category")), "edit")
     allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "audit": (".pdf",),
                "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm")}
-    uploads: Dict[str, tuple] = {}
-    for kind, upload in (("master", master), ("certificate", certificate), ("audit", audit),
-                         ("financials", financials), ("shareholders", shareholders)):
-        if upload is None:
+    uploads: Dict[str, Any] = {}
+    for kind, added in (("master", master), ("certificate", certificate), ("audit", audit),
+                        ("financials", financials), ("shareholders", shareholders)):
+        if not added:
             continue
-        name = upload.filename or kind
-        if not name.lower().endswith(allowed[kind]):
-            raise HTTPException(400, f"{name}: use {' or '.join(x[1:].upper() for x in allowed[kind])} here.")
-        raw = await upload.read(MAX_FILE + 1)
-        if not raw or len(raw) > MAX_FILE:
-            raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
-        uploads[kind] = (name, raw)
+        if len(added) > MAX_IN_SLOT:
+            raise HTTPException(400, f"Add at most {MAX_IN_SLOT} files to one card.")
+        files, total = [], 0
+        for upload in added:
+            name = upload.filename or kind
+            if not name.lower().endswith(allowed[kind]):
+                raise HTTPException(400, f"{name}: use {' or '.join(x[1:].upper() for x in allowed[kind])} here.")
+            raw = await upload.read(MAX_FILE + 1)
+            total += len(raw)
+            if not raw or len(raw) > MAX_FILE:
+                raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
+            if total > MAX_ALL_CARDS:
+                raise HTTPException(400, "The files on one card come to more than 40 MB together.")
+            files.append((name, raw))
+        uploads[kind] = files
     cards = await _cards(kyc)
     if "master" not in uploads and "audit" not in uploads:
-        raise HTTPException(400, "Choose at least the master data or the audit report.")
+        people = _names(names)
+        if uploads or not cards or not people:
+            raise HTTPException(400, "Choose at least the master data or the audit report.")
+        return _begin(user, company_id, {"cards_for": people}, cards)       # cards added to details already saved
     return _begin(user, company_id, uploads, cards)
+
+
+def _names(text: Any) -> List[str]:
+    try:
+        return [str(x)[:200] for x in json.loads(text) if str(x).strip()][:60]
+    except (ValueError, TypeError):
+        return []
 
 
 async def _cards(kyc: Optional[List[UploadFile]]) -> List[tuple]:
     cards: List[tuple] = []
-    if len(kyc or []) > 12:
-        raise HTTPException(400, "Upload at most 12 KYC files at a time.")
+    if len(kyc or []) > MAX_CARDS:
+        raise HTTPException(400, f"Upload at most {MAX_CARDS} KYC files at a time.")
     for upload in kyc or []:
         name = upload.filename or "kyc"
         if not name.lower().endswith((".pdf", ".jpg", ".jpeg", ".png")):
@@ -200,6 +287,8 @@ async def _cards(kyc: Optional[List[UploadFile]]) -> List[tuple]:
         if not raw or len(raw) > MAX_CARD:
             raise HTTPException(400, f"{name}: the file is empty or larger than 8 MB.")
         cards.append((name, raw))
+        if sum(len(x) for _, x in cards) > MAX_ALL_CARDS:
+            raise HTTPException(400, "The KYC files come to more than 40 MB together. Upload some of them first.")
     return cards
 
 
@@ -209,6 +298,7 @@ async def start_llp(company_id: str,
                     deed: Optional[UploadFile] = File(None), kyc: Optional[List[UploadFile]] = File(None),
                     names: str = Form("[]"), user: User = Depends(EDIT)):
     """LLP papers: master data, certificate, the agreement in force and the partners' KYC."""
+    need_part(user, "llp", "edit")
     if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
         raise HTTPException(404, "LLP not found")
     allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "deed": (".pdf", ".docx")}
@@ -234,10 +324,19 @@ async def start_llp(company_id: str,
     return _begin(user, company_id, uploads, cards)
 
 
+def _digest(value: Any) -> str:
+    """A fingerprint of what was sent: a file, the files on one card, or a list of names."""
+    if isinstance(value, tuple):
+        return hashlib.sha256(value[1]).hexdigest()
+    if isinstance(value, list) and value and isinstance(value[0], tuple):
+        return "".join(_digest(v) for v in value)
+    return hashlib.sha256(repr(value).encode()).hexdigest()
+
+
 def _begin(user: User, company_id: str, uploads: Dict[str, Any], cards: List[tuple]) -> Dict[str, str]:
     _forget_old()
     # sending the same files again (after a slow connection) joins the reading already under way
-    same = hashlib.sha256(b"".join(f"{k}:{hashlib.sha256(v[1] if isinstance(v, tuple) else repr(v).encode()).hexdigest()};".encode() for k, v in sorted(uploads.items()))
+    same = hashlib.sha256(b"".join(f"{k}:{_digest(v)};".encode() for k, v in sorted(uploads.items()))
                           + "".join(hashlib.sha256(raw).hexdigest() for _, raw in cards).encode()).hexdigest()
     for job_id, job in JOBS.items():
         if (job["user"], job["company"], job.get("same")) == (user.id, company_id, same) and job["status"] != "failed":
@@ -339,6 +438,8 @@ async def move_company(job_id: str, body: Move, user: User = Depends(EDIT)):
 @router.post("/jobs/{job_id}/approve")
 async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
     job = _job(job_id, user)
+    of = await roc_sphere.COMPANIES.find_one({"id": job["company"]}) or {}
+    need_part(user, part_of(of.get("category")), "edit")
     if job.get("status") != "done":
         raise HTTPException(409, "The documents are still being read.")
     company, client = await _company_and_client(job["company"])
@@ -400,7 +501,9 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         "face_value": f"{result['face_value']:g}",
         "people": [{"name": d["name"], "din": d["din"], "appointed": d.get("date_of_appointment") or "",
                     "contribution": "", "relative": d.get("relative") or "", "address": d.get("address") or ""} for d in directors],
-        "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}", "address": h.get("address", "")} for h in holders],
+        "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}",
+                     # a shareholder who is a director lives where the director's KYC says
+                     "address": h.get("address") or review_of.address_of(h["name"], directors)} for h in holders],
         "figures": review_of.figure_inputs(result, values),
         "previous": review_of.previous_inputs(result),
         "related": [{"party": r["party"], "relation": r["relation"], "nature": r["nature"],
@@ -408,11 +511,13 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         "auditor": ({"name": auditor if auditor.upper().startswith("CA ") else f"CA {auditor}",
                      "mem_no": values.get("membership_no") or ""} if auditor else {}),
     }
+    await _learn(result, values, directors)
     statements = [[r["label"], review_of.in_rupees(values.get(f"row:{r['key']}", r["current"]), result["unit"]),
                    review_of.in_rupees(r["previous"], result["unit"])]
                   for r in result["balance"] + result["figures"]]
     details = {k: _cell(values.get(k)) for k in ("frn", "firm_name", "membership_no", "udin", "signed_on", "opinion",
-                                                 "authorized_capital", "paid_up_capital", "pan", "auditor_role")}
+                                                 "authorized_capital", "paid_up_capital", "pan", "auditor_role",
+                                                 "date_of_incorporation")}
     details["unit_name"] = "Rupees"      # every figure above is already in full rupees
     details["tolerance"] = str(max(2, result["unit"] // 50))    # what rounding in the printed accounts can explain
     return {"client_updated": saved, "prefill": prefill, "statements": statements, "details": details,

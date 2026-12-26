@@ -10,20 +10,26 @@ import PagePreview from '../PagePreview';
 import SidePanel from './SidePanel';
 import ProofPopup from './ProofPopup';
 import RelatedPopup from './RelatedPopup';
+import DownloadAll from './DownloadAll';
+import { signedLate } from './DateFields';
 import { blobError, errMsg } from '../AnnualDocsTab';
 import { NAVY, styles } from './ui';
+import { mayRoc } from '../parts';
+import { useAuth } from '@/contexts/AuthContext';
 
 const BASE = '/roc-sphere/compliance';
 const TABS = [
   { id: 'adt', label: 'ADT documents', docs: ['consent_request', 'auditor_consent', 'auditor_certificate', 'resolution', 'intimation', 'adt1_sheet'] },
-  { id: 'aoc4', label: 'AOC-4 documents', docs: ['directors_report', 'aoc2', 'bm_attendance', 'aoc4_sheet'] },
+  { id: 'aoc4', label: 'AOC-4 documents', docs: ['directors_report', 'aoc2', 'aoc4_sheet'] },
   { id: 'mgt', label: 'MGT-7 / MGT-7A documents', docs: ['list_shareholders', 'list_directors', 'agm_attendance', 'bm_attendance', 'return_sheet'] },
   { id: 'disclosures', label: 'MBP-1 / Director interests', docs: ['mbp1', 'interest_list'] },
 ];
 const CRORE = 10000000;
 
-export default function DocumentsStep({ section, company, companies, form, setForm, catalog, edited, onTouch, isDark }) {
+export default function DocumentsStep({ section, company, companies, form, setForm, catalog, edited, onTouch, isDark, savedCertifier, onCertifier }) {
   const s = styles(isDark);
+  const { user } = useAuth();
+  const canPrint = mayRoc(user, section, 'print');
   const [tab, setTab] = useState('adt');
   const [appointing, setAppointing] = useState(true);
   const [kind, setKind] = useState('');                  // '' = chosen from the company's size
@@ -40,6 +46,8 @@ export default function DocumentsStep({ section, company, companies, form, setFo
   const [shown, setShown] = useState('');
   const [editing, setEditing] = useState(false);
   const [asking, setAsking] = useState(null);          // which related party transaction is being asked about
+  const [all, setAll] = useState(null);                // the “Download all” list, while it is open
+  const [skipped, setSkipped] = useState(null);        // papers unticked there, remembered until the company changes
   const asked = useRef(false);
   const editor = useRef(null);
   const seq = useRef(0);
@@ -50,9 +58,11 @@ export default function DocumentsStep({ section, company, companies, form, setFo
   // neither a Section 8 nor a public company is ever a small company
   const small = companyType === 'private' && capital <= 10 * CRORE && turnover <= 100 * CRORE;
   const annual = companyType !== 'private' ? 'MGT-7' : kind || (small ? 'MGT-7A' : 'MGT-7');
-  // a Section 8 company's usual set also carries the shorter AGM notice
-  const tabs = TABS.map((t) => (companyType === 'section_8' && (t.id === 'aoc4' || t.id === 'mgt')
-    ? { ...t, docs: [...t.docs.slice(0, 1), 'agm_notice', ...t.docs.slice(1), ...(t.id === 'aoc4' ? ['list_shareholders'] : [])] } : t))
+  // a Section 8 company also files the shorter AGM notice (with AOC-4) and a professional's declaration (with MGT-7);
+  // any company whose audit report is signed after 4 September needs the shorter notice too
+  const late = signedLate(form.details?.signed_on, form.fy_start);
+  const extra = { aoc4: companyType === 'section_8' || late ? 'agm_notice' : '', mgt: companyType === 'section_8' ? 's8_declaration' : '' };
+  const tabs = TABS.map((t) => (extra[t.id] ? { ...t, docs: [...t.docs.slice(0, 1), extra[t.id], ...t.docs.slice(1)] } : t))
     .map((t) => (companyType !== 'private' && t.id === 'mgt' ? { ...t, label: 'MGT-7 documents' } : t));
   const spec = tabs.find((t) => t.id === tab);
   const wanted = tab === 'adt' && !appointing ? [] : spec.docs;
@@ -74,7 +84,7 @@ export default function DocumentsStep({ section, company, companies, form, setFo
       } finally { if (n === seq.current) setLoading(false); }
     }, 400);
     return () => clearTimeout(id);
-  }, [form, tab, appointing, annual]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [form, tab, appointing, annual, savedCertifier, late]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // on reaching the AOC-4 papers, ask about each related party transaction not yet answered
   useEffect(() => {
@@ -90,14 +100,16 @@ export default function DocumentsStep({ section, company, companies, form, setFo
   };
   const title = `${spec.label} - ${form.name || 'Company'}`;
 
-  const details = () => ({ ...form, documents: wanted, meeting_count: (form.meeting_dates || []).length, details: { ...form.details, form: annual, company_type: companyType } });
+  // typed once for the firm; papers saved before it was typed take it from there
+  const certifier = form.certifier?.typed || form.certifier?.name ? form.certifier : savedCertifier || form.certifier || {};
+  const details = (documents = wanted) => ({ ...form, certifier, documents, meeting_count: (form.meeting_dates || []).length, details: { ...form.details, form: annual, company_type: companyType } });
   // every way out (PDF, Word, zip, print) is proofread first; a clean set goes straight on
-  const proofThen = async (action, list, go) => {
+  const proofThen = async (action, list, go, documents) => {
     if (!list.length || busy) return;
     setBusy('proof');
     let findings = null;
     try {
-      const { data } = await api.post(`${BASE}/proofread`, { data: details(), pages: pagesOf(list) }, { _silent: true });
+      const { data } = await api.post(`${BASE}/proofread`, { data: details(documents), pages: pagesOf(list) }, { _silent: true });
       findings = data.findings;
     } catch (e) { toast.error(errMsg(e, 'The papers could not be proofread, so nothing was made. Please try again.')); }
     setBusy('');
@@ -106,10 +118,10 @@ export default function DocumentsStep({ section, company, companies, form, setFo
     toast.success('Proofread: nothing to correct.');
     go();
   };
-  const download = async (format, list, pages) => {
+  const download = async (format, list, pages, fileName) => {
     setBusy(format);
     try {
-      const { data, headers } = await api.post(`${BASE}/download`, { pages, options, company: form.name, name: `${form.name} ${list.length === 1 ? name(list[0]) : spec.id.toUpperCase()}` },
+      const { data, headers } = await api.post(`${BASE}/download`, { pages, options, part: section, company: form.name, name: fileName || `${form.name} ${list.length === 1 ? name(list[0]) : spec.id.toUpperCase()}` },
         { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
       downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `${title}.${format}`));
       toast.success('Downloaded.');
@@ -121,6 +133,31 @@ export default function DocumentsStep({ section, company, companies, form, setFo
     api.post('/document-log/printed', { module: 'ROC Sphere', company: form.name || '', documents: pages.map((p) => p.title) }, { _silent: true }).catch(() => {});
     printPages(pages.map((p) => p.html), options, title);
   }); };
+  // every form together: the ticked papers in one ZIP, a folder for each form
+  const everything = () => tabs.flatMap((t) => t.docs);
+  const folders = { adt: 'ADT-1', aoc4: 'AOC-4', mgt: annual, disclosures: 'MBP-1' };
+  const openAll = async () => {
+    const n = {};
+    setAll({ loading: true, docs: [], missing: [], n });
+    try {
+      const { data } = await api.post(`${BASE}/preview`, details(everything()), { _silent: true });
+      // no auditor appointment this year: the ADT papers start unticked
+      if (!skipped) setSkipped(appointing ? [] : (data.documents || []).filter((d) => TABS[0].docs.includes(d.key)).map((d) => d.key));
+      setAll((x) => (x?.n === n ? { ...x, loading: false, docs: data.documents || [], missing: data.missing || [] } : x));
+    } catch (e) {
+      setAll(null);
+      toast.error(errMsg(e, 'The documents could not be prepared just now. Please try again.'));
+    }
+  };
+  const groups = tabs.map((t) => ({ label: t.label, folder: folders[t.id],
+    docs: (all?.docs || []).filter((d) => t.docs.includes(d.key.replace(/_\d+$/, '')))
+      .sort((a, b) => t.docs.indexOf(a.key.replace(/_\d+$/, '')) - t.docs.indexOf(b.key.replace(/_\d+$/, ''))) })).filter((g) => g.docs.length);
+  const downloadAll = (list) => {
+    const pages = pagesOf(list).map((p, i) => ({ ...p, folder: list[i].folder }));
+    setAll(null);
+    // proofread for the papers chosen, not for those left out
+    proofThen('downloading', list, () => download('zip', list, pages, `${form.name} all forms`), [...new Set(list.map((d) => d.key.replace(/_\d+$/, '')))]);
+  };
   const popup = proof && (
     <ProofPopup findings={proof.findings} action={proof.action} isDark={isDark} onFix={() => setProof(null)}
       onContinue={() => { const { go } = proof; setProof(null); go(); }} />
@@ -148,7 +185,7 @@ export default function DocumentsStep({ section, company, companies, form, setFo
         }} options={options} onOptions={setOptions}
           actions={<>
             <button type="button" className={s.primary} style={{ background: '#16a34a' }} onClick={() => { setEditing(false); toast.success('Your changes are saved.'); }}><Check className="w-3.5 h-3.5" />Save and continue</button>
-            <button type="button" className={s.btn} onClick={() => print(docs)}><Printer className="w-3.5 h-3.5" />Print all</button>
+            {canPrint && <button type="button" className={s.btn} onClick={() => print(docs)}><Printer className="w-3.5 h-3.5" />Print all</button>}
             <button type="button" className={s.btn} disabled={!!busy} onClick={() => exportAs('pdf', docs)}><FileText className="w-3.5 h-3.5" />PDF</button>
             <button type="button" className={s.primary} style={{ background: NAVY }} disabled={!!busy} onClick={() => exportAs('docx', docs)}><FileText className="w-3.5 h-3.5" />Word</button>
           </>} />
@@ -159,6 +196,10 @@ export default function DocumentsStep({ section, company, companies, form, setFo
   return (
     <div className="space-y-2">
       {popup}
+      {all && (
+        <DownloadAll groups={groups} skipped={skipped || []} setSkipped={setSkipped} missing={all.missing} loading={all.loading} busy={busy}
+          onClose={() => setAll(null)} onDownload={downloadAll} isDark={isDark} />
+      )}
       {asking !== null && (
         <RelatedPopup rows={form.related || []} start={asking} approval={form.related_approval} isDark={isDark}
           onSave={(related) => { onTouch(); setForm((f) => ({ ...f, related })); }} onClose={() => setAsking(null)} />
@@ -181,8 +222,8 @@ export default function DocumentsStep({ section, company, companies, form, setFo
             {!docs.length && <p className={`p-2.5 text-[12px] ${s.muted}`}>{loading ? 'Preparing…' : 'No papers for this year.'}</p>}
           </div>
           <div className="p-2 lg:p-1 2xl:p-2 shrink-0">
-            <button type="button" className={`${s.btn} w-full`} disabled={!!busy || !docs.length} onClick={() => exportAs('zip', docs)}>
-              {busy === 'zip' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}Download all (Word, zip)
+            <button type="button" className={`${s.primary} w-full`} style={{ background: NAVY }} disabled={!!busy || !!all} onClick={openAll}>
+              {busy === 'zip' || busy === 'proof' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}Download all forms
             </button>
           </div>
         </div>
@@ -191,7 +232,7 @@ export default function DocumentsStep({ section, company, companies, form, setFo
           <div className={`flex flex-wrap items-center gap-1.5 p-2 border-b ${s.line}`}>
             <span className={`text-[12.5px] font-semibold truncate min-w-0 mr-auto ${s.text}`}>{current ? name(current) : ''}</span>
             <button type="button" className={s.btn} disabled={!current} onClick={() => setEditing(true)}><Pencil className="w-3.5 h-3.5" />Edit</button>
-            <button type="button" className={s.btn} disabled={!current} onClick={() => print([current])}><Printer className="w-3.5 h-3.5" />Print</button>
+            {canPrint && <button type="button" className={s.btn} disabled={!current} onClick={() => print([current])}><Printer className="w-3.5 h-3.5" />Print</button>}
             <button type="button" className={s.btn} disabled={!!busy || !current} onClick={() => exportAs('pdf', [current])}>{busy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}PDF</button>
             <button type="button" className={s.primary} style={{ background: NAVY }} disabled={!!busy || !current} onClick={() => exportAs('docx', [current])}>{busy === 'docx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Word</button>
           </div>
@@ -210,9 +251,11 @@ export default function DocumentsStep({ section, company, companies, form, setFo
         </div>
 
         <div className={`min-h-0 overflow-auto border p-2 space-y-2 ${s.card}`}>
+          {tab === 'aoc4' && late && note('The audit report is dated after 4 September, so a shorter notice of AGM is prepared with these papers.')}
           {missing.length > 0 && note(`Still needed: ${missing.join('; ')}.`)}
           {warnings.map((w) => <React.Fragment key={w}>{note(w)}</React.Fragment>)}
           <SidePanel tab={tab} form={form} setForm={(f) => { onTouch(); setForm(f); }} company={company} companies={companies} annual={annual} small={small} companyType={companyType} setKind={setKind}
+            certifier={certifier} onCertifier={onCertifier}
             appointing={appointing} setAppointing={setAppointing} onChecks={() => setChecks(true)} onAsk={setAsking} isDark={isDark} />
         </div>
       </div>

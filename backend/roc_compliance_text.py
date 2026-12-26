@@ -188,16 +188,21 @@ def directors_report(d: Dict[str, Any]) -> str:
     end_mixed = v(d["year_end_mixed"])
     loss = d["is_loss"]
     result = f"incurred loss of Rs. {v(f['pat_abs'])}/-" if loss else f"earned profit of Rs. {v(f['pat_abs'])}/-"
-    years = [f] + ([d["prev"]] if d.get("prev") else [])
+    # this year beside last year, always; only a company in its first year has nothing to put beside it
+    prev = d.get("prev") or ({} if not d.get("first_year") else None)
+    years = [f] + ([prev] if prev is not None else [])
     ends = [end_mixed, v(d["prev_year_end_mixed"])]
     fin_rows = [["Particulars"] + [f"Year ended {ends[i]}" for i in range(len(years))]] + [
-        [label] + [v(y[key]) if key else "" for y in years] for label, key in (
+        [label] + [v(y.get(key, "")) if key else "" for y in years] for label, key in (
         ("Revenue from Operations", "revenue"), ("Other Income", "other_income"), ("<b>Total Revenue</b>", "total_revenue"),
         ("<b>Total Expenses</b>", "total_expenses"), ("<b>Profit/(Loss) before tax and prior period expense</b>", "pbt_before_prior"),
         ("Prior period expense", "prior_period"), ("<b>Profit/(Loss) before tax &amp; Exceptional Items/Extraordinary items</b>", "pbt_before_exceptional"),
         ("Less: Exceptional Items/Extraordinary items", "exceptional"), ("<b>Profit/(Loss) before tax</b>", "pbt"),
         ("Less: Tax Expense", ""), ("Current Tax", "current_tax"), ("Deferred Tax", "deferred_tax"), ("Tax of earlier years", "earlier_tax"), ("<b>Profit/(Loss) after tax</b>", "pat"))
         if key != "earlier_tax" or any(y.get(key) not in (None, "", "-", "0") for y in years)]
+    def before(key: str) -> str:
+        return "" if prev is None else f" (previous year Rs. {v(prev.get(key, ''))}/-)"
+
     meetings = d["meetings"]
     strength = len(d["people"])
     meet_rows = [["Sr. No.", "Date of Meeting", "Board Strength", "No. of directors present"]] + [
@@ -215,11 +220,11 @@ def directors_report(d: Dict[str, Any]) -> str:
            p(f"The Financial Results of the Company during the Financial Year ended on {end_mixed} are as under:"),
            left(b("(Amount in Rs.)"), 4), table(fin_rows, [56, 22, 22] if len(years) > 1 else [72, 28], aligns=["left"] + ["right"] * len(years)),
            heading(2, "State of Affairs"),
-           p(f"During the year under review, the revenue from operations of the company was {v(f['revenue'])}/- The total expenses was "
-             f"Rs. {v(f['total_expenses'])}/- The company has {result} at the end of the financial year."),
-           heading(3, "Change in Nature of Business"),
+           p(f"During the year under review, the revenue from operations of the company was Rs. {v(f['revenue'])}/-{before('revenue')}. "
+             f"The total expenses were Rs. {v(f['total_expenses'])}/-{before('total_expenses')}. The company has {result} at the end of the financial year."),
+           new_page(d), heading(3, "Change in Nature of Business"),
            p("During the year under review, there was no change in the nature of business activities of the Company."),
-           new_page(d), heading(4, "Dividend"),
+           heading(4, "Dividend"),
            p("The Company, being a company registered under Section 8 of the Companies Act, 2013, is prohibited from declaration or "
              "payment of any dividend." if s8 else
              "The Board of Directors of your company, after considering holistically the relevant circumstances, has decided that it "
@@ -319,6 +324,29 @@ def list_shareholders(d: Dict[str, Any]) -> str:
     return (letterhead(d) + center(f"<b>LIST OF SHAREHOLDERS AS ON {v(d['year_end'])}</b>") +
             table(rows, [8, 30, 9, 13, 13, 12, 15], aligns=["left", "left", "center", "center", "center", "center", "center"]) +
             left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
+
+
+def s8_declaration(d: Dict[str, Any]) -> str:
+    """Filed with MGT-7 for a Section 8 company, signed by the practising professional. The Date and UDIN are left
+    for that person to fill on signing."""
+    c = d["certifier"]
+    signing = "<br>".join(["Signature: ___________________", b(v(c["name"]).upper()), b(v(c["title"]).upper()),
+                           b(f"CP No.: {v(c['cp_no'])}"), b(f"Membership No.: {v(c['mem_no'])}"), b("UDIN:")])
+    cell = lambda text, width: (f'<td style="width:{width}%;vertical-align:top;border:0">'
+                                f'<p style="margin:0;text-align:left;line-height:{LINE}">{text}</p></td>')
+    return (gap(2) + center(b("<u>DECLARATION</u>"), 24) +
+            p(f"I, hereby declare that {b(v(d['name']))} ({v(d['cin'])}), being a company incorporated under Section 8 of the "
+              "Companies Act, 2013, has a turnover below the threshold limit as prescribed under the Companies Act, 2013 for the "
+              f"financial year {v(d['fy'])}.", after=14) +
+            p("However, it is further declared that as per the provisions of the Companies Act, 2013 and the rules made "
+              "thereunder, every company including a Section 8 Company is mandatorily required to file its Annual Return in Form "
+              "MGT-7, irrespective of its turnover or profit.", after=14) +
+            p("Accordingly, Form MGT-7 is being filed by the company for the relevant financial year in compliance with the "
+              "statutory requirements of the Companies Act, 2013.", after=14) +
+            p("This declaration is made true and correct to the best of my knowledge and belief and is issued for record and "
+              "compliance purposes.", after=14) + gap(4) +
+            '<table style="width:100%;border-collapse:collapse;border:0"><tr>' +
+            cell(b(f"Place: {v(d['place'])}<br>Date:"), 55) + cell(signing, 45) + "</tr></table>")
 
 
 def _attendance_table(names: List[str], who: str = "NAME OF MEMBERS") -> str:

@@ -64,12 +64,19 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
     return perms[page.flag] ? new Set(page.actions || []) : new Set();
   };
 
+  // A page's parts (ROC Sphere's annual compliance) go on and off with it; a part switched on needs its page.
   const setPageOn = (mod, page, on) => {
-    setPerms((prev) => ({ ...prev, [page.flag]: on, ...(on ? { [mod.flag]: true } : {}) }));
+    const parts = mod.pages.filter((p) => p.parent === page.flag);
+    const parent = on && page.parent && !perms[page.parent] ? mod.pages.find((p) => p.flag === page.parent) : null;
+    const pages = [page, ...parts, ...(parent ? [parent] : [])];
+    setPerms((prev) => {
+      const next = { ...prev, ...(on ? { [mod.flag]: true } : {}) };
+      pages.forEach((p) => { next[p.flag] = on; });
+      return next;
+    });
     setMatrix((prev) => {
       const next = { ...prev };
-      if (on) next[keyOf(mod, page)] = [...(page.actions || [])];
-      else delete next[keyOf(mod, page)];
+      pages.forEach((p) => { if (on) next[keyOf(mod, p)] = [...(p.actions || [])]; else delete next[keyOf(mod, p)]; });
       return next;
     });
   };

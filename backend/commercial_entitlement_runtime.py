@@ -210,8 +210,9 @@ def apply_license_cap(d: Dict[str, Any]) -> Dict[str, Any]:
         allowed = set(_MODULE_PAGES.get(module_id, ()))
         chosen = {str(flag).strip() for flag in values if str(flag).strip() in allowed}
         if chosen:  # pages that come with the module (Taskosphere → Activity Tracker) are never on the licence
-            from backend.modules.people_matrix.permissions.catalog import INCLUDED_PAGE_FLAGS
-            chosen |= set(INCLUDED_PAGE_FLAGS.get(module_id, ()))
+            from backend.modules.people_matrix.permissions.catalog import INCLUDED_PAGE_FLAGS, INCLUDED_PAGE_PARENTS
+            chosen |= {f for f in INCLUDED_PAGE_FLAGS.get(module_id, ())
+                       if INCLUDED_PAGE_PARENTS.get(f) is None or INCLUDED_PAGE_PARENTS[f] in chosen}
         return chosen
 
     permissions = dict(normalized.get("permissions") or {})

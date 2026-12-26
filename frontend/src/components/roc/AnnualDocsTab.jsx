@@ -15,6 +15,8 @@ const BASE = '/roc-sphere/compliance';
 const NAVY = 'var(--onx-shade, #0D3B66)';
 import ProofPopup from './pvt/ProofPopup';
 import useRocDraft, { DraftNote } from './useRocDraft';
+import { mayRoc } from './parts';
+import { useAuth } from '@/contexts/AuthContext';
 
 export const AUDITOR = { name: '', title: 'CHARTERED ACCOUNTANT', mem_no: '', address: '', proceedings: '' };
 export const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '', earlier_tax: '' };
@@ -94,6 +96,7 @@ const Field = ({ label, hint, children, className = '', muted }) => (
 );
 
 export default function AnnualDocsTab({ entity, companies, onReload, onSync, syncing, isDark }) {
+  const { user } = useAuth();
   const llp = entity === 'llp';
   const [form, setForm] = useState(() => DRAFTS[entity]?.form || emptyForm(entity));
   const [companyId, setCompanyId] = useState(() => DRAFTS[entity]?.companyId || '');
@@ -225,7 +228,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
     await proofThen('downloading', async () => {
       setBusy(format);
       try {
-        const { data, headers } = await api.post(`${BASE}/download`, { pages, options, name: form.name }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
+        const { data, headers } = await api.post(`${BASE}/download`, { pages, options, part: 'llp', name: form.name }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
         downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `${title}.${format}`));
         toast.success(format === 'pdf' ? 'PDF downloaded.' : 'Word file downloaded.');
       } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
@@ -452,7 +455,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
 
   const actions = (
     <>
-      <button type="button" onClick={printNow} disabled={!docs.length} className={btn}><Printer className="w-3.5 h-3.5" />Print</button>
+      {mayRoc(user, 'llp', 'print') && <button type="button" onClick={printNow} disabled={!docs.length} className={btn}><Printer className="w-3.5 h-3.5" />Print</button>}
       <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('pdf')} className={btn}>
         {busy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}PDF
       </button>

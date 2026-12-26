@@ -1,6 +1,6 @@
 // LLP Compliance → Upload: the LLP's papers are read on the server and discarded. A person ticks what goes into the form.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Loader2, Upload, X } from 'lucide-react';
+import { CheckCircle2, Loader2, Plus, Upload, X } from 'lucide-react';
 import api, { upload } from '@/lib/api';
 
 const READER = '/roc-sphere/reader';
@@ -114,7 +114,17 @@ export default function LlpUpload({ reader, form, chosen, onApply, styles: s }) 
                 <div className="mt-auto h-8 flex items-center gap-1.5 min-w-0">
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
                   <span className={`text-[11.5px] truncate ${s.text}`} title={name}>{list.length > 1 ? `${list.length} files` : name}</span>
-                  <button type="button" className="ml-auto shrink-0" disabled={reading} aria-label={`Remove ${slot.title}`}
+                  {slot.many && (
+                    <label className={`ml-auto shrink-0 inline-flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer ${reading ? 'opacity-50 pointer-events-none' : ''}`} style={{ color: BLUE }}>
+                      <Plus className="w-3.5 h-3.5" />Add more
+                      <input type="file" className="hidden" multiple accept={slot.accept} aria-label={`Add more ${slot.title}`} disabled={reading}
+                        onChange={(e) => {
+                          const more = Array.from(e.target.files || []).filter((f) => !list.some((o) => o.name === f.name && o.size === f.size));
+                          setFiles((f) => ({ ...f, [slot.key]: [...list, ...more] })); setResult(null); e.target.value = '';
+                        }} />
+                    </label>
+                  )}
+                  <button type="button" className={`${slot.many ? '' : 'ml-auto'} shrink-0`} disabled={reading} aria-label={`Remove ${slot.title}`}
                     onClick={() => { setFiles((f) => ({ ...f, [slot.key]: null })); setResult(null); }}><X className={`w-3.5 h-3.5 ${s.muted}`} /></button>
                 </div>
               ) : (

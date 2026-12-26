@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import api from '@/lib/api';
 import { FIGURE_LABELS } from '../AnnualDocsTab';
 import DateFields from './DateFields';
 import { NAVY, styles } from './ui';
@@ -31,7 +32,7 @@ function Section({ title, note, open, onToggle, s, children }) {
   );
 }
 
-export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, onChecks, onAsk, isDark, companyType }) {
+export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, onChecks, onAsk, isDark, companyType, certifier, onCertifier }) {
   const s = styles(isDark);
   const [opened, setOpened] = useState({ adt: 'appoint', aoc4: 'dates', mgt: 'dates', disclosures: 'interests' });
   const section = (id, title, children, note) => (
@@ -47,6 +48,13 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
   );
   const of = (key, label, extra) => field(label, form[key], (v) => set({ [key]: v }), extra);
   const auditor = (key, label, extra) => field(label, form.auditor[key], (v) => set({ auditor: { ...form.auditor, [key]: v } }), extra);
+  const signedBy = (key, label) => field(label, certifier?.[key], (v) => set({ certifier: { ...certifier, [key]: v, typed: true } }), {
+    onBlur: () => {              // remembered for the firm's other Section 8 companies
+      if (!certifier?.name) return;
+      api.put('/roc-sphere/compliance/certifier', certifier, { _silent: true }).then(({ data }) => onCertifier(data))
+        .catch(() => toast.error('The signatory could not be remembered for next time.'));
+    },
+  });
   const detail = (key, label) => field(label, form.details?.[key], (v) => set({ details: { ...form.details, [key]: v } }));
   const two = (a, b) => <div className="grid grid-cols-2 gap-2">{a}{b}</div>;
   const del = (label, onClick) => (
@@ -308,6 +316,13 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
           </>
         ) : <p className={`text-[11px] ${s.muted}`}>{companyType === 'section_8' ? 'A Section 8 company' : 'A public company'} is never a small company, so it files MGT-7.</p>}
         {fyNow && note('FY 2025-26: no additional fee up to 31 Jan 2027.')}
+        {companyType === 'section_8' && section('certifier', 'Declaration signed by', (
+          <>
+            {signedBy('name', 'Professional’s name')}
+            {two(signedBy('cp_no', 'CP no.'), signedBy('mem_no', 'Membership no.'))}
+            {signedBy('title', 'Designation')}
+          </>
+        ), certifier?.name ? '' : 'to fill')}
         {dates(false)}{companyBox}{directors}{members}{signing}
       </>
     );

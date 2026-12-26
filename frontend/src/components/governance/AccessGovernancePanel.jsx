@@ -46,6 +46,7 @@ import useDark from '@/hooks/useDark';
 import { GuidanceNote, LoadingState, HUB_COLORS } from '@/components/ui/PageKit';
 import { moduleNote, pageNote, actionNote, isHighRisk } from '@/lib/permissionGuidance';
 import ActivityScopePicker from '@/components/governance/ActivityScopePicker';
+import { INHERITED_PERMISSION_FLAGS } from '@/lib/commercialPermissionMatrix';
 
 const MODULE_COLOR = {
   taskosphere: HUB_COLORS.mediumBlue,
@@ -254,25 +255,35 @@ export default function AccessGovernancePanel({
 
   const togglePage = (mod, page, checked) =>
     setPermissions((prev) => {
-      const next = { ...prev, [page.flag]: checked };
+      const next = { ...prev };
       const matrix = { ...(prev.governance_matrix || {}) };
-      const key = `${mod.module}.${page.flag}`;
-      if (!checked) {
-        delete matrix[key];
-      } else if (!Array.isArray(matrix[key])) {
-        // First explicit enable gets every declared action. The user can then
-        // remove individual action chips without affecting the page flag.
-        matrix[key] = [...(page.actions || [])];
-      }
+      // A page's parts go on and off with it; a part switched on needs its page.
+      const also = (mod.pages || []).filter((p) => p.parent === page.flag
+        || (checked && p.flag === page.parent && !prev[p.flag]));
+      [page, ...also].forEach((p) => {
+        next[p.flag] = checked;
+        const key = `${mod.module}.${p.flag}`;
+        if (!checked) {
+          delete matrix[key];
+        } else if (!Array.isArray(matrix[key])) {
+          // First explicit enable gets every declared action. The user can then
+          // remove individual action chips without affecting the page flag.
+          matrix[key] = [...(p.actions || [])];
+        }
+      });
       next.governance_matrix = matrix;
       return next;
     });
+
+  // a part of a page never set by an admin follows the page (ROC Sphere's annual compliance parts)
+  const isOn = (flag) => (permissions[flag] == null && INHERITED_PERMISSION_FLAGS[flag]
+    ? !!permissions[INHERITED_PERMISSION_FLAGS[flag]] : !!permissions[flag]);
 
   const effectiveActions = (mod, page) => {
     const key = `${mod.module}.${page.flag}`;
     const explicit = permissions?.governance_matrix?.[key];
     if (Array.isArray(explicit)) return new Set(explicit);
-    if (!permissions?.[page.flag]) return new Set();
+    if (!isOn(page.flag)) return new Set();
     // Legacy permission fallback: VIEW/EXPORT follow the page flag; write-like
     // actions follow a matching can_manage_* flag when that flag exists.
     const manageFlag = page.flag.startsWith('can_view_')
@@ -280,9 +291,9 @@ export default function AccessGovernancePanel({
       : null;
     const manageOn = manageFlag && Object.prototype.hasOwnProperty.call(permissions || {}, manageFlag)
       ? permissions[manageFlag] === true
-      : permissions[page.flag] === true;
+      : isOn(page.flag);
     return new Set((page.actions || []).filter((action) => {
-      if (['view', 'export'].includes(action)) return permissions[page.flag] === true;
+      if (['view', 'export'].includes(action)) return isOn(page.flag);
       if (['create', 'edit', 'delete', 'approve', 'print', 'share', 'update', 'upload'].includes(action)) return manageOn;
       return false;
     }));
@@ -321,7 +332,7 @@ export default function AccessGovernancePanel({
       return next;
     });
 
-  const grantedIn = (mod) => (mod.pages || []).filter((p) => permissions[p.flag]).length;
+  const grantedIn = (mod) => (mod.pages || []).filter((p) => isOn(p.flag)).length;
   const totalGranted = moduleTree.reduce((n, m) => n + grantedIn(m), 0);
   const totalPages = moduleTree.reduce((n, m) => n + (m.pages?.length || 0), 0);
   const pct = totalPages ? Math.round((totalGranted / totalPages) * 100) : 0;
@@ -457,7 +468,7 @@ export default function AccessGovernancePanel({
                 >
                   <span style={TXT} className="block text-xs font-bold truncate">{module.label}</span>
                   <span className="text-[10px] text-slate-400">
-                    {(module.pages || []).filter((page) => permissions[page.flag]).length}/{(module.pages || []).length} pages
+                    {(module.pages || []).filter((page) => isOn(page.flag)).length}/{(module.pages || []).length} pages
                   </span>
                 </button>
               );
@@ -597,7 +608,7 @@ export default function AccessGovernancePanel({
                           <Checkbox
                             id={pid}
                             className="mt-0.5 h-[18px] w-[18px]"
-                            checked={!!permissions[page.flag]}
+                            checked={isOn(page.flag)}
                             disabled={locked}
                             onCheckedChange={(c) => togglePage(mod, page, !!c)}
                           />
@@ -618,7 +629,7 @@ export default function AccessGovernancePanel({
                                 </Chip>
                               )}
                               {page.included && (
-                                <Chip tone="slate" title="Comes with the module licence; tick it for each person who needs it">
+                                <Chip tone="slate" title={page.parent ? 'Part of the page above; untick it to hide that part' : 'Comes with the module licence; tick it for each person who needs it'}>
                                   Included
                                 </Chip>
                               )}

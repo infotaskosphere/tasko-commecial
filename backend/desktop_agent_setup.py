@@ -41,7 +41,7 @@ SEEN_FOR_GATE = timedelta(minutes=10)
 # One install gives everything: the OneNexa software, with the desktop agent built in (onenexa_Offline-Software).
 DOWNLOAD_URL = "https://github.com/infotaskosphere/onenexa_Offline-Software/releases/latest/download/OneNexaSetup.exe"
 # The agent inside that installer. A test keeps this equal to dsc-agent/package.json.
-LATEST_AGENT = "4.8.0"
+LATEST_AGENT = "4.9.0"
 
 
 def _role_value(user: Any) -> str:

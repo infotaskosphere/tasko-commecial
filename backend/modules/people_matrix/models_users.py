@@ -102,6 +102,9 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_salary_slips": True,        # Salary Slip Generator — admin always has access
           "can_manage_salary_slips": True,
           "can_view_roc_sphere": True,           # ROC Sphere — admin always has access
+          "can_view_roc_pvt": True,              # ROC Sphere — Pvt | Public Ltd Annual Compliance
+          "can_view_roc_s8": True,               # ROC Sphere — Section 8 Annual Compliance
+          "can_view_roc_llp": True,              # ROC Sphere — LLP Compliance
           "can_manage_roc_sphere": True,         # ROC Sphere — create/edit/delete company masters & generate documents
           "can_access_whatsapp_hub": True,    # WhatsApp Hub
           "can_view_all_visits": True,
@@ -528,6 +531,10 @@ class UserPermissions(BaseModel):
     # can_manage_roc_sphere → create/edit/delete company masters and upload
     #   AOC-4/MGT-7 to prefill them.
     can_view_roc_sphere: bool = False
+    # Its three annual compliance parts. None = never set by an admin: the same as ROC Sphere.
+    can_view_roc_pvt: Optional[bool] = None
+    can_view_roc_s8: Optional[bool] = None
+    can_view_roc_llp: Optional[bool] = None
     can_manage_roc_sphere: bool = False
     # ── Visit-specific permissions ───────────────────────────────────────────
     can_view_all_visits: bool = False

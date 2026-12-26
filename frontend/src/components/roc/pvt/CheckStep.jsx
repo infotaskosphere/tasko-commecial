@@ -4,6 +4,12 @@ import { ArrowLeft, ArrowRight, Loader2, Plus, Trash2 } from 'lucide-react';
 import DateFields from './DateFields';
 import { NAVY, ROW_INPUT, isFigure, money, styles } from './ui';
 
+// "Asha Sample" and "SAMPLE ASHA RAVI": every word of the shorter name is in the longer one
+const samePerson = (a, b) => {
+  const [x, y] = [a, b].map((n) => String(n || '').toLowerCase().match(/[a-z]{2,}/g) || []).sort((m, n) => m.length - n.length);
+  return x.length >= 2 && x.every((w) => y.includes(w));
+};
+
 const LEVEL = {
   green: 'border-emerald-300 bg-emerald-50 text-emerald-900',
   amber: 'border-amber-300 bg-amber-50 text-amber-900',
@@ -76,7 +82,7 @@ export default function CheckStep({ review, values, setValue, directors, setDire
   // asked about but not found on any page: it still needs a row to be typed into
   const unread = review.doubts.filter((d) => d.key.startsWith('row:') && !shown.has(d.key)).map((d) => ({ key: d.key.slice(4), label: d.label, current: '', previous: null, sure: false }));
 
-  const tabs = [['company', 'Company'], ['directors', `Directors (${directors.length})`], ['holders', `Shareholders (${holders.length})`], ['auditor', 'Auditor'], ['figures', 'Figures'], ...(review.kyc ? [['kyc', 'Director KYC']] : []), ['dates', dates.meeting_dates.length ? 'Meetings and dates' : 'Meetings and dates (to fill)']];
+  const tabs = [['company', 'Company'], ['directors', `Directors (${directors.length})`], ['holders', `Shareholders (${holders.length})`], ['auditor', 'Auditor'], ['figures', 'Figures'], ...(review.kyc ? [['kyc', 'Director and shareholder KYC']] : []), ['dates', dates.meeting_dates.length ? 'Meetings and dates' : 'Meetings and dates (to fill)']];
 
   return (
     <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_240px] 2xl:grid-cols-[minmax(0,1fr)_300px] lg:h-[calc(100vh-300px)] lg:min-h-[420px]">
@@ -109,7 +115,7 @@ export default function CheckStep({ review, values, setValue, directors, setDire
           {tab === 'kyc' && (
             <div className="p-2.5 space-y-2">
               <p className={`text-[11.5px] ${s.muted}`}>Read from the cards for Form MBP-1. A scan can misread a letter, so compare with the picture. Card numbers are not kept.</p>
-              {review.kyc?.unmatched?.length > 0 && <p className="text-[11.5px] border border-amber-300 bg-amber-50 text-amber-900 px-2.5 py-1.5">Not matched to any director: {review.kyc.unmatched.join(', ')}</p>}
+              {review.kyc?.unmatched?.length > 0 && <p className="text-[11.5px] border border-amber-300 bg-amber-50 text-amber-900 px-2.5 py-1.5">Not matched to any director or shareholder: {review.kyc.unmatched.join(', ')}</p>}
               {directors.map((d, i) => {
                 const card = review.kyc?.people.find((p) => p.director === d.name);
                 const put = (patch) => setDirectors(directors.map((x, k) => (k === i ? { ...x, ...patch } : x)));
@@ -125,6 +131,21 @@ export default function CheckStep({ review, values, setValue, directors, setDire
                       <textarea rows={2} className={`${s.input} !h-auto py-1`} aria-label={`Home address of ${d.name}`} value={d.address || ''} onChange={(e) => put({ address: e.target.value })} />
                     </label>
                     {picture(card?.address_crop, `Address on the card of ${d.name}`)}
+                  </div>
+                );
+              })}
+              {holders.map((h, i) => {
+                // a shareholder who is also a director is already above
+                if (directors.some((d) => samePerson(d.name, h.name))) return null;
+                const card = review.kyc?.people.find((p) => samePerson(p.director, h.name));
+                return (
+                  <div key={`h${i}`} className={`border p-2 space-y-1.5 ${s.line}`}>
+                    <p className={`text-[12.5px] font-semibold ${s.text}`}>{h.name} <span className={`font-normal ${s.muted}`}>· shareholder{card ? '' : ' · no card found, please type'}</span></p>
+                    <label className={`block text-[11px] font-semibold ${s.muted}`}>Home address
+                      <textarea rows={2} className={`${s.input} !h-auto py-1`} aria-label={`Home address of ${h.name}`} value={h.address || ''}
+                        onChange={(e) => setHolders(holders.map((x, k) => (k === i ? { ...x, address: e.target.value } : x)))} />
+                    </label>
+                    {card?.address_crop && <img src={`data:image/png;base64,${card.address_crop}`} alt={`Address on the card of ${h.name}`} className={`max-w-full max-h-28 border ${s.line} bg-white`} />}
                   </div>
                 );
               })}

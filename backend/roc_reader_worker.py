@@ -8,9 +8,23 @@ import sys
 if __name__ == "__main__":
     del sys.path[0]                  # this folder holds names (platform, ...) that would hide the standard library
 
+import io
 import os
 import pickle
 import types
+
+
+def _joined(raws: list) -> tuple:
+    """Several PDFs added to one card, read as one, and how many pages each brought."""
+    from pypdf import PdfReader, PdfWriter
+    writer, counts = PdfWriter(), []
+    for raw in raws:
+        reader = PdfReader(io.BytesIO(raw))
+        counts.append(len(reader.pages))
+        writer.append(reader)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue(), counts
 
 
 def main(folder: str) -> None:
@@ -30,20 +44,37 @@ def main(folder: str) -> None:
         with open(os.path.join(folder, "out.pkl"), "wb") as fh:
             pickle.dump(roc_llp_read.read(job["llp"], say), fh)
         return
+    if job.get("cards_for"):               # KYC cards added after the papers were already read
+        say("Reading the KYC cards")
+        result = {"shareholders": [{"name": name} for name in job["cards_for"]]}
+        cards = kyc.read_cards(job["kyc"], review_of.card_names(job["cards_for"], []))
+        review_of.add_cards(result, cards, job.get("learned"))
+        result["matched"] = {name: card for name in job["cards_for"] if (card := review_of.card_of(name, cards["people"]))}
+        with open(os.path.join(folder, "out.pkl"), "wb") as fh:
+            pickle.dump(result, fh)
+        return
     files = {}
+    grouped = {}
     for kind, raw in job["pdfs"]:
+        grouped.setdefault(kind, []).append(raw)
+    parts = {}                                  # pages in each file of a card that holds more than one
+    for kind, raws in grouped.items():
+        raw = raws[0]
+        if len(raws) > 1:
+            raw, parts[kind] = _joined(raws)
         label = review_of.FILE_LABELS[kind].lower()
         say(f"Reading the {label}")
         pages = parse.read_pdf(raw, lambda n, total: say(f"Reading the {label}: page {n} of {total}"))
         files[kind] = {"raw": raw, "pages": pages}
     say("Checking the figures")
-    result = review_of.build_review(files, job["master"], job["holders"])
+    result = review_of.build_review(files, job["master"], job["holders"], job.get("learned"))
     if job.get("kyc"):
-        say("Reading the directors' KYC")
-        names = [d.get("name", "") for d in result["directors"] if d.get("name")]
-        result["kyc"] = kyc.read_cards(job["kyc"], names)
+        say("Reading the KYC cards")
+        names = review_of.card_names([d.get("name", "") for d in result["directors"]], [h["name"] for h in result["shareholders"]])
+        review_of.add_cards(result, kyc.read_cards(job["kyc"], names), job.get("learned"))
     result["files"] = {kind: {"pages": len(f["pages"]), "scanned": sum(p.scanned for p in f["pages"]),
-                              "turned": sum(bool(p.turned) for p in f["pages"])} for kind, f in files.items()}
+                              "turned": sum(bool(p.turned) for p in f["pages"]),
+                              **({"parts": parts[kind]} if kind in parts else {})} for kind, f in files.items()}
     with open(os.path.join(folder, "out.pkl"), "wb") as fh:
         pickle.dump(result, fh)
 

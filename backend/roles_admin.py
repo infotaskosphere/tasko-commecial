@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dependencies import db, get_current_user, create_audit_log
 from backend.models import User, DEFAULT_ROLE_PERMISSIONS
-from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY
+from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY, follow_parents
 
 router = APIRouter(prefix="/role-admin", tags=["Roles Admin"])
 
@@ -96,13 +96,13 @@ def _enforce_hierarchy(perms: Dict[str, bool]) -> Dict[str, bool]:
 
 def _clean_permissions(raw: Optional[Dict[str, Any]]) -> Dict[str, bool]:
     """Keep only known, boolean, governable flags — never trust the client."""
-    raw = raw or {}
+    raw = follow_parents(raw)
     return _enforce_hierarchy({f: bool(raw.get(f, False)) for f in GOVERNABLE_FLAGS})
 
 
 def _base_template(base_role: str) -> Dict[str, bool]:
     tpl = DEFAULT_ROLE_PERMISSIONS.get(base_role, {})
-    return _clean_permissions({f: tpl.get(f, False) for f in GOVERNABLE_FLAGS})
+    return _clean_permissions({f: tpl[f] for f in GOVERNABLE_FLAGS if f in tpl})
 
 
 async def _role_docs() -> Dict[str, dict]:
@@ -148,7 +148,7 @@ def _compose(key: str, doc: Optional[dict], builtin: bool, base_role: str) -> di
     meta = BUILTIN_ROLES.get(key, {})
     permissions = _base_template(base_role)
     if doc and doc.get("permissions"):
-        permissions.update(_clean_permissions({**permissions, **doc["permissions"]}))
+        permissions.update(_clean_permissions({**permissions, **follow_parents(doc["permissions"])}))
         permissions = _enforce_hierarchy(permissions)
     return {
         "key": key,
@@ -189,8 +189,9 @@ async def role_default_permissions(role_key: str, fallback: Dict[str, Any]) -> D
     merged = dict(fallback or {})
     if not doc:
         return merged
-    saved = {k: bool(v) for k, v in (doc.get("permissions") or {}).items() if k in GOVERNABLE_FLAGS}
-    merged.update(_enforce_hierarchy({**{f: bool(merged.get(f, False)) for f in GOVERNABLE_FLAGS}, **saved}))
+    saved = follow_parents({k: bool(v) for k, v in (doc.get("permissions") or {}).items() if k in GOVERNABLE_FLAGS})
+    start = follow_parents(merged)
+    merged.update(_enforce_hierarchy({**{f: bool(start.get(f, False)) for f in GOVERNABLE_FLAGS}, **saved}))
     if doc.get("governance_matrix"):
         merged["governance_matrix"] = doc["governance_matrix"]
     if doc.get("data_scope"):
@@ -209,7 +210,8 @@ async def permission_surface(current_user: User = Depends(get_current_user)):
             "label": m["label"],
             "description": m.get("description", ""),
             "pages": [
-                {"flag": p["flag"], "label": p["label"], "actions": p.get("actions", ["view"])}
+                {"flag": p["flag"], "label": p["label"], "actions": p.get("actions", ["view"]),
+                 **({"parent": p["parent"]} if p.get("parent") else {})}
                 for p in m["pages"]
             ],
         }
@@ -318,7 +320,7 @@ async def update_role(key: str, payload: RoleUpdate, current_user: User = Depend
         updates["description"] = payload.description.strip()
     if payload.permissions is not None:
         merged = _base_template(base_role)
-        merged.update({k: bool(v) for k, v in payload.permissions.items() if k in GOVERNABLE_FLAGS})
+        merged.update(follow_parents({k: bool(v) for k, v in payload.permissions.items() if k in GOVERNABLE_FLAGS}))
         updates["permissions"] = _enforce_hierarchy(merged)
     if payload.permissions is not None or payload.governance_matrix is not None:
         final_perms = updates.get("permissions") or _compose(key, existing, is_builtin, base_role)["permissions"]

@@ -12,6 +12,15 @@ export const toIso = (text) => {
   return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
 };
 
+/** An audit report signed after 4 September of the year the accounts close leaves too little time for a full
+ * notice of the AGM, so a shorter notice is prepared too. */
+export const signedLate = (text, fy) => {
+  const t = String(text || '').trim();
+  const typed = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(t);
+  const iso = typed ? `${typed[3]}-${typed[2].padStart(2, '0')}-${typed[1].padStart(2, '0')}` : /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : '';
+  return !!iso && iso > `${fy ? Number(fy) + 1 : iso.slice(0, 4)}-09-04`;
+};
+
 export default function DateFields({ value, onChange, people = [], auditor, auditSigned, fy, wide, isDark }) {
   const s = styles(isDark);
   const meetings = value.meeting_dates || [];

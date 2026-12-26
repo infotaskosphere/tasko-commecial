@@ -24,6 +24,8 @@ from backend.roc_errors import ExplainedRoute
 from backend.roc_proofread import proofread
 from backend import roc_compliance_text as text
 from backend import roc_llp_deed as deeds
+from backend.roc_reader_review import address_of
+from backend.roc_parts import PARTS, need_part
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 from backend.tm_doc_render import PageOptions, make_docx, make_pdf, parse_pages
@@ -45,6 +47,7 @@ PVT_DOCS = [
     ("directors_report", "Directors' report", "annual"),
     ("list_directors", "List of directors", "annual"),
     ("list_shareholders", "List of shareholders", "annual"),
+    ("s8_declaration", "Declaration for MGT-7 (Section 8)", "annual"),
     ("agm_attendance", "AGM attendance sheet", "annual"),
     ("agm_notice", "Shorter notice of AGM", "annual"),
     ("bm_attendance", "Board meeting attendance sheets", "annual"),
@@ -100,6 +103,14 @@ class AuditorIn(BaseModel):
     mem_no: str = ""
     address: str = ""
     proceedings: str = ""
+
+
+class CertifierIn(BaseModel):
+    """The practising professional who signs the declaration filed with MGT-7."""
+    name: str = ""
+    title: str = "Practising Company Secretary"
+    cp_no: str = ""
+    mem_no: str = ""
 
 
 class Figures(BaseModel):
@@ -173,6 +184,7 @@ class ComplianceIn(BaseModel):
     signer1: int = 0
     signer2: int = 1
     auditor: AuditorIn = Field(default_factory=AuditorIn)
+    certifier: CertifierIn = Field(default_factory=CertifierIn)
     figures: Figures = Field(default_factory=Figures)
     previous: Figures = Field(default_factory=Figures)   # the year before, shown beside this year
     documents: List[str] = Field(default_factory=list, max_length=20)
@@ -314,7 +326,9 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
     members = []
     for i, m in enumerate([m for m in body.members if _clean(m.name)], 1):
         shares = _number(m.shares)
-        members.append({"name": _clean(m.name).upper(), "address": _clean(m.address).upper(), "folio": _clean(m.folio) or str(i), "shares": _money(shares),
+        # a shareholder who is also a director or partner lives at the same address
+        home = _clean(m.address) or address_of(m.name, [{"name": p["name"], "address": p["address"]} for p in people])
+        members.append({"name": _clean(m.name).upper(), "address": home.upper(), "folio": _clean(m.folio) or str(i), "shares": _money(shares),
                         "amount": _money(shares * face) if shares is not None and face is not None else "", "_n": shares or 0})
     total = sum(m["_n"] for m in members)
     blank = {"name": "", "din": ""}
@@ -359,7 +373,9 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "total_contribution": _money(contribution) if contribution else "",
         "share_total": share_total, "deed": agreement,
         "fin": fin, "is_loss": fin["is_loss"], "auditor": auditor,
+        "certifier": {k: _clean(x)[:120] for k, x in body.certifier.model_dump().items()},
         "prev": _figures(body.previous) if any(_clean(x) for x in body.previous.model_dump().values()) else None,
+        "first_year": bool((born := _date(body.details.get("date_of_incorporation"))) and born >= date(start, 4, 1)),
         "prev_year_end_mixed": f"31st March, {start}",
         "details": {k: _clean(x)[:200] for k, x in body.details.items()},
         "statements": [[_clean(c)[:120] for c in row[:3]] for row in body.statements],
@@ -516,7 +532,7 @@ def missing_details(body: ComplianceIn) -> List[str]:
     if "directors_report" in chosen:
         if not d["fin"]["pat"]:
             missing.append("revenue and total expenses")
-        if d["prev"] and not d["prev"]["pat"]:
+        if not d["first_year"] and not (d["prev"] or {}).get("pat"):
             missing.append("previous year's revenue and total expenses")
         if not d["auditor"]["bm_date_long"]:
             missing.append("date the auditor was appointed by the Board")
@@ -530,6 +546,9 @@ def missing_details(body: ComplianceIn) -> List[str]:
         missing.append("shareholders")
     if "list_shareholders" in chosen and any(not m["address"] for m in d["members"]):
         missing.append("shareholders' addresses")
+    if "s8_declaration" in chosen:
+        missing += [f"certifying professional's {label}" for label, key in
+                    (("name", "name"), ("CP number", "cp_no"), ("membership number", "mem_no")) if not d["certifier"][key]]
     if "mbp1" in chosen:
         if any(not x["relative"] or not x["address"] for x in d["people"]):
             missing.append("each director's parent or spouse name and home address")
@@ -547,6 +566,7 @@ async def config(entity: str = Query("pvt", pattern="^(pvt|llp)$"), user: User =
     saved = await db.roc_doc_settings.find_one({"type": SETTINGS_TYPE}, {"_id": 0}) or {}
     return {"documents": [{"key": k, "title": t, "group": g} for k, t, g in _catalog(entity)],
             "auditor": {**AuditorIn().model_dump(), **(saved.get("auditor") or {})},
+            "certifier": {**CertifierIn().model_dump(), **(saved.get("certifier") or {})},
             "today": datetime.now(IST).strftime("%Y-%m-%d")}
 
 
@@ -557,8 +577,21 @@ async def save_auditor(body: AuditorIn, user: User = Depends(EDIT)):
     return entry
 
 
+@router.put("/certifier")
+async def save_certifier(body: CertifierIn, user: User = Depends(EDIT)):
+    """Typed once: the same professional signs for every Section 8 company of the firm."""
+    entry = {k: _clean(v)[:120] for k, v in body.model_dump().items()}
+    await db.roc_doc_settings.update_one({"type": SETTINGS_TYPE}, {"$set": {"type": SETTINGS_TYPE, "certifier": entry}}, upsert=True)
+    return entry
+
+
+def _part(body: ComplianceIn) -> str:
+    return "llp" if body.entity == "llp" else "s8" if body.details.get("company_type") == "section_8" else "pvt"
+
+
 @router.post("/preview")
 async def preview(body: ComplianceIn, user: User = Depends(VIEW)):
+    need_part(user, _part(body))
     return {"documents": build_documents(body), "missing": missing_details(body), "warnings": warnings(body)}
 
 
@@ -566,6 +599,7 @@ class PageIn(BaseModel):
     key: str = ""
     title: str = ""
     html: str = ""
+    folder: str = ""                     # in a ZIP of several forms, the form the paper belongs to
 
 
 class DownloadIn(BaseModel):
@@ -573,6 +607,7 @@ class DownloadIn(BaseModel):
     pages: List[PageIn] = Field(default_factory=list)
     options: Dict[str, Any] = Field(default_factory=dict)
     name: str = ""
+    part: str = ""                       # pvt, s8 or llp: whose "Export" tick applies
 
 
 class ProofIn(BaseModel):
@@ -583,6 +618,7 @@ class ProofIn(BaseModel):
 @router.post("/proofread")
 async def proof(body: ProofIn, user: User = Depends(VIEW)):
     """Run when the papers are printed or downloaded. Nothing is stored or sent outside."""
+    need_part(user, _part(body.data))
     pages = [p.model_dump() for p in body.pages]
     if sum(len(p["html"]) for p in pages) > 3_000_000:
         raise HTTPException(422, "Too much to proofread at once. Download fewer documents at a time.")
@@ -593,6 +629,8 @@ async def proof(body: ProofIn, user: User = Depends(VIEW)):
 
 @router.post("/download")
 async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx|pdf|zip)$"), user: User = Depends(VIEW)):
+    if body.part in PARTS:
+        need_part(user, body.part, "export")
     chosen = [p for p in body.pages if _clean(re.sub(r"<[^>]*>", " ", p.html))]
     pages = [p.html for p in chosen]
     if not pages:
@@ -607,7 +645,9 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
             with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
                 for i, p in enumerate(chosen, 1):
                     title = re.sub(r"^\d+\.\s*", "", p.title or p.key)
-                    z.writestr(f"{i:02d} {safe(title, 'Document')}.docx", make_docx(parse_pages([p.html], MAX_DOCS), opt))
+                    folder = safe(p.folder, "").strip(". ")
+                    z.writestr(f"{folder + '/' if folder else ''}{i:02d} {safe(title, 'Document')}.docx",
+                               make_docx(parse_pages([p.html], MAX_DOCS), opt))
             data = packed.getvalue()
         else:
             flow = parse_pages(pages, MAX_DOCS)

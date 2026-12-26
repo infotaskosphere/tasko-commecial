@@ -12,7 +12,7 @@ import DoubtPopup from './DoubtPopup';
 import DocumentsStep from './DocumentsStep';
 import { NO_DATES } from './DateFields';
 import { interestsFrom } from './SidePanel';
-import { backFromDocuments, keepTyped, withCards } from './keep';
+import { backFromDocuments, keepTyped, withCards, withSavedCards } from './keep';
 import useRocDraft, { DraftNote } from '../useRocDraft';
 import { NAVY, styles } from './ui';
 
@@ -111,13 +111,16 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
 
   const baseForm = (extra) => ({
     ...emptyForm('pvt'), ...fromCompany('pvt', company), fy_start: fy,
-    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, ...dates, documents: [], details: {}, statements: [], related: [], related_approval: '',
+    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, certifier: config?.certifier, ...dates, documents: [], details: {}, statements: [], related: [], related_approval: '',
     ...extra,
   });
 
   const read = async () => {
     const data = new FormData();
     Object.entries(state.files).forEach(([k, f]) => [].concat(f || []).forEach((one) => data.append(k, one)));
+    // only KYC cards added to details already on file: they are read on their own and filled in
+    const cardsOnly = ![].concat(state.files.master || [], state.files.audit || []).length;
+    if (cardsOnly) data.append('names', JSON.stringify([...(state.form?.people || []), ...(state.form?.members || [])].map((p) => p.name).filter(Boolean)));
     const n = ++poll.current;
     setReading(true); setError(''); setProgress('Sending the files…');
     try {
@@ -151,6 +154,16 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         }
         if (n !== poll.current) return;
         if (now.status === 'failed') throw Object.assign(new Error(), { response: { data: { detail: now.error } } });
+        if (now.status === 'done' && cardsOnly) {
+          const { form, filled } = withSavedCards(state.form, now.result.matched);
+          const unread = now.result.kyc?.unmatched || [];
+          draft.touch();
+          setState((x) => ({ ...x, step: 3, form, files: { ...x.files, kyc: [] } }));
+          if (filled.length) toast.success(`Filled from the cards: ${filled.join(', ')}. Please compare with the cards.`);
+          else toast.error('Nothing could be filled from these cards. Please type the details.');
+          if (unread.length) toast.error(`Not matched to any director or shareholder: ${unread.join(', ')}`);
+          break;
+        }
         if (now.status === 'done') {
           const review = now.result;
           Object.keys(edited.current).forEach((k) => delete edited.current[k]);
@@ -208,16 +221,23 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       });
       fresh.read_figures = fresh.figures; fresh.read_previous = fresh.previous; fresh.read_fy = fy;
       setState((x) => ({ ...x, step: 3, form: keepTyped(x.form, fresh) }));
+      onReload();                  // the card above shows the CIN, capital and shareholders just saved
       toast.success(data.client_updated.length ? 'Saved. The client directory is updated.' : 'Saved.');
     } catch (e) { toast.error(errMsg(e, 'Could not save the details. Please try again.')); }
     setBusy(false);
   };
 
   const openPage = (kind, page) => {
-    const file = state.files[kind];
+    const added = [].concat(state.files[kind] || []);
+    // several files on one card were read as one: find which of them the page is in
+    const parts = review?.files?.[kind]?.parts || [];
+    let at = 0;
+    let local = page;
+    while (at < parts.length - 1 && local > parts[at]) { local -= parts[at]; at += 1; }
+    const file = added[at];
     if (!file) return;
     const url = URL.createObjectURL(file);
-    window.open(`${url}#page=${page}`, '_blank');
+    window.open(`${url}#page=${local}`, '_blank');
     setTimeout(() => URL.revokeObjectURL(url), 600000);
   };
 
@@ -263,7 +283,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       {company && <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} />}
 
       {(state.step === 1 || !company) && (
-        <UploadStep files={state.files} isDark={isDark} disabled={!company} reading={reading} progress={progress} error={error}
+        <UploadStep files={state.files} saved={!!state.form?.people?.length} isDark={isDark} disabled={!company} reading={reading} progress={progress} error={error}
           onFile={(k, f) => patch({ files: { ...state.files, [k]: f } })} onRead={read}
           onByHand={() => patch({ step: 3, form: state.form || baseForm() })} />
       )}
@@ -278,7 +298,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       )}
       {company && state.step === 3 && state.form && (
         <DocumentsStep section={section} company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
-          catalog={config?.documents || []} edited={edited} onTouch={draft.touch} isDark={isDark} />
+          catalog={config?.documents || []} savedCertifier={config?.certifier} onCertifier={(c) => setConfig((x) => ({ ...x, certifier: c }))} edited={edited} onTouch={draft.touch} isDark={isDark} />
       )}
 
       {asking !== null && review && (

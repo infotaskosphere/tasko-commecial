@@ -11,6 +11,21 @@ export const withCards = (review) => review.directors.map((d) => {
   return card ? { ...d, relative: card.relative, address: card.address } : d;
 });
 
+/** KYC cards read on their own: what a card shows replaces that person's name of parent or spouse and address. */
+export const withSavedCards = (form, matched = {}) => {
+  const filled = new Set();
+  const put = (p, keys) => {
+    const card = matched[p.name];
+    const patch = Object.fromEntries(keys.filter((k) => card?.[k] && !same(card[k], p[k])).map((k) => [k, card[k]]));
+    if (Object.keys(patch).length) filled.add(p.name);
+    return { ...p, ...patch };
+  };
+  return {
+    form: { ...form, people: (form.people || []).map((p) => put(p, ['relative', 'address'])), members: (form.members || []).map((m) => put(m, ['address'])) },
+    filled: [...filled],
+  };
+};
+
 // typed only beside the documents, so the files never overwrite them
 const TYPED = ['related_approval', 'request_date', 'consent_date', 'agm_time', 'meeting_time', 'meeting_count', 'disclosure_date',
   'disclosure_place', 'posh_received', 'posh_disposed', 'posh_pending', 'maternity', 'signer1', 'signer2', 'place'];

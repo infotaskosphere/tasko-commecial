@@ -16,10 +16,14 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend.roc_reader_learn import label_key
+
 logger = logging.getLogger(__name__)
 
 MAX_PAGES = 60
 DPI = 200
+BIG_PAGE = 1300                # points: longer than A3 paper, so the page size says nothing about the print
+A4_PIXELS = 2339               # the long side of an A4 sheet at DPI
 SURE = 80                      # a word Tesseract scores below this is put to the person
 
 
@@ -64,6 +68,7 @@ class Page:
     lines: List[Line]
     scanned: bool
     turned: int = 0              # degrees the page was turned to read it
+    size: int = 0                # long side of the page picture in pixels, where it is not rendered at DPI
 
     @property
     def text(self) -> str:
@@ -85,10 +90,18 @@ class Found:
 
 # ── pages ──────────────────────────────────────────────────────────────────────
 
-def render_page(raw: bytes, number: int, turned: int = 0):
+def picture_size(sheet) -> int:
+    """The long side in pixels to draw a page at, or 0 for plain DPI. Many phone scanners and PDF compressors make
+    pages metres wide (one point for every pixel of the scan). Drawn at DPI those come out about three times too big:
+    the letters are then so large that taking away the table lines takes the letters with them."""
+    return A4_PIXELS if max(sheet.width, sheet.height) > BIG_PAGE else 0
+
+
+def render_page(raw: bytes, number: int, turned: int = 0, size: int = 0):
     """One page as a greyscale picture, turned the same way it was read."""
     from pdf2image import convert_from_bytes
-    image = convert_from_bytes(raw, dpi=DPI, first_page=number, last_page=number, grayscale=True, thread_count=1)[0]
+    image = convert_from_bytes(raw, dpi=DPI, size=size or None, first_page=number, last_page=number, grayscale=True,
+                               thread_count=1)[0]
     return image.rotate(-turned, expand=True) if turned else image
 
 
@@ -145,8 +158,8 @@ def _ocr_lines(image, number: int) -> List[Line]:
     return [Line(number, words) for words in lines.values()]
 
 
-def _text_lines(pdf_page, number: int) -> List[Line]:
-    scale = DPI / 72
+def _text_lines(pdf_page, number: int, size: int = 0) -> List[Line]:
+    scale = size / max(pdf_page.width, pdf_page.height) if size else DPI / 72
     rows: List[List[dict]] = []
     for w in sorted(pdf_page.extract_words(keep_blank_chars=False), key=lambda w: (round(w["top"]), w["x0"])):
         if rows and abs(rows[-1][0]["top"] - w["top"]) <= 3:
@@ -166,15 +179,16 @@ def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None) 
         for index in range(total):
             number = index + 1
             sheet = pdf.pages[index]
+            size = picture_size(sheet)
             if len(re.sub(r"\s+", "", sheet.extract_text() or "")) >= 80:
-                pages.append(Page(number, _text_lines(sheet, number), scanned=False))
+                pages.append(Page(number, _text_lines(sheet, number, size), scanned=False, size=size))
             else:
                 try:
-                    image = render_page(raw, number)
+                    image = render_page(raw, number, size=size)
                     turned = _orientation(image)
                     if turned:
                         image = image.rotate(-turned, expand=True)
-                    pages.append(Page(number, _ocr_lines(image, number), scanned=True, turned=turned))
+                    pages.append(Page(number, _ocr_lines(image, number), scanned=True, turned=turned, size=size))
                 except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     logger.warning("roc reader: page %s could not be read: %s", number, exc)
                     pages.append(Page(number, [], scanned=True))
@@ -256,16 +270,22 @@ def _all_lines(pages: List[Page]) -> List[Line]:
 def _squash_cin(text: str) -> str:
     """OCR often leaves a gap inside a long code: 'U43900GJ2023PTC1 43287'."""
     return re.sub(r"\b([UL]\d{5}[A-Z]{2}\d{4}[A-Z]{3})\s*(\d{0,6})\s+(\d{1,6})\b",
-                  lambda m: m[1] + m[2] + m[3] if len(m[2] + m[3]) == 6 else m[0], text)
+                  lambda m: m[1] + m[2] + m[3] if len(m[2] + m[3]) == 6 else m[0],
+                  # a table rule beside the state code read as a letter: "GIJ2022" is "GJ2022"
+                  re.sub(r"\b([UL]\d{5})([A-Z])[I1|l]([A-Z])(?=\d{4}[A-Z]{3}\d{6}\b)", r"\1\2\3", text))
 
 
-def _most_common(found: List[Found]) -> Optional[Found]:
-    """The reading seen most often; among equals, the surest."""
+def _most_common(found: List[Found], code: bool = False, same: Callable[[Any], Any] = str) -> Optional[Found]:
+    """The reading seen most often; among equals, the surest. A `code` (CIN, FRN ...) read the same way twice is
+    taken as certain, and a faint, different reading of it (a rubber stamp over the print) is then not reported."""
     if not found:
         return None
-    values = [f.value for f in found]
-    best = max(found, key=lambda f: (values.count(f.value), f.conf))
-    others = sorted({str(v) for v in values if v != best.value})
+    keys = [same(f.value) for f in found]
+    best = max(found, key=lambda f: (keys.count(same(f.value)), f.conf, len(str(f.value))))
+    twice = code and keys.count(same(best.value)) > 1
+    if twice:
+        best.conf = max(best.conf, SURE)
+    others = sorted({str(f.value) for f in found if same(f.value) != same(best.value) and (not twice or f.conf >= SURE)})
     if others:
         best.note = f"Also printed as {', '.join(others[:3])}"
     return best
@@ -319,6 +339,75 @@ def parse_certificate(pages: List[Page]) -> Dict[str, Found]:
     return out
 
 
+# ── who signed ────────────────────────────────────────────────────────────────
+
+_NOT_A_NAME = re.compile(r"^(?:director|managing|whole|time|proprietor|partner|chartered|accountants?|for|place|date|udin|din|dun|"
+                         r"mno|frn|foundation|private|limited|ltd|company|secretary|sd|and|the)$", re.I)
+
+
+def _company_name(pages: List[Page]) -> Optional[Found]:
+    """The name printed over the balance sheet and profit and loss, or before '("the Company")' in the notes."""
+    seen: List[Found] = []
+    for page in pages:
+        top = page.lines[:8]
+        at = next((i for i, x in enumerate(top) if re.search(
+            r"balance\s*sheet|statement\s*of\s*profit|profit\s*(?:and|&)\s*loss", x.text, re.I)), None)
+        if at is None:
+            continue
+        for line in top[:at]:
+            text = re.sub(r"^[^A-Za-z]+|[^A-Za-z.)]+$", "", line.text)
+            if (len(text.split()) >= 2 and text == text.upper() and not re.search(r"\d|:", text)
+                    and not re.search(r"\b(?:CIN|NOTES?|SCHEDULE|REPORT|OFFICE|STATEMENT)\b", text)):
+                seen.append(Found.at(text, line, text.split()[0]))
+                break
+    for line in _all_lines(pages):
+        m = re.search(r"^\W*(?:\d+\s*)?([A-Z][A-Za-z0-9&.' \-]{2,80}?)\s*\(\s*[^)A-Za-z]{0,3}\s*the\s+company\s*[^)A-Za-z]{0,3}\)",
+                      line.text, re.I)
+        if m:
+            seen.append(Found.at(m[1].strip().upper(), line, m[1].split()[0]))
+    best = _most_common(seen, code=True, same=lambda v: re.sub(r"[^A-Z0-9]", "", v.upper()))
+    if best:
+        best.note = ""                      # one of them misread is no reason to ask
+    return best
+
+
+def _signature_names(pages: List[Page]) -> Dict[str, str]:
+    """DIN -> the name printed over "(Director)" in the same column of a signature block."""
+    found: Dict[str, List[str]] = {}
+    centre = lambda w: (w.box[0] + w.box[2]) / 2
+    for page in pages:
+        lines = sorted(page.lines, key=lambda x: x.box[1])
+        for i, line in enumerate(lines):
+            dins = [(m[0], centre(w)) for w in line.words for m in [re.search(r"(?<!\d)\d{8}(?!\d)", w.text)] if m]
+            if not dins or not re.search(r"\bD\W?[IU]\W?N\b", line.text, re.I):
+                continue
+            spread = [abs(a - b) for _, a in dins for _, b in dins if a != b]
+            half = min(spread) / 2 if spread else DPI
+            for din, x in dins:
+                column = lambda row: [w for w in row.words if abs(centre(w) - x) <= half]
+                above = [row for row in lines[:i] if line.box[1] - row.box[1] <= DPI * 2]
+                titled = [k for k, row in enumerate(above) if any(re.search(r"director", w.text, re.I) for w in column(row))]
+                if titled:
+                    above = above[:titled[-1]]
+                parts: List[List[str]] = []
+                for row in reversed(above):
+                    words = column(row)
+                    if any(re.fullmatch(r"(?i)for|foundation|limited|accountants", w.text.strip(".,")) for w in words):
+                        break
+                    good = [w.text.strip(".,|") for w in words if w.conf >= 30 and re.fullmatch(r"[A-Z][A-Za-z]+\.?", w.text.strip(",|"))]
+                    good = [t for t in good if len(t) > 1 and not _NOT_A_NAME.match(t)]
+                    if any(t.isupper() and len(t) > 2 for t in good):
+                        good = [t for t in good if t.isupper()]
+                    if good:
+                        parts.insert(0, good)
+                    if len(parts) == 2 or sum(map(len, parts)) >= 3:
+                        break
+                name = " ".join(t for part in parts for t in part)
+                if 2 <= len(name.split()) <= 5:
+                    found.setdefault(din, []).append(name.upper())
+    return {din: max(names, key=lambda n: (names.count(n), len(n.split()))) for din, names in found.items()}
+
+
 # ── auditor's report ──────────────────────────────────────────────────────────
 
 def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
@@ -329,7 +418,12 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
         ("cin", CIN_RE, squash, _squash_cin), ("udin", UDIN_RE, squash, lambda s: s),
         ("frn", FRN_RE, squash, lambda s: s), ("membership_no", MEM_RE, squash, lambda s: s),
     ):
-        best = _most_common(_scan(pages, pattern, clean, prepare))
+        seen = _scan(pages, pattern, clean, prepare)
+        if key == "membership_no" and "udin" in out:       # digits 3 to 8 of a UDIN are the signer's number
+            proven = [f for f in seen if f.value == out["udin"].value[2:8]]
+            if proven:
+                seen = [Found(f.value, max(f.conf, SURE), f.page, f.box) for f in proven]
+        best = _most_common(seen, code=True, same=(lambda v: v.lstrip("0")) if key == "frn" else str)
         if best:
             out[key] = best
 
@@ -340,6 +434,15 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
         if line:
             out["company_name"] = Found.at(m[1].strip().upper(), line, m[1].split()[0])
     lines = _all_lines(pages)
+    if "company_name" not in out:           # no auditor's report in the file: the statements name the company
+        name = _company_name(pages)
+        if name:
+            out["company_name"] = name
+    for line in lines:
+        m = re.search(r"\bincorporated\s+(?:on|w\.?e\.?f\.?)\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4})", line.text, re.I)
+        if m and slash_date(m[1]):
+            out["date_of_incorporation"] = Found.at(slash_date(m[1]), line, m[1])
+            break
     pieces = [_columns(line) for line in lines]
     for parts in pieces:
         for part in parts:
@@ -407,7 +510,10 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
 
     directors: Dict[str, Dict[str, Any]] = {}
     for found in _scan(pages, DIN_RE):
-        directors.setdefault(found.value, {"din": found})
+        directors.setdefault(found.value, {"din": found, "name": ""})
+    names = _signature_names(pages)
+    for din, entry in directors.items():
+        entry["name"] = names.get(din, "")
     out["directors"] = list(directors.values())
     return out
 
@@ -415,7 +521,7 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
 # ── financial statements ──────────────────────────────────────────────────────
 
 AMOUNT_RE = re.compile(r"^[\[\(|]?-?(?:\d{1,3}(?:,\d{2,3})*|\d+)(?:\.\d{1,2})?[\)\]|}]?\.?$")
-DASH_RE = re.compile(r"^[-–—_]+$")
+DASH_RE = re.compile(r"^(?:[-–—_=~]+|nil)$", re.I)
 
 # key: (statement, label pattern). The first matching line of the right statement wins.
 ROWS: Dict[str, Tuple[str, str]] = {
@@ -478,14 +584,22 @@ def amount(token: str) -> Optional[float]:
     return -value if negative else value
 
 
-def split_row(line: Line, columns: int) -> Tuple[str, List[Tuple[float, float]]]:
-    """A statement line as its label and its (amount, confidence) columns, current year first."""
+_COMMA_POINT = re.compile(r"(\(?\d+(?:,\d{2,3})*),(\d{2}\)?)")     # "12345,67": an amount never ends in two digits after a comma
+_BARE = re.compile(r"\d{1,2}(?:\.\d)?")
+
+
+def split_row(line: Line, columns: int, paise: bool = False) -> Tuple[str, List[Tuple[float, float]]]:
+    """A statement line as its label and its (amount, confidence) columns, current year first. `paise`: the accounts
+    are printed to two decimals, so a bare one- or two-digit number is a note number or a misread dash."""
     cells: List[Word] = []
     for w in line.words:
         if w.text in ("|", "]", "[") or re.fullmatch(r"[.,;:’‘'\"`°]+", w.text):   # specks of a scan
             continue
         if re.fullmatch(r"\d+:\d{2}", w.text):               # a decimal point read as a colon
             w = Word(w.text.replace(":", "."), min(w.conf, 50), w.box)
+        point = _COMMA_POINT.fullmatch(w.text)
+        if point:
+            w = Word(f"{point[1]}.{point[2]}", min(w.conf, 60), w.box)
         if w.text.startswith(",") and cells and re.fullmatch(r"-?\d{1,3}", cells[-1].text):
             first = cells.pop()
             w = Word(first.text + w.text, min(first.conf, w.conf), (first.box[0], w.box[1], w.box[2], w.box[3]))
@@ -496,11 +610,12 @@ def split_row(line: Line, columns: int) -> Tuple[str, List[Tuple[float, float]]]
     while len(tail) > columns and any(w.text in ("_", "__") for w in tail):   # a smudge between two columns
         tail.remove(next(w for w in tail if w.text in ("_", "__")))
     # a small whole number in front of the amounts is the note number
-    if tail and re.fullmatch(r"\d{1,2}(?:\.\d)?", tail[0].text) and (len(tail) > columns or not cells == []):
-        if len(tail) > 1:
+    if paise and tail:
+        if _BARE.fullmatch(tail[0].text) and (len(tail) == 1 or any(not _BARE.fullmatch(w.text) for w in tail[1:])):
             tail = tail[1:]
-        else:
-            tail = []
+        tail = [Word("-", min(w.conf, 40), w.box) if _BARE.fullmatch(w.text) and w.text != "0" else w for w in tail]
+    elif tail and _BARE.fullmatch(tail[0].text) and (len(tail) > columns or not cells == []):
+        tail = tail[1:]
     label = re.sub(r"^[^A-Za-z(]+", "", " ".join(w.text for w in cells)).strip(" |:-")
     label = re.sub(r"^(?:\(\w{1,3}\)|[IVX]+\.)\s*", "", label)          # "(a) Share capital", "I. Revenue …"
     return label, [(amount(w.text), w.conf) for w in tail[-columns:]]
@@ -524,7 +639,8 @@ def statement_pages(pages: List[Page]) -> Dict[str, List[Page]]:
     return found
 
 
-def parse_financials(pages: List[Page]) -> Dict[str, Any]:
+def parse_financials(pages: List[Page], labels: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """`labels`: line names learnt from earlier corrections, label -> row (see roc_reader_learn)."""
     where = statement_pages(pages)
     whole = " ".join(p.text for p in where["bs"] + where["pl"]) or " ".join(p.text for p in pages[:30])
     m = (re.search(r"\b(?:in|amounts?\s*in)\b[^\n]{0,20}?\b(hundred|thousand|lakh|lac|crore|million)s?\b", whole, re.I)
@@ -535,7 +651,7 @@ def parse_financials(pages: List[Page]) -> Dict[str, Any]:
         word = {"000": "thousand", "00": "hundred"}[zeros[1]] if zeros else ""
     word = "lakh" if word == "lac" else word
     out: Dict[str, Any] = {"unit": UNITS[word] if word else 1, "unit_name": (word.title() + "s") if word else "Rupees",
-                           "rows": {}, "has_statements": bool(where["bs"] or where["pl"])}
+                           "rows": {}, "lines": [], "has_statements": bool(where["bs"] or where["pl"])}
     # two year columns? read it from the headings, and failing that from how most rows are laid out
     years = re.findall(r"31\W{0,3}(?:s?t\b)?[\s./-]{0,3}(?:03|march)\b[\s.,/-]*(20\d\d)", whole, re.I)
     widths = [len(v) for v in (split_row(line, 2)[1] for page in where["bs"] + where["pl"] for line in page.lines) if v]
@@ -546,13 +662,16 @@ def parse_financials(pages: List[Page]) -> Dict[str, Any]:
     printed = [w.text for page in where["bs"] + where["pl"] for line in page.lines for w in line.words if amount(w.text) is not None]
     decimals = sum(bool(re.search(r"\d\.\d{2}\)?$", t)) for t in printed)
     paise = decimals >= 6 and decimals * 2 > sum(bool(re.search(r"\d{2}", t)) and not re.fullmatch(r"\(?20\d\d\)?", t) for t in printed)
+    out["paise"] = paise
 
     totals: List[Dict[str, Any]] = []
     for kind in ("bs", "pl"):
         for page in where[kind]:
             before = ""
             for line in page.lines:
-                label, values = split_row(line, columns)
+                label, values = split_row(line, columns, paise)
+                if columns == 2 and len(values) == 1 and values[0][0] == 0:        # one dash read of the two
+                    values = values * 2
                 if paise and values:
                     lost = [w.text for w in line.words if re.fullmatch(r"\(?\d{3,}\)?", w.text)]
                     values = [(v / 100, min(c, 40)) if any(amount(t) == v for t in lost) else (v, c) for v, c in values]
@@ -564,38 +683,44 @@ def parse_financials(pages: List[Page]) -> Dict[str, Any]:
                     totals.append({"line": line, "values": values})
                 if not values:
                     continue
+                out["lines"].append({"statement": kind, "label": label, "current": values[0][0]})
+                learnt = (labels or {}).get(label_key(label))
                 for key, (statement, pattern) in ROWS.items():
-                    if statement == kind and key not in out["rows"] and re.search(pattern, label, re.I):
+                    if statement == kind and key not in out["rows"] and (learnt == key or re.search(pattern, label, re.I)):
                         out["rows"][key] = {"current": Found(values[0][0], values[0][1], page.number, line.box),
                                             "previous": Found(values[1][0], values[1][1], page.number, line.box)
                                             if len(values) > 1 else None}
-    out["totals"] = [{"current": Found(t["values"][0][0], t["values"][0][1], t["line"].page, t["line"].box)} for t in totals]
+    out["totals"] = [{"current": Found(t["values"][0][0], t["values"][0][1], t["line"].page, t["line"].box),
+                      "previous": Found(t["values"][1][0], t["values"][1][1], t["line"].page, t["line"].box)
+                      if len(t["values"]) > 1 else None} for t in totals]
     return out
 
 
-def check_financials(fin: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Re-adds the statements. A misread figure shows up here even when the reader felt sure of it."""
+def check_financials(fin: Dict[str, Any], year: str = "current") -> List[Dict[str, Any]]:
+    """Re-adds the statements of one year (`current` or `previous`). A misread figure shows up here even when the
+    reader felt sure of it."""
     rows = fin.get("rows") or {}
     problems: List[Dict[str, Any]] = []
-    value = lambda k: rows[k]["current"].value if k in rows else 0.0
+    value = lambda k: rows[k][year].value if rows.get(k, {}).get(year) else 0.0
+    has = lambda *keys: all(rows.get(k, {}).get(year) for k in keys)
 
     def compare(key: str, label: str, printed: Found, added: float, tolerance: float = 2.0):
         if abs(printed.value - added) > tolerance:
             problems.append({"key": key, "label": label, "printed": printed, "added": round(added, 2)})
 
     totals = fin.get("totals") or []
-    if totals:
-        for side, keys, printed in (("liabilities", LIABILITIES, totals[0]["current"]),
-                                    ("assets", ASSETS, totals[-1]["current"])):
+    if totals and totals[0].get(year) and totals[-1].get(year):
+        for side, keys, printed in (("liabilities", LIABILITIES, totals[0][year]),
+                                    ("assets", ASSETS, totals[-1][year])):
             compare(f"total_{side}", f"Balance sheet total ({side})", printed, sum(value(k) for k in keys))
-    if "total_income" in rows and "other_income" in rows and "revenue" in rows:
-        compare("total_income", "Total income", rows["total_income"]["current"], value("revenue") + value("other_income"))
-    if "profit_before_tax" in rows and "total_expenses" in rows:
+    if has("total_income", "other_income", "revenue"):
+        compare("total_income", "Total income", rows["total_income"][year], value("revenue") + value("other_income"))
+    if has("profit_before_tax", "total_expenses"):
         income = value("total_income") or value("revenue") + value("other_income")
-        compare("profit_before_tax", "Profit before tax", rows["profit_before_tax"]["current"],
+        compare("profit_before_tax", "Profit before tax", rows["profit_before_tax"][year],
                 income - value("total_expenses") - value("exceptional") - value("prior_period"))
-    if "profit_after_tax" in rows and "profit_before_tax" in rows:
-        compare("profit_after_tax", "Profit after tax", rows["profit_after_tax"]["current"],
+    if has("profit_after_tax", "profit_before_tax"):
+        compare("profit_after_tax", "Profit after tax", rows["profit_after_tax"][year],
                 value("profit_before_tax") - value("current_tax") - value("deferred_tax") - value("earlier_tax"))
     return problems
 
@@ -626,14 +751,71 @@ _RELATION = re.compile(r"\s+((?:relative\s+of\s+(?:a\s+|the\s+)?(?:director|kmp)
                        r"enterprise\s+(?:over|in)\s+which.*|member|shareholder))\b", re.I)
 
 
+# "ii) Key Management Personnel :" over a list of names
+_GROUP = re.compile(r"^\W*(?:(?:[ivx]+|[a-h]|\d{1,2})\s*[).]\s*)?(key\s+mana\w*\s+personnel(?:\s*\(\s*kmp\s*\))?|directors?|"
+                    r"relatives?\s+of\s+(?:the\s+)?(?:key\s+mana\w*\s+personnel|directors?|kmp)(?:\s*\(\s*\w+\s*\))?|"
+                    r"associate(?:\s+(?:compan\w+|concern\w*|enterprise\w*))?s?|subsidiar\w+(?:\s+compan\w+)?|holding\s+compan\w+)"
+                    r"\s*:?[\s|}\]]*$", re.I)
+# "Loan taken | KMP | <name> | 100.00 | NIL": the type of dealing, the relationship, the name and both years
+_DEAL = re.compile(r"^\W*(?P<nature>[A-Za-z][A-Za-z &/',()]{2,60}?)[\s=_\-|:]+(?P<relation>RKMP|KMP|Director|"
+                   r"Relative(?:\s+of\s+(?:a\s+|the\s+)?(?:Director|KMP))?|Subsidiary|Associate|Holding\s+Company|Member|"
+                   r"Shareholder)[\s=_\-|:]+(?P<name>[A-Za-z][A-Za-z.&' ]{2,60}?)[\s=_\-|:]+"
+                   r"(?P<rest>(?:\(?\d[\d,]*[.,]\d{2}\)?|\(?\d{3,}[\d,]*\)?|nil\b|-).*)$", re.I)
+
+
+def _listed_name(text: str) -> str:
+    """A name from a bulleted list, without its bullet and the specks around it."""
+    name = re.sub(r"^(?:\s*(?:[•●▪■◦·*@©®°»>+\-–|_]+|[eo0¢«]\s+(?=[A-Z])|\d{1,2}\s*[.)]|\([a-z]\)))+\s*", "", text)
+    name = re.sub(r"(?:\s+[a-z|\]\[}{;:.,_\-]{1,2})+\s*$|[\s|;:,\]}\[{]+$", "", name).strip()
+    words = name.split()
+    good = (2 <= len(words) <= 6 and all(re.fullmatch(r"[A-Z][A-Za-z.&'()]*|and|of|&", w) for w in words)
+            and not re.search(r"\b(?:nil|note|particulars|transactions?|balances?|disclosure|hundreds|thousands|lakhs)\b", name, re.I))
+    return name if good else ""
+
+
+def _relation(group: str) -> str:
+    low = group.lower()
+    return ("Relative of director / KMP" if low.startswith("relative") else "Key Managerial Personnel" if low.startswith("key")
+            else "Director" if low.startswith("director") else group.strip().capitalize())
+
+
 def parse_related_parties(pages: List[Page]) -> List[Dict[str, Any]]:
     """This year's transactions with each related party, as the note lists them: nature, then a line for each name."""
     parties: Dict[str, str] = {}
     found: Dict[Tuple[str, str], Dict[str, Any]] = {}
     mode, nature, columns = "", "", 2
     simple = lambda s: re.sub(r"[^a-z]", "", s.lower())
+    known = lambda key: next((n for n in parties if simple(n) == key or simple(n) in key or
+                              difflib.SequenceMatcher(None, simple(n), key).ratio() >= 0.85), None)
+    in_note, group = False, ""
     for line in _all_lines(pages):
         text = re.sub(r"\s+", " ", line.text).strip()
+        in_note = in_note or bool(re.search(r"related\s+part(?:y|ies)", text, re.I))
+        heading = _GROUP.match(text) if in_note else None
+        if heading:
+            group = _relation(heading[1])
+            continue
+        if group:
+            name = _listed_name(text)
+            if name:
+                parties.setdefault(name, group)
+                continue
+            if not re.fullmatch(r"(?i)\W*(?:[eo]\s+)?(?:nil|none|n\.?a\.?)?\W*", text):
+                group = ""
+        deal = _DEAL.match(text) if in_note else None
+        if deal:
+            token = deal["rest"].split()[0].strip("|_")
+            point = _COMMA_POINT.fullmatch(token)
+            value = amount(f"{point[1]}.{point[2]}" if point else token)
+            party = known(simple(deal["name"])) or deal["name"].strip()
+            if value:
+                relation = parties.get(party) or deal["relation"]
+                nature = re.sub(r"\s+", " ", deal["nature"]).strip()
+                row = found.setdefault((party, nature), {"party": party, "relation": relation, "nature": nature,
+                                                         "amount": 0.0, "conf": 100.0, "page": line.page})
+                row["amount"] = round(row["amount"] + abs(value), 2)
+                row["conf"] = min(row["conf"], line.conf_of(token))
+            continue
         if re.search(r"name\s+of\s+(?:the\s+)?related\s+part|relationship\s*$", text, re.I):
             mode = "names"
         elif re.search(r"transactions?\s+(?:during|for)\s+the\s+(?:year|period)|nature\s+of\s+transaction", text, re.I):
@@ -657,8 +839,7 @@ def parse_related_parties(pages: List[Page]) -> List[Dict[str, Any]]:
             if not nature or not label:
                 continue
             key = simple(label)
-            party = next((n for n in parties if simple(n) == key or simple(n) in key or
-                          difflib.SequenceMatcher(None, simple(n), key).ratio() >= 0.85), None)
+            party = known(key)
             current = values[0] if len(values) == columns else None
             if party is None or current is None or not current[0]:
                 continue

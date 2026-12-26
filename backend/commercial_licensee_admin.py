@@ -22,6 +22,7 @@ from backend.identity_hierarchy import ensure_licensee_uid, ensure_license_uid, 
 from backend.models import DEFAULT_ROLE_PERMISSIONS, User
 from backend.modules.people_matrix.permissions.catalog import (
     INCLUDED_PAGE_FLAGS,
+    INCLUDED_PAGE_PARENTS,
     INHERITED_PERMISSION_FLAGS,
     LEGACY_HIDDEN_LICENSE_FLAGS,
     LEGACY_PAGE_SELECTION_ALIASES,
@@ -340,7 +341,8 @@ def normalize_license_selected_features(
     # Pages that come with the module (Activity Tracker for Taskosphere) are never ticked on a licence.
     for module_id, flags in normalized.items():
         if flags:
-            normalized[module_id] = list(flags) + [f for f in INCLUDED_PAGE_FLAGS.get(module_id, ()) if f not in flags]
+            normalized[module_id] = list(flags) + [f for f in INCLUDED_PAGE_FLAGS.get(module_id, ())
+                                                   if f not in flags and INCLUDED_PAGE_PARENTS.get(f, flags[0]) in flags]
     return normalized
 
 
@@ -526,6 +528,10 @@ def get_tenant_user_permissions(
         # During authentication, derive the tenant-admin ceiling from the
         # active license's explicit module/page selections.
         admin_perms = get_all_admin_permissions(license_doc)
+    # an administrator saved before a part of a page existed has it as the page itself
+    for part, page_flag in INCLUDED_PAGE_PARENTS.items():
+        if admin_perms.get(part) is None:
+            admin_perms[part] = admin_perms.get(page_flag)
 
     licensed = resolve_license_modules(license_doc)
     has_existing = existing_permissions is not None

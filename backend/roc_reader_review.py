@@ -4,12 +4,14 @@ would gain. No web or database code here.
 from __future__ import annotations
 
 import base64
+import difflib
 import io
 import re
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
+from backend import roc_reader_learn as learn
 from backend import roc_reader_parse as parse
 from backend.roc_reader_parse import CIN_RE, PAN_RE, SURE, TAN_RE, Found
 
@@ -62,7 +64,7 @@ def _key_text(value: Any) -> str:
 def _crop(raw: bytes, page: parse.Page, box) -> Optional[str]:
     """The line in question, cut out of the page, as a PNG."""
     try:
-        image = parse.render_page(raw, page.number, page.turned).convert("RGB")
+        image = parse.render_page(raw, page.number, page.turned, page.size).convert("RGB")
         from PIL import ImageDraw
         left, top, right, bottom = box
         pad = 46
@@ -79,15 +81,17 @@ def _crop(raw: bytes, page: parse.Page, box) -> Optional[str]:
         return None
 
 
-def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
-                 shareholders: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """`files`: kind -> {"raw": bytes, "pages": [Page]} for the PDFs. `master`: the MCA master data as read."""
+def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], shareholders: List[Dict[str, Any]],
+                 learned: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """`files`: kind -> {"raw": bytes, "pages": [Page]} for the PDFs. `master`: the MCA master data as read.
+    `learned`: what earlier corrections taught (roc_reader_learn)."""
+    learned = {**learn.empty(), **(learned or {})}
     certificate = parse.parse_certificate(files["certificate"]["pages"]) if "certificate" in files else {}
     audit_pages = files.get("audit", {}).get("pages", [])
     audit = parse.parse_audit_report(audit_pages) if audit_pages else {}
     fin_kind = "financials" if "financials" in files else "audit"
     fin_pages = files.get(fin_kind, {}).get("pages", [])
-    fin = parse.parse_financials(fin_pages) if fin_pages else {"rows": {}, "totals": [], "unit": 1,
+    fin = parse.parse_financials(fin_pages, learned["labels"]) if fin_pages else {"rows": {}, "totals": [], "unit": 1, "lines": [],
                                                                 "unit_name": "Rupees", "columns": 1,
                                                                 "has_statements": False}
     holdings = parse.parse_holdings(fin_pages) if fin_pages else []
@@ -176,6 +180,15 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
             doubt(key, label, "This is not in the usual format.", options, found, kind)
             fields[key]["sure"] = False
 
+    remembered = learn.recall_auditor({k: str(f.get("value") or "") for k, f in fields.items()}, learned["auditors"])
+    signer = str(fields.get("udin", {}).get("value") or "")[2:8]
+    if signer and remembered.get("membership_no") not in (None, signer):       # another partner signed this one
+        remembered = {}
+    for key, value_ in remembered.items():
+        if key in fields:
+            fields[key].update(value=value_, sure=True, sources=fields[key]["sources"] + ["Remembered from before"])
+            doubts[:] = [d for d in doubts if d["key"] != key]
+
     value = lambda k: fields.get(k, {}).get("value") or ""
     # a UDIN carries the signing member's number in digits 3 to 8
     udin, member = str(value("udin")), str(value("membership_no"))
@@ -191,6 +204,11 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
         checks.append({"level": "red", "title": "Date of incorporation and CIN disagree.",
                        "text": f"The CIN shows {cin[8:12]}; the date read is {born[8:]}/{born[5:7]}/{born[:4]}."})
     notes = " ".join(p.text for p in fin_pages)
+    if fin["unit"] != 1 and re.search(r"(?:absolute|actual)\s+(?:figures?|numbers?|amounts?)\s+(?:of\s+)?(?:indian\s+)?(?:rupees|inr)",
+                                      re.sub(r"\s+", " ", notes), re.I):
+        checks.append({"level": "amber", "title": "The notes and the statements give different units.",
+                       "text": f"The notes say the figures are in rupees, but the statements are headed {fin['unit_name']}. "
+                               f"They were taken in {fin['unit_name']}. Ask the auditor to correct the note."})
     m = re.search(r"incorporated[^.]{0,120}?\bon\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4})", re.sub(r"\s+", " ", notes), re.I)
     if m and len(cin) == 21 and _iso(m[1]) and _iso(m[1])[:4] != cin[8:12]:
         checks.append({"level": "red", "title": "Notes to accounts: incorporation date looks wrong.",
@@ -205,8 +223,8 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
                 continue
             current, previous = row["current"], row.get("previous")
             unsure = scanned(fin_kind, current.page) and current.conf < SURE
-            # a dash is often scored low; when the statement adds up, the nil is confirmed
-            if unsure and current.value == 0 and proved:
+            # a dash is often scored low; when the statement adds up, the figure or the nil is confirmed
+            if unsure and (key in confirmed or current.value == 0 and proved):
                 unsure = False
             out.append({"key": key, "label": label, "current": current.value,
                         "previous": previous.value if previous else None, "page": current.page, "sure": not unsure})
@@ -217,6 +235,12 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
 
     problems = parse.check_financials(fin) if fin["has_statements"] else []
     proved = "profit_before_tax" in fin["rows"] and not any(p["key"].startswith("profit") for p in problems)
+    confirmed = set()          # lines that another printed line of the statement agrees with
+    wrong = {p["key"] for p in problems}
+    for total, parts in (("total_income", ("revenue", "other_income")), ("profit_before_tax", ("total_expenses",)),
+                         ("profit_after_tax", ("current_tax", "deferred_tax", "earlier_tax"))):
+        if total in fin["rows"] and total not in wrong and fin["has_statements"]:
+            confirmed.update((total, *parts))
     figures, balance = rows_of(FIGURE_ROWS), rows_of([("share_capital", "Share capital")] +
                                                      [r for r in BALANCE_ROWS if r[0] != "share_capital"])
     for p in problems:
@@ -240,6 +264,12 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
     if fin["has_statements"]:
         if not problems and fin["totals"]:
             checks.append({"level": "green", "title": "Balance sheet tallies.", "text": "Totals were re-added from the lines."})
+        before = parse.check_financials(fin, "previous")
+        if before:
+            checks.append({"level": "amber", "title": "Last year's column does not add up.",
+                           "text": "; ".join(f"{p['label']}: read {p['printed'].value:,.2f}, lines add up to {p['added']:,.2f}"
+                                             for p in before)
+                                   + ". Check the previous year figures in the Documents step."})
         for key, label in (("revenue", "Revenue from operations"), ("total_expenses", "Total expenses")):
             if key not in fin["rows"]:
                 doubt(f"row:{key}", label, "This could not be read from the profit and loss account. Please type it "
@@ -268,12 +298,14 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
     # ── people ──
     directors = [dict(d) for d in master.get("_directors") or [] if not d.get("date_of_cessation")]
     known = {d.get("din") for d in directors}
+    listed = bool(known)
     for d in audit.get("directors") or []:
         din = d["din"].value
         if din not in known:
-            directors.append({"name": "", "din": din, "designation": "Director"})
-            checks.append({"level": "amber", "title": f"DIN {din} signed the accounts.",
-                           "text": "It is not among the directors in the master data."})
+            directors.append({"name": d.get("name", ""), "din": din, "designation": "Director"})
+            if listed:
+                checks.append({"level": "amber", "title": f"DIN {din} signed the accounts.",
+                               "text": "It is not among the directors in the master data."})
     holders = [{"name": h.get("name", ""), "folio": str(h.get("folio_no") or h.get("folio") or ""),
                 "shares": h.get("shares_held") or h.get("shares") or 0,
                 "address": h.get("address") or ""} for h in shareholders]
@@ -292,10 +324,69 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
             checks.append({"level": "amber", "title": "Shareholders do not add up to the paid-up capital.",
                            "text": f"Listed: {total_shares:,.0f} shares. Capital: Rs. {paid:,.0f} (at Rs. {face:g} a share)."})
 
+    related = parse.parse_related_parties(fin_pages) if fin_pages else []
+    full = [d["name"].split() for d in directors if d.get("name")]
+    for r in related:                   # a director who is named only as key managerial personnel
+        words = r["party"].upper().split()
+        if r["relation"] in ("KMP", "Key Managerial Personnel") and len(words) > 1 and any(
+                words[0] == n[0].upper() and words[-1] == n[-1].upper() for n in full):
+            r["relation"] = "Director"
+
     return {"fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
-            "shareholders_from": holders_from, "figures": figures, "balance": balance,
-            "related": parse.parse_related_parties(fin_pages) if fin_pages else [],
+            "shareholders_from": holders_from, "figures": figures, "balance": balance, "lines": fin.get("lines", []),
+            "related": related,
             "unit": fin["unit"], "unit_name": fin["unit_name"], "face_value": face}
+
+
+# ── the KYC cards ─────────────────────────────────────────────────────────────
+
+def _closeness(a: str, b: str) -> float:
+    """How alike two names are, 0 when they are not the same person: every word of the shorter name must be in the
+    longer one, allowing a slip of spelling ("Samplehsana" for "Sampleshana")."""
+    x, y = sorted((re.findall(r"[a-z]{2,}", str(n).lower()) for n in (a, b)), key=len)
+    if len(x) < 2:
+        return 0.0
+    best = [max((difflib.SequenceMatcher(None, w, v).ratio() for v in y), default=0.0) for w in x]
+    return sum(best) / len(best) if min(best) >= 0.85 else 0.0
+
+
+def same_person(a: str, b: str) -> bool:
+    """"Asha Sample" and "SAMPLE ASHA RAVI" are the same person."""
+    return _closeness(a, b) > 0
+
+
+def card_of(name: str, people: List[Dict[str, Any]], key: str = "director") -> Optional[Dict[str, Any]]:
+    """Whoever on this list is closest to the name, or nobody."""
+    score, found = max(((_closeness(name, p.get(key) or ""), p) for p in people), key=lambda x: x[0], default=(0.0, None))
+    return found if score else None
+
+
+def address_of(name: str, people: List[Dict[str, Any]], key: str = "name") -> str:
+    """The home address of that person."""
+    found = card_of(name, [p for p in people if p.get("address")], key)
+    return found["address"] if found else ""
+
+
+def card_names(directors: List[str], holders: List[str]) -> List[str]:
+    """Whose cards may be among the KYC files: the directors, then the shareholders who are not directors."""
+    names: List[str] = []
+    for name in [*directors, *holders]:
+        if name and not any(name.lower() == n.lower() or same_person(name, n) for n in names):
+            names.append(name)
+    return names
+
+
+def add_cards(result: Dict[str, Any], cards: Dict[str, Any], learned: Optional[Dict[str, Any]] = None) -> None:
+    """The KYC reading joins the review: known misreadings put right, and a shareholder who is also a director gets
+    the home address for the list of shareholders."""
+    words = (learned or {}).get("words") or {}
+    for person in cards.get("people", []):
+        person["address"] = learn.mend_words(person["address"], words)
+        person["address_read"] = person["address"]
+    result["kyc"] = cards
+    for holder in result["shareholders"]:
+        if not holder.get("address"):
+            holder["address"] = address_of(holder["name"], cards.get("people", []), "director")
 
 
 # ── the client record ─────────────────────────────────────────────────────────

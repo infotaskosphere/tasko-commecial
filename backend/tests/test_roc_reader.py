@@ -159,8 +159,52 @@ def test_the_same_file_in_two_boxes_is_read_once(monkeypatch):
     from backend import roc_reader as rr
     seen = {}
     monkeypatch.setattr(rr, "_in_own_process", lambda job, work: seen.update(work) or {})
-    rr._read({}, {"audit": ("a.pdf", b"one"), "financials": ("b.pdf", b"one"), "certificate": ("c.pdf", b"two")})
-    assert [k for k, _ in seen["pdfs"]] == ["certificate", "audit"]
+    rr._read({}, {"audit": [("a.pdf", b"one"), ("a again.pdf", b"one"), ("a2.pdf", b"three")],
+                  "financials": [("b.pdf", b"one")], "certificate": [("c.pdf", b"two")]})
+    assert seen["pdfs"] == [("certificate", b"two"), ("audit", b"one"), ("audit", b"three")]
+
+
+def test_several_files_on_one_card_are_read_as_one(monkeypatch):
+    import io
+    from pypdf import PdfReader
+    from reportlab.pdfgen import canvas
+    from backend import roc_reader as rr
+
+    def pdf(text, pages):
+        out = io.BytesIO()
+        page = canvas.Canvas(out)
+        for n in range(pages):
+            for i, words in enumerate(["INDEPENDENT AUDITOR'S REPORT", "To the Members of SAMPLE TRADERS PRIVATE LIMITED",
+                                       f"{text} page {n + 1} of the statements for the year ended 31st March 2026"]):
+                page.drawString(40, 780 - 20 * i, words)
+            page.showPage()
+        page.save()
+        return out.getvalue()
+
+    result = rr._in_own_process({}, {"pdfs": [("audit", pdf("First", 2)), ("audit", pdf("Second", 1))],
+                                     "master": {}, "holders": []})
+    assert result["files"]["audit"] == {"pages": 3, "scanned": 0, "turned": 0, "parts": [2, 1]}
+
+    rows = {"one": [{"name": "ASHA SAMPLE", "shares_held": 10, "address": "", "folio_no": "1"}],
+            "two": [{"name": "Asha Sample", "shares_held": 10, "address": "1 Sample Road", "folio_no": ""},
+                    {"name": "RAVI SAMPLE", "shares_held": 5, "address": "", "folio_no": "2"}]}
+    monkeypatch.setattr(rr, "_shareholder_rows", lambda name, raw: rows[name])
+    merged = rr._merged_holders([("one", b""), ("two", b"")])
+    assert [(r["address"], r["folio_no"]) for r in merged] == [("1 Sample Road", "1"), ("", "2")]
+    monkeypatch.setattr(rr.roc_sphere, "extract_mca_master_data", lambda name, raw: {
+        "one": {"cin": "A", "email": "", "directors": [{"din": "01", "name": "Asha"}]},
+        "two": {"cin": "B", "email": "a@sample.test", "directors": [{"din": "01", "name": "ASHA"}, {"din": "02", "name": "Ravi"}]}}[name])
+    master = rr._merged_master([("one", b""), ("two", b"")])
+    assert (master["cin"], master["email"], [d["din"] for d in master["directors"]]) == ("A", "a@sample.test", ["01", "02"])
+
+
+def test_each_person_gets_the_card_closest_to_the_name():
+    from backend import roc_reader_review as review_of
+    people = [{"director": "Asha Ravi Sample", "address": "1 Sample Road"},
+              {"director": "Meena Ravi Sample", "address": "2 Sample Road"}]
+    assert review_of.address_of("SAMPLE MEENA RAVI", people, "director") == "2 Sample Road"
+    assert review_of.address_of("Kiran Other", people, "director") == ""
+    assert review_of.card_names(["Asha Sample"], ["SAMPLE ASHA", "Kiran Other"]) == ["Asha Sample", "Kiran Other"]
 
 
 def test_the_reading_runs_in_its_own_process_and_reports_progress():
@@ -233,3 +277,30 @@ def test_related_party_transactions_are_read_from_the_note():
         "Asha Sample 8.00 8.50")])
     assert [(r["party"], r["nature"], r["amount"]) for r in found] == [
         ("Asha Sample", "Rent paid", 1.2), ("Ravi Sample", "Borrowing taken during the year", 3.1)]
+
+
+def test_kyc_cards_can_be_added_on_their_own(monkeypatch):
+    import asyncio
+    import io
+    from fastapi import HTTPException, UploadFile
+    from backend import roc_reader as rr
+
+    started = []
+
+    class Companies:
+        async def find_one(self, query):
+            return {"id": query["id"]}
+
+    monkeypatch.setattr(rr.roc_sphere, "COMPANIES", Companies())
+    monkeypatch.setattr(rr, "_begin", lambda user, company, uploads, cards: started.append((uploads, cards)) or {"job_id": "j"})
+    card = lambda: [UploadFile(io.BytesIO(b"card"), filename="aadhaar.png")]
+    send = lambda **over: asyncio.run(rr.start("c1", **{**dict(master=None, certificate=None, audit=None, financials=None,
+                                                             shareholders=None, kyc=card(), names="[]", user=None), **over}))
+    send(names='["ASHA SAMPLE", "MEENA SHAH"]')
+    assert started[0][0] == {"cards_for": ["ASHA SAMPLE", "MEENA SHAH"]} and len(started[0][1]) == 1
+    for refused in (dict(), dict(names='["ASHA SAMPLE"]', kyc=None)):
+        try:
+            send(**refused)
+            raise AssertionError("accepted")
+        except HTTPException as e:
+            assert e.status_code == 400

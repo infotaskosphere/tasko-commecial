@@ -73,6 +73,12 @@ MODULE_HIERARCHY = {
             {"flag": "can_manage_tm_agents", "label": "Trademark Sphere — Agent codes and syncs",
              "actions": ["create", "edit", "delete"], "included": True, "default_off": True},
             {"flag": "can_view_roc_sphere", "label": "ROC Sphere", "actions": ["view", "create", "edit", "delete", "export", "print"]},
+            # ROC Sphere's three annual compliance parts. They come with ROC Sphere ("parent") and follow it for a
+            # user until an admin unticks one.
+            *({"flag": flag, "label": f"ROC Sphere — {label}", "actions": ["view", "edit", "export", "print"],
+               "included": True, "parent": "can_view_roc_sphere"} for flag, label in (
+                ("can_view_roc_pvt", "Pvt | Public Ltd Annual Compliance"),
+                ("can_view_roc_s8", "Section 8 Annual Compliance"), ("can_view_roc_llp", "LLP Compliance"))),
             {"flag": "can_view_mis_report", "label": "MIS Report", "actions": ["view", "create", "edit", "delete", "export", "print"]},
             {"flag": "can_view_salary_slips", "label": "Salary Slip Generator", "actions": ["view", "create", "edit", "delete", "export", "print"]},
         ],
@@ -166,7 +172,9 @@ LEGACY_PAGE_SELECTION_ALIASES = {
 
 # Pages that used to share another page's permission and are now listed on their own.
 # Until an admin saves the Permission Matrix for a user, the new flag follows the old one (value never set = inherit).
-INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents", "can_view_document_checklist": "can_view_quotations"}
+INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents", "can_view_document_checklist": "can_view_quotations",
+                              "can_view_roc_pvt": "can_view_roc_sphere", "can_view_roc_s8": "can_view_roc_sphere",
+                              "can_view_roc_llp": "can_view_roc_sphere"}
 # Licences saved before such a page existed keep it when they had the page it came from.
 # A licence saved after (marked with SPLIT_PAGE_MARKER) chooses the page explicitly.
 SPLIT_OUT_LICENSE_PAGES = {"records": {"can_view_documents_depot": "can_view_documents"}, "proposals": {"can_view_document_checklist": "can_view_quotations"}}
@@ -180,6 +188,18 @@ INCLUDED_PAGE_FLAGS = {
     module_id: tuple(page["flag"] for page in module.get("pages", []) if page.get("included"))
     for module_id, module in MODULE_HIERARCHY.items()
 }
+# An included page that belongs to one licensed page comes only with that page.
+INCLUDED_PAGE_PARENTS = {page["flag"]: page["parent"] for module in MODULE_HIERARCHY.values()
+                         for page in module.get("pages", []) if page.get("parent")}
+
+
+def follow_parents(permissions) -> dict:
+    """A copy in which a part nobody has ticked or unticked has its page's value."""
+    out = dict(permissions or {})
+    for part, page_flag in INCLUDED_PAGE_PARENTS.items():
+        if out.get(part) is None and page_flag in out:
+            out[part] = out[page_flag]
+    return out
 
 LEGACY_HIDDEN_LICENSE_FLAGS = {
     "taskosphere": {"can_reset_client_passwords", "can_view_staff_activity", "can_view_reports", "can_download_reports", "can_view_audit_logs"},

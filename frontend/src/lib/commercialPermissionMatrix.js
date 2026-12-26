@@ -123,7 +123,7 @@ export function normalizeModules(user) {
   return result;
 }
 
-export const INHERITED_PERMISSION_FLAGS = Object.freeze({ can_view_documents_depot: "can_view_documents", can_view_document_checklist: "can_view_quotations" });
+export const INHERITED_PERMISSION_FLAGS = Object.freeze({ can_view_documents_depot: "can_view_documents", can_view_document_checklist: "can_view_quotations", can_view_roc_pvt: "can_view_roc_sphere", can_view_roc_s8: "can_view_roc_sphere", can_view_roc_llp: "can_view_roc_sphere" });
 
 const DASHBOARD_FLAG_BY_MODULE = Object.freeze({ core: "can_access_admin", taskosphere: "can_view_dashboard", finix: "can_view_finix_dashboard", compliance: "can_view_compliance_dashboard", records: "can_view_records_dashboard", proposals: "can_view_proposals_dashboard", people_matrix: "can_view_people_matrix_dashboard", engagex: "can_view_engagex_dashboard", meetrix: "can_view_meetrix" });
 const ALL_PAGE_FLAGS_BY_MODULE = Object.freeze({
