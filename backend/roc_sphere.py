@@ -1167,6 +1167,33 @@ async def update_company(company_id: str, payload: RocCompanyIn, current_user: U
     return merged
 
 
+def _merge_contacts(saved: Optional[list], people: list, designation: str) -> list:
+    """The client's contact persons plus anyone ROC Sphere knows about.
+
+    Nobody is removed and nothing already saved is replaced: a person is matched
+    by DIN, or by name when a DIN is missing on either side, and only their
+    blank details are filled.
+    """
+    def din(p): return str(p.get("din") or "").strip().lstrip("0")
+    def name(p): return re.sub(r"[^a-z]", "", str(p.get("name") or "").lower())
+
+    contacts = [dict(p) for p in (saved or []) if p]
+    for person in people:
+        if not person or not person.get("name"):
+            continue
+        match = next((c for c in contacts if din(c) and din(c) == din(person)), None) or next(
+            (c for c in contacts
+             if name(c) == name(person) and not (din(c) and din(person))), None)
+        if match is None:
+            match = {}
+            contacts.append(match)
+        for key in ("name", "designation", "din", "pan", "email", "phone"):
+            value = person.get(key) or (designation if key == "designation" else None)
+            if value and not match.get(key):
+                match[key] = value
+    return contacts
+
+
 async def _sync_company_to_client(company: Dict[str, Any]) -> None:
     """Keep the linked Client as the searchable source of truth as well.
 
@@ -1179,24 +1206,22 @@ async def _sync_company_to_client(company: Dict[str, Any]) -> None:
         return
     is_llp = company.get("category") == "llp"
     people = (company.get("designated_partners") or []) + (company.get("partners") or []) if is_llp else (company.get("directors") or [])
-    contacts = []
-    for person in people:
-        if not person or not person.get("name"):
-            continue
-        contacts.append({
-            "name": person.get("name"),
-            "designation": person.get("designation") or ("Designated Partner" if is_llp else "Director"),
-            "din": person.get("din"),
-            "pan": person.get("pan"),
-            "email": person.get("email"),
-            "phone": person.get("phone"),
-        })
+    client = await CLIENTS.find_one({"id": client_id}, {"_id": 0, "contact_persons": 1}) or {}
+    contacts = _merge_contacts(client.get("contact_persons"), people, "Designated Partner" if is_llp else "Director")
+    # The client record is shared with the rest of the app: a detail ROC Sphere
+    # does not have must never blank the one already saved there.
     update = {
         "company_name": company.get("company_name"),
         "pan": company.get("pan"),
         "date_of_incorporation": company.get("date_of_incorporation"),
         "address": company.get("registered_office_address"),
-        "contact_persons": contacts,
+        "llpin" if is_llp else "cin": company.get("cin"),
+    }
+    update = {key: value for key, value in update.items() if value not in (None, "")}
+    if contacts:
+        update["contact_persons"] = contacts
+    # ROC Sphere's own copies, which only this function writes.
+    update.update({
         "roc_directors": company.get("directors") or [],
         "roc_designated_partners": company.get("designated_partners") or [],
         "roc_partners": company.get("partners") or [],
@@ -1205,11 +1230,7 @@ async def _sync_company_to_client(company: Dict[str, Any]) -> None:
         "roc_mgt_shareholder_data": company.get("mgt_shareholder_data") or {},
         "roc_form_uploads": company.get("roc_form_uploads") or [],
         "roc_dpt3_data": company.get("dpt3_data") or {},
-    }
-    if is_llp:
-        update["llpin"] = company.get("cin")
-    else:
-        update["cin"] = company.get("cin")
+    })
     await CLIENTS.update_one({"id": client_id}, {"$set": update})
 
 
