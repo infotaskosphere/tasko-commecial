@@ -21,7 +21,7 @@ const TABS = [
 ];
 const CRORE = 10000000;
 
-export default function DocumentsStep({ company, companies, form, setForm, catalog, edited, isDark }) {
+export default function DocumentsStep({ company, companies, form, setForm, catalog, edited, onTouch, isDark }) {
   const s = styles(isDark);
   const [tab, setTab] = useState('adt');
   const [appointing, setAppointing] = useState(true);
@@ -126,7 +126,11 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
       <div className="space-y-2 pb-6">
         {popup}
         <button type="button" className={s.btn} onClick={() => setEditing(false)}><ChevronLeft className="w-3.5 h-3.5" />Back to {spec.label}</button>
-        <WordEditor ref={editor} docs={docs} initialEdited={edited.current} onEditedChange={(m) => { edited.current = { ...edited.current, ...m }; }} options={options} onOptions={setOptions}
+        <WordEditor ref={editor} docs={docs} initialEdited={edited.current} onEditedChange={(m) => {
+          const changed = Object.entries(m).some(([k, v]) => edited.current[k] !== v);
+          edited.current = { ...edited.current, ...m };
+          if (changed) onTouch();
+        }} options={options} onOptions={setOptions}
           actions={<>
             <button type="button" className={s.btn} onClick={() => print(docs)}><Printer className="w-3.5 h-3.5" />Print all</button>
             <button type="button" className={s.btn} disabled={!!busy} onClick={() => exportAs('pdf', docs)}><FileText className="w-3.5 h-3.5" />PDF</button>
@@ -174,7 +178,7 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
           {current && edited.current[current.key] !== undefined && (
             <div className="flex flex-wrap items-center gap-2 border-b border-amber-300 bg-amber-50 text-amber-900 px-3 py-1.5 text-[12px]">
               <span className="mr-auto">You edited this page by hand, so changes on the right don’t show on it.</span>
-              <button type="button" className="font-semibold underline" onClick={() => { delete edited.current[current.key]; redraw((n) => n + 1); }}>Use the details again</button>
+              <button type="button" className="font-semibold underline" onClick={() => { delete edited.current[current.key]; redraw((n) => n + 1); onTouch(); }}>Use the details again</button>
             </div>
           )}
           {error && <div role="alert" className="border-b border-red-300 bg-red-50 text-red-800 px-3 py-1.5 text-[12px]">{error}</div>}
@@ -188,7 +192,7 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
         <div className={`min-h-0 overflow-auto border p-2 space-y-2 ${s.card}`}>
           {missing.length > 0 && note(`Still needed: ${missing.join('; ')}.`)}
           {warnings.map((w) => <React.Fragment key={w}>{note(w)}</React.Fragment>)}
-          <SidePanel tab={tab} form={form} setForm={setForm} company={company} companies={companies} annual={annual} small={small} setKind={setKind}
+          <SidePanel tab={tab} form={form} setForm={(f) => { onTouch(); setForm(f); }} company={company} companies={companies} annual={annual} small={small} setKind={setKind}
             appointing={appointing} setAppointing={setAppointing} onChecks={() => setChecks(true)} isDark={isDark} />
         </div>
       </div>

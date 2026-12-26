@@ -1,0 +1,77 @@
+"""The details typed for a company's annual papers, kept so a reload does not lose them (ROC Sphere).
+
+One small draft per company, year and kind, shared by the firm. A save is refused when someone else has
+saved since the page loaded it, so newer work is never overwritten. Capped in size and number.
+Plain JSON over /api/roc-sphere/drafts.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Dict
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from pydantic import BaseModel, Field
+
+from backend import roc_sphere
+from backend.dependencies import check_module_permission, db
+from backend.models import User
+from backend.roc_compliance import ComplianceIn
+
+router = APIRouter(prefix="/roc-sphere/drafts", tags=["ROC drafts"])
+VIEW = check_module_permission("roc_sphere", "view")
+IST = ZoneInfo("Asia/Kolkata")
+MAX_BYTES = 80_000                             # one draft
+KEEP = 600                                     # about 48 MB at the very most; a usual draft is under 10 KB
+ENTITY = Path(..., pattern="^(pvt|llp)$")
+FY = Path(..., ge=2000, le=2100)
+
+
+class DraftIn(BaseModel):
+    form: ComplianceIn
+    edited: Dict[str, str] = Field(default_factory=dict)      # pages changed by hand
+    base: str = ""                                            # saved_at of the draft this one started from
+
+
+async def _key(company_id: str, entity: str, fy: int) -> dict:
+    if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
+        raise HTTPException(404, "Company not found")
+    return {"roc_company_id": company_id, "entity": entity, "fy": fy}
+
+
+def _public(row: dict) -> dict:
+    return {k: row.get(k) for k in ("form", "edited", "saved_at", "saved_by")}
+
+
+@router.get("/{company_id}/{entity}/{fy}")
+async def read(company_id: str, entity: str = ENTITY, fy: int = FY, user: User = Depends(VIEW)):
+    row = await db.roc_drafts.find_one(await _key(company_id, entity, fy), {"_id": 0})
+    return {"draft": _public(row) if row else None}
+
+
+@router.put("/{company_id}/{entity}/{fy}")
+async def save(body: DraftIn, company_id: str, entity: str = ENTITY, fy: int = FY, user: User = Depends(VIEW)):
+    key = await _key(company_id, entity, fy)
+    old = await db.roc_drafts.find_one(key, {"_id": 0, "saved_at": 1, "saved_by": 1})
+    if old and old.get("saved_at") != body.base:
+        raise HTTPException(409, f"{old.get('saved_by') or 'Someone'} saved newer details for this company.")
+    form, edited, left_out = body.form.model_dump(), body.edited, False
+    if len(json.dumps([form, edited])) > MAX_BYTES:
+        edited, left_out = {}, True                           # the details matter more than the hand edits
+    if len(json.dumps(form)) > MAX_BYTES:
+        raise HTTPException(422, "These details are too large to save.")
+    saved_at = datetime.now(IST).isoformat(timespec="microseconds")
+    await db.roc_drafts.update_one(key, {"$set": {**key, "form": form, "edited": edited, "saved_at": saved_at,
+                                                  "saved_by": " ".join(str(user.full_name or "").split())[:80]}}, upsert=True)
+    if not old and await db.roc_drafts.count_documents({}) > KEEP:
+        oldest = await db.roc_drafts.find({}, {"_id": 0}).sort("saved_at", 1).limit(20).to_list(20)
+        for row in oldest:
+            await db.roc_drafts.delete_one({k: row[k] for k in ("roc_company_id", "entity", "fy")})
+    return {"saved_at": saved_at, "pages_left_out": left_out}
+
+
+@router.delete("/{company_id}/{entity}/{fy}")
+async def clear(company_id: str, entity: str = ENTITY, fy: int = FY, user: User = Depends(VIEW)):
+    await db.roc_drafts.delete_one(await _key(company_id, entity, fy))
+    return {"ok": True}

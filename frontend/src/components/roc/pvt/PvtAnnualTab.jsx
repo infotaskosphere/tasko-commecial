@@ -10,6 +10,7 @@ import CheckStep, { DirectoryStep } from './CheckStep';
 import DoubtPopup from './DoubtPopup';
 import DocumentsStep from './DocumentsStep';
 import { NO_DATES } from './DateFields';
+import useRocDraft, { DraftNote } from '../useRocDraft';
 import { NAVY, styles } from './ui';
 
 const READER = '/roc-sphere/reader';
@@ -46,6 +47,18 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
 
   const mine = useMemo(() => companies.filter((c) => belongs('pvt', c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies]);
   const company = companies.find((c) => String(c.id) === companyId);
+
+  const draft = useRocDraft({
+    entity: 'pvt', companyId, fy, form: state.form, edited,
+    onRestore: (d) => {
+      edited.current = { ...d.edited };
+      setState((x) => ({ ...x, step: 3, form: d.form }));
+    },
+  });
+  const startAgain = async () => {
+    if (!window.confirm('Remove the saved details for this company and year?')) return;
+    try { await draft.startAgain(); choose(companyId); } catch (e) { toast.error(errMsg(e, 'Could not remove the saved details.')); }
+  };
 
   const choose = (id) => {
     poll.current += 1;
@@ -115,6 +128,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
     try {
       const { data } = await api.post(`${READER}/jobs/${state.jobId}/approve`, approval({ update_client: update }), { _silent: true });
       const p = data.prefill;
+      draft.touch();
       patch({
         step: 3,
         form: baseForm({
@@ -168,6 +182,8 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
         </ol>
       </div>
 
+      {company && <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} />}
+
       {(state.step === 1 || !company) && (
         <UploadStep files={state.files} isDark={isDark} disabled={!company} reading={reading} progress={progress} error={error}
           onFile={(k, f) => patch({ files: { ...state.files, [k]: f } })} onRead={read}
@@ -184,7 +200,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
       )}
       {company && state.step === 3 && state.form && (
         <DocumentsStep company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
-          catalog={config?.documents || []} edited={edited} isDark={isDark} />
+          catalog={config?.documents || []} edited={edited} onTouch={draft.touch} isDark={isDark} />
       )}
 
       {asking !== null && review && (

@@ -12,6 +12,7 @@ import NewClientButton from './NewClientButton';
 const BASE = '/roc-sphere/compliance';
 const NAVY = '#0D3B66';
 import ProofPopup from './pvt/ProofPopup';
+import useRocDraft, { DraftNote } from './useRocDraft';
 
 export const AUDITOR = { name: '', title: 'CHARTERED ACCOUNTANT', mem_no: '', address: '', proceedings: '' };
 export const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '' };
@@ -115,10 +116,19 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
   }, [form]);
 
   const mine = useMemo(() => companies.filter((c) => belongs(entity, c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies, entity]);
-  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
-  const setRow = (key, i, patch) => setForm((f) => ({ ...f, [key]: f[key].map((r, k) => (k === i ? (typeof r === 'string' ? patch : { ...r, ...patch }) : r)) }));
-  const addRow = (key, row) => setForm((f) => ({ ...f, [key]: [...f[key], row] }));
-  const dropRow = (key, i) => setForm((f) => ({ ...f, [key]: f[key].filter((_, k) => k !== i) }));
+  const draft = useRocDraft({
+    entity, companyId, fy: form.fy_start, form, edited,
+    onRestore: (d) => {
+      edited.current = { ...d.edited };
+      setForm((f) => ({ ...f, ...d.form, documents: d.form.documents?.length ? d.form.documents : f.documents }));
+    },
+  });
+  // every change made by a person goes through these, so it is saved
+  const change = (next) => { draft.touch(); setForm(next); };
+  const set = (patch) => change((f) => ({ ...f, ...patch }));
+  const setRow = (key, i, patch) => change((f) => ({ ...f, [key]: f[key].map((r, k) => (k === i ? (typeof r === 'string' ? patch : { ...r, ...patch }) : r)) }));
+  const addRow = (key, row) => change((f) => ({ ...f, [key]: [...f[key], row] }));
+  const dropRow = (key, i) => change((f) => ({ ...f, [key]: f[key].filter((_, k) => k !== i) }));
 
   const pick = async (id, added) => {
     setCompanyId(id);
@@ -128,7 +138,8 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
     Object.keys(edited.current).forEach((k) => delete edited.current[k]);
     setDocs([]);
     const patch = fromCompany(entity, c);
-    set(patch);
+    // filled from Clients, nothing typed yet; nothing typed for the previous company is carried over
+    setForm((f) => ({ ...emptyForm(entity), fy_start: f.fy_start, documents: f.documents, auditor: f.auditor, report_date: f.report_date, ...patch }));
     if (c.client_id && (!patch.email || !patch.office)) {
       try {
         const { data } = await api.get(`/clients/${c.client_id}`, { _silent: true });
@@ -136,6 +147,14 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
       } catch { /* this login may not open Clients; the details can be typed */ }
     }
     toast.success(`Filled from ${c.company_name}. Please check the details.`);
+  };
+
+  const startAgain = async () => {
+    if (!window.confirm('Remove the saved details for this company and year?')) return;
+    try {
+      await draft.startAgain();
+      pick(companyId);
+    } catch (e) { toast.error(errMsg(e, 'Could not remove the saved details.')); }
   };
 
   const saveAuditor = async () => {
@@ -354,7 +373,11 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
       <div className="space-y-2 pb-6" data-testid={`roc-annual-${entity}`}>
         {popup}
         <div><button type="button" className={btn} onClick={() => setEditing(false)}><ChevronLeft className="w-3.5 h-3.5" />Back to details and preview</button></div>
-        <WordEditor ref={editorRef} docs={docs} initialEdited={edited.current} onEditedChange={(m) => { edited.current = { ...m }; }}
+        <WordEditor ref={editorRef} docs={docs} initialEdited={edited.current} onEditedChange={(m) => {
+            const changed = Object.entries(m).some(([k, v]) => edited.current[k] !== v);
+            edited.current = { ...m };
+            if (changed) draft.touch();
+          }}
           options={options} onOptions={setOptions} actions={actions} />
       </div>
     );
@@ -364,6 +387,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
     <div className="space-y-2" data-testid={`roc-annual-${entity}`}>
       {popup}
       {picker}
+      {companyId && <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} />}
       <div className="grid gap-2 lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] lg:h-[calc(100vh-256px)] lg:min-h-[460px]">
         {/* details, one step at a time */}
         <div className={`flex flex-col min-h-0 border ${card}`}>
