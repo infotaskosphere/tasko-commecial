@@ -1,0 +1,357 @@
+"""Puts the year's papers side by side: one value per detail, what is doubtful about it, and what the client record
+would gain. No web or database code here.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import re
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional
+
+from backend import roc_reader_parse as parse
+from backend.roc_reader_parse import CIN_RE, PAN_RE, SURE, TAN_RE, Found
+
+FILE_LABELS = {"master": "Master data", "certificate": "Certificate", "audit": "Audit report",
+               "financials": "Financial statements", "shareholders": "Shareholder list"}
+
+# key, label, group, needed
+FIELDS = [
+    ("company_name", "Company name", "company", True), ("cin", "CIN", "company", True),
+    ("pan", "PAN", "company", False), ("tan", "TAN", "company", False),
+    ("date_of_incorporation", "Date of incorporation", "company", False),
+    ("registered_office_address", "Registered office", "company", True), ("email", "Email", "company", False),
+    ("authorized_capital", "Authorised capital", "company", False),
+    ("paid_up_capital", "Paid-up capital", "company", False),
+    ("auditor_name", "Auditor", "auditor", True), ("auditor_role", "Auditor is", "auditor", False),
+    ("firm_name", "Firm", "auditor", False), ("frn", "Firm registration no. (FRN)", "auditor", False),
+    ("membership_no", "Membership no.", "auditor", True), ("udin", "UDIN", "auditor", False),
+    ("signed_on", "Report signed on", "auditor", False), ("place", "Place", "auditor", False),
+    ("opinion", "Opinion", "auditor", False),
+]
+MONEY_FIELDS = {"authorized_capital", "paid_up_capital"}
+FIGURE_ROWS = [("revenue", "Revenue from operations"), ("other_income", "Other income"),
+               ("total_income", "Total income"), ("total_expenses", "Total expenses"),
+               ("exceptional", "Exceptional items"), ("prior_period", "Prior period items"),
+               ("profit_before_tax", "Profit before tax"), ("current_tax", "Current tax"),
+               ("deferred_tax", "Deferred tax"), ("profit_after_tax", "Profit after tax")]
+BALANCE_ROWS = [(k, k.replace("_", " ").capitalize()) for k in parse.LIABILITIES + parse.ASSETS]
+# the figures that go into the papers: a doubtful one of these is always asked about
+USED_ROWS = {"share_capital", "revenue", "other_income", "total_expenses", "exceptional", "prior_period",
+             "current_tax", "deferred_tax", "profit_before_tax", "profit_after_tax"}
+FORMATS = {"cin": CIN_RE, "pan": PAN_RE, "tan": TAN_RE, "udin": re.compile(r"\d{8}[A-Z0-9]{10}"),
+           "frn": re.compile(r"\d{6,7}[A-Z]"), "membership_no": re.compile(r"\d{6}")}
+
+
+def _iso(value: Any) -> str:
+    text = str(value or "").strip()[:10]
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
+
+
+def _key_text(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def _crop(raw: bytes, page: parse.Page, box) -> Optional[str]:
+    """The line in question, cut out of the page, as a PNG."""
+    try:
+        image = parse.render_page(raw, page.number, page.turned).convert("RGB")
+        from PIL import ImageDraw
+        left, top, right, bottom = box
+        pad = 46
+        ImageDraw.Draw(image).rectangle((left - 5, top - 5, right + 5, bottom + 5), outline=(220, 38, 38), width=3)
+        piece = image.crop((max(0, left - pad), max(0, top - pad),
+                            min(image.width, right + pad), min(image.height, bottom + pad)))
+        if piece.width > 1100:
+            piece = piece.resize((1100, max(1, piece.height * 1100 // piece.width)))
+        out = io.BytesIO()
+        piece.save(out, "PNG")
+        return base64.b64encode(out.getvalue()).decode()
+    except Exception:                      # the question is still asked, only without the picture
+        parse.logger.warning("roc reader: could not cut page %s", page.number, exc_info=True)
+        return None
+
+
+def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
+                 shareholders: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """`files`: kind -> {"raw": bytes, "pages": [Page]} for the PDFs. `master`: the MCA master data as read."""
+    certificate = parse.parse_certificate(files["certificate"]["pages"]) if "certificate" in files else {}
+    audit_pages = files.get("audit", {}).get("pages", [])
+    audit = parse.parse_audit_report(audit_pages) if audit_pages else {}
+    fin_kind = "financials" if "financials" in files else "audit"
+    fin_pages = files.get(fin_kind, {}).get("pages", [])
+    fin = parse.parse_financials(fin_pages) if fin_pages else {"rows": {}, "totals": [], "unit": 1,
+                                                                "unit_name": "Rupees", "columns": 1,
+                                                                "has_statements": False}
+    holdings = parse.parse_holdings(fin_pages) if fin_pages else []
+    extra = parse.parse_audit_report(fin_pages) if "financials" in files else {}
+
+    def scanned(kind: str, number: int) -> bool:
+        pages = files.get(kind, {}).get("pages", [])
+        return 0 < number <= len(pages) and pages[number - 1].scanned
+
+    fields: Dict[str, Dict[str, Any]] = {}
+    doubts: List[Dict[str, Any]] = []
+    checks: List[Dict[str, str]] = []
+
+    def doubt(key: str, label: str, reason: str, options: List[Dict[str, Any]], found: Optional[Found] = None,
+              kind: str = "", money: bool = False):
+        existing = next((d for d in doubts if d["key"] == key), None)
+        if existing:
+            existing["reason"] += " " + reason
+            seen = {str(o["value"]) for o in existing["options"]}
+            existing["options"] += [o for o in options if str(o["value"]) not in seen]
+            return
+        item = {"key": key, "label": label, "reason": reason, "options": options, "money": money,
+                "page": None, "file": "", "file_kind": kind, "crop": None}
+        if found is not None and found.page and kind in files:
+            item.update(page=found.page, file=FILE_LABELS[kind])
+            if found.box:
+                item["crop"] = _crop(files[kind]["raw"], files[kind]["pages"][found.page - 1], found.box)
+        doubts.append(item)
+
+    def offer(kind: str, source: Dict[str, Any], key: str) -> Optional[tuple]:
+        got = source.get(key)
+        if isinstance(got, Found):
+            return (got.value, kind, got)
+        return (got, kind, None) if got not in (None, "", 0) else None
+
+    for key, label, group, needed in FIELDS:
+        candidates = []
+        order = [("master", master), ("certificate", certificate), ("audit", audit), ("financials", extra)]
+        if key in ("pan", "tan", "date_of_incorporation"):
+            order = [("certificate", certificate), ("master", master), ("audit", audit), ("financials", extra)]
+        for kind, source in order:
+            got = offer(kind, source, key)
+            if got:
+                candidates.append(got)
+        if key == "paid_up_capital" and "share_capital" in fin["rows"]:
+            row = fin["rows"]["share_capital"]["current"]
+            candidates.append((row.value * fin["unit"], fin_kind, row))
+        if not candidates:
+            fields[key] = {"label": label, "group": group, "value": "", "sources": [], "sure": not needed}
+            if needed and (audit_pages or group != "auditor"):
+                doubt(key, label, "This could not be found in your files. Please type it.", [])
+            continue
+        value, kind, found = candidates[0]
+        if key == "date_of_incorporation":
+            value = _iso(value) or value
+        sources = []
+        for other, other_kind, other_found in candidates:
+            name = FILE_LABELS[other_kind] + (f" p.{other_found.page}" if other_found and other_found.page else "")
+            if name not in sources:
+                sources.append(name)
+        fields[key] = {"label": label, "group": group, "value": value, "sources": sources, "sure": True}
+
+        money = key in MONEY_FIELDS
+        low = found is not None and scanned(kind, found.page) and found.conf < SURE
+        options = [{"value": value, "why": f"as read from the {FILE_LABELS[kind].lower()}"}]
+        # documents that disagree
+        same = (lambda v: _iso(v)) if key == "date_of_incorporation" else _key_text
+        for other, other_kind, other_found in candidates[1:]:
+            different = abs(float(other) - float(value)) > 1 if money else same(other) != same(value)
+            if different and key in ("cin", "company_name", "date_of_incorporation", "paid_up_capital", "pan", "udin", "frn"):
+                options.append({"value": _iso(other) or other if key == "date_of_incorporation" else other,
+                                "why": f"as read from the {FILE_LABELS[other_kind].lower()}"})
+                doubt(key, label, f"The {FILE_LABELS[kind].lower()} and the {FILE_LABELS[other_kind].lower()} "
+                                  "do not agree.", options, other_found or found,
+                      other_kind if other_found else kind, money)
+                fields[key]["sure"] = False
+        if low:
+            doubt(key, label, "The print here is faint or covered, so the reading is not certain.", options, found, kind, money)
+            fields[key]["sure"] = False
+        if found is not None and found.note.startswith("Also printed as"):
+            others = [x.strip() for x in found.note[len("Also printed as "):].split(",")]
+            doubt(key, label, f"The document prints it in more than one way ({found.note.lower()}).",
+                  options + [{"value": x, "why": "also printed in the document"} for x in others], found, kind)
+            fields[key]["sure"] = False
+        if key in FORMATS and not FORMATS[key].fullmatch(str(value)):
+            doubt(key, label, "This is not in the usual format.", options, found, kind)
+            fields[key]["sure"] = False
+
+    value = lambda k: fields.get(k, {}).get("value") or ""
+    # a UDIN carries the signing member's number in digits 3 to 8
+    udin, member = str(value("udin")), str(value("membership_no"))
+    if len(udin) == 18 and member and udin[2:8] != member:
+        found = audit.get("membership_no")
+        doubt("membership_no", "Membership no.",
+              f"The UDIN belongs to member {udin[2:8]}, but {member} is printed beside the signature.",
+              [{"value": member, "why": "as printed"}, {"value": udin[2:8], "why": "from the UDIN"}], found, "audit")
+        fields["membership_no"]["sure"] = False
+    # the CIN carries the year of incorporation
+    cin, born = str(value("cin")), _iso(value("date_of_incorporation"))
+    if len(cin) == 21 and born and cin[8:12] != born[:4]:
+        checks.append({"level": "red", "title": "Date of incorporation and CIN disagree.",
+                       "text": f"The CIN shows {cin[8:12]}; the date read is {born[8:]}/{born[5:7]}/{born[:4]}."})
+    notes = " ".join(p.text for p in fin_pages)
+    m = re.search(r"incorporated[^.]{0,120}?\bon\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4})", re.sub(r"\s+", " ", notes), re.I)
+    if m and len(cin) == 21 and _iso(m[1]) and _iso(m[1])[:4] != cin[8:12]:
+        checks.append({"level": "red", "title": "Notes to accounts: incorporation date looks wrong.",
+                       "text": f"The notes say {m[1]}, but the CIN shows {cin[8:12]}. Ask the auditor before filing."})
+
+    # ── figures ──
+    def rows_of(names) -> List[Dict[str, Any]]:
+        out = []
+        for key, label in names:
+            row = fin["rows"].get(key)
+            if not row:
+                continue
+            current, previous = row["current"], row.get("previous")
+            unsure = scanned(fin_kind, current.page) and current.conf < SURE
+            # a dash is often scored low; when the statement adds up, the nil is confirmed
+            if unsure and current.value == 0 and proved:
+                unsure = False
+            out.append({"key": key, "label": label, "current": current.value,
+                        "previous": previous.value if previous else None, "page": current.page, "sure": not unsure})
+            if unsure and key in USED_ROWS:
+                doubt(f"row:{key}", label, "The print here is faint or covered, so the reading is not certain.",
+                      [{"value": current.value, "why": "as read"}], current, fin_kind, True)
+        return out
+
+    problems = parse.check_financials(fin) if fin["has_statements"] else []
+    proved = "profit_before_tax" in fin["rows"] and not any(p["key"].startswith("profit") for p in problems)
+    figures, balance = rows_of(FIGURE_ROWS), rows_of([("share_capital", "Share capital")] +
+                                                     [r for r in BALANCE_ROWS if r[0] != "share_capital"])
+    for p in problems:
+        printed = p["printed"]
+        if p["key"].startswith("total_") and p["key"] != "total_income":
+            # the balance sheet's own totals feed no paper: one question to have the lines looked at is enough
+            if any(d["key"] == "total:balance" for d in doubts):
+                continue
+            weak = ", ".join(f"{f['label'].lower()} {f['current']:,.2f}" for f in balance
+                             if not f["sure"] and f["current"] is not None)
+            doubt("total:balance", "Balance sheet total",
+                  f"We read {printed.value:,.2f}, but the lines read above it add up to {p['added']:,.2f}, so a line "
+                  "was missed or misread." + (f" Read with low certainty: {weak}." if weak else "")
+                  + " Correct the line under Details read, Figures.",
+                  [{"value": printed.value, "why": "the total as read"}], printed, fin_kind, True)
+            continue
+        key = f"row:{p['key']}" if p["key"] in fin["rows"] else f"total:{p['key']}"
+        doubt(key, p["label"], f"We read {printed.value:,.2f}, but the lines above it add up to {p['added']:,.2f}.",
+              [{"value": printed.value, "why": "as read"}, {"value": p["added"], "why": "total of the lines read"}],
+              printed, fin_kind, True)
+    if fin["has_statements"]:
+        if not problems and fin["totals"]:
+            checks.append({"level": "green", "title": "Balance sheet tallies.", "text": "Totals were re-added from the lines."})
+        for key, label in (("revenue", "Revenue from operations"), ("total_expenses", "Total expenses")):
+            if key not in fin["rows"]:
+                doubt(f"row:{key}", label, "This could not be read from the profit and loss account. Please type it "
+                      "(type 0 if it is nil).", [], None, "", True)
+    else:
+        checks.append({"level": "red", "title": "No balance sheet or profit and loss found.",
+                       "text": "Upload the financial statements to fill the figures."})
+    if audit_pages and not audit.get("has_report"):
+        checks.append({"level": "red", "title": "No independent auditor's report in this file.",
+                       "text": "Upload the signed report as well."})
+    if audit.get("caro_year") and audit["caro_year"].value == "2016":
+        checks.append({"level": "amber", "title": "Old order cited.",
+                       "text": "The report names CARO 2016; CARO 2020 is the current order."})
+    if audit.get("opinion") and not audit["opinion"].value.startswith("Unqualified"):
+        checks.append({"level": "red", "title": f"{audit['opinion'].value}.",
+                       "text": "The directors' report must answer each remark."})
+    if audit.get("emphasis_of_matter") and audit["emphasis_of_matter"].value:
+        checks.append({"level": "amber", "title": "Emphasis of matter.", "text": "Read it before making the directors' report."})
+    if master.get("date_of_balance_sheet") and fin["has_statements"]:
+        years = re.findall(r"31(?:st)?[\s./-]*(?:03|march),?[\s./-]*(20\d\d)", notes, re.I)
+        balance_date = _iso(master["date_of_balance_sheet"])
+        if years and balance_date and int(balance_date[:4]) < max(map(int, years)):
+            checks.append({"level": "amber", "title": "Master data is older than these accounts.",
+                           "text": "Its AGM and balance sheet dates are last year's. Capital and directors may have changed."})
+
+    # ── people ──
+    directors = [dict(d) for d in master.get("_directors") or [] if not d.get("date_of_cessation")]
+    known = {d.get("din") for d in directors}
+    for d in audit.get("directors") or []:
+        din = d["din"].value
+        if din not in known:
+            directors.append({"name": "", "din": din, "designation": "Director"})
+            checks.append({"level": "amber", "title": f"DIN {din} signed the accounts.",
+                           "text": "It is not among the directors in the master data."})
+    holders = [{"name": h.get("name", ""), "folio": str(h.get("folio_no") or h.get("folio") or ""),
+                "shares": h.get("shares_held") or h.get("shares") or 0} for h in shareholders]
+    holders_from = "Shareholder list"
+    if not holders:
+        holders = [{"name": h["name"], "folio": "", "shares": h["shares"].value} for h in holdings]
+        holders_from = "Notes to accounts (holders above 5% and promoters only)"
+    total_shares = sum(float(h["shares"] or 0) for h in holders)
+    paid = float(value("paid_up_capital") or 0)
+    face = 10.0
+    if holders and paid:
+        if abs(total_shares * face - paid) <= 1:
+            checks.append({"level": "green", "title": "Share capital agrees with the shareholders.",
+                           "text": f"{total_shares:,.0f} shares of Rs. {face:g}."})
+        else:
+            checks.append({"level": "amber", "title": "Shareholders do not add up to the paid-up capital.",
+                           "text": f"Listed: {total_shares:,.0f} shares. Capital: Rs. {paid:,.0f} (at Rs. {face:g} a share)."})
+
+    return {"fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
+            "shareholders_from": holders_from, "figures": figures, "balance": balance,
+            "unit": fin["unit"], "unit_name": fin["unit_name"], "face_value": face}
+
+
+# ── the client record ─────────────────────────────────────────────────────────
+
+CLIENT_FIELDS = [  # review key, client key, label
+    ("company_name", "company_name", "Company name"), ("cin", "cin", "CIN"), ("pan", "pan", "PAN"),
+    ("tan", "tan_number", "TAN"), ("date_of_incorporation", "date_of_incorporation", "Date of incorporation"),
+    ("registered_office_address", "address", "Registered office"), ("email", "email", "Email"),
+]
+
+
+def directory_changes(client: Dict[str, Any], values: Dict[str, Any], directors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What the client record would gain. action: add (it is blank), ask (it differs), keep (the person's own email
+    stays), same, flag (a saved director who is not in the master data)."""
+    out = []
+    for key, client_key, label in CLIENT_FIELDS:
+        new = values.get(key)
+        if new in (None, ""):
+            continue
+        now = client.get(client_key) or ""
+        if key == "date_of_incorporation":
+            now, new = _iso(now) or str(now), _iso(new) or str(new)
+        if not now:
+            action = "add"
+        elif _key_text(now) == _key_text(new):
+            action = "same"
+        else:
+            action = "keep" if key == "email" else "ask"
+        out.append({"key": key, "label": label, "now": str(now), "new": str(new), "action": action})
+
+    saved = [p for p in client.get("contact_persons") or [] if p]
+    din = lambda p: str(p.get("din") or "").strip().lstrip("0")
+    name = lambda p: re.sub(r"[^a-z]", "", str(p.get("name") or "").lower())
+    for d in directors:
+        if not d.get("name"):
+            continue
+        match = next((p for p in saved if din(p) and din(p) == din(d)), None) or next(
+            (p for p in saved if name(p) == name(d) and not (din(p) and din(d))), None)
+        action = "add" if match is None or not din(match) else "same"
+        out.append({"key": f"director:{d.get('din')}", "label": f"Director: {d['name'].title()}",
+                    "now": "" if match is None else (f"DIN {match.get('din')}" if din(match) else "Saved, without DIN"),
+                    "new": f"DIN {d.get('din')}", "action": action})
+    listed = {din(d) for d in directors if din(d)}
+    for p in saved:
+        if din(p) and listed and din(p) not in listed and "director" in str(p.get("designation") or "").lower():
+            out.append({"key": f"flag:{p.get('din')}", "label": f"Director: {str(p.get('name') or '').title()}",
+                        "now": "Saved as director", "new": "Not in the master data", "action": "flag"})
+    return out
+
+
+def figure_inputs(review: Dict[str, Any], values: Dict[str, Any]) -> Dict[str, str]:
+    """The directors' report works in rupees; the statements may be in hundreds or thousands."""
+    out = {}
+    rows = {r["key"]: r["current"] for r in review["figures"]}
+    for key in ("revenue", "other_income", "total_expenses", "prior_period", "exceptional", "current_tax", "deferred_tax"):
+        amount = values.get(f"row:{key}", rows.get(key))
+        if amount not in (None, ""):
+            out[key] = f"{float(str(amount).replace(',', '')) * review['unit']:.2f}".rstrip("0").rstrip(".")
+    return out
+
+
+def today_iso() -> str:
+    return date.today().isoformat()

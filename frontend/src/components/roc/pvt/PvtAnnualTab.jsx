@@ -1,0 +1,191 @@
+// ROC Sphere → Pvt Annual Compliance. 1. upload the year's papers, 2. check what was read, 3. make the documents.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import { toast } from 'sonner';
+import api, { upload } from '@/lib/api';
+import { AUDITOR, FIGURES, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
+import UploadStep from './UploadStep';
+import CheckStep, { DirectoryStep } from './CheckStep';
+import DoubtPopup from './DoubtPopup';
+import DocumentsStep from './DocumentsStep';
+import { NAVY, styles } from './ui';
+
+const READER = '/roc-sphere/reader';
+
+// Kept outside the component so moving to another tab and back loses nothing.
+let DRAFT = null;
+
+const blank = (form) => ({
+  step: 1, files: {}, jobId: '', review: null, values: {}, directors: [], holders: [], agm: '', changes: [], linked: true, ticked: [],
+  directory: false, form: form || null,
+});
+
+export default function PvtAnnualTab({ companies, onSync, syncing, isDark }) {
+  const s = styles(isDark);
+  const [companyId, setCompanyId] = useState(() => DRAFT?.companyId || '');
+  const [fy, setFy] = useState(() => DRAFT?.fy || lastFyStart());
+  const [state, setState] = useState(() => DRAFT?.state || blank());
+  const [config, setConfig] = useState(null);
+  const [reading, setReading] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(null);          // index of the doubt the pop-up shows
+  const poll = useRef(0);
+  const edited = useRef(DRAFT?.edited || {});
+  const patch = (p) => setState((x) => ({ ...x, ...p }));
+
+  useEffect(() => { DRAFT = { companyId, fy, state, edited: edited.current }; }, [companyId, fy, state]);
+  useEffect(() => () => { poll.current += 1; }, []);
+  useEffect(() => {
+    api.get('/roc-sphere/compliance/config', { params: { entity: 'pvt' }, _silent: true })
+      .then(({ data }) => setConfig(data)).catch((e) => toast.error(errMsg(e, 'Could not load the annual compliance settings.')));
+  }, []);
+
+  const mine = useMemo(() => companies.filter((c) => belongs('pvt', c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies]);
+  const company = companies.find((c) => String(c.id) === companyId);
+
+  const choose = (id) => {
+    poll.current += 1;
+    setCompanyId(id); setState(blank()); setReading(false); setError(''); setAsking(null);
+    Object.keys(edited.current).forEach((k) => delete edited.current[k]);
+  };
+
+  const baseForm = (extra) => ({
+    ...emptyForm('pvt'), ...fromCompany('pvt', company), fy_start: fy,
+    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, report_date: config?.today || '', documents: [], details: {}, statements: [],
+    ...extra,
+  });
+
+  const read = async () => {
+    const data = new FormData();
+    Object.entries(state.files).forEach(([k, f]) => f && data.append(k, f));
+    const n = ++poll.current;
+    setReading(true); setError(''); setProgress('Sending the files…');
+    try {
+      const { data: job } = await upload(`${READER}/companies/${companyId}/jobs`, data, { timeout: 180000, _silent: true });
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (n !== poll.current) return;
+        const { data: now } = await api.get(`${READER}/jobs/${job.job_id}`, { _silent: true });
+        if (n !== poll.current) return;
+        if (now.status === 'failed') throw Object.assign(new Error(), { response: { data: { detail: now.error } } });
+        if (now.status === 'done') {
+          const review = now.result;
+          Object.keys(edited.current).forEach((k) => delete edited.current[k]);
+          patch({ step: 2, jobId: job.job_id, review, values: {}, directors: review.directors, holders: review.shareholders, directory: false, ticked: [], form: null });
+          if (review.doubts.length) setAsking(0);
+          break;
+        }
+        setProgress(now.progress);
+      }
+    } catch (e) {
+      if (n === poll.current) setError(errMsg(e, 'The documents could not be read just now. Check your connection and try again.'));
+    }
+    if (n === poll.current) setReading(false);
+  };
+
+  const review = state.review;
+  const pending = review ? review.doubts.filter((d) => String(state.values[d.key] ?? '').trim() === '') : [];
+  const setValue = (key, value) => setState((x) => ({ ...x, values: { ...x.values, [key]: value } }));
+
+  const approval = (extra) => ({
+    values: Object.fromEntries(Object.entries(state.values).map(([k, v]) => [k, String(v)])),
+    directors: state.directors.filter((d) => String(d.name).trim()).map((d) => ({ name: d.name, din: d.din || '', designation: d.designation || 'Director', date_of_appointment: d.date_of_appointment || null })),
+    shareholders: state.holders.filter((h) => String(h.name).trim()).map((h) => ({ name: h.name, folio: String(h.folio || ''), shares: Number(String(h.shares).replace(/,/g, '')) || 0 })),
+    ticked: state.ticked,
+    ...extra,
+  });
+
+  const toDirectory = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`${READER}/jobs/${state.jobId}/directory`, approval(), { _silent: true });
+      patch({ directory: true, changes: data.changes, linked: data.linked });
+    } catch (e) { toast.error(errMsg(e, 'Could not compare with the client directory.')); }
+    setBusy(false);
+  };
+
+  const approve = async (update) => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`${READER}/jobs/${state.jobId}/approve`, approval({ update_client: update }), { _silent: true });
+      const p = data.prefill;
+      patch({
+        step: 3,
+        form: baseForm({
+          ...p, people: p.people.length ? p.people : fromCompany('pvt', company).people, members: p.members.length ? p.members : fromCompany('pvt', company).members,
+          auditor: { ...AUDITOR, ...(config?.auditor || {}), ...p.auditor }, figures: { ...FIGURES, ...p.figures },
+          agm_date: state.agm, details: data.details, statements: data.statements,
+        }),
+      });
+      toast.success(data.client_updated.length ? 'Saved. The client directory is updated.' : 'Saved.');
+    } catch (e) { toast.error(errMsg(e, 'Could not save the details. Please try again.')); }
+    setBusy(false);
+  };
+
+  const openPage = (kind, page) => {
+    const file = state.files[kind];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    window.open(`${url}#page=${page}`, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 600000);
+  };
+
+  const STEPS = ['Upload documents', 'Check the details', 'Documents'];
+  const go = (n) => {
+    if (n === state.step || !companyId) return;
+    if (n === 1) patch({ step: 1 });
+    else if (n === 2 && review) patch({ step: 2, directory: false });
+    else if (n === 3 && state.form) patch({ step: 3 });
+  };
+
+  return (
+    <div className="space-y-2" data-testid="roc-annual-pvt">
+      <div className={`flex flex-wrap items-center gap-2 border p-2 ${s.card}`}>
+        <select className={`${s.input} !h-9 flex-1 min-w-[200px]`} value={companyId} onChange={(e) => choose(e.target.value)} aria-label="Company from your clients">
+          <option value="">{mine.length ? 'Choose a company from your clients…' : 'No company listed yet. Press “Sync from Clients”.'}</option>
+          {mine.map((c) => <option key={c.id} value={String(c.id)}>{c.company_name}</option>)}
+        </select>
+        <select className={`${s.input} !h-9 !w-32`} value={fy} aria-label="Financial year"
+          onChange={(e) => { const y = Number(e.target.value); setFy(y); setState((x) => (x.form ? { ...x, form: { ...x.form, fy_start: y } } : x)); }}>
+          {[0, 1, 2, 3, 4].map((k) => { const y = lastFyStart() + 1 - k; return <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2, '0')}</option>; })}
+        </select>
+        <button type="button" className={`${s.btn} !h-9`} onClick={onSync} disabled={syncing}><RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />Sync from Clients</button>
+        <ol className="flex gap-1 ml-auto">
+          {STEPS.map((label, i) => (
+            <li key={label}>
+              <button type="button" aria-current={state.step === i + 1 ? 'step' : undefined} onClick={() => go(i + 1)}
+                className={`h-9 px-2.5 text-[12px] font-semibold border ${state.step === i + 1 ? 'text-white border-transparent' : `${s.line} ${s.muted}`}`}
+                style={state.step === i + 1 ? { background: NAVY } : undefined}>{i + 1}. {label}</button>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      {(state.step === 1 || !company) && (
+        <UploadStep files={state.files} isDark={isDark} disabled={!company} reading={reading} progress={progress} error={error}
+          onFile={(k, f) => patch({ files: { ...state.files, [k]: f } })} onRead={read}
+          onByHand={() => patch({ step: 3, form: state.form || baseForm() })} />
+      )}
+      {company && state.step === 2 && review && !state.directory && (
+        <CheckStep review={review} values={state.values} setValue={setValue} directors={state.directors} setDirectors={(d) => patch({ directors: d })}
+          holders={state.holders} setHolders={(h) => patch({ holders: h })} agm={state.agm} setAgm={(agm) => patch({ agm })} pending={pending}
+          onAsk={(key) => setAsking(review.doubts.findIndex((d) => d.key === key))} onBack={() => patch({ step: 1 })} onNext={toDirectory} busy={busy} isDark={isDark} />
+      )}
+      {company && state.step === 2 && review && state.directory && (
+        <DirectoryStep changes={state.changes} linked={state.linked} ticked={state.ticked} setTicked={(t) => patch({ ticked: t })}
+          onBack={() => patch({ directory: false })} onSkip={() => approve(false)} onSave={() => approve(true)} busy={busy} isDark={isDark} />
+      )}
+      {company && state.step === 3 && state.form && (
+        <DocumentsStep company={company} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
+          catalog={config?.documents || []} edited={edited} isDark={isDark} />
+      )}
+
+      {asking !== null && review && (
+        <DoubtPopup doubts={review.doubts} start={asking} values={state.values} unit={review.unit_name} isDark={isDark}
+          onAnswer={setValue} onClose={() => setAsking(null)} onOpenPage={openPage} />
+      )}
+    </div>
+  );
+}

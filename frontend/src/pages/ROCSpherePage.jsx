@@ -18,6 +18,7 @@ import ROCMcaButton from '@/components/roc/ROCMcaButton';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
 import AnnualDocsTab from '@/components/roc/AnnualDocsTab';
+import PvtAnnualTab from '@/components/roc/pvt/PvtAnnualTab';
 
 const ROC_SECTIONS = [
   { id: 'yearly', label: 'ROC Yearly Compliance' },
@@ -25,7 +26,6 @@ const ROC_SECTIONS = [
   { id: 'llp', label: 'LLP Annual Compliance' },
 ];
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
-import ROCAnnualTab from '@/components/roc/ROCAnnualTab.jsx';
 import PartnerPicker from '@/components/PartnerPicker';
 import Batched from '@/components/Batched';
 import '@/roc-sphere-upload-tabs.css';
@@ -126,7 +126,6 @@ const NAV_GROUPS = [
     icon: Building2,
     tabs: [
       { key: 'master', label: 'Company Master', icon: Building2 },
-      { key: 'masterdata', label: 'Master Data', icon: DatabaseZap },
     ],
   },
   {
@@ -156,7 +155,6 @@ const NAV_GROUPS = [
     icon: ClipboardList,
     tabs: [
       { key: 'checklist', label: 'Compliance Checklist', icon: ClipboardList },
-      { key: 'applicable', label: 'Applicable Compliances', icon: ListChecks },
     ],
   },
   {
@@ -166,9 +164,6 @@ const NAV_GROUPS = [
     tabs: [
       { key: 'upload', label: 'Upload ROC Forms', icon: Upload },
       { key: 'filing', label: 'Filing Desk', icon: FileSpreadsheet },
-      { key: 'documents', label: 'Document Vault', icon: ScrollText },
-      { key: 'annual', label: 'Annual Filing Assistant', icon: ClipboardList },
-      { key: 'roc-dump', label: 'ROC Forms Dump', icon: FileUp },
     ],
   },
   {
@@ -375,9 +370,8 @@ export default function ROCSpherePage() {
         ))}
       </div>
 
-      {part !== 'yearly' && (
-        <AnnualDocsTab key={part} entity={part} companies={companies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />
-      )}
+      {part === 'pvt' && <PvtAnnualTab companies={companies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
+      {part === 'llp' && <AnnualDocsTab key={part} entity={part} companies={companies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
 
       <div className={`pb-8 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5 ${part === 'yearly' ? '' : 'hidden'}`}>
         {/* ── Company list / picker ───────────────────────────────────── */}
@@ -457,12 +451,6 @@ export default function ROCSpherePage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <ROCMcaButton company={company} onApplied={() => loadOne(company.id)} />
-                    <button onClick={() => setTab('upload')} className="px-3 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5">
-                      <Upload size={14} /> Upload ROC Forms
-                    </button>
-                    <button onClick={() => setTab('filing')} className={`px-3 py-2 text-xs font-semibold border flex items-center gap-1.5 ${isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-50'}`}>
-                      <FileSpreadsheet size={14} /> Filing Desk
-                    </button>
                     <button onClick={deleteCompany} className="px-3 py-2 text-xs font-semibold text-red-500 border border-transparent hover:bg-red-500/10 flex items-center gap-1.5">
                       <Trash2 size={14} /> Remove
                     </button>
@@ -485,7 +473,7 @@ export default function ROCSpherePage() {
 
               {/* Grouped navigation: primary workflow areas + contextual actions. No curved tabs or horizontal page scrolling. */}
               <div className={`rounded-xl border ${card} overflow-hidden`}>
-                <div className={`onx-tabs onx-tabs-fill grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                <div className={`onx-tabs flex flex-wrap border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
                   {NAV_GROUPS.map((group) => {
                     const activeGroup = group.tabs.some((t) => t.key === tab);
                     const Icon = group.icon;
@@ -493,12 +481,12 @@ export default function ROCSpherePage() {
                       <button data-on={activeGroup} key={group.key} onClick={() => setTab(group.tabs[0].key)}
                         className={`min-w-0 px-3 py-3 text-xs font-semibold border-b-2 flex items-center justify-center gap-1.5 transition
                           ${activeGroup ? 'border-blue-800 text-[#0D3B66] bg-blue-50/70 dark:bg-blue-950/30 dark:text-blue-300' : 'border-transparent text-[#0D3B66] dark:text-blue-300 hover:bg-blue-50/50 dark:hover:bg-slate-800/50'}`}>
-                        <Icon size={14} className="shrink-0" /><span className="truncate">{group.label}</span>
+                        <Icon size={14} className="shrink-0" /><span>{group.label}</span>
                       </button>
                     );
                   })}
                 </div>
-                <div className={`onx-tabs onx-tabs-fill grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 border-b ${isDark ? 'border-slate-800 bg-slate-900/30' : 'border-slate-200 bg-slate-50/70'}`}>
+                <div className={`onx-tabs flex flex-wrap border-b ${isDark ? 'border-slate-800 bg-slate-900/30' : 'border-slate-200 bg-slate-50/70'}`}>
                   {(NAV_GROUPS.find((g) => g.tabs.some((t) => t.key === tab)) || NAV_GROUPS[0]).tabs.map((t) => {
                     const Icon = t.icon;
                     const active = tab === t.key;
@@ -507,14 +495,13 @@ export default function ROCSpherePage() {
                         data-active={active ? "true" : "false"}
                         className={`min-w-0 px-3 py-2.5 text-[11px] font-medium border-b-2 flex items-center justify-center gap-1.5 transition text-center
                           ${active ? 'border-blue-600 text-blue-600 bg-white dark:bg-slate-800' : `border-transparent ${muted} hover:text-blue-500`}`}>
-                        <Icon size={13} className="shrink-0" /><span className="truncate">{t.label}</span>
+                        <Icon size={13} className="shrink-0" /><span>{t.label}</span>
                       </button>
                     );
                   })}
                 </div>
                 <div className="p-4">
-                  {tab === 'master' && <MasterTab company={company} isDark={isDark} onSave={saveCompany} input={input} text={text} muted={muted} />}
-                  {tab === 'masterdata' && <MasterDataTab company={company} isDark={isDark} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
+                  {tab === 'master' && <MasterSection key={company.id} company={company} isDark={isDark} onSave={saveCompany} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
                   {tab === 'directors' && <DirectorsTab company={company} isDark={isDark} onSave={saveCompany} input={input} text={text} muted={muted} />}
                   {tab === 'statutory' && <StatutoryRecordsTab company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
                   {tab === 'notice' && <NoticeTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={(type) => setTab(type === 'board' ? 'resolution' : 'general-resolution')} />}
@@ -522,14 +509,10 @@ export default function ROCSpherePage() {
                   {tab === 'minutes' && <MinutesTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('history')} />}
                   {tab === 'general-resolution' && <GeneralMeetingResolutionTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('minutes')} />}
                   {tab === 'history' && <RecordHistoryTab company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
-                  {tab === 'checklist' && <ChecklistTab company={company} isDark={isDark} text={text} muted={muted} />}
-                  {tab === 'applicable' && <ApplicableCompliancesTab company={company} isDark={isDark} text={text} muted={muted} />}
+                  {tab === 'checklist' && <ComplianceSection company={company} isDark={isDark} text={text} muted={muted} />}
                   {tab === 'filing' && <FilingDeskTab company={company} prep={filingPrep} docs={generatedDocs} loading={filingLoading} isDark={isDark} text={text} muted={muted} onRefresh={() => loadFilingDesk(company.id)} />}
-                  {tab === 'documents' && <FilingDeskTab company={company} prep={filingPrep} docs={generatedDocs} loading={filingLoading} isDark={isDark} text={text} muted={muted} onRefresh={() => loadFilingDesk(company.id)} />}
-                  {tab === 'annual' && <ROCAnnualTab company={company} isDark={isDark} text={text} muted={muted} />}
-                  {tab === 'roc-dump' && <ROCFormsDumpTab company={company} isDark={isDark} text={text} muted={muted} />}
                   {tab === 'cspractice' && <CSPracticeAutomationTab company={company} plan={csPlan} tasks={csTasks} users={csUsers} loading={csLoading} isDark={isDark} input={input} text={text} muted={muted} onRefresh={(fy) => loadCSPractice(company.id, fy)} />}
-                  {tab === 'upload' && <UploadTab company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
+                  {tab === 'upload' && <UploadSection key={company.id} company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
                 </div>
               </div>
             </>
@@ -1101,6 +1084,51 @@ function NewCompanyModal({ isDark, input, text, muted, eligibleClients, onClose,
 /* ═══════════════════════════════════════════════════════════════════════
  * Company Master tab
  * ═══════════════════════════════════════════════════════════════════════ */
+
+/* One tab for each job: the master-data file import sits with the company master, the applicable-only view with the
+ * checklist, and the bulk upload of filed forms with Upload ROC Forms. */
+const sectionSwitch = (isDark, on) => `h-8 px-3 text-xs font-semibold border ${on ? 'bg-[#0D3B66] border-[#0D3B66] text-white' : isDark ? 'border-slate-600 text-slate-200' : 'border-slate-300 text-slate-700'}`;
+
+function MasterSection({ onApplied, ...props }) {
+  const [importing, setImporting] = useState(false);
+  return (
+    <div className="space-y-3">
+      <button type="button" aria-expanded={importing} className={sectionSwitch(props.isDark, importing)} onClick={() => setImporting((x) => !x)}>
+        {importing ? 'Close master data import' : 'Import MCA master data file'}
+      </button>
+      {importing && <MasterDataTab company={props.company} isDark={props.isDark} text={props.text} muted={props.muted} onApplied={onApplied} />}
+      <MasterTab {...props} />
+    </div>
+  );
+}
+
+function ComplianceSection(props) {
+  const [only, setOnly] = useState(false);
+  return (
+    <div className="space-y-3">
+      <div className="flex" role="group" aria-label="Which compliances">
+        {[[false, 'All'], [true, 'Applicable only']].map(([v, label]) => (
+          <button key={label} type="button" aria-pressed={only === v} className={sectionSwitch(props.isDark, only === v)} onClick={() => setOnly(v)}>{label}</button>
+        ))}
+      </div>
+      {only ? <ApplicableCompliancesTab {...props} /> : <ChecklistTab {...props} />}
+    </div>
+  );
+}
+
+function UploadSection(props) {
+  const [bulk, setBulk] = useState(false);
+  return (
+    <div className="space-y-3">
+      <div className="flex" role="group" aria-label="How to upload">
+        {[[false, 'One filing lane'], [true, 'Bulk upload']].map(([v, label]) => (
+          <button key={label} type="button" aria-pressed={bulk === v} className={sectionSwitch(props.isDark, bulk === v)} onClick={() => setBulk(v)}>{label}</button>
+        ))}
+      </div>
+      {bulk ? <ROCFormsDumpTab company={props.company} isDark={props.isDark} text={props.text} muted={props.muted} /> : <UploadTab {...props} />}
+    </div>
+  );
+}
 
 function MasterTab({ company, isDark, onSave, input, text, muted }) {
   const [form, setForm] = useState(company);

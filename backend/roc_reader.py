@@ -1,0 +1,289 @@
+"""ROC Sphere → Pvt Annual Compliance: upload the year's papers, check what was read, then save.
+
+Reading a long scan takes a while, so an upload starts a job that the screen asks about. The job lives in this
+server's memory for an hour and is never written to the database: the files are read and discarded, and only the
+details the person approves are saved (to the ROC company and, by the rules below, the client record).
+Client record rules: blank details are filled; a different value changes only when ticked; the saved email stays;
+directors are added, never removed.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from backend import roc_reader_parse as parse
+from backend import roc_reader_review as review_of
+from backend import roc_sphere
+from backend.dependencies import check_module_permission
+from backend.models import User
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/roc-sphere/reader", tags=["ROC document reading"])
+VIEW = check_module_permission("roc_sphere", "view")
+EDIT = check_module_permission("roc_sphere", "edit")
+
+MAX_FILE = 25 * 1024 * 1024
+KEEP_SECONDS = 3600
+MAX_JOBS = 12
+JOBS: Dict[str, Dict[str, Any]] = {}
+_ONE_AT_A_TIME = asyncio.Semaphore(1)          # OCR uses a whole processor core
+_RUNNING: set = set()
+
+
+def _forget_old() -> None:
+    for key in [k for k, j in JOBS.items() if time.time() - j["at"] > KEEP_SECONDS]:
+        JOBS.pop(key, None)
+    for key in sorted(JOBS, key=lambda k: JOBS[k]["at"])[:max(0, len(JOBS) - MAX_JOBS + 1)]:
+        JOBS.pop(key, None)
+
+
+def _job(job_id: str, user: User) -> Dict[str, Any]:
+    job = JOBS.get(job_id)
+    if not job or job["user"] != user.id:
+        raise HTTPException(404, "This reading has expired. Please upload the documents again.")
+    return job
+
+
+def _shareholder_rows(name: str, raw: bytes) -> List[Dict[str, Any]]:
+    """The separate list of shareholders: MCA's Excel attachment or a Word table."""
+    if name.lower().endswith((".xlsx", ".xlsm")):
+        return roc_sphere._parse_mgt_shareholder_workbook(raw)
+    if not name.lower().endswith(".docx"):
+        return []
+    import io
+
+    import docx
+    out = []
+    for table in docx.Document(io.BytesIO(raw)).tables:
+        head = [c.text.strip().lower() for c in table.rows[0].cells]
+        col = lambda *words: next((i for i, h in enumerate(head) if all(w in h for w in words)), None)
+        who, shares, folio = col("name"), col("no", "share") or col("number", "share"), col("folio")
+        if who is None or shares is None:
+            continue
+        for row in table.rows[1:]:
+            cells = [c.text.strip() for c in row.cells]
+            count = cells[shares].replace(",", "").strip()
+            if count.isdigit() and "total" not in cells[who].lower():
+                out.append({"name": cells[who].split("\n")[0].strip().upper(), "shares_held": int(count),
+                            "folio_no": cells[folio] if folio is not None else ""})
+    return out
+
+
+def _read(job: Dict[str, Any], uploads: Dict[str, tuple]) -> Dict[str, Any]:
+    """The slow part, run on a worker thread."""
+    files: Dict[str, Dict[str, Any]] = {}
+    master: Dict[str, Any] = {}
+    holders: List[Dict[str, Any]] = []
+    if "master" in uploads:
+        name, raw = uploads["master"]
+        master = roc_sphere.extract_mca_master_data(name, raw)
+    if "shareholders" in uploads:
+        holders = _shareholder_rows(*uploads["shareholders"])
+    for kind in ("certificate", "audit", "financials"):
+        if kind not in uploads:
+            continue
+        name, raw = uploads[kind]
+        job["progress"] = f"Reading the {review_of.FILE_LABELS[kind].lower()}"
+        pages = parse.read_pdf(raw, lambda n, total, k=kind: job.update(
+            progress=f"Reading the {review_of.FILE_LABELS[k].lower()}: page {n} of {total}"))
+        files[kind] = {"raw": raw, "pages": pages}
+    job["progress"] = "Checking the figures"
+    result = review_of.build_review(files, master, holders)
+    result["files"] = {kind: {"pages": len(f["pages"]), "scanned": sum(p.scanned for p in f["pages"]),
+                              "turned": sum(bool(p.turned) for p in f["pages"])} for kind, f in files.items()}
+    return result
+
+
+async def _run(job_id: str, uploads: Dict[str, tuple]) -> None:
+    job = JOBS.get(job_id)
+    if not job:
+        return
+    try:
+        async with _ONE_AT_A_TIME:
+            job["result"] = await asyncio.to_thread(_read, job, uploads)
+        job.update(status="done", progress="")
+    except Exception:
+        logger.exception("roc reader: a job failed")
+        job.update(status="failed", progress="",
+                   error="The documents could not be read. Check that they open and are not password-protected.")
+
+
+@router.post("/companies/{company_id}/jobs")
+async def start(company_id: str,
+                master: Optional[UploadFile] = File(None), certificate: Optional[UploadFile] = File(None),
+                audit: Optional[UploadFile] = File(None), financials: Optional[UploadFile] = File(None),
+                shareholders: Optional[UploadFile] = File(None), user: User = Depends(EDIT)):
+    if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
+        raise HTTPException(404, "Company not found")
+    allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "audit": (".pdf",),
+               "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm")}
+    uploads: Dict[str, tuple] = {}
+    for kind, upload in (("master", master), ("certificate", certificate), ("audit", audit),
+                         ("financials", financials), ("shareholders", shareholders)):
+        if upload is None:
+            continue
+        name = upload.filename or kind
+        if not name.lower().endswith(allowed[kind]):
+            raise HTTPException(400, f"{name}: use {' or '.join(x[1:].upper() for x in allowed[kind])} here.")
+        raw = await upload.read(MAX_FILE + 1)
+        if not raw or len(raw) > MAX_FILE:
+            raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
+        uploads[kind] = (name, raw)
+    if "master" not in uploads and "audit" not in uploads:
+        raise HTTPException(400, "Choose at least the master data or the audit report.")
+    _forget_old()
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = {"at": time.time(), "user": user.id, "company": company_id, "status": "reading",
+                    "progress": "Waiting to start"}
+    task = asyncio.create_task(_run(job_id, uploads))
+    _RUNNING.add(task)
+    task.add_done_callback(_RUNNING.discard)
+    return {"job_id": job_id}
+
+
+@router.get("/jobs/{job_id}")
+async def status(job_id: str, user: User = Depends(EDIT)):
+    job = _job(job_id, user)
+    return {k: job[k] for k in ("status", "progress", "result", "error") if k in job}
+
+
+class Director(BaseModel):
+    name: str = ""
+    din: str = ""
+    designation: str = "Director"
+    date_of_appointment: Optional[str] = None
+
+
+class Holder(BaseModel):
+    name: str = ""
+    folio: str = ""
+    shares: float = 0
+
+
+class Approved(BaseModel):
+    values: Dict[str, str] = Field(default_factory=dict)
+    directors: List[Director] = Field(default_factory=list, max_length=25)
+    shareholders: List[Holder] = Field(default_factory=list, max_length=200)
+    ticked: List[str] = Field(default_factory=list, max_length=20)
+    update_client: bool = True                    # "Skip" on the client directory screen sends False
+
+
+async def _company_and_client(company_id: str):
+    company = await roc_sphere.COMPANIES.find_one({"id": company_id})
+    if not company:
+        raise HTTPException(404, "Company not found")
+    client = None
+    if company.get("client_id"):
+        client = await roc_sphere.CLIENTS.find_one({"id": company["client_id"]}, {"_id": 0})
+    return company, client
+
+
+def _values(job: Dict[str, Any], typed: Dict[str, str]) -> Dict[str, Any]:
+    known = {k: f["value"] for k, f in job["result"]["fields"].items()}
+    known.update({k: v.strip() for k, v in typed.items() if k in known or k.startswith("row:")})
+    return known
+
+
+@router.post("/jobs/{job_id}/directory")
+async def directory(job_id: str, body: Approved, user: User = Depends(EDIT)):
+    """What the client record would gain from the details as they now stand."""
+    job = _job(job_id, user)
+    _, client = await _company_and_client(job["company"])
+    if client is None:
+        return {"linked": False, "changes": []}
+    return {"linked": True, "changes": review_of.directory_changes(
+        client, _values(job, body.values), [d.model_dump() for d in body.directors])}
+
+
+def _client_update(client: Dict[str, Any], values: Dict[str, Any], directors: List[Dict[str, Any]],
+                   ticked: List[str]) -> Dict[str, Any]:
+    update: Dict[str, Any] = {}
+    client_keys = {key: client_key for key, client_key, _ in review_of.CLIENT_FIELDS}
+    for change in review_of.directory_changes(client, values, directors):
+        if change["key"] in client_keys and (change["action"] == "add" or
+                                             (change["action"] == "ask" and change["key"] in ticked)):
+            update[client_keys[change["key"]]] = change["new"]
+    contacts = roc_sphere._merge_contacts(client.get("contact_persons"), directors, "Director")
+    if contacts and contacts != (client.get("contact_persons") or []):
+        update["contact_persons"] = contacts
+    return update
+
+
+@router.post("/jobs/{job_id}/approve")
+async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
+    job = _job(job_id, user)
+    if job.get("status") != "done":
+        raise HTTPException(409, "The documents are still being read.")
+    company, client = await _company_and_client(job["company"])
+    result = job["result"]
+    unanswered = [d["label"] for d in result["doubts"] if str(body.values.get(d["key"], "")).strip() == ""]
+    if unanswered:
+        raise HTTPException(422, f"Please confirm: {', '.join(unanswered)}.")
+    values = _values(job, body.values)
+    directors = [d.model_dump() for d in body.directors if d.name.strip()]
+
+    changes: Dict[str, Any] = {}
+    for key, target in (("company_name", "company_name"), ("cin", "cin"), ("pan", "pan"),
+                        ("date_of_incorporation", "date_of_incorporation"),
+                        ("registered_office_address", "registered_office_address")):
+        if values.get(key):
+            changes[target] = values[key]
+    for key in ("authorized_capital", "paid_up_capital"):
+        if values.get(key) not in (None, ""):
+            changes[key] = roc_sphere._num(values[key])
+    revenue = review_of.figure_inputs(result, values).get("revenue")
+    if revenue:
+        changes["last_year_turnover"] = roc_sphere._num(revenue)
+    if directors:
+        old = {str(d.get("din") or ""): d for d in company.get("directors") or []}
+        changes["directors"] = [{**old.get(d["din"], {}), **{k: v for k, v in d.items() if v}} for d in directors]
+    holders = [h.model_dump() for h in body.shareholders if h.name.strip()]
+    if holders and not company.get("shareholders"):        # a register kept by hand is not replaced
+        changes["shareholders"] = [{"name": h["name"], "folio_no": h["folio"], "shares_held": h["shares"],
+                                    "face_value": result["face_value"]} for h in holders]
+    if values.get("email"):
+        changes["master_data"] = {**(company.get("master_data") or {}), "email": values["email"]}
+    changes["updated_at"] = roc_sphere._now()
+    await roc_sphere.COMPANIES.update_one({"id": company["id"]}, {"$set": changes})
+
+    saved: List[str] = []
+    if client is not None and body.update_client:
+        update = _client_update(client, values, directors, body.ticked)
+        if update:
+            await roc_sphere.CLIENTS.update_one({"id": client["id"]}, {"$set": update})
+            saved = sorted(update)
+
+    auditor = str(values.get("auditor_name") or "")
+    prefill = {
+        "name": values.get("company_name") or company.get("company_name") or "",
+        "cin": values.get("cin") or company.get("cin") or "",
+        "office": values.get("registered_office_address") or company.get("registered_office_address") or "",
+        "email": values.get("email") or (client or {}).get("email") or "",
+        "place": values.get("place") or "",
+        "face_value": f"{result['face_value']:g}",
+        "people": [{"name": d["name"], "din": d["din"], "appointed": d.get("date_of_appointment") or "",
+                    "contribution": ""} for d in directors],
+        "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}"} for h in holders],
+        "figures": review_of.figure_inputs(result, values),
+        "auditor": ({"name": auditor if auditor.upper().startswith("CA ") else f"CA {auditor}",
+                     "mem_no": values.get("membership_no") or ""} if auditor else {}),
+    }
+    statements = [[r["label"], _cell(values.get(f"row:{r['key']}", r["current"])), _cell(r["previous"])]
+                  for r in result["balance"] + result["figures"]]
+    details = {k: _cell(values.get(k)) for k in ("frn", "firm_name", "membership_no", "udin", "signed_on", "opinion",
+                                                 "authorized_capital", "paid_up_capital", "pan", "auditor_role")}
+    details["unit_name"] = result["unit_name"]
+    return {"client_updated": saved, "prefill": prefill, "statements": statements, "details": details,
+            "checks": result["checks"]}
+
+
+def _cell(value: Any) -> str:
+    if value in (None, ""):
+        return ""
+    return f"{value:.2f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)

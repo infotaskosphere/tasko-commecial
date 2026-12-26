@@ -23,7 +23,7 @@ def _pages(body):
 
 def test_all_papers_with_one_attendance_sheet_per_meeting():
     pages = _pages(_body())
-    assert len(pages) == 11 and {"bm_attendance_1", "bm_attendance_2"} <= set(pages)
+    assert len(pages) == 14 and {"bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
     assert "15TH DAY OF APRIL, 2025" in pages["bm_attendance_1"]          # earliest meeting first
     assert rc.missing_details(_body()) == []
     assert "audit_report" not in pages
@@ -64,3 +64,21 @@ def test_llp_papers_and_export():
     flow = rc.parse_pages(list(pages.values()), rc.MAX_DOCS)
     opt = rc.PageOptions.read({})
     assert rc.make_docx(flow, opt)[:2] == b"PK" and rc.make_pdf(flow, opt)[:4] == b"%PDF"
+
+
+def test_one_word_file_for_each_paper_in_a_zip():
+    import asyncio
+    import io
+    import zipfile
+
+    from backend import roc_compliance as rc
+
+    body = rc.DownloadIn(name="Sample", pages=[rc.PageIn(key="a", title="1. Consent request", html="<p>One</p>"),
+                                               rc.PageIn(key="b", title="List of directors", html="<p>Two</p>")])
+
+    async def run():
+        res = await rc.download(body, format="zip", user=None)
+        return b"".join([chunk async for chunk in res.body_iterator])
+
+    names = zipfile.ZipFile(io.BytesIO(asyncio.run(run()))).namelist()
+    assert names == ["01 Consent request.docx", "02 List of directors.docx"]

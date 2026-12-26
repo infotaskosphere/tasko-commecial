@@ -75,6 +75,7 @@ class ClientBase(BaseModel):
     # ── Tax & Billing fields (populated from GST certificate or manual entry) ──
     gstin: Optional[str] = None
     pan: Optional[str] = None
+    tan_number: Optional[str] = None
     gst_treatment: Optional[str] = None
     place_of_supply: Optional[str] = None
     default_payment_terms: Optional[str] = None
@@ -122,7 +123,7 @@ class ClientBase(BaseModel):
                 "email", "phone", "referred_by", "auditor", "notes", "assigned_to",
                 "birthday", "date_of_incorporation", "client_type_label",
                 "address", "city", "state", "pincode",
-                "gstin", "pan", "gst_treatment", "place_of_supply",
+                "gstin", "pan", "tan_number", "gst_treatment", "place_of_supply",
                 "tally_ledger_name", "tally_group", "website", "msme_number",
                 "gst_address", "gst_city", "gst_state", "gst_pin",
                 "cin", "llpin", "proprietor_name", "mca_fetch_date",

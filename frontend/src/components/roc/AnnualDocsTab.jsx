@@ -11,15 +11,15 @@ import PagePreview from './PagePreview';
 const BASE = '/roc-sphere/compliance';
 const NAVY = '#0D3B66';
 
-const AUDITOR = { name: '', title: 'CHARTERED ACCOUNTANT', mem_no: '', address: '', proceedings: '' };
-const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '' };
-const FIGURE_LABELS = [['revenue', 'Revenue from operations'], ['other_income', 'Other income'], ['total_expenses', 'Total expenses'],
+export const AUDITOR = { name: '', title: 'CHARTERED ACCOUNTANT', mem_no: '', address: '', proceedings: '' };
+export const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '' };
+export const FIGURE_LABELS = [['revenue', 'Revenue from operations'], ['other_income', 'Other income'], ['total_expenses', 'Total expenses'],
   ['prior_period', 'Prior period expense'], ['exceptional', 'Exceptional items'], ['current_tax', 'Current tax'], ['deferred_tax', 'Deferred tax']];
 
 /** The year that has just ended: FY 2025-26 from April 2026 to March 2027. */
-const lastFyStart = () => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() - 1 : d.getFullYear() - 2; };
+export const lastFyStart = () => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() - 1 : d.getFullYear() - 2; };
 
-const emptyForm = (entity) => ({
+export const emptyForm = (entity) => ({
   entity, name: '', cin: '', office: '', email: '', fy_start: lastFyStart(), place: '', report_date: '', request_date: '', consent_date: '',
   agm_date: '', agm_time: '11:00', auditor_bm_date: '', meeting_dates: ['', '', '', ''], meeting_date: '', face_value: '10',
   people: [], members: [], signer1: 0, signer2: 1, auditor: { ...AUDITOR }, figures: { ...FIGURES }, documents: null,
@@ -28,8 +28,8 @@ const emptyForm = (entity) => ({
 // Kept outside the component so moving to another tab and back loses nothing.
 const DRAFTS = {};
 
-const errMsg = (e, fallback) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fallback);
-async function blobError(e, fallback) {
+export const errMsg = (e, fallback) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fallback);
+export async function blobError(e, fallback) {
   const d = e?.response?.data;
   if (d instanceof Blob) {
     try { const j = JSON.parse(await d.text()); if (typeof j.detail === 'string') return j.detail; } catch { /* not JSON */ }
@@ -38,12 +38,12 @@ async function blobError(e, fallback) {
   return errMsg(e, fallback);
 }
 
-const belongs = (entity, c) => {
+export const belongs = (entity, c) => {
   const llp = c.category === 'llp' || (!!c.llpin && !c.cin);
   return entity === 'llp' ? llp : !llp;
 };
 
-const fromCompany = (entity, c) => {
+export const fromCompany = (entity, c) => {
   const list = entity === 'llp' ? (c.designated_partners?.length ? c.designated_partners : c.directors) : c.directors;
   return {
     name: c.company_name || '', cin: c.cin || c.llpin || '', office: c.registered_office_address || '', email: c.email || '',

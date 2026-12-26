@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Loader2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
-import api from '@/lib/api';
+import api, { upload } from '@/lib/api';
 
 const NAVY = '#0D3B66';
 const err = (e, f) => e?.response?.data?.detail || f;
@@ -29,7 +29,7 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
     const fd = new FormData();
     Object.entries(files).forEach(([k, f]) => f && fd.append(k, f));
     setBusy('run');
-    try { const { data: d } = await api.post(`/roc-sphere/companies/${company.id}/annual/analyze`, fd); setData(d); setReasons(d.reasons || {}); toast.success('Analysis ready'); }
+    try { const { data: d } = await upload(`/roc-sphere/companies/${company.id}/annual/analyze`, fd, { timeout: 180000 }); setData(d); setReasons(d.reasons || {}); toast.success('Analysis ready'); }
     catch (e) { toast.error(err(e, 'Could not read the files.')); } finally { setBusy(''); }
   };
   const saveReasons = async () => {

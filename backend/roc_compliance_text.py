@@ -362,3 +362,41 @@ def llp_attendance(d: Dict[str, Any]) -> str:
     return (letterhead(d) + center(b("MEETING OF DESIGNATED PARTNERS"), 12) + center(b("ATTENDANCE SHEET"), 12) +
             p(b(f"ATTENDANCE SHEET OF THE MEETING OF DESIGNATED PARTNERS OF {v(d['name'])} HELD ON {v(d['meeting_day'])} AT THE "
                 "REGISTERED OFFICE OF THE LLP."), after=2) + gap(2) + _attendance_table([x["name"] for x in d["people"]]))
+
+
+# ── data sheets: what to type into the MCA form ───────────────────────────────
+
+def _sheet(d: Dict[str, Any], title: str, rows: List[List[str]]) -> str:
+    return (letterhead(d) + gap() + center(f"<b><u>{title}</u></b>", 14) +
+            table([["PARTICULARS", "DETAILS"]] + [[label, v(value)] for label, value in rows], [38, 62]))
+
+
+def adt1_sheet(d: Dict[str, Any]) -> str:
+    x, a = d["details"], d["auditor"]
+    return _sheet(d, "FORM ADT-1 — DATA SHEET", [
+        ["CIN", d["cin"]], ["Company", d["name"]], ["Email", d["email"]], ["Auditor", a["name"]],
+        ["Firm", x.get("firm_name")], ["Firm registration no.", x.get("frn")], ["Membership no.", a["mem_no"]],
+        ["Auditor's PAN", ""], ["Auditor's address", a["address"]], ["Date of AGM", d["agm_day"]],
+        ["Term", f"FY {d['next_fy']} to {d['last_fy']}" if d["next_fy"] else ""], ["Previous auditor", ""]])
+
+
+def aoc4_sheet(d: Dict[str, Any]) -> str:
+    x = d["details"]
+    head = _sheet(d, f"FORM AOC-4 — DATA SHEET FOR FY {d['fy']}", [
+        ["Date of AGM", d["agm_day"]], ["Auditor", d["auditor"]["name"]], ["Firm registration no.", x.get("frn")],
+        ["Membership no.", d["auditor"]["mem_no"]], ["UDIN", x.get("udin")],
+        ["Audit report signed on", x.get("signed_on")], ["Opinion", x.get("opinion")],
+        ["Authorised capital (Rs.)", x.get("authorized_capital")], ["Paid-up capital (Rs.)", x.get("paid_up_capital")]])
+    if not d["statements"]:
+        return head
+    rows = [["ITEM", "THIS YEAR", "PREVIOUS YEAR"]] + [[v(c) for c in (row + ["", "", ""])[:3]] for row in d["statements"]]
+    return head + gap() + left(f"Amounts in {v(x.get('unit_name'))}, as in the financial statements.", 6) + table(rows, [52, 24, 24])
+
+
+def return_sheet(d: Dict[str, Any]) -> str:
+    return _sheet(d, f"ANNUAL RETURN ({d['details'].get('form') or 'MGT-7 / MGT-7A'}) — DATA SHEET FOR FY {d['fy']}", [
+        ["CIN", d["cin"]], ["Company", d["name"]], ["Registered office", d["office"]], ["Email", d["email"]],
+        ["Date of AGM", d["agm_day"]], ["Number of members", str(len(d["members"])) if d["members"] else ""],
+        ["Total shares", d["total_shares"]], ["Paid-up capital (Rs.)", d["details"].get("paid_up_capital")],
+        ["Number of directors", str(len(d["people"])) if d["people"] else ""],
+        ["Board meetings held on", ", ".join(d["meetings"])]])

@@ -5634,6 +5634,7 @@ export default function Clients() {
         // Tax & Billing
         gstin: formData.gstin?.trim().toUpperCase() || null,
         pan: formData.pan?.trim().toUpperCase() || null,
+        tan_number: formData.tan_number?.trim().toUpperCase() || null,
         gst_treatment: formData.gst_treatment || 'regular',
         place_of_supply: formData.place_of_supply?.trim() || null,
         default_payment_terms: formData.default_payment_terms || 'Due on receipt',
@@ -5782,7 +5783,7 @@ export default function Clients() {
 
   const resetForm = useCallback(() => {
     setAddressTab('primary');
-    setFormData({ company_name: '', client_type: 'proprietor', client_type_other: '', contact_persons: [{ name: '', email: '', phone: '', designation: '', birthday: '', din: '' }], email: '', phone: '', birthday: '', address: '', city: '', state: '', pincode: '', services: [], dsc_details: [], assignments: [{ ...EMPTY_ASSIGNMENT }], departments: [], notes: '', status: 'active', referred_by: '', auditor: '', gstin: '', pan: '', gst_treatment: 'regular', place_of_supply: '', default_payment_terms: 'Due on receipt', credit_limit: '', opening_balance: '', opening_balance_type: 'Dr', tally_ledger_name: '', tally_group: 'Sundry Debtors', website: '', msme_number: '', gst_address: '', gst_city: '', gst_state: '', gst_pin: '', cin: '', llpin: '', proprietor_name: '', date_of_incorporation: '', mca_fetch_date: '', mca_registration_number: '', mca_roc_name: '', mca_rd_name: '', mca_company_category: '', mca_company_subcategory: '', mca_listed: null, mca_active_compliance: '', mca_authorized_capital: '', mca_paid_up_capital: '', mca_last_agm_date: '', mca_balance_sheet_date: '', mca_books_address: '', mca_charges: [], mca_loan_details: [] });
+    setFormData({ company_name: '', client_type: 'proprietor', client_type_other: '', contact_persons: [{ name: '', email: '', phone: '', designation: '', birthday: '', din: '' }], email: '', phone: '', birthday: '', address: '', city: '', state: '', pincode: '', services: [], dsc_details: [], assignments: [{ ...EMPTY_ASSIGNMENT }], departments: [], notes: '', status: 'active', referred_by: '', auditor: '', gstin: '', pan: '', gst_treatment: 'regular', place_of_supply: '', default_payment_terms: 'Due on receipt', tan_number: '', credit_limit: '', opening_balance: '', opening_balance_type: 'Dr', tally_ledger_name: '', tally_group: 'Sundry Debtors', website: '', msme_number: '', gst_address: '', gst_city: '', gst_state: '', gst_pin: '', cin: '', llpin: '', proprietor_name: '', date_of_incorporation: '', mca_fetch_date: '', mca_registration_number: '', mca_roc_name: '', mca_rd_name: '', mca_company_category: '', mca_company_subcategory: '', mca_listed: null, mca_active_compliance: '', mca_authorized_capital: '', mca_paid_up_capital: '', mca_last_agm_date: '', mca_balance_sheet_date: '', mca_books_address: '', mca_charges: [], mca_loan_details: [] });
     setOtherService(''); setEditingClient(null); setFormErrors({}); setContactErrors([]); setReferrerInput(''); setReferrerSelectValue(''); setAuditorInput(''); setAuditorSelectValue('');
     setSmartImportFiles({ gst: null, udyam: null, mca: null });
     setSmartImportError('');
@@ -7216,6 +7217,10 @@ export default function Clients() {
                       <div>
                         <label className={labelCls}>PAN</label>
                         <Input className={fieldCls(false)} placeholder="10-digit PAN" value={formData.pan || ''} onChange={e => setFormData(p => ({ ...p, pan: e.target.value.toUpperCase() }))} />
+                      </div>
+                      <div>
+                        <label className={labelCls}>TAN</label>
+                        <Input className={fieldCls(false)} placeholder="10-digit TAN" value={formData.tan_number || ''} onChange={e => setFormData(p => ({ ...p, tan_number: e.target.value.toUpperCase() }))} />
                       </div>
                       <div>
                         <label className={labelCls}>GST Treatment</label>

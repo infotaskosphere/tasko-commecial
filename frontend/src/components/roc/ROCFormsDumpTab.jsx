@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileArchive, FolderUp, Loader2, Maximize2, Minimize2, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
-import api from '@/lib/api';
+import api, { upload } from '@/lib/api';
 import { useROCDumpUploads } from '@/contexts/ROCDumpUploadContext.jsx';
 
 const ACCEPTED_EXT = '.pdf,.xlsx,.xlsm,.xls,.csv,.docx,.docm,.doc,.pptx,.txt,.rtf,.xml,.json,.jpg,.jpeg,.png,.tif,.tiff,.bmp,.webp,.zip,.rar';
@@ -220,7 +220,7 @@ function ROCFormsDumpTab({ company, isDark, text, muted }) {
     try {
       const form = new FormData();
       form.append('review_status', status);
-      await api.post(`/roc-sphere/companies/${company.id}/roc-dump/${item.id}/review`, form);
+      await upload(`/roc-sphere/companies/${company.id}/roc-dump/${item.id}/review`, form);
       await load();
       toast.success(status === 'VERIFIED'
         ? 'Filing verified — this pattern is now reinforced for future classification'
@@ -238,7 +238,7 @@ function ROCFormsDumpTab({ company, isDark, text, muted }) {
     try {
       const form = new FormData();
       form.append('classification', classification);
-      await api.post(`/roc-sphere/companies/${company.id}/roc-dump/${item.id}/correct-classification`, form);
+      await upload(`/roc-sphere/companies/${company.id}/roc-dump/${item.id}/correct-classification`, form);
       await load();
       toast.success('Correction saved — the classifier learns from this for future uploads');
     } catch (err) {

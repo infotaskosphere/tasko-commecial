@@ -974,6 +974,7 @@ async def update_client(
         # Tax & Billing
         "gstin",
         "pan",
+        "tan_number",
         "gst_treatment",
         "place_of_supply",
         "default_payment_terms",

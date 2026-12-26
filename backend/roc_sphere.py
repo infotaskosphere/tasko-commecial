@@ -1161,7 +1161,11 @@ async def update_company(company_id: str, payload: RocCompanyIn, current_user: U
     doc = payload.model_dump()
     doc["updated_at"] = _now()
     await COMPANIES.update_one({"id": company_id}, {"$set": doc})
-    await _sync_company_to_client({**existing, **doc})
+    changed = {client_key for client_key, key in (
+        ("company_name", "company_name"), ("pan", "pan"), ("date_of_incorporation", "date_of_incorporation"),
+        ("address", "registered_office_address"), ("cin", "cin"), ("llpin", "cin"))
+        if (doc.get(key) or "") != (existing.get(key) or "")}
+    await _sync_company_to_client({**existing, **doc}, overwrite=frozenset(changed))
     merged = {**existing, **doc}
     merged.pop("_id", None)
     return merged
@@ -1194,7 +1198,7 @@ def _merge_contacts(saved: Optional[list], people: list, designation: str) -> li
     return contacts
 
 
-async def _sync_company_to_client(company: Dict[str, Any]) -> None:
+async def _sync_company_to_client(company: Dict[str, Any], overwrite: frozenset = frozenset()) -> None:
     """Keep the linked Client as the searchable source of truth as well.
 
     ROC has richer role-specific records than Clients, so the compact client
@@ -1206,7 +1210,9 @@ async def _sync_company_to_client(company: Dict[str, Any]) -> None:
         return
     is_llp = company.get("category") == "llp"
     people = (company.get("designated_partners") or []) + (company.get("partners") or []) if is_llp else (company.get("directors") or [])
-    client = await CLIENTS.find_one({"id": client_id}, {"_id": 0, "contact_persons": 1}) or {}
+    client = await CLIENTS.find_one({"id": client_id}, {
+        "_id": 0, "contact_persons": 1, "company_name": 1, "pan": 1, "date_of_incorporation": 1, "address": 1,
+        "cin": 1, "llpin": 1}) or {}
     contacts = _merge_contacts(client.get("contact_persons"), people, "Designated Partner" if is_llp else "Director")
     # The client record is shared with the rest of the app: a detail ROC Sphere
     # does not have must never blank the one already saved there.
@@ -1217,7 +1223,9 @@ async def _sync_company_to_client(company: Dict[str, Any]) -> None:
         "address": company.get("registered_office_address"),
         "llpin" if is_llp else "cin": company.get("cin"),
     }
-    update = {key: value for key, value in update.items() if value not in (None, "")}
+    # A different value already on the client stays unless this edit changed it (`overwrite`).
+    update = {key: value for key, value in update.items()
+              if value not in (None, "") and (not client.get(key) or key in overwrite)}
     if contacts:
         update["contact_persons"] = contacts
     # ROC Sphere's own copies, which only this function writes.
@@ -2902,6 +2910,32 @@ def _map_master_category(class_of_company_raw: Optional[str], category_raw: Opti
     return None
 
 
+def _parse_master_director_sheet(raw: bytes) -> List[Dict[str, Any]]:
+    """Directors from the "Director Details" sheet of MCA's Excel master data."""
+    import openpyxl
+    people: List[Dict[str, Any]] = []
+    for ws in openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=True).worksheets:
+        head: Dict[str, int] = {}
+        for row in ws.iter_rows(values_only=True):
+            cells = [str(c).strip() if c is not None else "" for c in row]
+            lower = [c.lower() for c in cells]
+            if not head:
+                if "name" in lower and any(c.startswith("din") for c in lower):
+                    head = {("din" if c.startswith("din") else c): i for i, c in enumerate(lower) if c}
+                continue
+            def cell(key):
+                i = head.get(key)
+                value = cells[i] if i is not None and i < len(cells) else ""
+                return value if value not in ("-", "NA") else ""
+            if not cell("name") or not re.fullmatch(r"\d{7,8}", cell("din")):
+                continue                  # managers listed by PAN are not directors
+            people.append({"name": cell("name").upper(), "din": cell("din").zfill(8),
+                           "designation": cell("designation") or "Director",
+                           "date_of_appointment": cell("date of appointment") or None,
+                           "date_of_cessation": cell("cessation date") or None})
+    return people
+
+
 def extract_mca_master_data(filename: str, raw: bytes) -> Dict[str, Any]:
     """Parse an MCA Master Data export (PDF/XLSX/CSV) into Company Master
     fields. Separate parser/algorithm from the ROC-form parsers above —
@@ -2959,11 +2993,15 @@ def extract_mca_master_data(filename: str, raw: bytes) -> Dict[str, Any]:
     # regex line-scan, so prefer it and only fall back for XLSX/CSV or a
     # PDF whose director table has no visible borders.
     people = _parse_master_director_tables(raw) if (filename or "").lower().endswith(".pdf") else []
+    if (filename or "").lower().endswith((".xlsx", ".xlsm")):
+        people = _parse_master_director_sheet(raw)
     if not people:
         people = _parse_people(text)["people"]
     if people:
         extracted["_directors"] = people
 
+    if extracted.get("email"):
+        extracted["email"] = extracted["email"].replace("[dot]", ".").replace("[at]", "@")
     extracted["_source_type"] = "master-data"
     extracted["_source_file"] = filename
     extracted["_chars_scanned"] = len(text)

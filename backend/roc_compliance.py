@@ -8,6 +8,7 @@ Self-contained, so it can later run inside the desktop software.
 from __future__ import annotations
 
 import io
+import zipfile
 import logging
 import re
 from datetime import date, datetime
@@ -42,6 +43,9 @@ PVT_DOCS = [
     ("list_shareholders", "List of shareholders", "annual"),
     ("agm_attendance", "AGM attendance sheet", "annual"),
     ("bm_attendance", "Board meeting attendance sheets", "annual"),
+    ("adt1_sheet", "ADT-1 data sheet", "sheet"),
+    ("aoc4_sheet", "AOC-4 data sheet", "sheet"),
+    ("return_sheet", "Annual return data sheet", "sheet"),
 ]
 LLP_DOCS = [
     ("llp_resolution", "Partners' resolution (draft)", "annual"),
@@ -106,6 +110,8 @@ class ComplianceIn(BaseModel):
     auditor: AuditorIn = Field(default_factory=AuditorIn)
     figures: Figures = Field(default_factory=Figures)
     documents: List[str] = Field(default_factory=list, max_length=20)
+    details: Dict[str, str] = Field(default_factory=dict)                  # read from the year's papers
+    statements: List[List[str]] = Field(default_factory=list, max_length=80)
 
 
 # ── helpers ────────────────────────────────────────────────────────────────────
@@ -245,6 +251,8 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "total_shares": _money(total) if members else "", "total_amount": _money(total * face) if members and face is not None else "",
         "total_contribution": _money(contribution) if contribution else "",
         "fin": fin, "is_loss": fin["is_loss"], "auditor": auditor,
+        "details": {k: _clean(x)[:200] for k, x in body.details.items()},
+        "statements": [[_clean(c)[:120] for c in row[:3]] for row in body.statements],
     }
 
 
@@ -321,6 +329,7 @@ async def preview(body: ComplianceIn, user: User = Depends(VIEW)):
 
 class PageIn(BaseModel):
     key: str = ""
+    title: str = ""
     html: str = ""
 
 
@@ -331,20 +340,33 @@ class DownloadIn(BaseModel):
 
 
 @router.post("/download")
-async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx|pdf)$"), user: User = Depends(VIEW)):
-    pages = [p.html for p in body.pages if _clean(re.sub(r"<[^>]*>", " ", p.html))]
+async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx|pdf|zip)$"), user: User = Depends(VIEW)):
+    chosen = [p for p in body.pages if _clean(re.sub(r"<[^>]*>", " ", p.html))]
+    pages = [p.html for p in chosen]
     if not pages:
         raise HTTPException(422, "There is nothing to download yet. Choose a company and at least one document.")
     opt = PageOptions.read(body.options)
+    safe = lambda value, fallback: re.sub(r"[^A-Za-z0-9 ._-]+", "", _clean(value)).strip()[:80] or fallback
     try:
-        flow = parse_pages(pages, MAX_DOCS)
-        data = make_pdf(flow, opt) if format == "pdf" else make_docx(flow, opt)
+        if format == "zip":                      # one Word file for each paper
+            if len(chosen) > MAX_DOCS:
+                raise ValueError(f"Download at most {MAX_DOCS} documents at a time.")
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+                for i, p in enumerate(chosen, 1):
+                    title = re.sub(r"^\d+\.\s*", "", p.title or p.key)
+                    z.writestr(f"{i:02d} {safe(title, 'Document')}.docx", make_docx(parse_pages([p.html], MAX_DOCS), opt))
+            data = packed.getvalue()
+        else:
+            flow = parse_pages(pages, MAX_DOCS)
+            data = make_pdf(flow, opt) if format == "pdf" else make_docx(flow, opt)
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:
         logger.exception("ROC compliance export failed")
         raise HTTPException(500, "The file could not be made. Please try again; if it keeps failing, remove any unusual formatting.")
-    name = re.sub(r"[^A-Za-z0-9 ._-]+", "", _clean(body.name)).strip() or "Company"
-    mt = "application/pdf" if format == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    name = safe(body.name, "Company")
+    mt = {"pdf": "application/pdf", "zip": "application/zip",
+          "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}[format]
     return StreamingResponse(io.BytesIO(data), media_type=mt,
                              headers={"Content-Disposition": f'attachment; filename="Annual Compliance - {name}.{format}"'})
