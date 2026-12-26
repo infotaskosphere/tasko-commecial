@@ -126,7 +126,7 @@
     const routes = {
       taskosphere: [['can_view_dashboard', '/dashboard'], ['can_view_tasks', '/tasks'], ['can_view_todo_dashboard', '/todos'], ['can_view_attendance', '/attendance'], ['can_view_reminders', '/reminders']],
       finix: [['can_view_accounting_reports', '/finix-dashboard'], ['can_view_sale', '/invoicing'], ['can_view_purchase', '/purchase'], ['can_view_bank', '/bank-accounts'], ['can_view_chart_of_accounts', '/chart-of-accounts'], ['can_view_journal_entries', '/journal-entries']],
-      compliance: [['can_view_compliance', '/compliance-dashboard'], ['can_view_gst_reconciliation', '/gst-reconciliation'], ['can_view_trademark_sphere', '/trademark-sphere'], ['can_view_mis_report', '/mis-report'], ['can_view_roc_sphere', '/roc-sphere']],
+      compliance: [['can_view_compliance', '/compliance-dashboard'], ['can_view_gst_reconciliation', '/gst-reconciliation'], ['can_view_trademark_sphere', '/trademark-sphere'], ['can_view_mis_report', '/mis-report'], ['can_view_roc_sphere', '/roc-sphere'], ['can_view_lexdraft', '/lexdraft']],
       records: [['can_view_documents', '/records-dashboard'], ['can_view_all_dsc', '/dsc'], ['can_view_all_clients', '/clients'], ['can_view_passwords', '/passwords']],
       proposals: [['can_view_all_leads', '/client-proposals-dashboard'], ['can_create_quotations', '/quotations'], ['can_view_client_discussion', '/client-discussion']],
       people_matrix: [['can_view_user_page', '/people-matrix'], ['can_view_leave', '/leave'], ['can_view_payroll', '/payroll'], ['can_view_hr', '/hr'], ['can_view_recruitment', '/recruitment'], ['can_view_performance', '/performance']],

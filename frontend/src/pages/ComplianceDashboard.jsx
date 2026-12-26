@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck, ArrowLeftRight, Shield, AlertTriangle, CalendarClock,
-  CheckCircle2, Layers, ListChecks, FileBarChart2, Receipt, Landmark, Waypoints,
+  CheckCircle2, Layers, ListChecks, FileBarChart2, Receipt, Landmark, Waypoints, ScrollText,
 } from 'lucide-react';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
@@ -31,6 +31,11 @@ const MODULES = [
     path: '/roc-sphere', icon: Landmark, label: 'ROC Sphere',
     description: 'Company master data, board resolutions, meeting notices and ROC compliance checklists.',
     color: '#0D9488', permission: 'can_view_roc_sphere',
+  },
+  {
+    path: '/lexdraft', icon: ScrollText, label: 'LexDraft',
+    description: 'Agreements, deeds, powers of attorney and wills, filled in and downloaded as Word.',
+    color: '#0D3B66', permission: 'can_view_lexdraft',
   },
   {
     path: '/databridge', icon: Waypoints, label: 'Databridge',

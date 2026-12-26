@@ -4,7 +4,9 @@ import React from 'react';
 import { Trash2 } from 'lucide-react';
 import { styles } from './ui';
 
-export const NO_DATES = { agm_date: '', meeting_dates: [], meeting_absent: [], auditor_bm_date: '', report_date: '' };
+export const NO_DATES = { agm_date: '', meeting_dates: [], meeting_absent: [], auditor_bm_date: '', report_date: '', linked_meetings: {}, linked_agm: '' };
+
+const shown = (iso) => iso.split('-').reverse().join('/');
 
 /** '05/09/2026' -> '2026-09-05', the form a date box takes. */
 export const toIso = (text) => {
@@ -52,8 +54,17 @@ export default function DateFields({ value, onChange, people = [], auditor, audi
     setMeetings(free < 0 ? [...meetings, signed] : meetings.map((d, i) => (i === free ? signed : d)));
   };
 
+  const fromYearly = meetings.filter((d) => d && d in (value.linked_meetings || {}));
+  const agmFromYearly = value.agm_date && value.agm_date === value.linked_agm;
+
   return (
     <div className="space-y-2">
+      {(fromYearly.length > 0 || agmFromYearly) && (
+        <p className={`text-[11px] border px-2 py-1 ${s.line} ${s.muted}`} role="status">
+          From ROC Yearly Compliance:{fromYearly.length > 0 && ` board meeting${fromYearly.length > 1 ? 's' : ''} ${fromYearly.map(shown).join(', ')}`}
+          {fromYearly.length > 0 && agmFromYearly && ';'}{agmFromYearly && ` AGM ${shown(value.agm_date)}`}
+        </p>
+      )}
       <div className={`grid gap-2 ${wide ? 'sm:grid-cols-3' : 'grid-cols-2'}`}>
         <div className="min-w-0">
           {date('AGM date', 'agm_date')}

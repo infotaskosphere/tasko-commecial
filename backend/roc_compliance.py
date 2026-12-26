@@ -170,6 +170,8 @@ class ComplianceIn(BaseModel):
     # how many board meetings were held; those without a date yet print as blanks. None: only the dated ones count
     meeting_count: Optional[int] = Field(None, ge=0, le=20)
     meeting_absent: List[List[str]] = Field(default_factory=list, max_length=20)   # per meeting_dates row: directors away
+    linked_meetings: Dict[str, List[str]] = Field(default_factory=dict, max_length=60)   # what came from Yearly Compliance
+    linked_agm: str = ""                                                                 # (so typing over it, or removing it, sticks)
     meeting_date: str = ""                   # LLP partners' meeting
     meeting_time: str = "11:00"
     disclosure_date: str = ""                # MBP-1; empty: the first board meeting of the year

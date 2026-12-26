@@ -105,6 +105,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
           "can_view_roc_pvt": True,              # ROC Sphere — Pvt | Public Ltd Annual Compliance
           "can_view_roc_s8": True,               # ROC Sphere — Section 8 Annual Compliance
           "can_view_roc_llp": True,              # ROC Sphere — LLP Compliance
+          "can_view_lexdraft": True,             # LexDraft — agreements and deeds
           "can_manage_roc_sphere": True,         # ROC Sphere — create/edit/delete company masters & generate documents
           "can_access_whatsapp_hub": True,    # WhatsApp Hub
           "can_view_all_visits": True,
@@ -535,6 +536,7 @@ class UserPermissions(BaseModel):
     can_view_roc_pvt: Optional[bool] = None
     can_view_roc_s8: Optional[bool] = None
     can_view_roc_llp: Optional[bool] = None
+    can_view_lexdraft: Optional[bool] = None    # None = as ROC Sphere
     can_manage_roc_sphere: bool = False
     # ── Visit-specific permissions ───────────────────────────────────────────
     can_view_all_visits: bool = False

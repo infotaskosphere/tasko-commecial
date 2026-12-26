@@ -21,7 +21,7 @@ const routeModule = () => {
   const p = window.location.pathname || '';
   if (p === '/engagex' || p.startsWith('/engagex/')) return 'engagex';
   if (p === '/meetrix' || p.startsWith('/meetrix/')) return 'meetrix';
-  if (/^\/(compliance-dashboard|compliance|gst-reconciliation|trademark-sphere|roc-sphere|databridge|mis-report|salary-slips)(\/|$)/.test(p)) return 'compliance';
+  if (/^\/(compliance-dashboard|compliance|gst-reconciliation|trademark-sphere|roc-sphere|lexdraft|databridge|mis-report|salary-slips)(\/|$)/.test(p)) return 'compliance';
   if (/^\/(client-proposals-dashboard|leads|quotations|document-checklist|client-discussion)(\/|$)/.test(p)) return 'proposals';
   if (/^\/(finix-dashboard|invoicing|purchase|bank-accounts|chart-of-accounts|journal-entries|accounting-reports|tax-rules|accounting-books|day-book|cash-bank-book|cash-flow|outstanding-report|bank-reconciliation|depreciation|tds-tcs|financial-ratios|comparative-report|yearly-report|opening-balances|accounting-audit-trail|bulk-import|due-dates|import-invoices)(\/|$)/.test(p)) return 'accounts';
   if (/^\/(people-matrix|users|leave|payroll|hr|recruitment)(\/|$)/.test(p)) return 'people-matrix';

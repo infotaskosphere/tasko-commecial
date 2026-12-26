@@ -17,6 +17,7 @@ const PAGE_INSIGHTS = {
   "/compliance": ["TIP", "Use status and due-date filters to focus on filings that need action now."],
   "/gst-reconciliation": ["TIP", "Work from matched items first, then investigate the exception queue."],
   "/trademark-sphere": ["TIP", "Search by mark name and class to narrow large trademark result sets."],
+  "/lexdraft": ["TIP", "Read the whole draft before it is signed, and check the stamp duty for your State."],
   "/roc-sphere": ["TIP", "Keep company identity details consistent across every filing and compliance record."],
   "/mis-report": ["TIP", "Choose the reporting period first, then review report-specific filters."],
   "/salary-slips": ["TIP", "Verify employee and payroll inputs before generating a salary slip."],

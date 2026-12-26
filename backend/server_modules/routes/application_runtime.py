@@ -67,6 +67,9 @@ from backend.roc_annual import router as roc_annual_router
 from backend.roc_compliance import router as roc_compliance_router
 from backend.roc_reader import router as roc_reader_router
 from backend.roc_drafts import router as roc_drafts_router
+from backend.roc_meeting_link import router as roc_meeting_link_router
+from backend.roc_meeting_forms import router as roc_meeting_forms_router
+from backend.lexdraft import router as lexdraft_router
 from backend.document_log import router as document_log_router
 from backend.roles_admin import router as roles_admin_router
 from backend.salary_slip_router import create_salary_slip_indexes
@@ -785,6 +788,9 @@ api_router.include_router(roc_annual_router)  # ROC Sphere annual filing assista
 api_router.include_router(roc_compliance_router)  # ROC Sphere: Pvt and LLP annual compliance papers
 api_router.include_router(document_log_router)  # Activity Tracker: who made which documents
 api_router.include_router(roc_drafts_router)  # ROC Sphere: typed details survive a reload
+api_router.include_router(roc_meeting_link_router)  # ROC Sphere: meetings prepared fill the annual papers
+api_router.include_router(roc_meeting_forms_router)  # ROC Sphere: the other papers of a meeting
+api_router.include_router(lexdraft_router)  # LexDraft: agreements and deeds outside company law
 api_router.include_router(roc_reader_router)  # ROC Sphere: read the year's uploaded papers
 api_router.include_router(roc_mca_router)  # FileSure MCA lookup (key from server env)
 api_router.include_router(roc_sphere_router)  # already has /roc-sphere prefix -> /api/roc-sphere

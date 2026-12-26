@@ -149,7 +149,7 @@ export function createReadCache({
     const method = String(config.method || "get").toLowerCase();
 
     if (method !== "get") {
-      const ignored = writeIgnore.some((p) => pathOf(config).startsWith(p));
+      const ignored = config.readOnly || writeIgnore.some((p) => pathOf(config).startsWith(p));   // readOnly: a POST that saves nothing
       if (!ignored) epoch += 1; // answers still in flight were asked before this write
       try {
         return await baseAdapter(config);

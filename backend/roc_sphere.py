@@ -39,6 +39,7 @@ from typing import Optional, List, Any, Dict, Literal
 
 from backend import dependencies as _dependencies
 from backend import answer_cache
+from backend import docx_preview, roc_resolution_formats
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
@@ -259,6 +260,10 @@ class ResolutionItem(BaseModel):
     resolution_text: str             # the "RESOLVED THAT ..." body
     proposed_by: Optional[str] = None
     seconded_by: Optional[str] = None
+    votes: Optional[str] = None      # how it was carried, for the minutes
+    background: Optional[str] = None # why it was proposed and what was said (SS-1)
+    resolution_type: Optional[str] = None   # Ordinary / Special, at a general meeting (SS-2)
+    ordinary_business: bool = False         # ordinary business of an Annual General Meeting, section 102(2)
 
 
 MEETING_DRAFT_TEMPLATES = [
@@ -679,6 +684,7 @@ MEETING_DRAFT_TEMPLATES = [
         "resolution": "pursuant to the applicable provisions governing the Audit Committee and Related Party Transactions, omnibus approval be and is hereby granted to the proposed transactions placed before the Committee, subject to the applicable statutory conditions and periodic review",
     },
 ]
+roc_resolution_formats.apply(MEETING_DRAFT_TEMPLATES)
 
 
 class BoardResolutionRequest(BaseModel):
@@ -693,6 +699,11 @@ class BoardResolutionRequest(BaseModel):
     directors_present: List[str] = Field(default_factory=list)
     chairman: Optional[str] = None
     resolutions: List[ResolutionItem]
+    signatory_name: Optional[str] = None
+    signatory_designation: Optional[str] = None
+    signatory_number: Optional[str] = None      # DIN, or membership number of a Company Secretary
+    signing_place: Optional[str] = None
+    signing_date: Optional[str] = None
 
 
 class GeneralMeetingResolutionRequest(BaseModel):
@@ -708,6 +719,11 @@ class GeneralMeetingResolutionRequest(BaseModel):
     chairman: Optional[str] = None
     members_present: List[str] = Field(default_factory=list)
     resolutions: List[ResolutionItem] = Field(default_factory=list)
+    signatory_name: Optional[str] = None
+    signatory_designation: Optional[str] = None
+    signatory_number: Optional[str] = None      # DIN, or membership number of a Company Secretary
+    signing_place: Optional[str] = None
+    signing_date: Optional[str] = None
 
 
 class MeetingNoticeRequest(BaseModel):
@@ -724,6 +740,8 @@ class MeetingNoticeRequest(BaseModel):
     notice_date: Optional[str] = None
     agenda_items: List[str] = Field(default_factory=list)
     special_business: List[ResolutionItem] = Field(default_factory=list)
+    meeting_number: Optional[str] = None
+    contact: Optional[str] = None          # whom a director tells that they will join by video
 
 
 class MinutesRequest(BaseModel):
@@ -733,6 +751,7 @@ class MinutesRequest(BaseModel):
     template_values: Dict[str, Any] = Field(default_factory=dict)
     custom_topic: Optional[str] = None
     meeting_type: str = "board"      # board | agm | egm
+    selected_record_id: Optional[str] = None   # the Record History meeting the minutes are of
     meeting_date: str
     meeting_time: Optional[str] = "11:00 AM"
     venue: Optional[str] = "Registered Office of the Company"
@@ -743,6 +762,16 @@ class MinutesRequest(BaseModel):
     quorum_present: bool = True
     resolutions: List[ResolutionItem] = Field(default_factory=list)
     discussion_notes: Optional[str] = None
+    meeting_number: Optional[str] = None
+    closing_time: Optional[str] = None
+    next_meeting_date: Optional[str] = None
+    action_points: List[str] = Field(default_factory=list)     # "what | who | by when"
+    invitees: List[str] = Field(default_factory=list)
+    members_in_person: Optional[str] = None
+    members_by_proxy: Optional[str] = None
+    shares_represented: Optional[str] = None
+    video_attendees: List[str] = Field(default_factory=list)
+    first_page: Optional[int] = Field(None, ge=1, le=99999)    # the next free page of the minute book
 
 
 class MeetingAttendance(BaseModel):
@@ -3394,7 +3423,7 @@ async def get_record_history(company_id: str, current_user: User = Depends(VIEW)
         meeting_date = date_match.group(1) if date_match else None
         if not meeting_date:
             continue
-        meeting_type = "board" if doc_type == "board_resolution" else doc_type.split("_", 1)[1]
+        meeting_type = "board" if doc_type == "board_resolution" else doc_type.rsplit("_", 1)[1]
         match = next((r for r in records if r.get("meeting_type") == meeting_type and str(r.get("meeting_date") or "")[:10] == meeting_date), None)
         if match is None:
             match = {
@@ -4072,224 +4101,240 @@ def _meeting_financial_year(meeting_date: str) -> str:
     return f"{d.year}-{str(d.year + 1)[-2:]}" if d.month >= 4 else f"{d.year - 1}-{str(d.year)[-2:]}"
 
 
-def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequest, prepared_by: str) -> bytes:
-    d = _base_doc(1.9)
-    section = d.sections[0]
+def _resolved(d, text: str):
+    """A resolution on the page: its paragraphs, and any list inside one (such as the signatories) line by line."""
+    from docx.shared import Pt
+    last = None
+    for paragraph in roc_resolution_formats.paragraphs(text):
+        first, *rest = [line.strip() for line in paragraph.split("\n") if line.strip()]
+        last = _para(d, first)
+        if rest:
+            last.paragraph_format.keep_with_next = True
+        for i, line in enumerate(rest):
+            last = d.add_paragraph()
+            last.add_run(line)
+            last.paragraph_format.left_indent = Pt(24)
+            last.paragraph_format.space_after = Pt(6 if i == len(rest) - 1 else 0)
+            last.paragraph_format.keep_with_next = i < len(rest) - 1
+    return last
 
-    name = company.get("company_name", "").upper()
-    cin = company.get("cin") or "—"
-    address = company.get("registered_office_address") or "—"
-    email = _company_email(company)
+
+def _long_date(value: Any) -> str:
+    try:
+        day = datetime.strptime(str(value)[:10], "%Y-%m-%d")
+    except ValueError:
+        return str(value or "") or roc_resolution_formats.BLANK
+    return f"{day:%A}, {day.day} {day:%B %Y}"
+
+
+def _certified_copy(company: Dict[str, Any], req, passed_by: str, at: str) -> bytes:
+    """A certified true copy: the heading that says whose meeting, when and where; each resolution under its subject;
+    and the certificate that the director or company secretary signs."""
+    from docx.shared import Pt
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    blank = roc_resolution_formats.BLANK
+    d = _base_doc(2.2)
     is_llp = _is_llp(company)
-    body_label = "Designated Partners of the LLP" if is_llp else "Board of Directors of the Company"
-    present_label = "Designated Partners Present" if is_llp else "Directors Present"
-    sign_label = "Designated Partner" if is_llp else "Director / Company Secretary"
-    din_label = "DIN/DPIN" if is_llp else "DIN/Membership No."
-
-    # Professional corporate header.
-    p = d.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = p.add_run(name)
-    run.bold = True
-    run.font.size = Pt(15)
-
-    p = d.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = p.add_run(f"{'LLPIN' if is_llp else 'CIN'}: {cin}")
-    run.bold = True
-    run.font.size = Pt(9.5)
-
-    p = d.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = p.add_run(f"Registered Office: {address}")
-    run.font.size = Pt(9)
-
-    p = d.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = p.add_run(f"Email: {email}")
-    run.font.size = Pt(9)
-
-    d.add_paragraph()
-    _heading(d, "CERTIFIED TRUE COPY OF THE RESOLUTION PASSED AT THE MEETING", size=13, underline=True)
-    p = d.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = p.add_run(f"OF THE {body_label.upper()}")
-    run.bold = True
-    run.font.size = Pt(10.5)
-
-    meta = d.add_table(rows=3, cols=2)
-    meta.style = "Table Grid"
-    for row, (label, value) in zip(meta.rows, [
-        ("Meeting Date", _fmt_date(req.meeting_date)),
-        ("Time / Venue", f"{req.meeting_time or '—'} / {req.venue or '—'}"),
-        ("Chairman", req.chairman or "—"),
-    ]):
-        row.cells[0].text = label
-        row.cells[1].text = str(value)
-        for run in row.cells[0].paragraphs[0].runs:
-            run.bold = True
-    _columns(d, meta, [28, 72])
-
-    d.add_paragraph()
-    if req.directors_present:
-        _para(d, f"{present_label}: " + ", ".join(req.directors_present))
-    if getattr(req, "template_legal_basis", None):
-        _para(d, f"Drafting / legal basis: {req.template_legal_basis}", italic=True)
-    d.add_paragraph()
+    name = company.get("company_name", "")
+    venue = str(req.venue or "").strip()
+    if not venue or venue.lower().rstrip(".") in ("registered office", "registered office of the company",
+                                                 "the registered office of the company"):
+        venue = (f"the Registered Office of the {'LLP' if is_llp else 'Company'} at "
+                 f"{company.get('registered_office_address') or blank}")
+    heading = (f"CERTIFIED TRUE COPY OF THE RESOLUTION PASSED BY {passed_by} {name} "
+               f"({'LLPIN' if is_llp else 'CIN'}: {company.get('cin') or blank}) {at} {_long_date(req.meeting_date)} "
+               f"AT {str(req.meeting_time or '').strip() or blank} AT {venue}").upper()
+    _heading(d, heading, size=12).paragraph_format.space_after = Pt(18)
 
     for i, item in enumerate(req.resolutions, 1):
-        _para(d, f"{i}. {item.particulars}", bold=True)
-        resolved = _para(d, f'“RESOLVED THAT {item.resolution_text.strip().rstrip(".")}.”')
-        if item.proposed_by or item.seconded_by:
-            resolved.paragraph_format.keep_with_next = True
-            bits = []
-            if item.proposed_by:
-                bits.append(f"Proposed by: {item.proposed_by}")
-            if item.seconded_by:
-                bits.append(f"Seconded by: {item.seconded_by}")
+        subject = re.sub(r"\{[a-zA-Z0-9_]+\}", blank, str(item.particulars or "")).strip()
+        if subject:
+            _heading(d, subject if len(req.resolutions) == 1 else f"{i}. {subject}", size=12)
+        last = _resolved(d, item.resolution_text)
+        bits = [f"{label}: {who}" for label, who in (("Proposed by", item.proposed_by), ("Seconded by", item.seconded_by)) if who]
+        if bits:
+            last.paragraph_format.keep_with_next = True
             _para(d, " | ".join(bits), italic=True)
-        d.add_paragraph()
+
+    # who signs the certificate
+    people = company.get("designated_partners") or company.get("directors") or [] if is_llp else company.get("directors") or []
+    signer = str(req.signatory_name or "").strip() or (req.chairman or "").strip() \
+        or next(iter(getattr(req, "directors_present", None) or []), "")
+    role = str(req.signatory_designation or "").strip() or ("Designated Partner" if is_llp else "Director")
+    secretary = "secretary" in role.lower()
+    number = str(req.signatory_number or "").strip()
+    if not number and not secretary:
+        number = next((str(p.get("din") or "") for p in people
+                       if str(p.get("name") or "").strip().casefold() == signer.casefold() and p.get("din")), "")
+    signed_on = datetime.now().strftime("%Y-%m-%d") if req.signing_date is None else req.signing_date
+    try:
+        day = datetime.strptime(str(signed_on)[:10], "%Y-%m-%d")
+        signed_on = f"{day.day} {day:%B %Y}"
+    except ValueError:
+        pass
+    number_label = "Membership No." if secretary else "DPIN" if is_llp else "DIN"
 
     closing = len(d.paragraphs)
-    _para(d, "CERTIFIED TRUE COPY", bold=True, center=True)
-    d.add_paragraph()
+    _para(d, "Certified true copy", bold=True).paragraph_format.space_before = Pt(18)
     _para(d, f"For {name}", bold=True)
-    d.add_paragraph()
-    _para(d, sign_label)
-    _para(d, f"{din_label}: ______________________________")
-    _para(d, f"Date: {_fmt_date(datetime.now())}")
-    _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    lines = [signer or blank, role, f"{number_label}: {number or blank}",
+             f"Place: {str(req.signing_place or '').strip() or blank}", f"Date: {signed_on or blank}"]
+    for n, line in enumerate(lines):
+        p = d.add_paragraph()
+        p.add_run(line)
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        p.paragraph_format.space_after = Pt(0)
+        if n == 0:
+            p.paragraph_format.space_before = Pt(42)         # room for the signature
     _keep_together(d, closing)
-
-    footer = section.footer.paragraphs[0]
-    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    fr = footer.add_run(f"{name}  |  {'LLPIN' if is_llp else 'CIN'}: {cin}  |  ROC Sphere")
-    fr.font.size = Pt(8)
-
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()
+
+
+def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequest, prepared_by: str) -> bytes:
+    if _is_llp(company):
+        return _certified_copy(company, req, "THE DESIGNATED PARTNERS OF", "AT THEIR MEETING HELD ON")
+    return _certified_copy(company, req, "THE BOARD OF DIRECTORS OF", "AT ITS MEETING HELD ON")
+
 
 def build_general_meeting_resolution_doc(company: Dict[str, Any], req: GeneralMeetingResolutionRequest, prepared_by: str) -> bytes:
-    d = _base_doc(1.9)
-    section = d.sections[0]
-    name = company.get("company_name", "").upper()
-    cin = company.get("cin") or "—"
-    address = company.get("registered_office_address") or "—"
-    meeting_label = "ANNUAL GENERAL MEETING" if req.meeting_type == "agm" else "EXTRA-ORDINARY GENERAL MEETING"
-    _heading(d, name, size=15)
-    _para(d, f"CIN: {cin}", center=True)
-    _para(d, f"Registered Office: {address}", center=True)
-    d.add_paragraph()
-    _heading(d, f"CERTIFIED TRUE COPY OF THE RESOLUTION PASSED AT THE {meeting_label}", size=13, underline=True)
-    meta = d.add_table(rows=4, cols=2)
-    meta.style = "Table Grid"
-    for row, (label, value) in zip(meta.rows, [
-        ("Meeting Date", _fmt_date(req.meeting_date)),
-        ("Time / Venue", f"{req.meeting_time or '—'} / {req.venue or '—'}"),
-        ("Chairman", req.chairman or "—"),
-        ("Members Present", ", ".join(req.members_present) or "—"),
-    ]):
-        row.cells[0].text = label
-        row.cells[1].text = str(value)
-        for run in row.cells[0].paragraphs[0].runs:
-            run.bold = True
-    _columns(d, meta, [28, 72])
-    if getattr(req, "template_legal_basis", None):
-        _para(d, f"Drafting / legal basis: {req.template_legal_basis}", italic=True)
-    d.add_paragraph()
-    for i, item in enumerate(req.resolutions, 1):
-        _para(d, f"{i}. {item.particulars}", bold=True)
-        resolved = _para(d, f'“RESOLVED THAT {item.resolution_text.strip().rstrip(".")}.”')
-        if item.proposed_by or item.seconded_by:
-            resolved.paragraph_format.keep_with_next = True
-            bits = []
-            if item.proposed_by: bits.append(f"Proposed by: {item.proposed_by}")
-            if item.seconded_by: bits.append(f"Seconded by: {item.seconded_by}")
-            _para(d, " | ".join(bits), italic=True)
-        d.add_paragraph()
-    closing = len(d.paragraphs)
-    _para(d, "CERTIFIED TRUE COPY", bold=True, center=True)
-    d.add_paragraph()
-    _para(d, f"For {name}", bold=True)
-    _para(d, "Chairman / Authorised Signatory")
-    _para(d, "Signature: ______________________________").paragraph_format.space_before = Pt(24)
-    _para(d, f"Date: {_fmt_date(datetime.now())}")
-    _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
-    _keep_together(d, closing)
-    footer = section.footer.paragraphs[0]
-    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    fr = footer.add_run(f"{name}  |  CIN: {cin}  |  ROC Sphere")
-    fr.font.size = Pt(8)
-    buf = io.BytesIO()
-    d.save(buf)
-    return buf.getvalue()
+    meeting = "ANNUAL GENERAL MEETING" if req.meeting_type == "agm" else "EXTRA-ORDINARY GENERAL MEETING"
+    return _certified_copy(company, req, "THE MEMBERS OF", f"AT THE {meeting} HELD ON")
+
+
+def _nth(number: Any) -> str:
+    """'3rd ' for 3; nothing when no number is given."""
+    text = str(number or "").strip()
+    if not text.isdigit():
+        return ""
+    n = int(text)
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} "
+
+
+def _place(company: Dict[str, Any], venue: Any) -> str:
+    """The venue in full: 'Registered Office' is followed by its address."""
+    text = str(venue or "").strip()
+    if not text or text.lower().rstrip(".") in ("registered office", "registered office of the company",
+                                               "the registered office of the company"):
+        return (f"the Registered Office of the {'LLP' if _is_llp(company) else 'Company'} at "
+                f"{company.get('registered_office_address') or roc_resolution_formats.BLANK}")
+    return text
 
 
 def build_notice_doc(company: Dict[str, Any], req: MeetingNoticeRequest, prepared_by: str) -> bytes:
-    d = _base_doc()
+    from docx.shared import Pt
+    blank = roc_resolution_formats.BLANK
+    d = _base_doc(2.2)
     name = company.get("company_name", "").upper()
     is_llp = _is_llp(company)
-    if is_llp:
-        label = {
-            "board": "NOTICE OF MEETING OF DESIGNATED PARTNERS",
-            "agm": "NOTICE OF MEETING OF PARTNERS",
-            "egm": "NOTICE OF MEETING OF PARTNERS (EXTRA-ORDINARY)",
-        }.get(req.meeting_type, "NOTICE OF MEETING")
+    board = req.meeting_type == "board"
+    kind = {"agm": "Annual General Meeting", "egm": "Extra-Ordinary General Meeting"}.get(req.meeting_type, "")
+    number = _nth(req.meeting_number)
+    when = f"{_long_date(req.meeting_date)} at {req.meeting_time or blank}" if req.meeting_date else f"{blank} at {blank}"
+    venue = _place(company, req.venue)
+    # papers for a meeting already held are being written up later: today is not the day the notice went out
+    today = datetime.now().strftime("%Y-%m-%d")
+    given = str(req.notice_date or "")[:10] or ("" if (req.meeting_date or "")[:10] < today else today)
+
+    _heading(d, name, size=15)
+    _para(d, f"{'LLPIN' if is_llp else 'CIN'}: {company.get('cin') or blank}", center=True)
+    _para(d, f"Registered Office: {company.get('registered_office_address') or blank}", center=True)
+    if board:
+        title = "NOTICE OF THE MEETING OF THE " + ("DESIGNATED PARTNERS" if is_llp else "BOARD OF DIRECTORS")
+    elif is_llp:
+        title = "NOTICE OF THE MEETING OF THE PARTNERS"
     else:
-        label = {
-            "board": "NOTICE OF BOARD MEETING",
-            "agm": "NOTICE OF ANNUAL GENERAL MEETING",
-            "egm": "NOTICE OF EXTRA-ORDINARY GENERAL MEETING",
-        }.get(req.meeting_type, "NOTICE OF MEETING")
-    sign_label = "Designated Partner" if is_llp else "Director / Company Secretary"
-    order_label = "By Order of the Designated Partners" if is_llp else "By Order of the Board"
-    _heading(d, name, size=16)
-    _para(d, f"LLPIN: {company.get('cin') or '—'}" if is_llp else f"CIN: {company.get('cin') or '—'}", center=True)
-    _para(d, f"Registered Office: {company.get('registered_office_address') or '—'}", center=True)
-    d.add_paragraph()
-    _heading(d, label, size=13, underline=True)
-    if getattr(req, "template_legal_basis", None):
-        _para(d, f"Drafting / legal basis: {req.template_legal_basis}", italic=True)
-    _para(d, f"Notice dated: {_fmt_date(req.notice_date or datetime.now())}")
-    d.add_paragraph()
-    if req.meeting_type == "board":
+        title = f"NOTICE OF THE {number.upper()}{kind.upper()}"
+    _heading(d, title, size=13, underline=True).paragraph_format.space_before = Pt(10)
+    _para(d, f"Date of notice: {_long_date(given) if given else blank}")
+
+    if board:
         body = "Designated Partners of the LLP" if is_llp else "Board of Directors of the Company"
-        _para(d, f"NOTICE is hereby given that a meeting of the {body} will be held on "
-                 f"{_fmt_date(req.meeting_date)} at {req.meeting_time} at {req.venue}, to transact the following business:")
+        _para(d, f"To: The {'Designated Partners' if is_llp else 'Directors'} of {company.get('company_name')}")
+        _para(d, f"NOTICE is hereby given that the {number}meeting of the {body} will be held on {when} at {venue}, to "
+                 "transact the business set out in the agenda below.")
+        if not is_llp:
+            contact = str(req.contact or "").strip() or _company_email(company)
+            if not contact or contact == "—":
+                contact = "the undersigned"
+            _para(d, "A director may attend in person or through video conferencing or other audio visual means. A "
+                     f"director who wishes to attend electronically is requested to inform {contact} before the meeting, "
+                     "failing which it will be assumed that the director will attend in person.")
+        try:
+            days = (datetime.strptime(req.meeting_date[:10], "%Y-%m-%d") - datetime.strptime(given, "%Y-%m-%d")).days
+        except ValueError:
+            days = None
+        if days is not None and days < 7 and not is_llp:
+            _para(d, "This meeting is called at shorter notice, under section 173(3) of the Companies Act, 2013, to "
+                     "transact urgent business.")
     else:
         body = "Partners of the LLP" if is_llp else "members of the Company"
-        _para(d, f"NOTICE is hereby given that the {label.split('OF ')[-1].title()} of the {body} will be held on "
-                 f"{_fmt_date(req.meeting_date)} at {req.meeting_time} at {req.venue}, to transact the following business:")
-    d.add_paragraph()
-    if req.agenda_items:
-        _para(d, "ORDINARY BUSINESS / AGENDA:", bold=True)
-        for i, item in enumerate(req.agenda_items, 1):
-            _para(d, f"{i}. {item}")
-        d.add_paragraph()
-    if req.special_business:
-        _para(d, "SPECIAL BUSINESS:", bold=True)
-        for i, r in enumerate(req.special_business, 1):
-            _para(d, f"{i}. {r.particulars}", bold=True)
-            _para(d, f'"RESOLVED THAT {r.resolution_text.strip().rstrip(".")}."')
-        d.add_paragraph()
+        _para(d, f"NOTICE is hereby given that the {number}{kind or 'Meeting'} of the {body} will be held on {when} at "
+                 f"{venue}, to transact the following business:")
 
-    if req.meeting_type != "board":
-        _para(d, "NOTES:", bold=True)
+    items = [x for x in req.agenda_items if x.strip()]
+    if board:
+        _section(d, "AGENDA")
+        number_of = 0
+        for item in items:
+            number_of += 1
+            _para(d, f"{number_of}. {item}")
+        for r in req.special_business:
+            number_of += 1
+            _para(d, f"{number_of}. {r.particulars}", bold=True)
+            _para(d, "Draft resolution for the consideration of the Board:")
+            _resolved(d, r.resolution_text)
+    else:
+        number_of = 0
+        # only an Annual General Meeting has ordinary business; at any other general meeting everything is special
+        ordinary = [r for r in req.special_business if r.ordinary_business and req.meeting_type == "agm"]
+        special = [r for r in req.special_business if r not in ordinary]
+        for heading, lines, resolutions in (("ORDINARY BUSINESS", items, ordinary), ("SPECIAL BUSINESS", [], special)):
+            if not lines and not resolutions:
+                continue
+            _section(d, heading)
+            for item in lines:
+                number_of += 1
+                _para(d, f"{number_of}. {item}")
+            for r in resolutions:
+                number_of += 1
+                kind_of = f" ({r.resolution_type} Resolution)" if r.resolution_type and "resolution" not in r.particulars.lower() else ""
+                _para(d, f"{number_of}. {r.particulars}{kind_of}", bold=True)
+                _resolved(d, r.resolution_text)
+
+        _section(d, "NOTES")
         if is_llp:
-            _para(d, "1. Attendance, quorum and voting shall be governed by the provisions of the LLP Agreement.")
-            _para(d, "2. A Partner may be represented by an authorised representative only if expressly permitted by the LLP Agreement.")
+            notes = ["Attendance, quorum and voting shall be governed by the provisions of the LLP Agreement.",
+                     "A Partner may be represented by an authorised representative only if expressly permitted by the LLP Agreement."]
         else:
-            _para(d, "1. A member entitled to attend and vote is entitled to appoint a proxy to attend and vote instead of "
-                     "himself/herself, and such proxy need not be a member of the Company.")
-            _para(d, "2. Proxies, in order to be effective, must be received at the Registered Office not less than 48 hours "
-                     "before the commencement of the meeting.")
+            member = "shall be a member" if company.get("category") == "section_8" else "need not be a member"
+            notes = [
+                "A member entitled to attend and vote is entitled to appoint a proxy to attend and vote instead of "
+                f"himself/herself, and such proxy {member} of the Company.",
+                "A person can act as proxy for not more than fifty members, holding in aggregate not more than ten per "
+                "cent of the total share capital of the Company carrying voting rights.",
+                "Proxies, in order to be effective, must be received at the Registered Office not less than 48 hours "
+                "before the commencement of the meeting.",
+                "A body corporate that is a member may attend through a representative authorised by a resolution under "
+                "section 113 of the Companies Act, 2013.",
+                "The registers required by the Companies Act, 2013 will be open for inspection at the meeting."]
+            if special:
+                notes.insert(0, "The explanatory statement under section 102 of the Companies Act, 2013 for the special "
+                                "business is annexed.")
+        for n, line in enumerate(notes, 1):
+            _para(d, f"{n}. {line}")
+
     closing = len(d.paragraphs)
-    _para(d, order_label)
+    _para(d, "By Order of the Designated Partners" if is_llp else "By Order of the Board").paragraph_format.space_before = Pt(14)
     _para(d, "For " + name, bold=True)
-    d.add_paragraph()
-    _para(d, sign_label).paragraph_format.space_before = Pt(18)
-    _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    for n, line in enumerate(("____________________",
+                             "Designated Partner" if is_llp else "Director / Company Secretary",
+                             "Name:", "DPIN:" if is_llp else "DIN / Membership No.:", "Place:")):
+        p = _para(d, line)
+        p.paragraph_format.space_after = Pt(0)
+        if n == 0:
+            p.paragraph_format.space_before = Pt(30)
     _keep_together(d, closing)
 
     buf = io.BytesIO()
@@ -4297,139 +4342,270 @@ def build_notice_doc(company: Dict[str, Any], req: MeetingNoticeRequest, prepare
     return buf.getvalue()
 
 
+def _board_quorum(company: Dict[str, Any], total: int) -> int:
+    """Section 174: a third of the directors or two, whichever is more (section 8: eight or a quarter, at least two)."""
+    if total < 2:
+        return total
+    if company.get("category") == "section_8":
+        return max(2, min(8, -(-total // 4)))
+    return max(2, -(-total // 3))
+
+
+def _minutes_footer(d, first_page: Optional[int] = None):
+    """Minute books are numbered page by page, one meeting after the other, and initialled by the Chairman."""
+    from docx.shared import Pt
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    if first_page:
+        start = OxmlElement("w:pgNumType")
+        start.set(qn("w:start"), str(first_page))
+        d.sections[0]._sectPr.append(start)
+    p = d.sections[0].footer.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p.add_run("Page ").font.size = Pt(9)
+    field = OxmlElement("w:fldSimple")
+    field.set(qn("w:instr"), "PAGE")
+    p._p.append(field)
+    p.add_run("          Chairman's initials: ____________").font.size = Pt(9)
+
+
+def _section(d, text: str):
+    from docx.shared import Pt
+    p = _para(d, text, bold=True)
+    p.paragraph_format.space_before = Pt(8)
+    return p
+
+
 def build_minutes_doc(company: Dict[str, Any], req: MinutesRequest, prepared_by: str, source_record: Optional[Dict[str, Any]] = None) -> bytes:
-    d = _base_doc()
+    """Board minutes: the details of the meeting, who was there, the business item by item, action points and the
+    Chairman's signature. General meeting minutes: the running account that a minute book carries."""
+    from docx.shared import Pt
+    blank = roc_resolution_formats.BLANK
+    d = _base_doc(2.2)
     name = company.get("company_name", "").upper()
     is_llp = _is_llp(company)
     record = source_record or {}
-
-    if is_llp:
-        label = {
-            "board": "MINUTES OF THE MEETING OF THE DESIGNATED PARTNERS",
-            "agm": "MINUTES OF THE MEETING OF THE PARTNERS",
-            "egm": "MINUTES OF THE EXTRA-ORDINARY MEETING OF THE PARTNERS",
-        }.get(req.meeting_type, "MINUTES OF MEETING")
-        present_label = "Designated Partners Present"
-        absent_label = "Designated Partners Absent / Leave of Absence"
-        attendee_label = "Other Partners / Attendees"
-    else:
-        label = {
-            "board": "MINUTES OF THE MEETING OF THE BOARD OF DIRECTORS",
-            "agm": "MINUTES OF THE ANNUAL GENERAL MEETING",
-            "egm": "MINUTES OF THE EXTRA-ORDINARY GENERAL MEETING",
-        }.get(req.meeting_type, "MINUTES OF MEETING")
-        present_label = "Directors Present" if req.meeting_type == "board" else "Members / Directors Present"
-        absent_label = "Directors Absent / Leave of Absence"
-        attendee_label = "Members / Attendees Present"
+    board = req.meeting_type == "board"
+    member, members = ("partner", "partners") if is_llp else ("member", "members")
 
     # Prefer the selected persistent record, then the request values.
     meeting_date = record.get("meeting_date") or req.meeting_date
     meeting_time = record.get("meeting_time") or req.meeting_time or "11:00 AM"
-    venue = record.get("venue") or req.venue or company.get("registered_office_address") or "Registered Office"
-    chairman = record.get("chairman") or req.chairman
+    venue = str(record.get("venue") or req.venue or "").strip()
+    if not venue or venue.lower().rstrip(".") in ("registered office", "registered office of the company",
+                                                 "the registered office of the company"):
+        venue = (f"the Registered Office of the {'LLP' if is_llp else 'Company'} at "
+                 f"{company.get('registered_office_address') or blank}")
+    number = str(req.meeting_number or record.get("meeting_number") or "").strip()
+    chairman = str(record.get("chairman") or req.chairman or "").strip()
     attendance = record.get("attendance") or []
     present = req.directors_present or [a.get("name") for a in attendance if a.get("status") == "Present" and a.get("name")]
     absent = req.directors_absent or [a.get("name") for a in attendance if a.get("status") != "Present" and a.get("name")]
-    other = req.attendees_other or []
-    agenda_items = record.get("agenda_items") or []
+    other = [x for x in req.attendees_other or [] if x]
+    led = lambda names: sorted(names, key=lambda n: n.strip().casefold() != chairman.casefold())    # the Chair first
+    present, absent = led(present), led(absent)
+    video = {str(n).strip().casefold() for n in req.video_attendees}
+    agenda = [x for x in [*(record.get("agenda_items") or []), *(record.get("special_business") or [])] if x]
     resolutions = req.resolutions or [
         ResolutionItem(particulars=f"Item {i + 1}", resolution_text=x)
         for i, x in enumerate(record.get("resolutions_passed") or [])
     ]
-    special_business = record.get("special_business") or []
-    discussion_notes = req.discussion_notes or record.get("secretarial_notes") or ""
+    notes = req.discussion_notes or record.get("secretarial_notes") or ""
+    people = (company.get("designated_partners") if is_llp else None) or company.get("directors") or []
 
-    _heading(d, name, size=16)
-    _para(d, f"{'LLPIN' if is_llp else 'CIN'}: {company.get('cin') or '—'}", center=True)
-    _para(d, f"Registered Office: {company.get('registered_office_address') or '—'}", center=True)
-    d.add_paragraph()
-    _heading(d, label, size=13, underline=True)
-    _para(d, f"Held on {_fmt_date(meeting_date)} from {meeting_time or '—'} at {venue}.")
-    if getattr(req, "template_legal_basis", None):
-        _para(d, f"Drafting basis: {req.template_legal_basis}", italic=True)
-    d.add_paragraph()
+    def position(person: str) -> str:
+        if chairman and person.strip().casefold() == chairman.casefold():
+            return "Chairman"
+        found = next((p for p in people if str(p.get("name") or "").strip().casefold() == person.strip().casefold()), None)
+        if is_llp:
+            return "Designated Partner"
+        if found:
+            return str(found.get("designation") or "Director")
+        return "Director" if board else "Member"
 
-    _para(d, "PRESENT:", bold=True)
-    if present:
-        for person in present:
-            _para(d, f"{person}" + (" — Director" if not is_llp and req.meeting_type == "board" else ""))
+    def subject(item) -> str:
+        return re.sub(r"\{[a-zA-Z0-9_]+\}", blank, str(item.particulars or "")).strip() or "Resolution"
+
+    def table(rows, shares, ruled=True, bold_first=False, header=False):
+        t = d.add_table(rows=len(rows), cols=len(rows[0]))
+        if ruled:
+            t.style = "Table Grid"
+        for row, values in zip(t.rows, rows):
+            for cell, value in zip(row.cells, values):
+                cell.text = str(value)
+            if bold_first:
+                for run in row.cells[0].paragraphs[0].runs:
+                    run.bold = True
+        _columns(d, t, shares, header=header, size=11)
+        return t
+
+    def passed(item):
+        last = _resolved(d, item.resolution_text)
+        bits = [f"{label}: {who}" for label, who in (("Proposed by", item.proposed_by), ("Seconded by", item.seconded_by)) if who]
+        if bits:
+            last.paragraph_format.keep_with_next = True
+            last = _para(d, " | ".join(bits), italic=True)
+        votes = str(item.votes or "").strip()
+        if votes:
+            _para(d, f"Votes: {votes}")
+        elif board:
+            _para(d, "Votes: Passed unanimously.")
+        else:
+            _para(d, "The resolution was put to vote and declared passed by the requisite majority.")
+
+    closed = str(req.closing_time or "").strip()
+
+    if board:
+        who = "DESIGNATED PARTNERS" if is_llp else "BOARD OF DIRECTORS"
+        _heading(d, f"MINUTES OF THE MEETING OF THE {who} OF {name}", size=13).paragraph_format.space_after = Pt(12)
+        table([
+            ("Company" if not is_llp else "LLP", company.get("company_name", "")),
+            ("LLPIN" if is_llp else "CIN", company.get("cin") or blank),
+            ("Registered office", company.get("registered_office_address") or blank),
+            ("Meeting No.", number or blank),
+            ("Day, date and time", f"{_long_date(meeting_date)} at {meeting_time}"),
+            ("Place", venue),
+            ("Chairman", chairman or blank),
+        ], [28, 72], bold_first=True)
+
+        _section(d, f"1. {'Designated partners' if is_llp else 'Directors'} and others present")
+        rows = [("Name", "Position", "Attendance")]
+        rows += [(n, position(n), "Present, by video conferencing" if n.strip().casefold() in video else "Present, in person")
+                 for n in present]
+        rows += [(n, position(n), "Leave of absence") for n in absent]
+        if len(rows) == 1:
+            rows.append((blank, "", ""))
+        table(rows, [38, 28, 34], header=True)
+        _para(d, f"In attendance: {', '.join(other) if other else 'None'}")
+        if req.invitees:
+            _para(d, f"By invitation: {', '.join(x for x in req.invitees if x)}")
+
+        _section(d, "2. Business of the meeting")
+        sub = 0
+
+        def item_head(text):
+            nonlocal sub
+            sub += 1
+            _para(d, f"2.{sub} {text}", bold=True)
+
+        item_head("Chairman and quorum")
+        total = len(present) + len(absent)
+        count = f" {len(present)} of the {total} {'designated partners' if is_llp else 'directors'} were present." if total else ""
+        if not is_llp and total and len(present) < _board_quorum(company, total):     # never claim a quorum that was not there
+            _para(d, f"{chairman or 'The Chairman'} took the Chair at {meeting_time}.{count}")
+        else:
+            _para(d, f"{chairman or 'The Chairman'} took the Chair and called the meeting to order at {meeting_time}, the "
+                     f"requisite quorum being present.{count} The quorum was present throughout the meeting.")
+        item_head("Leave of absence")
+        _para(d, f"Leave of absence was granted to {', '.join(absent)}." if absent else "No leave of absence was sought.")
+        item_head("Declarations of interest")
+        law = "the LLP Agreement" if is_llp else "section 184(2) of the Companies Act, 2013"
+        _para(d, f"The Chairman asked those present to disclose any concern or interest in the items of business, as "
+                 f"required by {law}. No interest was disclosed other than as recorded under the item concerned.")
+        item_head("Minutes of the previous meeting")
+        _para(d, "The minutes of the previous meeting, as circulated, were noted and taken on record.")
+        if agenda:
+            item_head("Agenda")
+            _para(d, "The following items on the agenda were taken up:")
+            for line in dict.fromkeys(agenda):
+                _para(d, f"• {line}")
+        for item in resolutions:
+            item_head(subject(item))
+            background = str(item.background or "").strip()
+            for line in background.split("\n"):
+                if line.strip():
+                    _para(d, line.strip())
+            _para(d, "After discussion, the following resolution was passed:" if background else
+                     "The Chairman placed the matter before the meeting. After discussion, the following resolution was passed:")
+            passed(item)
+        if notes:
+            item_head("Discussion")
+            for line in str(notes).split("\n"):
+                if line.strip():
+                    _para(d, line.strip())
+        item_head("Close of the meeting")
+        following = f" The next meeting will be held on {_long_date(req.next_meeting_date)}." if req.next_meeting_date else ""
+        _para(d, f"There being no other business, the Chairman closed the meeting at {closed or blank} with a vote of "
+                 f"thanks.{following}")
+
+        actions = [[c.strip() for c in line.split("|")] for line in req.action_points if line.strip()]
+        if actions:
+            _section(d, "3. Action points")
+            table([("No.", "Action", "Owner", "Due date"),
+                   *[(i, *(a + ["", ""])[:3]) for i, a in enumerate(actions, 1)]], [8, 52, 22, 18], header=True)
     else:
-        _para(d, "—")
-    if absent:
-        _para(d, f"{absent_label}: " + ", ".join(absent))
-    if other:
-        _para(d, f"{attendee_label}: " + ", ".join(other))
-    if chairman:
-        _para(d, "CHAIRMAN", bold=True)
-        _para(d, f"{chairman} took the Chair and conducted the Meeting.")
-    else:
-        _para(d, "CHAIRMAN", bold=True)
-        _para(d, "The Chairman took the Chair and conducted the Meeting.")
+        kind = "ANNUAL GENERAL MEETING" if req.meeting_type == "agm" else "EXTRA-ORDINARY GENERAL MEETING"
+        if is_llp:
+            kind = "MEETING OF THE PARTNERS"
+        nth = _nth(number).upper()
+        _heading(d, f"MINUTES OF THE {nth}{kind} OF {name} HELD ON {_long_date(meeting_date).upper()} AT "
+                    f"{str(meeting_time).upper()} AT {venue.upper()}", size=12).paragraph_format.space_after = Pt(14)
+        _para(d, "Present:", bold=True)
+        table([(n, position(n)) for n in present] or [(blank, "Chairman")], [45, 55], ruled=False)
+        if other:
+            _para(d, "In attendance:", bold=True)
+            table([(n, "") for n in other], [45, 55], ruled=False)
+        if req.invitees:
+            _para(d, "By invitation:", bold=True)
+            table([(n, "") for n in req.invitees if n], [45, 55], ruled=False)
 
-    if req.meeting_type != "board":
-        _para(d, "QUORUM", bold=True)
-        _para(d, "Quorum was present at the commencement of the Meeting and while the business was transacted.")
-        _para(d, "With the consent of the Members present, the Notice convening the Meeting was taken as read.")
-
-    if req.meeting_type == "board":
-        _para(d, "LEAVE OF ABSENCE", bold=True)
-        _para(d, f"Leave of absence was granted to {', '.join(absent)}." if absent else "No leave of absence was recorded.")
-        _para(d, "QUORUM", bold=True)
-        _para(d, "The business before the Meeting was taken up after establishing that the requisite quorum was present.")
-        _para(d, "MINUTES / PREVIOUS PROCEEDINGS", bold=True)
-        _para(d, "The Minutes of the previous Board Meeting, as circulated, were noted by the Board and signed by the Chairman.")
-        _para(d, "COMMITTEE / CIRCULATION MATTERS", bold=True)
-        _para(d, "The Minutes of relevant Committee Meetings and any resolution passed by circulation since the previous Meeting, where applicable, were noted and taken on record.")
-
-    if agenda_items:
-        _para(d, "BUSINESS TRANSACTED", bold=True)
-        for i, item in enumerate(agenda_items, 1):
-            _para(d, f"{i}. {item}", bold=True)
-            _para(d, "The Chairman placed the item before the Meeting and the same was discussed and considered.")
-
-    if special_business:
-        _para(d, "SPECIAL BUSINESS", bold=True)
-        for i, item in enumerate(special_business, 1):
-            _para(d, f"{i}. {item}", bold=True)
-            _para(d, "The Chairman placed the item before the Meeting and the same was discussed and considered.")
-
-    if discussion_notes:
-        _para(d, "DISCUSSION / DELIBERATIONS", bold=True)
-        _para(d, discussion_notes)
-
-    if resolutions:
-        _para(d, "RESOLUTIONS PASSED / DECISIONS TAKEN", bold=True)
-        for i, r in enumerate(resolutions, 1):
-            _para(d, f"{i}. {r.particulars}", bold=True)
-            _para(d, f'The following resolution was proposed and seconded as applicable and was considered by the Meeting:')
-            resolved = _para(d, f'“RESOLVED THAT {r.resolution_text.strip().rstrip(".")}.”')
-            resolved.paragraph_format.keep_with_next = bool(r.proposed_by or r.seconded_by)
-            if r.proposed_by or r.seconded_by:
-                bits = []
-                if r.proposed_by:
-                    bits.append(f"Proposed by: {r.proposed_by}")
-                if r.seconded_by:
-                    bits.append(f"Seconded by: {r.seconded_by}")
-                _para(d, " | ".join(bits), italic=True)
-            if req.meeting_type in {"agm", "egm"}:
-                _para(d, "The Chairman invited the Members to raise any queries or seek clarifications. The resolution was thereafter put to vote and declared carried by the requisite majority, subject to the actual voting record.")
-            else:
-                _para(d, "The resolution was considered by the Directors and was passed / noted as applicable, subject to the actual proceedings and dissent, if any.")
+        counted = ""
+        if not is_llp:                                  # SS-2: how many were there, in person and by proxy
+            in_person, proxies, held = (str(x or "").strip() or blank for x in
+                                        (req.members_in_person, req.members_by_proxy, req.shares_represented))
+            counted = (f" {in_person} members were present in person, including authorised representatives, and {proxies} "
+                       f"by proxy, holding {held} equity shares in all.")
+        _para(d, f"{chairman or 'The Chairman'} took the Chair. The Chairman ascertained the number of {members} present."
+                 f"{counted} The requisite quorum being present, the Chairman called the meeting to order. The quorum was "
+                 "present throughout the meeting.")
+        if not is_llp:
+            _para(d, f"The Chairman welcomed the {members} and stated that the Register of Directors and Key Managerial "
+                     "Personnel and their shareholding, the Register of Contracts in which directors are interested, the "
+                     "proxy register, the Auditor's Report and the Secretarial Audit Report, where applicable, were open for "
+                     f"inspection by any {member}.")
+        if absent:
+            _para(d, f"Leave of absence was granted to {', '.join(absent)}.")
+        _para(d, f"With the consent of the {members} present, the Notice convening the meeting was taken as read.")
+        _para(d, f"The Chairman then addressed the meeting and invited the {members} to make comments or seek "
+                 "clarifications on the business, which were replied to.")
+        for line in str(notes).split("\n"):
+            if line.strip():
+                _para(d, line.strip())
+        if agenda and not resolutions:
+            _para(d, "The following business was transacted:")
+            for line in dict.fromkeys(agenda):
+                _para(d, f"• {line}")
+        if resolutions:
+            _para(d, "The Chairman then put to the vote the following resolutions, which formed part of the agenda:")
+            for i, item in enumerate(resolutions, 1):
+                title = subject(item)
+                if "resolution" not in title.lower():             # SS-2: the type of every resolution
+                    title += f" ({item.resolution_type or blank} Resolution)"
+                _para(d, f"{i}. {title}", bold=True)
+                if str(item.background or "").strip():
+                    _para(d, str(item.background).strip())
+                passed(item)
+        _para(d, f"There being no other business, the meeting concluded at {closed or blank} with a vote of thanks to "
+                 "the Chair.")
 
     closing = len(d.paragraphs)
-    _para(d, "CLOSE OF THE MEETING", bold=True)
-    _para(d, "There being no other business to transact, the Meeting concluded with a vote of thanks to the Chair.")
-    d.add_paragraph()
-    _para(d, f"Date: {_fmt_date(meeting_date)}")
-    _para(d, f"Place: {venue}")
-    d.add_paragraph()
-    _para(d, "CHAIRMAN", bold=True).paragraph_format.space_before = Pt(24)
-    _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    for n, line in enumerate(("Place: ____________________", "Date of signing: ____________________")):
+        p = _para(d, line)
+        p.paragraph_format.space_after = Pt(0)
+        if n == 0:
+            p.paragraph_format.space_before = Pt(30)
+    p = _para(d, chairman or "")
+    p.paragraph_format.space_before = Pt(36)
+    p.paragraph_format.space_after = Pt(0)
+    _para(d, "Chairman", bold=True)
     _keep_together(d, closing)
+    _minutes_footer(d, req.first_page)
 
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()
+
 
 def build_shareholders_doc(company: Dict[str, Any], prepared_by: str) -> bytes:
     d = _base_doc()
@@ -4705,9 +4881,12 @@ async def _upsert_generated_meeting_record(
     agenda_items: Optional[List[str]] = None,
     resolutions: Optional[List[ResolutionItem]] = None,
     occasion_label: Optional[str] = None,
+    present: Optional[List[str]] = None,
+    absent: Optional[List[str]] = None,
+    chairman: Optional[str] = None,
 ):
     """Persist generated meeting documents in the company's secretarial register."""
-    company = await COMPANIES.find_one({"id": company_id}, {"record_history": 1})
+    company = await COMPANIES.find_one({"id": company_id}, {"record_history": 1, "directors": 1, "designated_partners": 1})
     if not company:
         return
 
@@ -4755,6 +4934,13 @@ async def _upsert_generated_meeting_record(
         }
         records.append(match)
 
+    if chairman:
+        match["chairman"] = chairman
+    # who attended: everyone, unless the person chose. A later document with no choice keeps what was chosen.
+    if meeting_type == "board" and doc.get("doc_type") != "notice_board" and (present or absent or not match.get("attendance")):
+        attendance = _attendance(company, present, absent)
+        if attendance:
+            match["attendance"] = attendance
     if agenda_items:
         match["agenda_items"] = list(dict.fromkeys([*(match.get("agenda_items") or []), *agenda_items]))
     if resolutions:
@@ -4797,6 +4983,26 @@ async def _upsert_generated_meeting_record(
     )
 
 
+def _attendance(company: Dict[str, Any], present: Optional[List[str]], absent: Optional[List[str]]) -> List[Dict[str, Any]]:
+    """One row per director: present, unless named absent or left out of those chosen as present."""
+    people = company.get("designated_partners") or company.get("directors") or []
+    here = {str(n).strip().lower() for n in present or []}
+    away = {str(n).strip().lower() for n in absent or []}
+    rows = []
+    for person in people:
+        name = str(person.get("name") or "").strip()
+        if not name:
+            continue
+        came = name.lower() not in away and (not here or name.lower() in here)
+        rows.append({"name": name, "din": person.get("din") or person.get("din_dpin"), "status": "Present" if came else "Absent"})
+    return rows
+
+
+def _preview(content: bytes):
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(docx_preview.to_html(content), headers={"Cache-Control": "no-store"})
+
+
 @router.get("/meeting-draft-templates")
 async def meeting_draft_templates(current_user: User = Depends(VIEW)):
     return {"templates": MEETING_DRAFT_TEMPLATES}
@@ -4822,19 +5028,19 @@ def _resolve_meeting_template(template_key: Optional[str], values: Dict[str, Any
     class SafeValues(dict):
         def __missing__(self, key):
             return f"{{{key}}}"
-    safe = SafeValues(values or {})
+    safe = SafeValues({k: v for k, v in (values or {}).items() if str(v).strip()})   # an empty box stays a blank
     return {k: (v.format_map(safe) if isinstance(v, str) else v) for k, v in template.items()}
 
 
 @router.post("/companies/{company_id}/generate/board-resolution")
-async def generate_board_resolution(company_id: str, req: BoardResolutionRequest, current_user: User = Depends(VIEW)):
+async def generate_board_resolution(company_id: str, req: BoardResolutionRequest, current_user: User = Depends(VIEW), preview: bool = False):
     resolved = _resolve_meeting_template(req.template_key, req.template_values, req.custom_topic)
     if resolved:
         req = req.model_copy(update={
             "template_legal_basis": resolved.get("legal_basis"),
             "resolutions": (
                 req.resolutions if any(r.resolution_text for r in req.resolutions)
-                else [ResolutionItem(particulars=resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")]
+                else [ResolutionItem(particulars=resolved.get("title") or resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")]
             ),
         })
     company = await COMPANIES.find_one({"id": company_id})
@@ -4851,20 +5057,23 @@ async def generate_board_resolution(company_id: str, req: BoardResolutionRequest
         content = build_board_resolution_doc(company, req, _who(current_user))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
+    if preview:                     # shown on the screen only: nothing is saved or recorded
+        return _preview(content)
     fname = f"Board_Resolution_{_safe(company.get('company_name'))}_{_safe(req.meeting_date)}.docx"
     doc = await _log_doc(company_id, "board_resolution", fname, current_user, content)
-    await _upsert_generated_meeting_record(company_id, "board", req.meeting_date, req.meeting_time, req.venue, doc, resolutions=req.resolutions, occasion_label=(resolved.get("label") if resolved else (req.resolutions[0].particulars if req.resolutions else None)))
+    await _upsert_generated_meeting_record(company_id, "board", req.meeting_date, req.meeting_time, req.venue, doc, resolutions=req.resolutions, occasion_label=(resolved.get("label") if resolved else (req.resolutions[0].particulars if req.resolutions else None)),
+                                           present=req.directors_present, chairman=req.chairman)
     return _docx_response(content, fname)
 
 
 @router.post("/companies/{company_id}/generate/general-resolution")
-async def generate_general_meeting_resolution(company_id: str, req: GeneralMeetingResolutionRequest, current_user: User = Depends(VIEW)):
+async def generate_general_meeting_resolution(company_id: str, req: GeneralMeetingResolutionRequest, current_user: User = Depends(VIEW), preview: bool = False):
     resolved = _resolve_meeting_template(req.template_key, req.template_values, req.custom_topic)
     if resolved:
         req = req.model_copy(update={
             "template_legal_basis": resolved.get("legal_basis"),
             "resolutions": req.resolutions if any(r.resolution_text for r in req.resolutions) else [
-                ResolutionItem(particulars=resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")
+                ResolutionItem(particulars=resolved.get("title") or resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")
             ],
         })
     company = await COMPANIES.find_one({"id": company_id})
@@ -4876,6 +5085,8 @@ async def generate_general_meeting_resolution(company_id: str, req: GeneralMeeti
         content = build_general_meeting_resolution_doc(company, req, _who(current_user))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
+    if preview:                     # shown on the screen only: nothing is saved or recorded
+        return _preview(content)
     fname = f"General_Meeting_Resolution_{req.meeting_type.upper()}_{_safe(company.get('company_name'))}_{_safe(req.meeting_date)}.docx"
     doc = await _log_doc(company_id, f"general_resolution_{req.meeting_type}", fname, current_user, content)
     await _upsert_generated_meeting_record(company_id, req.meeting_type, req.meeting_date, req.meeting_time, req.venue, doc, resolutions=req.resolutions, occasion_label=(resolved.get("label") if resolved else (req.resolutions[0].particulars if req.resolutions else None)))
@@ -4883,17 +5094,18 @@ async def generate_general_meeting_resolution(company_id: str, req: GeneralMeeti
 
 
 @router.post("/companies/{company_id}/generate/notice")
-async def generate_notice(company_id: str, req: MeetingNoticeRequest, current_user: User = Depends(VIEW)):
+async def generate_notice(company_id: str, req: MeetingNoticeRequest, current_user: User = Depends(VIEW), preview: bool = False):
     resolved = _resolve_meeting_template(req.template_key, req.template_values, req.custom_topic)
     if resolved:
         req = req.model_copy(update={
             "template_legal_basis": resolved.get("legal_basis"),
+            # an item given with its resolution is already numbered: the draft's agenda line would print it twice
             "agenda_items": (
-                req.agenda_items if req.agenda_items else [resolved.get("agenda") or ""]
+                req.agenda_items if req.agenda_items or req.special_business else [resolved.get("agenda") or ""]
             ),
             "special_business": (
                 req.special_business if req.special_business
-                else [ResolutionItem(particulars=resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")]
+                else [ResolutionItem(particulars=resolved.get("title") or resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")]
             ),
         })
     company = await COMPANIES.find_one({"id": company_id})
@@ -4903,6 +5115,8 @@ async def generate_notice(company_id: str, req: MeetingNoticeRequest, current_us
         content = build_notice_doc(company, req, _who(current_user))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
+    if preview:                     # shown on the screen only: nothing is saved or recorded
+        return _preview(content)
     fname = f"Notice_{req.meeting_type.upper()}_{_safe(company.get('company_name'))}_{_safe(req.meeting_date)}.docx"
     doc = await _log_doc(company_id, f"notice_{req.meeting_type}", fname, current_user, content)
     await _upsert_generated_meeting_record(company_id, req.meeting_type, req.meeting_date, req.meeting_time, req.venue, doc, agenda_items=req.agenda_items, resolutions=req.special_business, occasion_label=(resolved.get("label") if resolved else (req.special_business[0].particulars if req.special_business else None)))
@@ -4910,14 +5124,14 @@ async def generate_notice(company_id: str, req: MeetingNoticeRequest, current_us
 
 
 @router.post("/companies/{company_id}/generate/minutes")
-async def generate_minutes(company_id: str, req: MinutesRequest, current_user: User = Depends(VIEW)):
+async def generate_minutes(company_id: str, req: MinutesRequest, current_user: User = Depends(VIEW), preview: bool = False):
     resolved = _resolve_meeting_template(req.template_key, req.template_values, req.custom_topic)
     if resolved:
         req = req.model_copy(update={
             "template_legal_basis": resolved.get("legal_basis"),
             "resolutions": (
                 req.resolutions if any(r.resolution_text for r in req.resolutions)
-                else [ResolutionItem(particulars=resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")]
+                else [ResolutionItem(particulars=resolved.get("title") or resolved.get("label") or "Other", resolution_text=resolved.get("resolution") or "")]
             ),
         })
     company = await COMPANIES.find_one({"id": company_id})
@@ -4936,9 +5150,12 @@ async def generate_minutes(company_id: str, req: MinutesRequest, current_user: U
         content = build_minutes_doc(company, req, _who(current_user), source_record=source_record)
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
+    if preview:                     # shown on the screen only: nothing is saved or recorded
+        return _preview(content)
     fname = f"Minutes_{req.meeting_type.upper()}_{_safe(company.get('company_name'))}_{_safe(req.meeting_date)}.docx"
     doc = await _log_doc(company_id, f"minutes_{req.meeting_type}", fname, current_user, content)
-    await _upsert_generated_meeting_record(company_id, req.meeting_type, req.meeting_date, req.meeting_time, req.venue, doc, resolutions=req.resolutions)
+    await _upsert_generated_meeting_record(company_id, req.meeting_type, req.meeting_date, req.meeting_time, req.venue, doc, resolutions=req.resolutions,
+                                           present=req.directors_present, absent=req.directors_absent, chairman=req.chairman)
     return _docx_response(content, fname)
 
 

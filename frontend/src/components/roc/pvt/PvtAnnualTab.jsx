@@ -13,6 +13,7 @@ import DocumentsStep from './DocumentsStep';
 import { NO_DATES } from './DateFields';
 import { interestsFrom } from './SidePanel';
 import { backFromDocuments, keepTyped, withCards, withSavedCards } from './keep';
+import { withMeetings } from './link';
 import useRocDraft, { DraftNote } from '../useRocDraft';
 import { NAVY, styles } from './ui';
 
@@ -41,6 +42,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(null);          // index of the doubt the pop-up shows
   const poll = useRef(0);
+  const [register, setRegister] = useState(null);      // meetings prepared in ROC Yearly Compliance for this company and year
   const edited = useRef(DRAFTS[section]?.edited || {});
   const patch = (p) => setState((x) => ({ ...x, ...p }));
 
@@ -66,6 +68,25 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       setState((x) => ({ ...x, step: moved.current ? x.step : 3, form: d.form }));
     },
   });
+  // board meetings (and the AGM) prepared in Yearly Compliance fill the dates, on the check screen and beside the papers
+  useEffect(() => {
+    if (!companyId) return undefined;
+    let on = true;
+    setRegister(null);
+    api.get(`/roc-sphere/meeting-link/${companyId}`, { params: { fy }, _silent: true, cache: false })
+      .then(({ data }) => on && setRegister({ ...data, companyId })).catch(() => {});
+    return () => { on = false; };
+  }, [companyId, fy]);
+  useEffect(() => {
+    if (!register || register.companyId !== companyId || register.fy !== fy) return;
+    setState((x) => {
+      const dates = withMeetings(x.dates || { ...NO_DATES, report_date: config?.today || '' }, register, (x.directors || []).map((d) => d.name));
+      const form = x.form && x.form.fy_start === fy ? withMeetings(x.form, register, (x.form.people || []).map((p) => p.name)) : x.form;
+      const unchanged = form === x.form && (dates === x.dates || (!x.dates && !register.meetings.length && !register.agm_date));
+      return unchanged ? x : { ...x, dates, form };
+    });
+  }, [register, companyId, fy, state.form, state.dates, state.directors, config]);
+
   const startAgain = async () => {
     if (!window.confirm('Remove the saved details for this company and year?')) return;
     try { await draft.startAgain(); choose(companyId); } catch (e) { toast.error(errMsg(e, 'Could not remove the saved details.')); }
