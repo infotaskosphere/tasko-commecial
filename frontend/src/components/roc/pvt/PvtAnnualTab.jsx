@@ -4,6 +4,7 @@ import { RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
 import { AUDITOR, FIGURES, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
+import NewClientButton from '../NewClientButton';
 import UploadStep from './UploadStep';
 import CheckStep, { DirectoryStep } from './CheckStep';
 import DoubtPopup from './DoubtPopup';
@@ -20,7 +21,7 @@ const blank = (form) => ({
   directory: false, form: form || null,
 });
 
-export default function PvtAnnualTab({ companies, onSync, syncing, isDark }) {
+export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isDark }) {
   const s = styles(isDark);
   const [companyId, setCompanyId] = useState(() => DRAFT?.companyId || '');
   const [fy, setFy] = useState(() => DRAFT?.fy || lastFyStart());
@@ -151,6 +152,7 @@ export default function PvtAnnualTab({ companies, onSync, syncing, isDark }) {
           onChange={(e) => { const y = Number(e.target.value); setFy(y); setState((x) => (x.form ? { ...x, form: { ...x.form, fy_start: y } } : x)); }}>
           {[0, 1, 2, 3, 4].map((k) => { const y = lastFyStart() + 1 - k; return <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2, '0')}</option>; })}
         </select>
+        <NewClientButton onReload={onReload} onAdded={(c) => choose(String(c.id))} isDark={isDark} />
         <button type="button" className={`${s.btn} !h-9`} onClick={onSync} disabled={syncing}><RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />Sync from Clients</button>
         <ol className="flex gap-1 ml-auto">
           {STEPS.map((label, i) => (

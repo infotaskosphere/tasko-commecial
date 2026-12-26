@@ -788,6 +788,29 @@ class RecordHistoryEntry(BaseModel):
 # COMPANY MASTER — CRUD
 # ─────────────────────────────────────────────────────────────────────────
 
+def _same_name_key(value: Any) -> str:
+    """A company's name however it was typed: "Pvt. Ltd." and "Private Limited" are the same."""
+    words = re.sub(r"[^a-z0-9]+", " ", str(value or "").lower().replace("&", " and ")).split()
+    return "".join({"pvt": "private", "ltd": "limited"}.get(w, w) for w in words)
+
+
+@router.get("/clients-match")
+async def match_client(company_name: str = Query(""), number: str = Query(""),
+                       current_user: User = Depends(VIEW)):
+    """Is this company already a client? Asked before "New client" saves one. A CIN / LLPIN decides first; the name
+    counts unless both records carry numbers that differ."""
+    wanted, key = number.strip().upper(), _same_name_key(company_name)
+    by_name = None
+    for c in await _all_clients():
+        cin, llpin = _client_ids(c)
+        have = llpin or cin
+        if wanted and have == wanted:
+            return {"match": {"client_id": c.get("id"), "company_name": c.get("company_name")}}
+        if key and _same_name_key(c.get("company_name")) == key and not (wanted and have):
+            by_name = by_name or {"client_id": c.get("id"), "company_name": c.get("company_name")}
+    return {"match": by_name}
+
+
 @router.get("/clients-eligible")
 async def list_eligible_clients(current_user: User = Depends(VIEW)):
     """Clients that are registered entities (not proprietors) and don't yet

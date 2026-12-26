@@ -7,6 +7,7 @@ import api from '@/lib/api';
 import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
 import WordEditor, { DEFAULT_FONT, printPages } from '@/components/trademark/wordEditor/WordEditor';
 import PagePreview from './PagePreview';
+import NewClientButton from './NewClientButton';
 
 const BASE = '/roc-sphere/compliance';
 const NAVY = '#0D3B66';
@@ -61,7 +62,7 @@ const Field = ({ label, hint, children, className = '', muted }) => (
   </label>
 );
 
-export default function AnnualDocsTab({ entity, companies, onSync, syncing, isDark }) {
+export default function AnnualDocsTab({ entity, companies, onReload, onSync, syncing, isDark }) {
   const llp = entity === 'llp';
   const [form, setForm] = useState(() => DRAFTS[entity]?.form || emptyForm(entity));
   const [companyId, setCompanyId] = useState(() => DRAFTS[entity]?.companyId || '');
@@ -118,9 +119,9 @@ export default function AnnualDocsTab({ entity, companies, onSync, syncing, isDa
   const addRow = (key, row) => setForm((f) => ({ ...f, [key]: [...f[key], row] }));
   const dropRow = (key, i) => setForm((f) => ({ ...f, [key]: f[key].filter((_, k) => k !== i) }));
 
-  const pick = async (id) => {
+  const pick = async (id, added) => {
     setCompanyId(id);
-    const c = companies.find((x) => String(x.id) === id);
+    const c = added || companies.find((x) => String(x.id) === id);
     if (!c) return;
     // a new company: drop the pages edited for the previous one
     Object.keys(edited.current).forEach((k) => delete edited.current[k]);
@@ -321,6 +322,7 @@ export default function AnnualDocsTab({ entity, companies, onSync, syncing, isDa
       <select className={`${input} !w-36`} value={form.fy_start} onChange={(e) => set({ fy_start: Number(e.target.value) })} aria-label="Financial year">
         {[0, 1, 2, 3, 4].map((k) => { const y = lastFyStart() + 1 - k; return <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2, '0')}</option>; })}
       </select>
+      <NewClientButton llp={llp} onReload={onReload} onAdded={(c) => pick(String(c.id), c)} isDark={isDark} />
       <button type="button" className={`${btn} !h-9`} onClick={onSync} disabled={syncing}><RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />Sync from Clients</button>
     </div>
   );

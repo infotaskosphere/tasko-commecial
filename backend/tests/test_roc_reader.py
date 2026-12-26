@@ -89,3 +89,18 @@ def test_balance_sheet_that_does_not_add_up_is_reported():
 def test_a_udin_the_scan_has_spaced_out_is_still_read():
     found = parse.parse_audit_report([page("Membership No. 111222", "UDIN: 26333444ABCDEF 1234", "Place: SURAT")])
     assert found["udin"].value == "26333444ABCDEF1234"
+
+
+def test_a_client_is_found_however_the_name_is_typed(monkeypatch):
+    import asyncio
+
+    async def clients():
+        return [{"id": "k1", "company_name": "Sample Traders Pvt. Ltd.", "cin": ""},
+                {"id": "k2", "company_name": "Other Sample Private Limited", "cin": "U51909GJ2021PTC000009"}]
+
+    monkeypatch.setattr(roc_sphere, "_all_clients", clients)
+    ask = lambda name, number="": asyncio.run(roc_sphere.match_client(name, number, current_user=None))["match"]
+    assert ask("SAMPLE TRADERS PRIVATE LIMITED")["client_id"] == "k1"
+    assert ask("Typed differently", "u51909gj2021ptc000009")["client_id"] == "k2"
+    assert ask("Other Sample Private Limited", "U51909GJ2022PTC000010") is None
+    assert ask("Brand New Company Private Limited") is None

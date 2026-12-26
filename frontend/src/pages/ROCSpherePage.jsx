@@ -370,8 +370,8 @@ export default function ROCSpherePage() {
         ))}
       </div>
 
-      {part === 'pvt' && <PvtAnnualTab companies={companies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
-      {part === 'llp' && <AnnualDocsTab key={part} entity={part} companies={companies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
+      {part === 'pvt' && <PvtAnnualTab companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
+      {part === 'llp' && <AnnualDocsTab key={part} entity={part} companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
 
       <div className={`pb-8 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5 ${part === 'yearly' ? '' : 'hidden'}`}>
         {/* ── Company list / picker ───────────────────────────────────── */}
