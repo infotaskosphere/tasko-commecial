@@ -473,7 +473,7 @@ export default function ROCSpherePage() {
 
               {/* Grouped navigation: primary workflow areas + contextual actions. No curved tabs or horizontal page scrolling. */}
               <div className={`rounded-xl border ${card} overflow-hidden`}>
-                <div className={`onx-tabs flex flex-wrap border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                <div className={`onx-tabs onx-tabs-line flex border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
                   {NAV_GROUPS.map((group) => {
                     const activeGroup = group.tabs.some((t) => t.key === tab);
                     const Icon = group.icon;

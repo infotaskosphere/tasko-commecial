@@ -110,13 +110,13 @@ def _without_rules(image):
 
     def long_runs(mask, length):
         """True where a pixel is part of an unbroken horizontal run of at least `length`."""
-        total = np.zeros((mask.shape[0], mask.shape[1] + 1), dtype=np.int32)
-        np.cumsum(mask, axis=1, out=total[:, 1:])
+        total = np.zeros((mask.shape[0], mask.shape[1] + 1), dtype=np.int16)
+        np.cumsum(mask, axis=1, dtype=np.int16, out=total[:, 1:])
         starts = (total[:, length:] - total[:, :-length]) == length
-        marks = np.zeros((mask.shape[0], mask.shape[1] + 1), dtype=np.int32)
+        marks = np.zeros((mask.shape[0], mask.shape[1] + 1), dtype=np.int16)
         marks[:, :starts.shape[1]] += starts
         marks[:, length:length + starts.shape[1]] -= starts
-        return np.cumsum(marks, axis=1)[:, :mask.shape[1]] > 0
+        return np.cumsum(marks, axis=1, dtype=np.int16)[:, :mask.shape[1]] > 0
 
     rules = long_runs(dark, DPI // 4) | long_runs(dark.T, DPI // 8 * 2).T
     grown = rules.copy()                       # one pixel more on every side, to take the soft edge too
@@ -177,6 +177,7 @@ def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None) 
                 except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     logger.warning("roc reader: page %s could not be read: %s", number, exc)
                     pages.append(Page(number, [], scanned=True))
+            sheet.close()                # or every page's content stays in memory until the end
             if progress:
                 progress(number, total)
     return pages
