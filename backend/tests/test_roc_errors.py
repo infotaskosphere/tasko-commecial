@@ -55,3 +55,19 @@ def test_the_directors_report_shows_both_years():
                            previous=rc.Figures(**review_of.previous_inputs(review)))
     page = rc.build_documents(body)[0]["html"]
     assert "Year ended 31st March, 2025" in page and "200000" in page and "75000" in page
+
+
+def test_the_parent_name_and_home_address_come_from_the_kyc_cards():
+    from backend import roc_reader_kyc as kyc
+
+    director = ["ASHA", "RAVI", "SAMPLE"]
+    assert kyc.relative_from_name_line("~ RAVl DINESHBHAI SAMPLE 3", director) == ""
+    assert kyc.relative_from_name_line("RAVI DINESHBHAI SAMPLE", director) == "Ravi Dineshbhai Sample"
+    assert kyc.relative_from_name_line("RVI DINESHBHAI SAMPLE", director) == "Ravi Dineshbhai Sample"
+    assert kyc.relative_from_name_line("SAMPLE ASHA R", director) == ""
+    lines = [{"text": t} for t in ("Unique Identification Authority", "Address:", "S/O: Ravi Sample, 12, Sample Park,",
+                                   "Adajan, Surat,", "Gujarat - 395009", "1234 5678 9012")]
+    address, relative, _ = kyc.address_in(lines)
+    assert (relative, address) == ("Ravi Sample", "12, Sample Park, Adajan, Surat, Gujarat - 395009")
+    assert kyc.address_in([{"text": "Address: 1 Road 1234 5678 9012 Surat 395009"}])[0] == "1 Road Surat 395009"
+    assert kyc.match(["ASHA RAVI SAMPLE", "MEENA SAMPLE"], [[{"text": "Asha Ravi Sample"}]]) == "ASHA RAVI SAMPLE"

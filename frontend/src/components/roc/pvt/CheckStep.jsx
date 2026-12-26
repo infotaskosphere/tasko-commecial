@@ -76,7 +76,7 @@ export default function CheckStep({ review, values, setValue, directors, setDire
   // asked about but not found on any page: it still needs a row to be typed into
   const unread = review.doubts.filter((d) => d.key.startsWith('row:') && !shown.has(d.key)).map((d) => ({ key: d.key.slice(4), label: d.label, current: '', previous: null, sure: false }));
 
-  const tabs = [['company', 'Company'], ['directors', `Directors (${directors.length})`], ['holders', `Shareholders (${holders.length})`], ['auditor', 'Auditor'], ['figures', 'Figures'], ['dates', dates.meeting_dates.length ? 'Meetings and dates' : 'Meetings and dates (to fill)']];
+  const tabs = [['company', 'Company'], ['directors', `Directors (${directors.length})`], ['holders', `Shareholders (${holders.length})`], ['auditor', 'Auditor'], ['figures', 'Figures'], ...(review.kyc ? [['kyc', 'Director KYC']] : []), ['dates', dates.meeting_dates.length ? 'Meetings and dates' : 'Meetings and dates (to fill)']];
 
   return (
     <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_300px] lg:h-[calc(100vh-300px)] lg:min-h-[420px]">
@@ -105,6 +105,30 @@ export default function CheckStep({ review, values, setValue, directors, setDire
               <p className={`px-2.5 py-1.5 text-[11.5px] ${s.muted}`}>From: {review.shareholders_from}</p>
               {list(holders, setHolders, [{ key: 'name', label: 'Name', width: '30%' }, { key: 'address', label: 'Address' }, { key: 'folio', label: 'Folio', width: '4.5rem' }, { key: 'shares', label: 'Shares', width: '6rem' }], { name: '', folio: '', shares: '', address: '' }, 'Add shareholder')}
             </>
+          )}
+          {tab === 'kyc' && (
+            <div className="p-2.5 space-y-2">
+              <p className={`text-[11.5px] ${s.muted}`}>Read from the cards for Form MBP-1. A scan can misread a letter, so compare with the picture. Card numbers are not kept.</p>
+              {review.kyc?.unmatched?.length > 0 && <p className="text-[11.5px] border border-amber-300 bg-amber-50 text-amber-900 px-2.5 py-1.5">Not matched to any director: {review.kyc.unmatched.join(', ')}</p>}
+              {directors.map((d, i) => {
+                const card = review.kyc?.people.find((p) => p.director === d.name);
+                const put = (patch) => setDirectors(directors.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+                const picture = (png, label) => (png ? <img src={`data:image/png;base64,${png}`} alt={label} className={`max-w-full max-h-28 border ${s.line} bg-white`} /> : null);
+                return (
+                  <div key={i} className={`border p-2 space-y-1.5 ${s.line}`}>
+                    <p className={`text-[12.5px] font-semibold ${s.text}`}>{d.name} <span className={`font-normal ${s.muted}`}>{card ? '' : '· no card found, please type'}</span></p>
+                    <label className={`block text-[11px] font-semibold ${s.muted}`}>Parent or spouse name
+                      <input className={s.input} aria-label={`Parent or spouse of ${d.name}`} value={d.relative || ''} onChange={(e) => put({ relative: e.target.value })} />
+                    </label>
+                    {picture(card?.relative_crop, `Name on the card of ${d.name}`)}
+                    <label className={`block text-[11px] font-semibold ${s.muted}`}>Home address
+                      <textarea rows={2} className={`${s.input} !h-auto py-1`} aria-label={`Home address of ${d.name}`} value={d.address || ''} onChange={(e) => put({ address: e.target.value })} />
+                    </label>
+                    {picture(card?.address_crop, `Address on the card of ${d.name}`)}
+                  </div>
+                );
+              })}
+            </div>
           )}
           {tab === 'dates' && (
             <div className="p-2.5 space-y-2 max-w-[640px]">

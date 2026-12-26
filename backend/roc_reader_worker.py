@@ -20,6 +20,7 @@ def main(folder: str) -> None:
     sys.modules["backend"] = package
     from backend import roc_reader_parse as parse
     from backend import roc_reader_review as review_of
+    from backend import roc_reader_kyc as kyc
 
     with open(os.path.join(folder, "in.pkl"), "rb") as fh:
         job = pickle.load(fh)
@@ -32,6 +33,10 @@ def main(folder: str) -> None:
         files[kind] = {"raw": raw, "pages": pages}
     say("Checking the figures")
     result = review_of.build_review(files, job["master"], job["holders"])
+    if job.get("kyc"):
+        say("Reading the directors' KYC")
+        names = [d.get("name", "") for d in result["directors"] if d.get("name")]
+        result["kyc"] = kyc.read_cards(job["kyc"], names)
     result["files"] = {kind: {"pages": len(f["pages"]), "scanned": sum(p.scanned for p in f["pages"]),
                               "turned": sum(bool(p.turned) for p in f["pages"])} for kind, f in files.items()}
     with open(os.path.join(folder, "out.pkl"), "wb") as fh:

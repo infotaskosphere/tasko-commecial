@@ -37,6 +37,7 @@ VIEW = check_module_permission("roc_sphere", "view")
 EDIT = check_module_permission("roc_sphere", "edit")
 
 MAX_FILE = 25 * 1024 * 1024
+MAX_CARD = 8 * 1024 * 1024
 KEEP_SECONDS = 3600
 MAX_JOBS = 12
 READ_LIMIT = 20 * 60                           # a reading that takes longer than this is stopped
@@ -94,7 +95,7 @@ def _shareholder_rows(name: str, raw: bytes) -> List[Dict[str, Any]]:
     return out
 
 
-def _read(job: Dict[str, Any], uploads: Dict[str, tuple]) -> Dict[str, Any]:
+def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = ()) -> Dict[str, Any]:
     """The slow part, waited for on a worker thread. The PDFs are read in a process of their own."""
     master: Dict[str, Any] = {}
     holders: List[Dict[str, Any]] = []
@@ -108,7 +109,7 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple]) -> Dict[str, Any]:
         # the same file in two boxes is read once
         if kind in uploads and all(uploads[kind][1] != raw for _, raw in pdfs):
             pdfs.append((kind, uploads[kind][1]))
-    return _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders})
+    return _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders, "kyc": list(cards)})
 
 
 def _in_own_process(job: Dict[str, Any], work: Dict[str, Any]) -> Dict[str, Any]:
@@ -139,13 +140,13 @@ def _in_own_process(job: Dict[str, Any], work: Dict[str, Any]) -> Dict[str, Any]
             return pickle.load(fh)
 
 
-async def _run(job_id: str, uploads: Dict[str, tuple]) -> None:
+async def _run(job_id: str, uploads: Dict[str, tuple], cards: List[tuple]) -> None:
     job = JOBS.get(job_id)
     if not job:
         return
     try:
         async with _ONE_AT_A_TIME:
-            job["result"] = await asyncio.to_thread(_read, job, uploads)
+            job["result"] = await asyncio.to_thread(_read, job, uploads, cards)
         job.update(status="done", progress="")
     except Exception:
         logger.exception("roc reader: a job failed")
@@ -157,7 +158,8 @@ async def _run(job_id: str, uploads: Dict[str, tuple]) -> None:
 async def start(company_id: str,
                 master: Optional[UploadFile] = File(None), certificate: Optional[UploadFile] = File(None),
                 audit: Optional[UploadFile] = File(None), financials: Optional[UploadFile] = File(None),
-                shareholders: Optional[UploadFile] = File(None), user: User = Depends(EDIT)):
+                shareholders: Optional[UploadFile] = File(None), kyc: Optional[List[UploadFile]] = File(None),
+                user: User = Depends(EDIT)):
     if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
         raise HTTPException(404, "Company not found")
     allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "audit": (".pdf",),
@@ -174,18 +176,30 @@ async def start(company_id: str,
         if not raw or len(raw) > MAX_FILE:
             raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
         uploads[kind] = (name, raw)
+    cards: List[tuple] = []
+    if len(kyc or []) > 12:
+        raise HTTPException(400, "Upload at most 12 KYC files at a time.")
+    for upload in kyc or []:
+        name = upload.filename or "kyc"
+        if not name.lower().endswith((".pdf", ".jpg", ".jpeg", ".png")):
+            raise HTTPException(400, f"{name}: KYC documents must be PDF, JPG or PNG.")
+        raw = await upload.read(MAX_CARD + 1)
+        if not raw or len(raw) > MAX_CARD:
+            raise HTTPException(400, f"{name}: the file is empty or larger than 8 MB.")
+        cards.append((name, raw))
     if "master" not in uploads and "audit" not in uploads:
         raise HTTPException(400, "Choose at least the master data or the audit report.")
     _forget_old()
     # sending the same files again (after a slow connection) joins the reading already under way
-    same = hashlib.sha256(b"".join(f"{k}:{hashlib.sha256(raw).hexdigest()};".encode() for k, (_, raw) in sorted(uploads.items()))).hexdigest()
+    same = hashlib.sha256(b"".join(f"{k}:{hashlib.sha256(raw).hexdigest()};".encode() for k, (_, raw) in sorted(uploads.items()))
+                          + "".join(hashlib.sha256(raw).hexdigest() for _, raw in cards).encode()).hexdigest()
     for job_id, job in JOBS.items():
         if (job["user"], job["company"], job.get("same")) == (user.id, company_id, same) and job["status"] != "failed":
             return {"job_id": job_id}
     job_id = uuid.uuid4().hex
     JOBS[job_id] = {"at": time.time(), "user": user.id, "company": company_id, "status": "reading",
                     "progress": "Waiting to start", "same": same}
-    task = asyncio.create_task(_run(job_id, uploads))
+    task = asyncio.create_task(_run(job_id, uploads, cards))
     _RUNNING.add(task)
     task.add_done_callback(_RUNNING.discard)
     return {"job_id": job_id}
@@ -202,6 +216,8 @@ class Director(BaseModel):
     din: str = ""
     designation: str = "Director"
     date_of_appointment: Optional[str] = None
+    relative: str = ""                  # parent or spouse, and home address: for MBP-1, from the KYC cards
+    address: str = ""
 
 
 class Holder(BaseModel):
@@ -296,7 +312,8 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         changes["last_year_turnover"] = roc_sphere._num(revenue)
     if directors:
         old = {str(d.get("din") or ""): d for d in company.get("directors") or []}
-        changes["directors"] = [{**old.get(d["din"], {}), **{k: v for k, v in d.items() if v}} for d in directors]
+        changes["directors"] = [{**old.get(d["din"], {}), **{k: v for k, v in d.items() if v and k not in ("relative", "address")}}
+                                for d in directors]
     holders = [h.model_dump() for h in body.shareholders if h.name.strip()]
     if holders and not company.get("shareholders"):        # a register kept by hand is not replaced
         changes["shareholders"] = [{"name": h["name"], "folio_no": h["folio"], "shares_held": h["shares"],
@@ -322,7 +339,7 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         "place": values.get("place") or "",
         "face_value": f"{result['face_value']:g}",
         "people": [{"name": d["name"], "din": d["din"], "appointed": d.get("date_of_appointment") or "",
-                    "contribution": ""} for d in directors],
+                    "contribution": "", "relative": d.get("relative") or "", "address": d.get("address") or ""} for d in directors],
         "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}", "address": h.get("address", "")} for h in holders],
         "figures": review_of.figure_inputs(result, values),
         "previous": review_of.previous_inputs(result),

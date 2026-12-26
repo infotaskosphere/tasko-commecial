@@ -10,6 +10,8 @@ import CheckStep, { DirectoryStep } from './CheckStep';
 import DoubtPopup from './DoubtPopup';
 import DocumentsStep from './DocumentsStep';
 import { NO_DATES } from './DateFields';
+import { interestsFrom } from './SidePanel';
+import { backFromDocuments, keepTyped, withCards } from './keep';
 import useRocDraft, { DraftNote } from '../useRocDraft';
 import { NAVY, styles } from './ui';
 
@@ -74,7 +76,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
 
   const read = async () => {
     const data = new FormData();
-    Object.entries(state.files).forEach(([k, f]) => f && data.append(k, f));
+    Object.entries(state.files).forEach(([k, f]) => [].concat(f || []).forEach((one) => data.append(k, one)));
     const n = ++poll.current;
     setReading(true); setError(''); setProgress('Sending the files…');
     try {
@@ -111,7 +113,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
         if (now.status === 'done') {
           const review = now.result;
           Object.keys(edited.current).forEach((k) => delete edited.current[k]);
-          patch({ step: 2, jobId, review, values: {}, directors: review.directors, holders: review.shareholders, directory: false, ticked: [], form: null });
+          patch({ step: 2, jobId, review, values: {}, directors: withCards(review), holders: review.shareholders, directory: false, ticked: [] });     // what was typed for this company stays
           if (review.doubts.length) setAsking(0);
           break;
         }
@@ -131,7 +133,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
 
   const approval = (extra) => ({
     values: Object.fromEntries(Object.entries(state.values).map(([k, v]) => [k, String(v)])),
-    directors: state.directors.filter((d) => String(d.name).trim()).map((d) => ({ name: d.name, din: d.din || '', designation: d.designation || 'Director', date_of_appointment: d.date_of_appointment || null })),
+    directors: state.directors.filter((d) => String(d.name).trim()).map((d) => ({ name: d.name, din: d.din || '', designation: d.designation || 'Director', date_of_appointment: d.date_of_appointment || null, relative: d.relative || '', address: d.address || '' })),
     shareholders: state.holders.filter((h) => String(h.name).trim()).map((h) => ({ name: h.name, folio: String(h.folio || ''), shares: Number(String(h.shares).replace(/,/g, '')) || 0, address: h.address || '' })),
     ticked: state.ticked,
     ...extra,
@@ -152,15 +154,16 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
       const { data } = await api.post(`${READER}/jobs/${state.jobId}/approve`, approval({ update_client: update }), { _silent: true });
       const p = data.prefill;
       draft.touch();
-      patch({
-        step: 3,
-        form: baseForm({
-          ...p, people: p.people.length ? p.people : fromCompany('pvt', company).people, members: p.members.length ? p.members : fromCompany('pvt', company).members,
+      const people = (p.people.length ? p.people : fromCompany('pvt', company).people)
+        .map((x) => ({ ...x, interests: interestsFrom(companies, company, x.din) }));      // MBP-1: their other companies
+      const fresh = baseForm({
+          ...p, people, members: p.members.length ? p.members : fromCompany('pvt', company).members,
           auditor: { ...AUDITOR, ...(config?.auditor || {}), ...p.auditor }, figures: { ...FIGURES, ...p.figures }, previous: { ...FIGURES, ...p.previous },
           details: data.details, statements: data.statements,
-          related: (data.prefill.related || []).map((r) => ({ ...r, answered: false, include: true, arms_length: true, terms: '', duration: '', approval_date: '', advance: '', justification: '', special_resolution: '' })),
-        }),
+          related: (data.prefill.related || []).map((r) => ({ ...r, read: r.amount, answered: false, include: true, arms_length: true, terms: '', duration: '', approval_date: '', advance: '', justification: '', special_resolution: '' })),
       });
+      fresh.read_figures = fresh.figures; fresh.read_previous = fresh.previous; fresh.read_fy = fy;
+      setState((x) => ({ ...x, step: 3, form: keepTyped(x.form, fresh) }));
       toast.success(data.client_updated.length ? 'Saved. The client directory is updated.' : 'Saved.');
     } catch (e) { toast.error(errMsg(e, 'Could not save the details. Please try again.')); }
     setBusy(false);
@@ -177,8 +180,9 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
   const STEPS = ['Upload documents', 'Check the details', 'Documents'];
   const go = (n) => {
     if (n === state.step || !companyId) return;
-    if (n === 1) patch({ step: 1 });
-    else if (n === 2 && review) patch({ step: 2, directory: false });
+    const back = backFromDocuments(state);
+    if (n === 1) patch({ step: 1, ...back });
+    else if (n === 2 && review) patch({ step: 2, directory: false, ...back });
     else if (n === 3 && state.form) patch({ step: 3 });
   };
 
