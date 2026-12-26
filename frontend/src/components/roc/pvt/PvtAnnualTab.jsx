@@ -9,6 +9,7 @@ import UploadStep from './UploadStep';
 import CheckStep, { DirectoryStep } from './CheckStep';
 import DoubtPopup from './DoubtPopup';
 import DocumentsStep from './DocumentsStep';
+import { NO_DATES } from './DateFields';
 import { NAVY, styles } from './ui';
 
 const READER = '/roc-sphere/reader';
@@ -17,7 +18,7 @@ const READER = '/roc-sphere/reader';
 let DRAFT = null;
 
 const blank = (form) => ({
-  step: 1, files: {}, jobId: '', review: null, values: {}, directors: [], holders: [], agm: '', changes: [], linked: true, ticked: [],
+  step: 1, files: {}, jobId: '', review: null, values: {}, directors: [], holders: [], dates: null, changes: [], linked: true, ticked: [],
   directory: false, form: form || null,
 });
 
@@ -54,7 +55,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
 
   const baseForm = (extra) => ({
     ...emptyForm('pvt'), ...fromCompany('pvt', company), fy_start: fy,
-    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, report_date: config?.today || '', documents: [], details: {}, statements: [],
+    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, ...dates, documents: [], details: {}, statements: [],
     ...extra,
   });
 
@@ -87,13 +88,15 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
   };
 
   const review = state.review;
+  const dates = state.dates || { ...NO_DATES, report_date: config?.today || '' };
+  const setDates = (p) => setState((x) => ({ ...x, dates: { ...(x.dates || { ...NO_DATES, report_date: config?.today || '' }), ...p } }));
   const pending = review ? review.doubts.filter((d) => String(state.values[d.key] ?? '').trim() === '') : [];
   const setValue = (key, value) => setState((x) => ({ ...x, values: { ...x.values, [key]: value } }));
 
   const approval = (extra) => ({
     values: Object.fromEntries(Object.entries(state.values).map(([k, v]) => [k, String(v)])),
     directors: state.directors.filter((d) => String(d.name).trim()).map((d) => ({ name: d.name, din: d.din || '', designation: d.designation || 'Director', date_of_appointment: d.date_of_appointment || null })),
-    shareholders: state.holders.filter((h) => String(h.name).trim()).map((h) => ({ name: h.name, folio: String(h.folio || ''), shares: Number(String(h.shares).replace(/,/g, '')) || 0 })),
+    shareholders: state.holders.filter((h) => String(h.name).trim()).map((h) => ({ name: h.name, folio: String(h.folio || ''), shares: Number(String(h.shares).replace(/,/g, '')) || 0, address: h.address || '' })),
     ticked: state.ticked,
     ...extra,
   });
@@ -117,7 +120,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
         form: baseForm({
           ...p, people: p.people.length ? p.people : fromCompany('pvt', company).people, members: p.members.length ? p.members : fromCompany('pvt', company).members,
           auditor: { ...AUDITOR, ...(config?.auditor || {}), ...p.auditor }, figures: { ...FIGURES, ...p.figures },
-          agm_date: state.agm, details: data.details, statements: data.statements,
+          details: data.details, statements: data.statements,
         }),
       });
       toast.success(data.client_updated.length ? 'Saved. The client directory is updated.' : 'Saved.');
@@ -172,7 +175,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
       )}
       {company && state.step === 2 && review && !state.directory && (
         <CheckStep review={review} values={state.values} setValue={setValue} directors={state.directors} setDirectors={(d) => patch({ directors: d })}
-          holders={state.holders} setHolders={(h) => patch({ holders: h })} agm={state.agm} setAgm={(agm) => patch({ agm })} pending={pending}
+          holders={state.holders} setHolders={(h) => patch({ holders: h })} dates={dates} setDates={setDates} fy={fy} pending={pending}
           onAsk={(key) => setAsking(review.doubts.findIndex((d) => d.key === key))} onBack={() => patch({ step: 1 })} onNext={toDirectory} busy={busy} isDark={isDark} />
       )}
       {company && state.step === 2 && review && state.directory && (
@@ -180,7 +183,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
           onBack={() => patch({ directory: false })} onSkip={() => approve(false)} onSave={() => approve(true)} busy={busy} isDark={isDark} />
       )}
       {company && state.step === 3 && state.form && (
-        <DocumentsStep company={company} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
+        <DocumentsStep company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
           catalog={config?.documents || []} edited={edited} isDark={isDark} />
       )}
 

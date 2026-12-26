@@ -283,6 +283,9 @@ export default function DocumentTab() {
     } catch (e) { toast.error(errMsg(e, 'Could not save the agent details.')); }
   };
 
+  // the names, for Activity Tracker → Documents
+  const titled = (pages) => pages.map((p) => ({ ...p, title: docs.find((d) => d.key === p.key)?.title || p.key }));
+
   // download
   const exportAs = async (format) => {
     const pages = editorRef.current?.getPages() || [];
@@ -295,7 +298,7 @@ export default function DocumentTab() {
     }
     setBusy(format);
     try {
-      const { data, headers } = await api.post(`${BASE}/download`, { pages, options, mark: form.mark }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
+      const { data, headers } = await api.post(`${BASE}/download`, { pages: titled(pages), options, mark: form.mark }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
       const mark = String(form.mark || '').replace(/[^A-Za-z0-9 ._-]+/g, '').trim() || 'Documents';
       downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `TM Documents - ${mark}.${format}`));
       toast.success(format === 'pdf' ? 'PDF downloaded.' : 'Word file downloaded.');
@@ -309,6 +312,7 @@ export default function DocumentTab() {
   const printNow = () => {
     const pages = editorRef.current?.getPages() || [];
     if (!pages.length) { toast.error('Fill in the details first.'); return; }
+    api.post('/document-log/printed', { module: 'Trademark Sphere', company: form.mark || '', documents: titled(pages).map((p) => p.title) }, { _silent: true }).catch(() => {});
     editorRef.current.print(`TM Documents - ${String(form.mark || '').replace(/[^A-Za-z0-9 ._-]+/g, '').trim() || 'Documents'}`);
   };
 

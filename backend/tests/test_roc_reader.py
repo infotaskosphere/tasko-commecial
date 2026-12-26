@@ -104,3 +104,52 @@ def test_a_client_is_found_however_the_name_is_typed(monkeypatch):
     assert ask("Typed differently", "u51909gj2021ptc000009")["client_id"] == "k2"
     assert ask("Other Sample Private Limited", "U51909GJ2022PTC000010") is None
     assert ask("Brand New Company Private Limited") is None
+
+
+def test_board_meetings_and_attendance_reach_the_directors_report():
+    from backend import roc_compliance as rc
+    body = rc.ComplianceIn(people=[{"name": "Asha Sample", "din": "00000001"}, {"name": "Kiran Sample", "din": "00000002"}],
+                           meeting_count=4, meeting_dates=["2025-12-15", "2025-06-28"], meeting_absent=[["Kiran Sample"]],
+                           documents=["directors_report", "bm_attendance"])
+    d = rc._data(body)
+    assert (d["meeting_count"], d["meetings"]) == ("4", ["28/06/2025", "15/12/2025", "", ""])
+    assert d["meeting_present"] == ["2", "1", "2", "2"]
+    assert [(x["attended"], x["attendance"]) for x in d["people"]] == [("4", "100%"), ("3", "75%")]
+    assert "board meeting dates" in rc.missing_details(body)
+    assert sum(doc["key"].startswith("bm_attendance") for doc in rc.build_documents(body)) == 4
+
+
+def test_no_meetings_entered_leaves_blanks_not_zero():
+    from backend import roc_compliance as rc
+    body = rc.ComplianceIn(people=[{"name": "Asha Sample"}], meeting_count=0, documents=["directors_report"])
+    d = rc._data(body)
+    assert d["meeting_count"] == "" and d["people"][0]["attendance"] == ""
+    assert "number of board meetings" in rc.missing_details(body)
+
+
+def test_mbp1_lists_each_directors_other_entities():
+    from backend import roc_compliance as rc
+    body = rc.ComplianceIn(people=[{"name": "Asha Sample", "din": "00000001", "relative": "Ravi Sample", "address": "1 Sample Road",
+                                    "interests": [{"cin": "aaa-0001", "name": "Sample Ventures LLP", "nature": "Designated partner"}]},
+                                   {"name": "Kiran Sample"}],
+                           fy_start=2025, place="Surat", meeting_dates=["2025-04-01"], meeting_count=1, documents=["mbp1", "interest_list"])
+    pages = {d["key"]: d["html"] for d in rc.build_documents(body)}
+    assert list(pages) == ["mbp1_1", "mbp1_2", "interest_list_1", "interest_list_2"]
+    assert "SAMPLE VENTURES LLP" in pages["mbp1_1"] and "RAVI SAMPLE" in pages["mbp1_1"] and "01/04/2025" in pages["mbp1_1"]
+    assert "NIL" in pages["mbp1_2"] and "NIL" in pages["interest_list_2"]
+
+
+def test_dates_that_break_the_act_are_pointed_out():
+    from backend import roc_compliance as rc
+    body = rc.ComplianceIn(fy_start=2025, meeting_count=3, meeting_dates=["2025-04-01", "2025-10-01", "2026-04-05"], agm_date="2026-10-15")
+    said = " ".join(rc.warnings(body))
+    for part in ("outside FY", "at least 4", "More than 120 days", "after 30 September"):
+        assert part in said
+    good = rc.ComplianceIn(fy_start=2025, meeting_count=4, meeting_dates=["2025-04-01", "2025-06-15", "2025-09-05", "2025-12-15"], agm_date="2026-09-30")
+    assert rc.warnings(good) == []
+
+
+def test_shareholder_address_is_split_from_the_name():
+    from backend.roc_reader import _name_and_address
+    assert _name_and_address("Asha Sample R/O- 1 Sample Road,\nSurat") == ("Asha Sample", "1 Sample Road, Surat")
+    assert _name_and_address("Asha Sample") == ("Asha Sample", "")

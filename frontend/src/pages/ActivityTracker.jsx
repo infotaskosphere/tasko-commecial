@@ -1,5 +1,5 @@
 /**
- * Taskosphere → Activity Tracker: Team Activity and Reports on one page.
+ * Taskosphere → Activity Tracker: Team Activity, Reports and Documents on one page.
  *
  * One standard blue header, the two tabs below it. Team Activity (login sessions, apps, websites, USB / DSC and
  * productivity from the desktop agent, per person and date, with PDF export) and Reports (task / attendance /
@@ -12,7 +12,7 @@
  */
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Activity, BarChart3, Users } from 'lucide-react';
+import { Activity, BarChart3, FileText, Users } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDark } from '@/hooks/useDark';
 import { hasEffectivePermission, isCommercialTenant } from '@/lib/commercialPermissionMatrix';
@@ -21,12 +21,15 @@ import { MiniLoader } from '@/components/ui/GifLoader.jsx';
 
 const StaffActivity = lazy(() => import('./StaffActivity.jsx'));
 const Reports = lazy(() => import('./Reports.jsx'));
+const DocumentsLog = lazy(() => import('@/components/activity/DocumentsLog.jsx'));
 
 const TABS = [
   { id: 'team', label: 'Team Activity', icon: Users, flag: 'can_view_staff_activity',
     subtitle: 'Login sessions, apps, websites, devices and productivity for each team member — pick a person on the left.' },
   { id: 'reports', label: 'Reports', icon: BarChart3, flag: 'can_view_reports',
     subtitle: 'Live metrics from tasks, attendance and performance — rankings, trends and exports.' },
+  { id: 'documents', label: 'Documents', icon: FileText, flag: 'can_view_staff_activity',
+    subtitle: 'The documents each person has downloaded or printed from the app, and for which company.' },
 ];
 
 export default function ActivityTracker() {
@@ -79,7 +82,9 @@ export default function ActivityTracker() {
       )}
 
       <Suspense fallback={<MiniLoader height={400} />}>
-        {tab.id === 'team' ? <StaffActivity embedded /> : actionsEl && <Reports actionsTarget={actionsEl} />}
+        {tab.id === 'team' ? <StaffActivity embedded />
+          : tab.id === 'documents' ? <DocumentsLog />
+            : actionsEl && <Reports actionsTarget={actionsEl} />}
       </Suspense>
     </div>
   );

@@ -28,7 +28,7 @@ TENANT_COLLECTIONS = {
     # filtered by company_id like every other tenant collection.
     "audit_logs",
     # Additional tenant business / operational collections discovered by static audit
-    "activity_logs", "api_usage", "automation_settings", "bank_learned_mappings", "bank_party_rules", "bank_party_ai",
+    "activity_logs", "document_log", "api_usage", "automation_settings", "bank_learned_mappings", "bank_party_rules", "bank_party_ai",
     "billing_history", "client", "client_email_templates", "client_portal_reset_tokens",
     "computer_activity", "copilot_actions", "copilot_sessions", "customer_usage",
     "dashboard_cache", "desktop_activity", "desktop_agents", "desktop_browser",

@@ -66,6 +66,7 @@ from backend.roc_mca import router as roc_mca_router
 from backend.roc_annual import router as roc_annual_router
 from backend.roc_compliance import router as roc_compliance_router
 from backend.roc_reader import router as roc_reader_router
+from backend.document_log import router as document_log_router
 from backend.roles_admin import router as roles_admin_router
 from backend.salary_slip_router import create_salary_slip_indexes
 from backend.salary_slip_router import router as salary_slip_router
@@ -781,6 +782,7 @@ app.include_router(salary_slip_router)        # already has /api/compliance/sala
 api_router.include_router(compliance_router)
 api_router.include_router(roc_annual_router)  # ROC Sphere annual filing assistant
 api_router.include_router(roc_compliance_router)  # ROC Sphere: Pvt and LLP annual compliance papers
+api_router.include_router(document_log_router)  # Activity Tracker: who made which documents
 api_router.include_router(roc_reader_router)  # ROC Sphere: read the year's uploaded papers
 api_router.include_router(roc_mca_router)  # FileSure MCA lookup (key from server env)
 api_router.include_router(roc_sphere_router)  # already has /roc-sphere prefix -> /api/roc-sphere

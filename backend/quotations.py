@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from io import BytesIO
 from typing import List, Optional, Any, Dict
 
+from backend import document_log
 from backend import client_list_cache as read_cache
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -2758,6 +2759,7 @@ async def export_quotation_pdf(
         if company_prefix
         else f"Quotation_{safe_qtn_no}.pdf"
     )
+    await document_log.record(current_user, "Quotations", q.get("client_name", ""), [f"Quotation {q.get('quotation_no', '')}"], "PDF")
 
     return StreamingResponse(
         iter([pdf_bytes]),

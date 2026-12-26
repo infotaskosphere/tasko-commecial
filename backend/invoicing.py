@@ -33,6 +33,7 @@ from fastapi.responses import StreamingResponse
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend import document_log
 from backend.dependencies import db, get_current_user, check_module_permission
 from backend.finix_action_permissions import require_finix_action
 from backend.models import User
@@ -5752,6 +5753,7 @@ async def download_invoice_pdf(
     company_prefix = (company.get("name", "") or "").strip().replace(" ", "_").replace("/", "_").replace("\\", "_")
     filename = f"{company_prefix}_Invoice_{safe_name}.pdf" if company_prefix else f"Invoice_{safe_name}.pdf"
     pdf_bytes = pdf_buf.getvalue()
+    await document_log.record(current_user, "Invoicing", inv.get("client_name", ""), [f"Invoice {inv.get('invoice_no', '')}"], "PDF")
 
     # Auto-upload to Google Drive in the background (if configured)
     if _drive_configured():

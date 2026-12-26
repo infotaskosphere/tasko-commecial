@@ -11,6 +11,7 @@ import NewClientButton from './NewClientButton';
 
 const BASE = '/roc-sphere/compliance';
 const NAVY = '#0D3B66';
+import ProofPopup from './pvt/ProofPopup';
 
 export const AUDITOR = { name: '', title: 'CHARTERED ACCOUNTANT', mem_no: '', address: '', proceedings: '' };
 export const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '' };
@@ -22,7 +23,7 @@ export const lastFyStart = () => { const d = new Date(); return d.getMonth() >= 
 
 export const emptyForm = (entity) => ({
   entity, name: '', cin: '', office: '', email: '', fy_start: lastFyStart(), place: '', report_date: '', request_date: '', consent_date: '',
-  agm_date: '', agm_time: '11:00', auditor_bm_date: '', meeting_dates: ['', '', '', ''], meeting_date: '', face_value: '10',
+  agm_date: '', agm_time: '11:00', meeting_time: '11:00', disclosure_date: '', disclosure_place: '', posh_received: '0', posh_disposed: '0', posh_pending: '0', maternity: true, auditor_bm_date: '', meeting_dates: ['', '', '', ''], meeting_date: '', face_value: '10',
   people: [], members: [], signer1: 0, signer2: 1, auditor: { ...AUDITOR }, figures: { ...FIGURES }, documents: null,
 });
 
@@ -49,7 +50,7 @@ export const fromCompany = (entity, c) => {
   return {
     name: c.company_name || '', cin: c.cin || c.llpin || '', office: c.registered_office_address || '', email: c.email || '',
     people: (list || []).filter((p) => !p.date_of_cessation).map((p) => ({ name: p.name || '', din: p.din || '', appointed: p.date_of_appointment || '', contribution: '' })),
-    members: (c.shareholders || []).map((m) => ({ name: m.name || '', folio: m.folio_no || '', shares: String(m.shares_held || m.shares || '') })),
+    members: (c.shareholders || []).map((m) => ({ name: m.name || '', address: m.address || m.details || '', folio: m.folio_no || '', shares: String(m.shares_held || m.shares || '') })),
     signer1: 0, signer2: 1,
   };
 };
@@ -143,25 +144,46 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
   };
 
   // the pages as they stand: from the editor when it is open, otherwise with any changes made in it earlier
-  const currentPages = () => (editing && editorRef.current ? editorRef.current.getPages() : docs.map((d) => ({ key: d.key, html: edited.current[d.key] ?? d.html })));
+  const currentPages = () => (editing && editorRef.current ? editorRef.current.getPages() : docs.map((d) => ({ key: d.key, html: edited.current[d.key] ?? d.html })))
+    .map((p) => ({ ...p, title: docs.find((d) => d.key === p.key)?.title || p.key }));
+  const [proof, setProof] = useState(null);
+  // proofread before the papers leave; a clean set goes straight on
+  const proofThen = async (action, go) => {
+    let findings = null;
+    try {
+      const { data } = await api.post(`${BASE}/proofread`, { data: { ...form, documents: docs.map((d) => d.key) }, pages: currentPages() }, { _silent: true });
+      findings = data.findings;
+    } catch (e) { toast.error(errMsg(e, 'The papers could not be proofread, so nothing was made. Please try again.')); }
+    if (!findings) return;                                   // nothing leaves unread
+    if (findings.length) { setProof({ findings, action, go }); return; }
+    toast.success('Proofread: nothing to correct.');
+    go();
+  };
   const title = `Annual Compliance - ${form.name || 'Company'}`;
-  const printNow = () => {
+  const printNow = () => proofThen('printing', () => {
+    api.post('/document-log/printed', { module: 'ROC Sphere', company: form.name || '', documents: currentPages().map((p) => p.title) }, { _silent: true }).catch(() => {});
     if (editing && editorRef.current) editorRef.current.print(title);
     else printPages(currentPages().map((p) => p.html), options, title);
-  };
+  });
 
   const exportAs = async (format) => {
     const pages = currentPages();
     if (!pages.length) { toast.error('Choose a company and at least one document first.'); return; }
     if (missing.length) toast.warning(`Still needed, so check the blanks: ${missing.join('; ')}.`, { duration: 9000 });
-    setBusy(format);
-    try {
-      const { data, headers } = await api.post(`${BASE}/download`, { pages, options, name: form.name }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
-      downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `Annual Compliance - ${form.name || 'Company'}.${format}`));
-      toast.success(format === 'pdf' ? 'PDF downloaded.' : 'Word file downloaded.');
-    } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
-    setBusy('');
+    await proofThen('downloading', async () => {
+      setBusy(format);
+      try {
+        const { data, headers } = await api.post(`${BASE}/download`, { pages, options, name: form.name }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
+        downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `Annual Compliance - ${form.name || 'Company'}.${format}`));
+        toast.success(format === 'pdf' ? 'PDF downloaded.' : 'Word file downloaded.');
+      } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
+      setBusy('');
+    });
   };
+  const popup = proof && (
+    <ProofPopup findings={proof.findings} action={proof.action} isDark={isDark} onFix={() => setProof(null)}
+      onContinue={() => { const { go } = proof; setProof(null); go(); }} />
+  );
 
   const card = isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200';
   const line = isDark ? 'border-slate-700' : 'border-slate-200';
@@ -330,6 +352,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
   if (editing) {
     return (
       <div className="space-y-2 pb-6" data-testid={`roc-annual-${entity}`}>
+        {popup}
         <div><button type="button" className={btn} onClick={() => setEditing(false)}><ChevronLeft className="w-3.5 h-3.5" />Back to details and preview</button></div>
         <WordEditor ref={editorRef} docs={docs} initialEdited={edited.current} onEditedChange={(m) => { edited.current = { ...m }; }}
           options={options} onOptions={setOptions} actions={actions} />
@@ -339,6 +362,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
 
   return (
     <div className="space-y-2" data-testid={`roc-annual-${entity}`}>
+      {popup}
       {picker}
       <div className="grid gap-2 lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] lg:h-[calc(100vh-256px)] lg:min-h-[460px]">
         {/* details, one step at a time */}

@@ -1,6 +1,7 @@
 // Step 2: what was read, where from, and how sure; then what the client directory would gain.
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Loader2, Plus, Trash2 } from 'lucide-react';
+import DateFields from './DateFields';
 import { NAVY, ROW_INPUT, money, styles } from './ui';
 
 const LEVEL = {
@@ -9,7 +10,7 @@ const LEVEL = {
   red: 'border-red-300 bg-red-50 text-red-800',
 };
 
-export default function CheckStep({ review, values, setValue, directors, setDirectors, holders, setHolders, agm, setAgm, pending, onAsk, onBack, onNext, busy, isDark }) {
+export default function CheckStep({ review, values, setValue, directors, setDirectors, holders, setHolders, dates, setDates, fy, pending, onAsk, onBack, onNext, busy, isDark }) {
   const s = styles(isDark);
   const [tab, setTab] = useState('company');
   const doubted = new Set(review.doubts.map((d) => d.key));
@@ -75,7 +76,7 @@ export default function CheckStep({ review, values, setValue, directors, setDire
   // asked about but not found on any page: it still needs a row to be typed into
   const unread = review.doubts.filter((d) => d.key.startsWith('row:') && !shown.has(d.key)).map((d) => ({ key: d.key.slice(4), label: d.label, current: '', previous: null, sure: false }));
 
-  const tabs = [['company', 'Company'], ['directors', `Directors (${directors.length})`], ['holders', `Shareholders (${holders.length})`], ['auditor', 'Auditor'], ['figures', 'Figures']];
+  const tabs = [['company', 'Company'], ['directors', `Directors (${directors.length})`], ['holders', `Shareholders (${holders.length})`], ['auditor', 'Auditor'], ['figures', 'Figures'], ['dates', dates.meeting_dates.length ? 'Meetings and dates' : 'Meetings and dates (to fill)']];
 
   return (
     <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_300px] lg:h-[calc(100vh-300px)] lg:min-h-[420px]">
@@ -95,13 +96,6 @@ export default function CheckStep({ review, values, setValue, directors, setDire
               {head(['Field', 'Value (click to correct)', 'Read from', ''])}
               <tbody>
                 {fieldRows(tab)}
-                {tab === 'company' && (
-                  <tr className={`border-t ${s.line}`}>
-                    <td className={`px-2.5 py-1 font-semibold whitespace-nowrap ${s.text}`}>AGM date</td>
-                    <td className="px-2 py-1"><input type="date" style={ROW_INPUT} className={`${s.input}`} value={agm} aria-label="AGM date" onChange={(e) => setAgm(e.target.value)} /></td>
-                    <td className={`px-2 py-1 text-[11px] ${s.muted}`}>You choose it</td><td />
-                  </tr>
-                )}
               </tbody>
             </table>
           )}
@@ -109,8 +103,15 @@ export default function CheckStep({ review, values, setValue, directors, setDire
           {tab === 'holders' && (
             <>
               <p className={`px-2.5 py-1.5 text-[11.5px] ${s.muted}`}>From: {review.shareholders_from}</p>
-              {list(holders, setHolders, [{ key: 'name', label: 'Name' }, { key: 'folio', label: 'Folio', width: '7rem' }, { key: 'shares', label: 'Shares', width: '9rem' }], { name: '', folio: '', shares: '' }, 'Add shareholder')}
+              {list(holders, setHolders, [{ key: 'name', label: 'Name', width: '30%' }, { key: 'address', label: 'Address' }, { key: 'folio', label: 'Folio', width: '4.5rem' }, { key: 'shares', label: 'Shares', width: '6rem' }], { name: '', folio: '', shares: '', address: '' }, 'Add shareholder')}
             </>
+          )}
+          {tab === 'dates' && (
+            <div className="p-2.5 space-y-2 max-w-[640px]">
+              <p className={`text-[11.5px] ${s.muted}`}>These go into the AOC-4 and MGT-7 / MGT-7A papers. You can also fill or change them there.</p>
+              <DateFields value={dates} onChange={setDates} people={directors} fy={fy} auditor wide isDark={isDark}
+                auditSigned={values.signed_on ?? review.fields.signed_on?.value} />
+            </div>
           )}
           {tab === 'figures' && (
             <table className="w-full text-[12px]">

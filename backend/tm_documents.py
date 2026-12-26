@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend import document_log
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.tm_doc_render import PageOptions, fonts_substituted, make_docx, make_pdf, parse_pages
@@ -465,6 +466,7 @@ async def save_agent(code: str, body: AgentIn, user: User = Depends(get_current_
 
 class PageIn(BaseModel):
     key: str = ""
+    title: str = ""
     html: str = ""
 
 
@@ -500,4 +502,5 @@ async def generate(body: GenerateIn, format: str = Query("docx", pattern="^(docx
         raise HTTPException(500, "The file could not be made. Please try again; if it keeps failing, remove any unusual formatting.")
     mark = re.sub(r"[^A-Za-z0-9 ._-]+", "", _text(body.mark)).strip() or "Documents"
     mt = "application/pdf" if format == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    await document_log.record(user, "Trademark Sphere", mark, [p.title or p.key for p in body.pages], "PDF" if format == "pdf" else "Word")
     return StreamingResponse(io.BytesIO(data), media_type=mt, headers={"Content-Disposition": f'attachment; filename="TM Documents - {mark}.{format}"'})

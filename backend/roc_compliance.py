@@ -19,6 +19,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend import document_log
+from backend.roc_proofread import proofread
 from backend import roc_compliance_text as text
 from backend.dependencies import check_module_permission, db
 from backend.models import User
@@ -30,7 +32,7 @@ VIEW = check_module_permission("roc_sphere", "view")
 EDIT = check_module_permission("roc_sphere", "edit")
 IST = ZoneInfo("Asia/Kolkata")
 SETTINGS_TYPE = "auditor_profile"
-MAX_DOCS = 40                              # nine papers plus one attendance sheet per board meeting
+MAX_DOCS = 90                              # plus an attendance sheet per meeting and two disclosures per director
 
 PVT_DOCS = [
     ("consent_request", "1. Consent request to auditor", "auditor"),
@@ -46,6 +48,8 @@ PVT_DOCS = [
     ("adt1_sheet", "ADT-1 data sheet", "sheet"),
     ("aoc4_sheet", "AOC-4 data sheet", "sheet"),
     ("return_sheet", "Annual return data sheet", "sheet"),
+    ("mbp1", "Form MBP-1", "disclosure"),
+    ("interest_list", "Interest in other entities", "disclosure"),
 ]
 LLP_DOCS = [
     ("llp_resolution", "Partners' resolution (draft)", "annual"),
@@ -55,15 +59,27 @@ LLP_DOCS = [
 ]
 
 
+class Interest(BaseModel):
+    cin: str = ""                            # CIN or LLPIN
+    name: str = ""
+    nature: str = ""                         # director, designated partner, member, partner ...
+    shareholding: str = ""
+    since: str = ""                          # date the interest arose or changed
+
+
 class Person(BaseModel):
     name: str = ""
     din: str = ""
     appointed: str = ""
     contribution: str = ""
+    relative: str = ""                       # MBP-1: son / daughter / spouse of
+    address: str = ""                        # MBP-1: resident of
+    interests: List[Interest] = Field(default_factory=list, max_length=40)
 
 
 class Member(BaseModel):
     name: str = ""
+    address: str = ""
     folio: str = ""
     shares: str = ""
 
@@ -101,7 +117,17 @@ class ComplianceIn(BaseModel):
     agm_time: str = "11:00"
     auditor_bm_date: str = ""                # Board meeting that appointed the outgoing auditor
     meeting_dates: List[str] = Field(default_factory=list, max_length=20)
+    # how many board meetings were held; those without a date yet print as blanks. None: only the dated ones count
+    meeting_count: Optional[int] = Field(None, ge=0, le=20)
+    meeting_absent: List[List[str]] = Field(default_factory=list, max_length=20)   # per meeting_dates row: directors away
     meeting_date: str = ""                   # LLP partners' meeting
+    meeting_time: str = "11:00"
+    disclosure_date: str = ""                # MBP-1; empty: the first board meeting of the year
+    disclosure_place: str = ""               # empty: the place of signing
+    posh_received: str = "0"
+    posh_disposed: str = "0"
+    posh_pending: str = "0"
+    maternity: bool = True                   # print the Maternity Benefit Act statement
     face_value: str = "10"
     people: List[Person] = Field(default_factory=list, max_length=25)
     members: List[Member] = Field(default_factory=list, max_length=100)
@@ -211,18 +237,34 @@ def _figures(f: Figures) -> Dict[str, Any]:
     return out
 
 
+def _meetings(body: ComplianceIn):
+    """The year's board meetings in date order, undated ones last, with the directors absent from each."""
+    rows = [(day if _date(day) else "", {_clean(n).upper() for n in (body.meeting_absent[i] if i < len(body.meeting_absent) else [])})
+            for i, day in enumerate(body.meeting_dates)]
+    if body.meeting_count is None:
+        rows = [r for r in rows if r[0]]
+    else:
+        rows = (rows + [("", set())] * body.meeting_count)[:body.meeting_count]
+    rows.sort(key=lambda r: (not r[0], _date(r[0]) if r[0] else None))
+    return [r[0] for r in rows], [r[1] for r in rows]
+
+
 def _data(body: ComplianceIn) -> Dict[str, Any]:
     llp = body.entity == "llp"
     start = body.fy_start or (datetime.now(IST).year - 1)
     agm = _date(body.agm_date)
     first = (agm.year if agm.month >= 4 else agm.year - 1) if agm else start + 1
-    people = [{**x.model_dump(), "name": _clean(x.name).upper(), "din": _clean(x.din), "appointed": _slash(x.appointed) or _clean(x.appointed)}
+    people = [{**x.model_dump(), "name": _clean(x.name).upper(), "din": _clean(x.din), "appointed": _slash(x.appointed) or _clean(x.appointed),
+               "relative": _clean(x.relative).upper(), "address": _clean(x.address).upper(),
+               "interests": [{"cin": _clean(i.cin).upper(), "name": _clean(i.name).upper(), "nature": _clean(i.nature),
+                              "shareholding": _clean(i.shareholding), "since": _slash(i.since) or _clean(i.since)}
+                             for i in x.interests if _clean(i.name)]}
               for x in body.people if _clean(x.name)]
     face = _number(body.face_value)
     members = []
     for i, m in enumerate([m for m in body.members if _clean(m.name)], 1):
         shares = _number(m.shares)
-        members.append({"name": _clean(m.name).upper(), "folio": _clean(m.folio) or str(i), "shares": _money(shares),
+        members.append({"name": _clean(m.name).upper(), "address": _clean(m.address).upper(), "folio": _clean(m.folio) or str(i), "shares": _money(shares),
                         "amount": _money(shares * face) if shares is not None and face is not None else "", "_n": shares or 0})
     total = sum(m["_n"] for m in members)
     blank = {"name": "", "din": ""}
@@ -233,7 +275,11 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
     auditor = {k: _clean(v) for k, v in body.auditor.model_dump().items()}
     auditor["name"] = auditor["name"].upper()
     auditor["bm_date_long"] = _mixed(body.auditor_bm_date)
-    meetings = sorted([x for x in body.meeting_dates if _date(x)], key=_date)
+    meetings, absent = _meetings(body)
+    held = len(meetings)
+    for x in people:
+        x["attended"] = str(held - sum(x["name"] in away for away in absent)) if held else ""
+        x["attendance"] = f"{int(x['attended']) * 100 / held:.0f}%" if held else ""
     return {
         "name": _clean(body.name).upper(), "cin": _clean(body.cin).upper(), "office": _clean(body.office).upper(), "email": _clean(body.email),
         "id_label": "LLPIN" if llp else "CIN", "din_label": "DPIN" if llp else "DIN", "title": "DESIGNATED PARTNER" if llp else "DIRECTOR",
@@ -244,8 +290,13 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "fy": f"{start}-{(start + 1) % 100:02d}", "fy_long": f"{start}-{start + 1}",
         "year_end": f"31/03/{start + 1}", "year_end_long": f"31ST MARCH, {start + 1}",
         "year_end_mixed": f"31st March, {start + 1}", "year_end_intro": f"31ST March, {start + 1}",
-        "meeting_count_words": _words(len(meetings)),
-        "meetings": [_slash(x) for x in meetings], "meeting_days": [_day_of(x) for x in meetings],
+        "meeting_count": str(held) if held else "", "meeting_count_words": _words(held) if held else "",
+        "meeting_present": [str(sum(x["name"] not in away for x in people)) for away in absent],
+        "meetings": [_slash(x) if x else "" for x in meetings], "meeting_days": [_day_of(x) if x else "" for x in meetings],
+        "meeting_time": _clock(body.meeting_time),
+        "disclosure_date": _slash(body.disclosure_date) or (_slash(meetings[0]) if meetings and meetings[0] else ""),
+        "disclosure_place": _clean(body.disclosure_place or body.place).upper(),
+        "posh": [_clean(body.posh_received), _clean(body.posh_disposed), _clean(body.posh_pending)], "maternity": body.maternity,
         "meeting_long": _long(body.meeting_date), "meeting_day": _day_of(body.meeting_date),
         "people": people, "sign1": sign1, "sign2": sign2, "members": members, "face_value": _money(face),
         "total_shares": _money(total) if members else "", "total_amount": _money(total * face) if members and face is not None else "",
@@ -268,9 +319,43 @@ def build_documents(body: ComplianceIn) -> List[Dict[str, str]]:
             continue
         if key == "bm_attendance":
             for i, day in enumerate(d["meeting_days"] or [""], 1):
-                out.append({"key": f"{key}_{i}", "title": f"Board meeting {i} attendance", "html": text.bm_attendance(d, day)})
+                out.append({"key": f"{key}_{i}", "title": f"Board meeting {i} attendance", "html": text.bm_attendance(d, day, i)})
+        elif key in ("mbp1", "interest_list"):               # one paper for each director
+            for i, person in enumerate(d["people"], 1):
+                out.append({"key": f"{key}_{i}", "title": f"{title} - {person['name']}", "html": getattr(text, key)(d, person)})
         else:
             out.append({"key": key, "title": title, "html": getattr(text, key)(d)})
+    return out
+
+
+def warnings(body: ComplianceIn) -> List[str]:
+    """Dates that do not fit the Companies Act. The papers are still made."""
+    if body.entity == "llp":
+        return []
+    d, out = _data(body), []
+    start = body.fy_start or (datetime.now(IST).year - 1)
+    first, last = date(start, 4, 1), date(start + 1, 3, 31)
+    small = body.details.get("form") == "MGT-7A"
+    days = sorted(x for x in (_date(m) for m in body.meeting_dates) if x)
+    if any(not first <= x <= last for x in days):
+        out.append(f"A board meeting date is outside FY {d['fy']}.")
+    held = len(d["meetings"])
+    need = 2 if small else 4
+    if body.meeting_count is not None and 0 < held < need:
+        out.append(f"Section 173 asks for at least {need} board meetings a year" + (" for a small company." if small else "."))
+    gaps = [(b - a).days for a, b in zip(days, days[1:])]
+    if not small and any(g > 120 for g in gaps):
+        out.append("More than 120 days between two board meetings (section 173).")
+    if small and len(days) == held == 2 and gaps and gaps[0] < 90:
+        out.append("A small company's two board meetings must be at least 90 days apart (section 173).")
+    agm = _date(body.agm_date)
+    if agm and agm > date(start + 1, 9, 30):
+        out.append(f"The AGM is after 30 September {start + 1}. Check for an extension, or a first AGM (section 96).")
+    if agm and agm <= last:
+        out.append("The AGM date is inside the financial year it reports on.")
+    signed = _date(body.report_date)
+    if agm and signed and signed > agm:
+        out.append("The signing date is after the AGM. The directors' report is signed before the AGM notice goes out.")
     return out
 
 
@@ -291,8 +376,11 @@ def missing_details(body: ComplianceIn) -> List[str]:
         missing.append("auditor's address")
     if "agm_attendance" in chosen and not d["agm_long"] and "AGM date" not in missing:
         missing.append("AGM date")
-    if chosen & {"directors_report", "bm_attendance"} and not d["meetings"]:
-        missing.append("board meeting dates")
+    if chosen & {"directors_report", "bm_attendance"}:
+        if not d["meetings"]:
+            missing.append("number of board meetings" if body.meeting_count is not None else "board meeting dates")
+        elif not all(d["meetings"]):
+            missing.append("board meeting dates")
     if "directors_report" in chosen:
         if not d["fin"]["pat"]:
             missing.append("revenue and total expenses")
@@ -300,6 +388,13 @@ def missing_details(body: ComplianceIn) -> List[str]:
             missing.append("date the auditor was appointed by the Board")
     if chosen & {"list_shareholders", "agm_attendance"} and not d["members"]:
         missing.append("shareholders")
+    if "list_shareholders" in chosen and any(not m["address"] for m in d["members"]):
+        missing.append("shareholders' addresses")
+    if "mbp1" in chosen:
+        if any(not x["relative"] or not x["address"] for x in d["people"]):
+            missing.append("each director's parent or spouse name and home address")
+        if not d["disclosure_date"]:
+            missing.append("date of the MBP-1")
     if chosen & {"llp_resolution", "llp_attendance"} and not d["meeting_long"]:
         missing.append("partners' meeting date")
     return missing
@@ -324,7 +419,7 @@ async def save_auditor(body: AuditorIn, user: User = Depends(EDIT)):
 
 @router.post("/preview")
 async def preview(body: ComplianceIn, user: User = Depends(VIEW)):
-    return {"documents": build_documents(body), "missing": missing_details(body)}
+    return {"documents": build_documents(body), "missing": missing_details(body), "warnings": warnings(body)}
 
 
 class PageIn(BaseModel):
@@ -334,9 +429,26 @@ class PageIn(BaseModel):
 
 
 class DownloadIn(BaseModel):
+    company: str = ""
     pages: List[PageIn] = Field(default_factory=list)
     options: Dict[str, Any] = Field(default_factory=dict)
     name: str = ""
+
+
+class ProofIn(BaseModel):
+    data: ComplianceIn
+    pages: List[PageIn] = Field(default_factory=list, max_length=MAX_DOCS)
+
+
+@router.post("/proofread")
+async def proof(body: ProofIn, user: User = Depends(VIEW)):
+    """Run when the papers are printed or downloaded. Nothing is stored or sent outside."""
+    pages = [p.model_dump() for p in body.pages]
+    if sum(len(p["html"]) for p in pages) > 3_000_000:
+        raise HTTPException(422, "Too much to proofread at once. Download fewer documents at a time.")
+    findings = proofread(body.data, _data(body.data), pages)
+    findings += [{"level": "check", "where": "", "text": text} for text in warnings(body.data)]
+    return {"findings": findings, "pages": len(pages)}
 
 
 @router.post("/download")
@@ -366,6 +478,8 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
         logger.exception("ROC compliance export failed")
         raise HTTPException(500, "The file could not be made. Please try again; if it keeps failing, remove any unusual formatting.")
     name = safe(body.name, "Company")
+    await document_log.record(user, "ROC Sphere", body.company or body.name, [p.title or p.key for p in chosen],
+                              {"docx": "Word", "pdf": "PDF", "zip": "Word (zip)"}[format])
     mt = {"pdf": "application/pdf", "zip": "application/zip",
           "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}[format]
     return StreamingResponse(io.BytesIO(data), media_type=mt,

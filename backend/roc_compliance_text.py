@@ -195,12 +195,11 @@ def directors_report(d: Dict[str, Any]) -> str:
         ("Less: Exceptional Items/Extraordinary items", "exceptional"), ("<b>Profit/(Loss) before tax</b>", "pbt"),
         ("Less: Tax Expense", ""), ("Current Tax", "current_tax"), ("Deferred Tax", "deferred_tax"), ("<b>Profit/(Loss) after tax</b>", "pat"))]
     meetings = d["meetings"]
-    n = len(meetings)
     strength = len(d["people"])
     meet_rows = [["Sr. No.", "Date of Meeting", "Board Strength", "No. of directors present"]] + [
-        [f"{i}.", v(m), str(strength), str(strength)] for i, m in enumerate(meetings, 1)]
+        [f"{i}.", v(m), str(strength), d["meeting_present"][i - 1]] for i, m in enumerate(meetings, 1)]
     att_rows = [["S.N.", "Name of Director", "No. of meeting held", "No. of meeting attended", "% of attendance"]] + [
-        [str(i), v(x["name"]), str(n), str(n), "100%"] for i, x in enumerate(d["people"], 1)]
+        [str(i), v(x["name"]), v(d["meeting_count"]), v(x["attended"]), v(x["attendance"])] for i, x in enumerate(d["people"], 1)]
     a = d["auditor"]
     out = [letterhead(d), center(f"<b><u>DIRECTORS’ REPORT FOR THE FINANCIAL YEAR {fy}</u></b>"),
            left(b(f"To,<br>The Members,<br>{v(d['name'])}"), 8),
@@ -224,7 +223,7 @@ def directors_report(d: Dict[str, Any]) -> str:
            heading(7, "Web link of Annual Return"),
            p("The Company doesn’t have any website. The extract of the Annual Return of the Company is attached with the Board’s Report."),
            heading(8, "Meetings"), left(b("Board Meetings:"), 6),
-           p(f"During the Financial Year {fy}, {n} ({v(d['meeting_count_words'])}) meetings of the Board of Directors of the company were held."),
+           p(f"During the Financial Year {fy}, {v(d['meeting_count'])} ({v(d['meeting_count_words'])}) meetings of the Board of Directors of the company were held."),
            table(meet_rows, [12, 30, 26, 32], aligns=["left", "left", "center", "center"]),
            left("PRESENCE/ATTENDANCE OF DIRECTORS IN THE MEETINGS:", 6),
            table(att_rows, [8, 34, 20, 20, 18], aligns=["left", "left", "center", "center", "center"])]
@@ -276,7 +275,11 @@ def directors_report(d: Dict[str, Any]) -> str:
             p("The provisions of Section 177 of the Companies Act, 2013 read with Rule 6 and 7 of the Companies (Meetings of the Board and its Powers) Rules, 2013 is not applicable to the Company."),
             heading(26, "Prevention of Sexual Harassment of women at workplace"),
             p("As per the requirement of the Sexual Harassment of Women at Workplace (Prevention, Prohibition &amp; Redressal) Act, 2013 and rules made there under, Your Company has adopted a Sexual Harassment Policy for women to ensure healthy working environment without fear of prejudice, gender bias and sexual harassment."),
-            p("The Board states that there were no cases or complaints filed pursuant to the Sexual Harassment of Women at Workplace (Prevention, Prohibition &amp; Redressal) Act, 2013."),
+            # Rule 8(5)(x), as substituted from 14 July 2025: the three counts are stated
+            table([["Sexual harassment complaints in the year", "Number"],
+                   ["Received", v(d["posh"][0])], ["Disposed of", v(d["posh"][1])], ["Pending for more than ninety days", v(d["posh"][2])]],
+                  [72, 28], aligns=["left", "right"]),
+            p("The Company has complied with the provisions of the Maternity Benefit Act, 1961.") if d["maternity"] else "",
             heading(27, "Board’s Comment on The Auditors’ Report"),
             p("The observations/ qualifications/ reservations/ adverse remarks, if any, of the Statutory Auditors, when read together with the relevant notes to the accounts and accounting policies are self-explanatory and do not call for any further comment"),
             heading(28, "Consolidated Financial Statements"),
@@ -298,8 +301,8 @@ def list_directors(d: Dict[str, Any]) -> str:
 
 
 def list_shareholders(d: Dict[str, Any]) -> str:
-    rows = [["Sr. No.", "Name of Shareholders", "Folio No.", "Type of Shares", "No of Shares", "Amount per Share (In Rs.)", "Total Amount"]]
-    rows += [[f"{i}.", v(m["name"]), v(m["folio"]), "EQUITY", v(m["shares"]), v(d["face_value"]), v(m["amount"])]
+    rows = [["Sr. No.", "Name &amp; Address of Shareholders", "Folio No.", "Type of Shares", "No of Shares", "Amount per Share (In Rs.)", "Total Amount"]]
+    rows += [[f"{i}.", f"{v(m['name'])}<br>R/O- {v(m['address'])}", v(m["folio"]), "EQUITY", v(m["shares"]), v(d["face_value"]), v(m["amount"])]
              for i, m in enumerate(d["members"], 1)]
     rows.append(["", "<b>TOTAL</b>", "", "", b(v(d["total_shares"])), "", b(v(d["total_amount"]))])
     return (letterhead(d) + center(f"<b>LIST OF SHAREHOLDERS AS ON {v(d['year_end'])}</b>") +
@@ -307,8 +310,8 @@ def list_shareholders(d: Dict[str, Any]) -> str:
             left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
 
 
-def _attendance_table(names: List[str]) -> str:
-    rows = [["SR NO", "NAME OF MEMBERS", "SIGNATURE"]] + [[f"{i}.", v(n), ""] for i, n in enumerate(names, 1)]
+def _attendance_table(names: List[str], who: str = "NAME OF MEMBERS") -> str:
+    rows = [["SR NO", who, "SIGNATURE"]] + [[f"{i}.", v(n), ""] for i, n in enumerate(names, 1)]
     return table(rows, [14, 56, 30], aligns=["center", "left", "left"], tall=True)
 
 
@@ -318,10 +321,44 @@ def agm_attendance(d: Dict[str, Any]) -> str:
                 "REGISTERED OFFICE OF COMPANY."), after=2) + rule() + gap() + _attendance_table([m["name"] for m in d["members"]]))
 
 
-def bm_attendance(d: Dict[str, Any], meeting_day: str) -> str:
+def bm_attendance(d: Dict[str, Any], meeting_day: str, number: int = 1) -> str:
     return (letterhead(d) + gap() + center(b("BOARD MEETING"), 12) + center(b("ATTENDANCE SHEET"), 12) +
             p(b(f"ATTENDANCE SHEET OF THE MEETING OF BOARD OF DIRECTORS OF M/S {v(d['name'])} HELD ON {v(meeting_day)} AT THE "
-                "REGISTERED OFFICE OF COMPANY."), after=2) + gap(2) + _attendance_table([x["name"] for x in d["people"]]))
+                "REGISTERED OFFICE OF COMPANY."), after=2) + rule() +
+            # Secretarial Standard 1: the register shows the meeting's number, date, time and place
+            left(b(f"MEETING NO.: {number:02d}/{v(d['fy'])}<br>TIME: {v(d['meeting_time'])}<br>PLACE: REGISTERED OFFICE OF THE COMPANY"), 10) +
+            _attendance_table([x["name"] for x in d["people"]], "NAME OF DIRECTORS"))
+
+
+# ── director disclosures ───────────────────────────────────────────────────────
+
+def mbp1(d: Dict[str, Any], person: Dict[str, Any]) -> str:
+    """Form MBP-1, section 184(1) read with rule 9(1)."""
+    rows = [["Sl. No.", "Names of the Companies / bodies corporate / firms / association of individuals",
+             "Nature of interest or concern / Change in interest or concern", "Shareholding",
+             "Date on which interest or concern arose / changed"]]
+    rows += [[f"{i}.", v(x["name"]) + (f"<br>{v(x['cin'])}" if x["cin"] else ""), v(x["nature"]), v(x["shareholding"]), v(x["since"])]
+             for i, x in enumerate(person["interests"], 1)] or [["", "NIL", "NIL", "NIL", "NIL"]]
+    return (center(b("FORM MBP - 1"), 4) + center(b("Notice of interest by director"), 4) +
+            center("[Pursuant to section 184 (1) and rule 9(1)]", 14) +
+            left(f"To,<br>The Board of Directors<br>{b(v(d['name']))}<br>{v(d['office'])}", 10) + left("Dear Sir(s),", 8) +
+            p(f"I, {b(v(person['name']))}, son/daughter/spouse of {b(v(person['relative']))}, resident of {b(v(person['address']))}, "
+              "being a director in the company hereby give notice of my interest or concern in the following company or companies, "
+              "bodies corporate, firms or other association of individuals:-") +
+            table(rows, [8, 34, 26, 14, 18], aligns=["left", "left", "left", "center", "center"]) +
+            gap(3) + left("------------------------------------------") +
+            left("<br>".join([b(v(person["name"])), b(d["title"]), b(f"{d['din_label']}: {v(person['din'])}")])) + gap() +
+            left(b(f"PLACE: {v(d['disclosure_place'])}<br>Date: {v(d['disclosure_date'])}")))
+
+
+def interest_list(d: Dict[str, Any], person: Dict[str, Any]) -> str:
+    rows = [["Sr. No.", "CIN/LLPIN", "Name of Company/LLP"]]
+    rows += [[f"{i}.", v(x["cin"] or "-"), v(x["name"])] for i, x in enumerate(person["interests"], 1)] or [["", "NIL", "NIL"]]
+    return (center(b(v(d["name"])), 4) + center(b("Detail of LLP(s) and/or Company(s) in which Director is interested"), 14) +
+            left(b(f"Name: {v(person['name'])}<br>Designation: Director<br>{d['din_label']}: {v(person['din'])}"), 10) +
+            table(rows, [10, 30, 60]) + gap(3) + left("------------------------------------------") +
+            left(b(v(person["name"]))) +
+            left(b(f"DATE: {v(d['disclosure_date'])}<br>PLACE: {v(d['disclosure_place'])}")))
 
 
 # ── LLP (standard drafts) ──────────────────────────────────────────────────────
@@ -399,4 +436,6 @@ def return_sheet(d: Dict[str, Any]) -> str:
         ["Date of AGM", d["agm_day"]], ["Number of members", str(len(d["members"])) if d["members"] else ""],
         ["Total shares", d["total_shares"]], ["Paid-up capital (Rs.)", d["details"].get("paid_up_capital")],
         ["Number of directors", str(len(d["people"])) if d["people"] else ""],
-        ["Board meetings held on", ", ".join(d["meetings"])]])
+        ["Number of board meetings", d["meeting_count"]],
+        ["Board meetings held on", ", ".join(x for x in d["meetings"] if x)],
+        ["Directors' attendance", ", ".join(f"{x['name']}: {x['attended']} of {d['meeting_count']}" for x in d["people"]) if d["meeting_count"] else ""]])

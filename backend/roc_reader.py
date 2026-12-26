@@ -8,6 +8,7 @@ directors are added, never removed.
 """
 from __future__ import annotations
 
+import re
 import asyncio
 import logging
 import time
@@ -50,6 +51,14 @@ def _job(job_id: str, user: User) -> Dict[str, Any]:
     return job
 
 
+def _name_and_address(cell: str):
+    """"NAME R/O- address", on one line or two."""
+    parts = re.split(r"\s*\bR\s*/\s*O\b\s*[-:.]*\s*", cell, maxsplit=1, flags=re.I)
+    if len(parts) == 1:
+        parts = (cell.split("\n", 1) + [""])[:2]
+    return parts[0].strip(" ,-"), re.sub(r"\s+", " ", parts[1]).strip(" ,-")
+
+
 def _shareholder_rows(name: str, raw: bytes) -> List[Dict[str, Any]]:
     """The separate list of shareholders: MCA's Excel attachment or a Word table."""
     if name.lower().endswith((".xlsx", ".xlsm")):
@@ -70,7 +79,8 @@ def _shareholder_rows(name: str, raw: bytes) -> List[Dict[str, Any]]:
             cells = [c.text.strip() for c in row.cells]
             count = cells[shares].replace(",", "").strip()
             if count.isdigit() and "total" not in cells[who].lower():
-                out.append({"name": cells[who].split("\n")[0].strip().upper(), "shares_held": int(count),
+                person, address = _name_and_address(cells[who])
+                out.append({"name": person.upper(), "shares_held": int(count), "address": address,
                             "folio_no": cells[folio] if folio is not None else ""})
     return out
 
@@ -164,6 +174,7 @@ class Holder(BaseModel):
     name: str = ""
     folio: str = ""
     shares: float = 0
+    address: str = ""
 
 
 class Approved(BaseModel):
@@ -269,7 +280,7 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         "face_value": f"{result['face_value']:g}",
         "people": [{"name": d["name"], "din": d["din"], "appointed": d.get("date_of_appointment") or "",
                     "contribution": ""} for d in directors],
-        "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}"} for h in holders],
+        "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}", "address": h.get("address", "")} for h in holders],
         "figures": review_of.figure_inputs(result, values),
         "auditor": ({"name": auditor if auditor.upper().startswith("CA ") else f"CA {auditor}",
                      "mem_no": values.get("membership_no") or ""} if auditor else {}),

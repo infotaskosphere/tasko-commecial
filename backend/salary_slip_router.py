@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
+from backend import document_log
 from backend import dependencies as _dependencies
 from backend import answer_cache
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -1507,6 +1508,8 @@ async def download_slip_pdf(
         raise HTTPException(404, "Salary slip not found")
     pdf_bytes = build_slip_pdf(slip)
     filename = _safe_filename(slip.get("employee_name", "payslip"), slip.get("period_label", "")) + ".pdf"
+    await document_log.record(current_user, "Salary Slips", slip.get("company_name", ""),
+                              [f"Salary slip {slip.get('employee_name', '')} {slip.get('period_label', '')}"], "PDF")
     return StreamingResponse(
         iter([pdf_bytes]),
         media_type="application/pdf",
@@ -1534,6 +1537,8 @@ async def download_bulk_pdf(
 
     pdf_bytes = build_combined_slip_pdf(slips)
     label = slips[0].get("period_label", "payslips")
+    await document_log.record(current_user, "Salary Slips", slips[0].get("company_name", ""),
+                              [f"Salary slip {s.get('employee_name', '')} {s.get('period_label', '')}" for s in slips], "PDF")
     filename = _safe_filename("Payslips", label) + ".pdf"
     return StreamingResponse(
         iter([pdf_bytes]),

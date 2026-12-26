@@ -273,7 +273,8 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
             checks.append({"level": "amber", "title": f"DIN {din} signed the accounts.",
                            "text": "It is not among the directors in the master data."})
     holders = [{"name": h.get("name", ""), "folio": str(h.get("folio_no") or h.get("folio") or ""),
-                "shares": h.get("shares_held") or h.get("shares") or 0} for h in shareholders]
+                "shares": h.get("shares_held") or h.get("shares") or 0,
+                "address": h.get("address") or ""} for h in shareholders]
     holders_from = "Shareholder list"
     if not holders:
         holders = [{"name": h["name"], "folio": "", "shares": h["shares"].value} for h in holdings]
