@@ -1,10 +1,11 @@
 // ROC Sphere → Pvt Annual Compliance. 1. upload the year's papers, 2. check what was read, 3. make the documents.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { ClipboardCheck, FileText, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
 import { AUDITOR, FIGURES, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
 import NewClientButton from '../NewClientButton';
+import EntityFrame from '../EntityFrame';
 import UploadStep from './UploadStep';
 import CheckStep, { DirectoryStep } from './CheckStep';
 import DoubtPopup from './DoubtPopup';
@@ -18,18 +19,21 @@ import { NAVY, styles } from './ui';
 const READER = '/roc-sphere/reader';
 
 // Kept outside the component so moving to another tab and back loses nothing.
-let DRAFT = null;
+const DRAFTS = {};
 
 const blank = (form) => ({
   step: 1, files: {}, jobId: '', review: null, values: {}, directors: [], holders: [], dates: null, changes: [], linked: true, ticked: [],
   directory: false, form: form || null,
 });
 
-export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isDark }) {
+export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onSync, syncing, isDark }) {
   const s = styles(isDark);
-  const [companyId, setCompanyId] = useState(() => DRAFT?.companyId || '');
-  const [fy, setFy] = useState(() => DRAFT?.fy || lastFyStart());
-  const [state, setState] = useState(() => DRAFT?.state || blank());
+  const [companyId, setCompanyId] = useState(() => DRAFTS[section]?.companyId || '');
+  const [fy, setFy] = useState(() => DRAFTS[section]?.fy || lastFyStart());
+  const [state, setState] = useState(() => DRAFTS[section]?.state || blank());
+  const [switching, setSwitching] = useState('');       // another company picked while papers are loaded
+  const [unmarked, setUnmarked] = useState([]);         // foundations in Clients not yet marked as Section 8
+  const moved = useRef(false);
   const [config, setConfig] = useState(null);
   const [reading, setReading] = useState(false);
   const [progress, setProgress] = useState('');
@@ -37,24 +41,29 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(null);          // index of the doubt the pop-up shows
   const poll = useRef(0);
-  const edited = useRef(DRAFT?.edited || {});
+  const edited = useRef(DRAFTS[section]?.edited || {});
   const patch = (p) => setState((x) => ({ ...x, ...p }));
 
-  useEffect(() => { DRAFT = { companyId, fy, state, edited: edited.current }; }, [companyId, fy, state]);
+  useEffect(() => { DRAFTS[section] = { companyId, fy, state, edited: edited.current }; }, [section, companyId, fy, state]);
+  useEffect(() => {
+    if (section !== 's8') return;
+    api.get('/roc-sphere/clients-unmarked', { _silent: true, cache: false }).then(({ data }) => setUnmarked(data || [])).catch(() => {});
+  }, [section, companies]);
   useEffect(() => () => { poll.current += 1; }, []);
   useEffect(() => {
     api.get('/roc-sphere/compliance/config', { params: { entity: 'pvt' }, _silent: true })
       .then(({ data }) => setConfig(data)).catch((e) => toast.error(errMsg(e, 'Could not load the annual compliance settings.')));
   }, []);
 
-  const mine = useMemo(() => companies.filter((c) => belongs('pvt', c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies]);
+  const mine = useMemo(() => companies.filter((c) => belongs(section, c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies, section]);
   const company = companies.find((c) => String(c.id) === companyId);
 
   const draft = useRocDraft({
     entity: 'pvt', companyId, fy, form: state.form, edited,
     onRestore: (d) => {
       edited.current = { ...d.edited };
-      setState((x) => ({ ...x, step: 3, form: d.form }));
+      // papers just moved here stay on screen; what this company had saved is merged in when the details are approved
+      setState((x) => ({ ...x, step: moved.current ? x.step : 3, form: d.form }));
     },
   });
   const startAgain = async () => {
@@ -64,8 +73,40 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
 
   const choose = (id) => {
     poll.current += 1;
+    moved.current = false; setSwitching('');
     setCompanyId(id); setState(blank()); setReading(false); setError(''); setAsking(null);
     Object.keys(edited.current).forEach((k) => delete edited.current[k]);
+  };
+
+  // picking another company with papers loaded asks first, so a wrong pick costs nothing
+  const hasPapers = !!state.review || Object.values(state.files).some((f) => [].concat(f || []).length);
+  const pick = async (id) => {
+    if (id && companyId && hasPapers) setSwitching(id); else choose(id);
+  };
+  const move = async (id) => {
+    moved.current = true; setSwitching(''); setError(''); setAsking(null);
+    Object.keys(edited.current).forEach((k) => delete edited.current[k]);
+    setCompanyId(id);
+    const next = companies.find((c) => String(c.id) === id);
+    const known = fromCompany('pvt', next);
+    // everything read and typed stays; only whose it is changes
+    setState((x) => ({ ...x, ...backFromDocuments(x), step: x.review ? 2 : 1, directory: false, ticked: [], changes: [],
+      form: x.form && { ...x.form, name: known.name, cin: known.cin, office: known.office, email: known.email,
+        people: x.form.people.map((p) => ({ ...p, interests: interestsFrom(companies, next, p.din) })) } }));
+    if (!state.jobId) return;
+    try { await api.post(`${READER}/jobs/${state.jobId}/company`, { company_id: id }, { _silent: true }); } catch {
+      setState((x) => ({ ...x, step: 1, jobId: '', review: null }));
+      setError('The earlier reading has expired. Your files are still here: press “Read documents”.');
+    }
+  };
+  const mark = async (clientId) => {
+    const found = unmarked.find((c) => c.client_id === clientId);
+    if (!found || !window.confirm(`Mark “${found.company_name}” as a Section 8 company in your Clients?`)) return;
+    try {
+      const { data } = await api.post('/roc-sphere/clients-mark', { client_id: clientId, client_type: 'section_8' }, { _silent: true });
+      await onReload();
+      if (data.company_id) { if (companyId && hasPapers) setSwitching(data.company_id); else choose(data.company_id); }
+    } catch (e) { toast.error(errMsg(e, 'Could not change the client type.')); }
   };
 
   const baseForm = (extra) => ({
@@ -126,6 +167,9 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
   };
 
   const review = state.review;
+  const bare = (name) => String(name || '').toLowerCase().replace(/private|pvt|limited|ltd|[^a-z0-9]/g, '');
+  const readName = state.step === 3 ? state.form?.name : review?.fields?.company_name?.value;
+  const otherName = readName && company && bare(readName) !== bare(company.company_name) ? readName : '';
   const dates = state.dates || { ...NO_DATES, report_date: config?.today || '' };
   const setDates = (p) => setState((x) => ({ ...x, dates: { ...(x.dates || { ...NO_DATES, report_date: config?.today || '' }), ...p } }));
   const pending = review ? review.doubts.filter((d) => String(state.values[d.key] ?? '').trim() === '') : [];
@@ -177,7 +221,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
     setTimeout(() => URL.revokeObjectURL(url), 600000);
   };
 
-  const STEPS = ['Upload documents', 'Check the details', 'Documents'];
+  const STEPS = [{ id: 1, label: '1. Upload documents', icon: Upload }, { id: 2, label: '2. Check the details', icon: ClipboardCheck }, { id: 3, label: '3. Documents', icon: FileText }];
   const go = (n) => {
     if (n === state.step || !companyId) return;
     const back = backFromDocuments(state);
@@ -186,29 +230,35 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
     else if (n === 3 && state.form) patch({ step: 3 });
   };
 
+  const years = (
+    <select className={`${s.input} !h-9 !w-32`} value={fy} aria-label="Financial year"
+      onChange={(e) => { const y = Number(e.target.value); setFy(y); setState((x) => (x.form ? { ...x, form: { ...x.form, fy_start: y } } : x)); }}>
+      {[0, 1, 2, 3, 4].map((k) => { const y = lastFyStart() + 1 - k; return <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2, '0')}</option>; })}
+    </select>
+  );
+  const s8 = section === 's8';
+
   return (
-    <div className="space-y-2" data-testid="roc-annual-pvt">
-      <div className={`flex flex-wrap items-center gap-2 border p-2 ${s.card}`}>
-        <select className={`${s.input} !h-9 flex-1 min-w-[200px]`} value={companyId} onChange={(e) => choose(e.target.value)} aria-label="Company from your clients">
-          <option value="">{mine.length ? 'Choose a company from your clients…' : 'No company listed yet. Press “Sync from Clients”.'}</option>
-          {mine.map((c) => <option key={c.id} value={String(c.id)}>{c.company_name}</option>)}
-        </select>
-        <select className={`${s.input} !h-9 !w-32`} value={fy} aria-label="Financial year"
-          onChange={(e) => { const y = Number(e.target.value); setFy(y); setState((x) => (x.form ? { ...x, form: { ...x.form, fy_start: y } } : x)); }}>
-          {[0, 1, 2, 3, 4].map((k) => { const y = lastFyStart() + 1 - k; return <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2, '0')}</option>; })}
-        </select>
-        <NewClientButton onReload={onReload} onAdded={(c) => choose(String(c.id))} isDark={isDark} />
-        <button type="button" className={`${s.btn} !h-9`} onClick={onSync} disabled={syncing}><RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />Sync from Clients</button>
-        <ol className="flex gap-1 ml-auto">
-          {STEPS.map((label, i) => (
-            <li key={label}>
-              <button type="button" aria-current={state.step === i + 1 ? 'step' : undefined} onClick={() => go(i + 1)}
-                className={`h-9 px-2.5 text-[12px] font-semibold border ${state.step === i + 1 ? 'text-white border-transparent' : `${s.line} ${s.muted}`}`}
-                style={state.step === i + 1 ? { background: NAVY } : undefined}>{i + 1}. {label}</button>
-            </li>
-          ))}
-        </ol>
-      </div>
+    <div data-testid="roc-annual-pvt">
+      <EntityFrame isDark={isDark} items={mine} selectedId={companyId} onSelect={pick} disabled={reading} company={company} right={years}
+        note={s8 ? 'Section 8 companies from your Clients' : 'Private and public limited companies from your Clients'}
+        types={s8 ? undefined : [['private', 'Pvt Ltd'], ['public', 'Public Ltd']]}
+        extra={s8 ? { title: 'In your clients, not yet marked Section 8', items: unmarked.map((c) => ({ id: c.client_id, label: c.company_name })), onSelect: mark } : undefined}
+        onSync={onSync} syncing={syncing}
+        addButton={<NewClientButton compact section={section} onReload={onReload} onAdded={(c) => pick(String(c.id))} isDark={isDark} />}
+        tabs={STEPS} tab={state.step} onTab={go}>
+
+      {switching && (
+        <div role="alertdialog" aria-label="Change company" className={`flex flex-wrap items-center gap-2 border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-2 text-[12px]`}>
+          <span className="flex-1 min-w-[220px]">Change to <b>{companies.find((c) => String(c.id) === switching)?.company_name}</b>. What about the documents already here?</span>
+          <button type="button" className="h-8 px-3 font-semibold text-white" style={{ background: NAVY }} onClick={() => move(switching)}>Keep the documents</button>
+          <button type="button" className="h-8 px-3 font-semibold border border-amber-500" onClick={() => choose(switching)}>Start fresh</button>
+          <button type="button" className="h-8 px-2 underline" onClick={() => setSwitching('')}>Cancel</button>
+        </div>
+      )}
+      {company && ((review && state.step === 2) || state.step === 3) && otherName && (
+        <p className="border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-1.5 text-[12px]">The papers name <b>{otherName}</b>, but <b>{company.company_name}</b> is chosen. If that is wrong, pick the right company on the left and keep the documents.</p>
+      )}
 
       {company && <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} />}
 
@@ -227,7 +277,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
           onBack={() => patch({ directory: false })} onSkip={() => approve(false)} onSave={() => approve(true)} busy={busy} isDark={isDark} />
       )}
       {company && state.step === 3 && state.form && (
-        <DocumentsStep company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
+        <DocumentsStep section={section} company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
           catalog={config?.documents || []} edited={edited} onTouch={draft.touch} isDark={isDark} />
       )}
 
@@ -235,6 +285,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
         <DoubtPopup doubts={review.doubts} start={asking} values={state.values} unit={state.values.unit_name ?? review.unit_name} isDark={isDark}
           onAnswer={setValue} onClose={() => setAsking(null)} onOpenPage={openPage} />
       )}
+      </EntityFrame>
     </div>
   );
 }

@@ -35,7 +35,7 @@ import base64
 import re
 import uuid
 from datetime import datetime, timezone, date, timedelta
-from typing import Optional, List, Any, Dict
+from typing import Optional, List, Any, Dict, Literal
 
 from backend import dependencies as _dependencies
 from backend import answer_cache
@@ -849,7 +849,9 @@ _ENTITY_WORDS = (
     ("llp", ("llp", "limited liability partnership")),
     ("opc", ("(opc)", " opc", "one person company")),
     ("public", ("public limited", "public ltd")),
-    ("private", ("private limited", "pvt ltd", "pvt. ltd", "pvt limited", "(p) ltd", "private ltd")),
+    ("private", ("private limited", "pvt ltd", "pvt. ltd", "pvt limited", "(p) ltd", "private ltd", "(p) limited",
+                 "pvt.ltd", " p ltd", " p. ltd", " p limited")),
+    ("public", (" limited", " ltd")),                    # "Limited" without "Private" is a public company
 )
 
 
@@ -894,6 +896,46 @@ def _client_entity_category(c: dict) -> Optional[str]:
         if any(name.endswith(w) for w in words):
             return cat
     return None
+
+
+# Names a Section 8 company usually carries. A trust or society can carry them too, so a person says which it is.
+_SECTION8_HINTS = re.compile(r"\b(foundation|association|federation|chamber|forum|council)\b", re.I)
+_UNMARKED_TYPES = ("", "other", "others", "trust", "company", "society")
+
+
+def _unmarked(c: dict) -> bool:
+    raw = str(c.get("client_type") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    return raw in _UNMARKED_TYPES
+
+
+@router.get("/clients-unmarked")
+async def unmarked_clients(current_user: User = Depends(VIEW)):
+    """Clients that look like a Section 8 company but are not marked as one, so they are missing from its list."""
+    found = [{"client_id": c.get("id"), "company_name": c.get("company_name"), "client_type": c.get("client_type") or ""}
+             for c in await _all_clients()
+             if _unmarked(c) and not _client_entity_category(c) and _SECTION8_HINTS.search(str(c.get("company_name") or ""))]
+    return sorted(found, key=lambda c: str(c["company_name"]).lower())
+
+
+class MarkType(BaseModel):
+    client_id: str
+    client_type: Literal["pvt_ltd", "public_ltd", "section_8"]
+
+
+@router.post("/clients-mark")
+async def mark_client(body: MarkType, current_user: User = Depends(EDIT)):
+    """A person says what kind of company a client is; it then shows in ROC Sphere."""
+    client = await CLIENTS.find_one({"id": body.client_id}, CLIENT_FIELDS)
+    if not client:
+        raise HTTPException(404, "Client not found")
+    if not _unmarked(client):
+        raise HTTPException(409, "This client already has a type. Change it on the Clients page.")
+    await CLIENTS.update_one({"id": body.client_id}, {"$set": {"client_type": body.client_type}})
+    await COMPANIES.update_one({"client_id": body.client_id},
+                               {"$set": {"category": CLIENT_CATEGORY_MAP[body.client_type], "updated_at": _now()}})
+    await _sync_companies_from_clients()
+    company = await COMPANIES.find_one({"client_id": body.client_id})
+    return {"company_id": company["id"] if company else None}
 
 
 # Only what ROC Sphere reads from a client. Loading whole client records made the company list very slow.
@@ -992,6 +1034,11 @@ def _normalize_roc_category(company: dict, client: Optional[dict] = None) -> str
         return "llp"
     if mapped_client_type:
         return mapped_client_type
+    cin = str(company.get("cin") or "").strip().upper()
+    if len(cin) == 21 and cin[12:15] in ("NPL", "GAP"):
+        return "section_8"
+    if len(cin) == 21 and cin[12:15] == "PLC":
+        return "public"
 
     raw = str(company.get("category") or "").strip().lower().replace("-", "_").replace(" ", "_")
     return CLIENT_CATEGORY_MAP.get(raw, raw or "private")

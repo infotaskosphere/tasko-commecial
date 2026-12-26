@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import pickle
@@ -22,7 +23,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from backend import roc_reader_review as review_of
@@ -99,6 +100,11 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
     """The slow part, waited for on a worker thread. The PDFs are read in a process of their own."""
     master: Dict[str, Any] = {}
     holders: List[Dict[str, Any]] = []
+    if "names" in uploads:                       # an LLP's papers
+        if "master" in uploads:
+            master = roc_sphere.extract_mca_master_data(*uploads["master"])
+        return _in_own_process(job, {"llp": {"master": master, "kyc": list(cards), "names": uploads["names"],
+                                             "certificate": uploads.get("certificate"), "deed": uploads.get("deed")}})
     if "master" in uploads:
         name, raw = uploads["master"]
         master = roc_sphere.extract_mca_master_data(name, raw)
@@ -176,6 +182,13 @@ async def start(company_id: str,
         if not raw or len(raw) > MAX_FILE:
             raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
         uploads[kind] = (name, raw)
+    cards = await _cards(kyc)
+    if "master" not in uploads and "audit" not in uploads:
+        raise HTTPException(400, "Choose at least the master data or the audit report.")
+    return _begin(user, company_id, uploads, cards)
+
+
+async def _cards(kyc: Optional[List[UploadFile]]) -> List[tuple]:
     cards: List[tuple] = []
     if len(kyc or []) > 12:
         raise HTTPException(400, "Upload at most 12 KYC files at a time.")
@@ -187,11 +200,44 @@ async def start(company_id: str,
         if not raw or len(raw) > MAX_CARD:
             raise HTTPException(400, f"{name}: the file is empty or larger than 8 MB.")
         cards.append((name, raw))
-    if "master" not in uploads and "audit" not in uploads:
-        raise HTTPException(400, "Choose at least the master data or the audit report.")
+    return cards
+
+
+@router.post("/companies/{company_id}/llp-jobs")
+async def start_llp(company_id: str,
+                    master: Optional[UploadFile] = File(None), certificate: Optional[UploadFile] = File(None),
+                    deed: Optional[UploadFile] = File(None), kyc: Optional[List[UploadFile]] = File(None),
+                    names: str = Form("[]"), user: User = Depends(EDIT)):
+    """LLP papers: master data, certificate, the agreement in force and the partners' KYC."""
+    if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
+        raise HTTPException(404, "LLP not found")
+    allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "deed": (".pdf", ".docx")}
+    uploads: Dict[str, Any] = {}
+    for kind, upload in (("master", master), ("certificate", certificate), ("deed", deed)):
+        if upload is None:
+            continue
+        name = upload.filename or kind
+        if not name.lower().endswith(allowed[kind]):
+            raise HTTPException(400, f"{name}: use {' or '.join(x[1:].upper() for x in allowed[kind])} here.")
+        raw = await upload.read(MAX_FILE + 1)
+        if not raw or len(raw) > MAX_FILE:
+            raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
+        uploads[kind] = (name, raw)
+    cards = await _cards(kyc)
+    if not uploads and not cards:
+        raise HTTPException(400, "Choose at least one document.")
+    try:
+        given = [str(x)[:200] for x in json.loads(names)][:25]
+    except (ValueError, TypeError):
+        given = []
+    uploads["names"] = given
+    return _begin(user, company_id, uploads, cards)
+
+
+def _begin(user: User, company_id: str, uploads: Dict[str, Any], cards: List[tuple]) -> Dict[str, str]:
     _forget_old()
     # sending the same files again (after a slow connection) joins the reading already under way
-    same = hashlib.sha256(b"".join(f"{k}:{hashlib.sha256(raw).hexdigest()};".encode() for k, (_, raw) in sorted(uploads.items()))
+    same = hashlib.sha256(b"".join(f"{k}:{hashlib.sha256(v[1] if isinstance(v, tuple) else repr(v).encode()).hexdigest()};".encode() for k, v in sorted(uploads.items()))
                           + "".join(hashlib.sha256(raw).hexdigest() for _, raw in cards).encode()).hexdigest()
     for job_id, job in JOBS.items():
         if (job["user"], job["company"], job.get("same")) == (user.id, company_id, same) and job["status"] != "failed":
@@ -274,6 +320,20 @@ def _client_update(client: Dict[str, Any], values: Dict[str, Any], directors: Li
     if contacts and contacts != (client.get("contact_persons") or []):
         update["contact_persons"] = contacts
     return update
+
+
+class Move(BaseModel):
+    company_id: str
+
+
+@router.post("/jobs/{job_id}/company")
+async def move_company(job_id: str, body: Move, user: User = Depends(EDIT)):
+    """The wrong company was chosen: keep what was read and hand it to the right one."""
+    job = _job(job_id, user)
+    if not await roc_sphere.COMPANIES.find_one({"id": body.company_id}):
+        raise HTTPException(404, "Company not found")
+    job["company"] = body.company_id
+    return {"job_id": job_id}
 
 
 @router.post("/jobs/{job_id}/approve")

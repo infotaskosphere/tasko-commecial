@@ -31,7 +31,7 @@ function Section({ title, note, open, onToggle, s, children }) {
   );
 }
 
-export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, onChecks, onAsk, isDark }) {
+export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, onChecks, onAsk, isDark, companyType }) {
   const s = styles(isDark);
   const [opened, setOpened] = useState({ adt: 'appoint', aoc4: 'dates', mgt: 'dates', disclosures: 'interests' });
   const section = (id, title, children, note) => (
@@ -301,8 +301,12 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
   if (tab === 'mgt') {
     return (
       <>
-        {toggle([['MGT-7', 'MGT-7'], ['MGT-7A', 'MGT-7A']], annual, setKind, 'Annual return form')}
-        <p className={`text-[11px] ${s.muted}`}>{small ? 'A small company (capital up to ₹10 crore and turnover up to ₹100 crore) files MGT-7A.' : 'Above the small company limits, so MGT-7.'} A holding or subsidiary company is never small.</p>
+        {companyType === 'private' ? (
+          <>
+            {toggle([['MGT-7', 'MGT-7'], ['MGT-7A', 'MGT-7A']], annual, setKind, 'Annual return form')}
+            <p className={`text-[11px] ${s.muted}`}>{small ? 'A small company (capital up to ₹10 crore and turnover up to ₹100 crore) files MGT-7A.' : 'Above the small company limits, so MGT-7.'} A holding or subsidiary company is never small.</p>
+          </>
+        ) : <p className={`text-[11px] ${s.muted}`}>{companyType === 'section_8' ? 'A Section 8 company' : 'A public company'} is never a small company, so it files MGT-7.</p>}
         {fyNow && note('FY 2025-26: no additional fee up to 31 Jan 2027.')}
         {dates(false)}{companyBox}{directors}{members}{signing}
       </>

@@ -55,7 +55,7 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
 
     name, cin = data["name"], data["cin"]
     kinds = {re.sub(r"_\d+$", "", p.get("key", "")) for p in pages}
-    filing = bool(kinds - {"mbp1", "interest_list"})           # something besides the director disclosures
+    filing = bool(kinds - {"mbp1", "interest_list", "llp_deed", "llp_supplementary"})   # a paper of the financial year
     report_text = ""
     directors = {p["din"] for p in data["people"] if p["din"]}
     for page in pages:
@@ -87,6 +87,11 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         if double:
             say("check", f"A word is repeated: “{double[0]}”.", where)
 
+    if kinds & {"llp_deed", "llp_supplementary"}:
+        for wanted in data.get("missing", []):
+            if wanted.startswith(("profit shares adding", "two designated")):
+                say("fix", f"An LLP agreement needs {wanted}.", "LLP agreement")
+
     waiting = sum(not r.answered for r in body.related)
     if "aoc2" in kinds and waiting:
         say("fix", f"Answer the questions on {waiting} related party transaction{'s' if waiting > 1 else ''} "
@@ -105,7 +110,7 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         if dins.count(din) > 1:
             say("fix", f"DIN {din} is given to two directors.")
     if filing and body.signer1 == body.signer2 and body.signer1 >= 0 and len(data["people"]) > 1:
-        say("fix", "The same director is chosen to sign twice.")
+        say("fix", "The same person is chosen to sign twice.")
 
     member = data["auditor"]["mem_no"]
     if member and not re.fullmatch(r"\d{6}", member):

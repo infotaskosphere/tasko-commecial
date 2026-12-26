@@ -205,6 +205,8 @@ def directors_report(d: Dict[str, Any]) -> str:
     att_rows = [["S.N.", "Name of Director", "No. of meeting held", "No. of meeting attended", "% of attendance"]] + [
         [str(i), v(x["name"]), v(d["meeting_count"]), v(x["attended"]), v(x["attendance"])] for i, x in enumerate(d["people"], 1)]
     a = d["auditor"]
+    kind = d["details"].get("company_type")
+    s8, public = kind == "section_8", kind == "public"
     out = [letterhead(d), center(f"<b><u>DIRECTORS’ REPORT FOR THE FINANCIAL YEAR {fy}</u></b>"),
            left(b(f"To,<br>The Members,<br>{v(d['name'])}"), 8),
            p("Your directors have pleasure in presenting their Annual Report on the business and operations of the company together "
@@ -218,7 +220,9 @@ def directors_report(d: Dict[str, Any]) -> str:
            heading(3, "Change in Nature of Business"),
            p("During the year under review, there was no change in the nature of business activities of the Company."),
            new_page(d), heading(4, "Dividend"),
-           p("The Board of Directors of your company, after considering holistically the relevant circumstances, has decided that it "
+           p("The Company, being a company registered under Section 8 of the Companies Act, 2013, is prohibited from declaration or "
+             "payment of any dividend." if s8 else
+             "The Board of Directors of your company, after considering holistically the relevant circumstances, has decided that it "
              "would be prudent, not to recommend any Dividend for the year under review."),
            heading(5, "Amounts Transferred to Reserves"),
            p(f"During the year under review the company has {result} and the same has been transferred to the Reserves &amp; Surplus A/c."),
@@ -250,7 +254,8 @@ def directors_report(d: Dict[str, Any]) -> str:
         ("Conservation of Energy, Technology, Absorption, Foreign Exchange Earnings and Outgo",
          "The particulars as required under the provisions of Section 134(3) (m) of the Companies Act, 2013 in respect of conservation of energy and technology absorption have not been furnished considering the nature of activities undertaken by the company during the year under review."),
         ("Risk Management Policy",
-         "As the Company being a Private Company, the element of risk threatening the Company’s existence is very minimal and does not have any Risk management Policy. However regular measures have been taken by the Company depending upon the scale and operations of the Company."),
+         ("As the Company being a Section 8 Company, " if s8 else "As the Company being a Public Company, " if public else
+          "As the Company being a Private Company, ") + "the element of risk threatening the Company’s existence is very minimal and does not have any Risk management Policy. However regular measures have been taken by the Company depending upon the scale and operations of the Company."),
     ]
     out.append(new_page(d))
     out += [heading(no, title) + p(body) for no, (title, body) in enumerate(fixed, 9)]
@@ -319,6 +324,27 @@ def list_shareholders(d: Dict[str, Any]) -> str:
 def _attendance_table(names: List[str], who: str = "NAME OF MEMBERS") -> str:
     rows = [["SR NO", who, "SIGNATURE"]] + [[f"{i}.", v(n), ""] for i, n in enumerate(names, 1)]
     return table(rows, [14, 56, 30], aligns=["center", "left", "left"], tall=True)
+
+
+def agm_notice(d: Dict[str, Any]) -> str:
+    return (letterhead(d) + center(b("SHORTER NOTICE OF ANNUAL GENERAL MEETING"), 12) +
+            p(f"NOTICE is hereby given that the Annual General Meeting (AGM) of {v(d['name'])} will be held on {v(d['agm_day'])} at "
+              f"{v(d['agm_time'])} at {v(d['office'])} to transact the following business:") +
+            left(b("ORDINARY BUSINESS"), 6) +
+            '<ol style="margin:0 0 10pt;padding-left:36pt">' +
+            f"<li style=\"text-align:justify\">To receive, consider and adopt the Audited Financial Statements of the Company for the financial "
+            f"year ended {v(d['year_end_mixed'])}, together with the Reports of the Board of Directors and Auditors thereon.</li>"
+            "<li style=\"text-align:justify\">To appoint Statutory Auditors of the Company and to fix their remuneration.</li></ol>" +
+            left(b("NOTES:"), 6) +
+            p("This AGM is being convened at a shorter notice than prescribed under Section 101(1) of the Companies Act, 2013, with "
+              "the consent of the requisite majority of Members entitled to vote at the Meeting.") +
+            p("A Member entitled to attend and vote at the AGM is entitled to appoint a Proxy to attend and vote on his/her behalf. "
+              + ("A proxy for a member of a Section 8 company must also be a member." if d["details"].get("company_type") == "section_8"
+                 else "A Proxy need not be a Member of the Company.")) +
+            p(f"The Audited Financial Statements, Auditor’s Report, and Board’s Report were approved and signed by the Board of "
+              f"Directors on {v(d['report_date'])}.") +
+            p("Members are requested to bring their attendance slip duly filled in at the meeting.") + gap() +
+            left(f"By Order of the Board<br>For {b(v(d['name']))}") + one_signature(d) + place_date(d))
 
 
 def agm_attendance(d: Dict[str, Any]) -> str:

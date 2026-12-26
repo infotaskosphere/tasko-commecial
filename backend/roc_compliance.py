@@ -23,6 +23,7 @@ from backend import document_log
 from backend.roc_errors import ExplainedRoute
 from backend.roc_proofread import proofread
 from backend import roc_compliance_text as text
+from backend import roc_llp_deed as deeds
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 from backend.tm_doc_render import PageOptions, make_docx, make_pdf, parse_pages
@@ -45,6 +46,7 @@ PVT_DOCS = [
     ("list_directors", "List of directors", "annual"),
     ("list_shareholders", "List of shareholders", "annual"),
     ("agm_attendance", "AGM attendance sheet", "annual"),
+    ("agm_notice", "Shorter notice of AGM", "annual"),
     ("bm_attendance", "Board meeting attendance sheets", "annual"),
     ("adt1_sheet", "ADT-1 data sheet", "sheet"),
     ("aoc4_sheet", "AOC-4 data sheet", "sheet"),
@@ -58,7 +60,10 @@ LLP_DOCS = [
     ("llp_solvency", "Statement of solvency (draft)", "annual"),
     ("llp_partners", "List of partners and contribution (draft)", "annual"),
     ("llp_attendance", "Partners' meeting attendance (draft)", "annual"),
+    ("llp_deed", "LLP agreement (deed)", "deed"),
+    ("llp_supplementary", "Supplementary LLP agreement", "deed"),
 ]
+DEED_KEYS = {"llp_deed", "llp_supplementary"}
 
 
 class Interest(BaseModel):
@@ -76,6 +81,9 @@ class Person(BaseModel):
     contribution: str = ""
     relative: str = ""                       # MBP-1: son / daughter / spouse of
     address: str = ""                        # MBP-1: resident of
+    share: str = ""                          # LLP deed: share in profit and loss, per cent
+    designated: bool = True                  # LLP: designated partner
+    joining: bool = False                    # supplementary deed: admitted by it
     interests: List[Interest] = Field(default_factory=list, max_length=40)
 
 
@@ -122,6 +130,17 @@ class Related(BaseModel):
     special_resolution: str = ""             # asked only when not at arm's length
 
 
+class Deed(BaseModel):
+    """What the LLP agreement and its supplement need beyond the company's own details."""
+    deed_date: str = ""
+    original_date: str = ""                  # supplementary: date of the agreement being changed
+    form: str = "full"                       # supplementary: "full" replaces the old deed, "changes" records them only
+    business: str = Field("", max_length=4000)
+    changes: str = Field("", max_length=4000)
+    interest_rate: str = "12"
+    city: str = ""                           # arbitration and courts; empty: the place of signing
+
+
 class ComplianceIn(BaseModel):
     entity: str = "pvt"                     # pvt | llp
     name: str = ""
@@ -161,6 +180,7 @@ class ComplianceIn(BaseModel):
     statements: List[List[str]] = Field(default_factory=list, max_length=80)
     related: List[Related] = Field(default_factory=list, max_length=150)
     related_approval: str = ""               # the Board meeting that approved them
+    deed: Deed = Field(default_factory=Deed)
 
 
 # ── helpers ────────────────────────────────────────────────────────────────────
@@ -203,6 +223,12 @@ def _mixed(value: Any) -> str:
     """17th February, 2025"""
     d = _date(value)
     return f"{d.day}{_ordinal(d.day).lower()} {d.strftime('%B')}, {d.year}" if d else ""
+
+
+def _dated(value: Any) -> str:
+    """27th day of August, 2026"""
+    d = _date(value)
+    return f"{d.day}{_ordinal(d.day).lower()} day of {d.strftime('%B')}, {d.year}" if d else ""
 
 
 def _words(n: int) -> str:
@@ -279,6 +305,7 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
     first = (agm.year if agm.month >= 4 else agm.year - 1) if agm else start + 1
     people = [{**x.model_dump(), "name": _clean(x.name).upper(), "din": _clean(x.din), "appointed": _slash(x.appointed) or _clean(x.appointed),
                "relative": _clean(x.relative).upper(), "address": _clean(x.address).upper(),
+               "share": _clean(x.share).rstrip("% "), "_contribution": _number(x.contribution) or 0,
                "interests": [{"cin": _clean(i.cin).upper(), "name": _clean(i.name).upper(), "nature": _clean(i.nature),
                               "shareholding": _clean(i.shareholding), "since": _slash(i.since) or _clean(i.since)}
                              for i in x.interests if _clean(i.name)]}
@@ -293,7 +320,13 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
     blank = {"name": "", "din": ""}
     sign1 = people[body.signer1] if 0 <= body.signer1 < len(people) else blank
     sign2 = people[body.signer2] if 0 <= body.signer2 < len(people) else blank
-    contribution = sum(_number(x.get("contribution")) or 0 for x in people)
+    contribution = sum(x["_contribution"] for x in people)
+    shares = [_number(x["share"]) for x in people]
+    share_total = _money(round(sum(x or 0 for x in shares), 4)) if any(x is not None for x in shares) else ""
+    deed = body.deed
+    agreement = {"deed_long": _dated(deed.deed_date), "original_long": _slash(deed.original_date), "form": deed.form,
+                 "business": deed.business, "changes": deed.changes, "interest_rate": _clean(deed.interest_rate).rstrip("% "),
+                 "city": _clean(deed.city or body.place).upper()}
     fin = _figures(body.figures)
     auditor = {k: _clean(v) for k, v in body.auditor.model_dump().items()}
     auditor["name"] = auditor["name"].upper()
@@ -324,6 +357,7 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "people": people, "sign1": sign1, "sign2": sign2, "members": members, "face_value": _money(face),
         "total_shares": _money(total) if members else "", "total_amount": _money(total * face) if members and face is not None else "",
         "total_contribution": _money(contribution) if contribution else "",
+        "share_total": share_total, "deed": agreement,
         "fin": fin, "is_loss": fin["is_loss"], "auditor": auditor,
         "prev": _figures(body.previous) if any(_clean(x) for x in body.previous.model_dump().values()) else None,
         "prev_year_end_mixed": f"31st March, {start}",
@@ -357,6 +391,13 @@ def _catalog(entity: str):
 
 def build_documents(body: ComplianceIn) -> List[Dict[str, str]]:
     d = _data(body)
+    llp = body.entity == "llp"
+    if llp:
+        picked = [d["people"][i] for i in (body.signer1, body.signer2) if 0 <= i < len(d["people"])]
+        blank = {"name": "", "din": ""}
+        partners = [x for x in picked if x["designated"]]
+        partners += [x for x in d["people"] if x["designated"] and x not in partners]
+        d["sign1"], d["sign2"] = (partners + [blank, blank])[:2]
     out: List[Dict[str, str]] = []
     for key, title, _group in _catalog(body.entity):
         if key not in body.documents:
@@ -367,8 +408,12 @@ def build_documents(body: ComplianceIn) -> List[Dict[str, str]]:
         elif key in ("mbp1", "interest_list"):               # one paper for each director
             for i, person in enumerate(d["people"], 1):
                 out.append({"key": f"{key}_{i}", "title": f"{title} - {person['name']}", "html": getattr(text, key)(d, person)})
+        elif key in DEED_KEYS:
+            out.append({"key": key, "title": title, "html": getattr(deeds, key)(d)})
         else:
-            out.append({"key": key, "title": title, "html": getattr(text, key)(d)})
+            # the yearly LLP papers are passed and signed by the designated partners; the list shows every partner
+            seen = {**d, "people": [x for x in d["people"] if x["designated"]]} if llp and key != "llp_partners" else d
+            out.append({"key": key, "title": title, "html": getattr(text, key)(seen)})
     return out
 
 
@@ -379,16 +424,28 @@ def warnings(body: ComplianceIn) -> List[str]:
     d, out = _data(body), []
     start = body.fy_start or (datetime.now(IST).year - 1)
     first, last = date(start, 4, 1), date(start + 1, 3, 31)
-    small = body.details.get("form") == "MGT-7A"
+    kind = body.details.get("company_type")
+    small = body.details.get("form") == "MGT-7A" and kind not in ("section_8", "public")
     days = sorted(x for x in (_date(m) for m in body.meeting_dates) if x)
     if any(not first <= x <= last for x in days):
         out.append(f"A board meeting date is outside FY {d['fy']}.")
     held = len(d["meetings"])
-    need = 2 if small else 4
-    if body.meeting_count is not None and 0 < held < need:
+    need = 2 if small or kind == "section_8" else 4
+    if kind == "section_8":
+        if body.meeting_count is not None and 0 < held < need:
+            out.append("A Section 8 company needs a board meeting within every six calendar months.")
+        if any((b.year - a.year) * 12 + b.month - a.month > 6 for a, b in zip(days, days[1:])):
+            out.append("More than six calendar months between two board meetings (Section 8 company).")
+    if kind == "public":
+        paid, turnover = _number(body.details.get("paid_up_capital")) or 0, _number(body.figures.revenue) or 0
+        if paid >= 100_000_000:
+            out.append("Paid-up capital of Rs. 10 crore or more: check independent directors and audit committee.")
+        if paid >= 500_000_000 or turnover >= 2_500_000_000:
+            out.append("A public company of this size needs a secretarial audit (section 204). The report says it does not apply.")
+    if kind != "section_8" and body.meeting_count is not None and 0 < held < need:
         out.append(f"Section 173 asks for at least {need} board meetings a year" + (" for a small company." if small else "."))
     gaps = [(b - a).days for a, b in zip(days, days[1:])]
-    if not small and any(g > 120 for g in gaps):
+    if kind != "section_8" and not small and any(g > 120 for g in gaps):
         out.append("More than 120 days between two board meetings (section 173).")
     if small and len(days) == held == 2 and gaps and gaps[0] < 90:
         out.append("A small company's two board meetings must be at least 90 days apart (section 173).")
@@ -403,13 +460,44 @@ def warnings(body: ComplianceIn) -> List[str]:
     return out
 
 
+def _missing_for_deed(body: ComplianceIn, d: Dict[str, Any], chosen: set) -> List[str]:
+    people, deed = d["people"], body.deed
+    changes_only = chosen == {"llp_supplementary"} and deed.form == "changes"
+    out = []
+    if people and sum(x["designated"] for x in people) < 2:
+        out.append("two designated partners")
+    if not d["deed"]["deed_long"]:
+        out.append("date of this agreement")
+    if "llp_supplementary" in chosen:
+        if not d["deed"]["original_long"]:
+            out.append("date of the original agreement")
+        if not _clean(deed.changes) and not any(x["joining"] for x in people):
+            out.append("what the supplementary agreement changes")
+    if not changes_only and not _clean(deed.business):
+        out.append("business of the LLP")
+    if people:
+        if any(not x["_contribution"] for x in people):
+            out.append("contribution of every partner")
+        if any(_number(x["share"]) is None for x in people):
+            out.append("profit share of every partner")
+        elif abs((_number(d["share_total"]) or 0) - 100) > 0.01:
+            out.append(f"profit shares adding up to 100% (now {d['share_total']}%)")
+    if "llp_deed" in chosen and any(not x["relative"] or not x["address"] for x in people):
+        out.append("every partner's parent or spouse name and address")
+    return out
+
+
 def missing_details(body: ComplianceIn) -> List[str]:
     d, chosen = _data(body), set(body.documents)
     llp = body.entity == "llp"
+    yearly = not chosen or bool(chosen - DEED_KEYS)
     missing = [label for label, ok in (
-        ("name", d["name"]), ("LLPIN" if llp else "CIN", d["cin"]), ("registered office address", d["office"]), ("email", d["email"]),
+        ("name", d["name"]), ("LLPIN" if llp else "CIN", d["cin"] or not (yearly or "llp_supplementary" in chosen)),
+        ("registered office address", d["office"]), ("email", d["email"] or not yearly),
         ("partners" if llp else "directors", d["people"]), ("place", d["place"])) if not ok]
-    if d["people"] and any(not x["din"] for x in d["people"]):
+    if chosen & DEED_KEYS:
+        missing += _missing_for_deed(body, d, chosen)
+    if yearly and d["people"] and any(not x["din"] for x in d["people"] if x["designated"] or not llp):
         missing.append("DPIN / DIN of every partner" if llp else "DIN of every director")
     auditor_docs = chosen & {"consent_request", "auditor_consent", "auditor_certificate", "resolution", "intimation"}
     if auditor_docs or "directors_report" in chosen:
@@ -418,7 +506,7 @@ def missing_details(body: ComplianceIn) -> List[str]:
         missing.append("AGM date")
     if auditor_docs and not d["auditor"]["address"]:
         missing.append("auditor's address")
-    if "agm_attendance" in chosen and not d["agm_long"] and "AGM date" not in missing:
+    if chosen & {"agm_attendance", "agm_notice"} and not d["agm_long"] and "AGM date" not in missing:
         missing.append("AGM date")
     if chosen & {"directors_report", "bm_attendance"}:
         if not d["meetings"]:
@@ -530,9 +618,12 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
         logger.exception("ROC compliance export failed")
         raise HTTPException(500, "The file could not be made. Please try again; if it keeps failing, remove any unusual formatting.")
     name = safe(body.name, "Company")
+    kinds = {p.key for p in chosen}
+    what = ("LLP Agreement" if kinds == {"llp_deed"} else "Supplementary LLP Agreement" if kinds == {"llp_supplementary"}
+            else "LLP Compliance" if all(k.startswith("llp_") for k in kinds) else "Annual Compliance")
     await document_log.record(user, "ROC Sphere", body.company or body.name, [p.title or p.key for p in chosen],
                               {"docx": "Word", "pdf": "PDF", "zip": "Word (zip)"}[format])
     mt = {"pdf": "application/pdf", "zip": "application/zip",
           "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}[format]
     return StreamingResponse(io.BytesIO(data), media_type=mt,
-                             headers={"Content-Disposition": f'attachment; filename="Annual Compliance - {name}.{format}"'})
+                             headers={"Content-Disposition": f'attachment; filename="{what} - {name}.{format}"'})

@@ -19,11 +19,14 @@ import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
 import AnnualDocsTab from '@/components/roc/AnnualDocsTab';
 import PvtAnnualTab from '@/components/roc/pvt/PvtAnnualTab';
+import { SHADES } from '@/components/roc/shades';
+import '@/components/roc/shade.css';
 
 const ROC_SECTIONS = [
   { id: 'yearly', label: 'ROC Yearly Compliance' },
-  { id: 'pvt', label: 'Pvt Annual Compliance' },
-  { id: 'llp', label: 'LLP Annual Compliance' },
+  { id: 'pvt', label: 'Pvt | Public Ltd Annual Compliance' },
+  { id: 's8', label: 'Section 8 Annual Compliance' },
+  { id: 'llp', label: 'LLP Compliance' },
 ];
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
 import PartnerPicker from '@/components/PartnerPicker';
@@ -341,10 +344,9 @@ export default function ROCSpherePage() {
   };
 
   return (
-    <div className={`${part === 'yearly' ? 'min-h-screen ' : ''}${isDark ? 'bg-slate-950' : 'bg-slate-50'}`}>
+    <div style={SHADES[part]} className={`roc-shade ${part === 'yearly' ? 'min-h-screen ' : ''}${isDark ? 'bg-slate-950' : 'bg-slate-50'}`}>
       {/* Banner and the card grid use the layout's own edges (no extra
           gutter), the same as every other page. */}
-      {part === 'yearly' && (
       <div>
         <HubBanner
           icon={Landmark}
@@ -357,10 +359,10 @@ export default function ROCSpherePage() {
             { label: 'Private Ltd', value: companies.filter((c) => getCompanyCategory(c) === 'private').length },
             { label: 'Public Ltd', value: companies.filter((c) => getCompanyCategory(c) === 'public').length },
             { label: 'LLP', value: companies.filter((c) => getCompanyCategory(c) === 'llp').length },
+            { label: 'Section 8', value: companies.filter((c) => getCompanyCategory(c) === 'section_8').length },
           ]}
         />
       </div>
-      )}
 
       <div role="tablist" aria-label="ROC Sphere parts" className="onx-tabs onx-tabs-compact mb-2">
         {ROC_SECTIONS.map((x) => (
@@ -370,7 +372,7 @@ export default function ROCSpherePage() {
         ))}
       </div>
 
-      {part === 'pvt' && <PvtAnnualTab companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
+      {(part === 'pvt' || part === 's8') && <PvtAnnualTab key={part} section={part} companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
       {part === 'llp' && <AnnualDocsTab key={part} entity={part} companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
 
       <div className={`pb-8 grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-5 ${part === 'yearly' ? '' : 'hidden'}`}>

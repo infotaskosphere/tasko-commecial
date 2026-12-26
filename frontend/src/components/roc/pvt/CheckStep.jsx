@@ -79,7 +79,7 @@ export default function CheckStep({ review, values, setValue, directors, setDire
   const tabs = [['company', 'Company'], ['directors', `Directors (${directors.length})`], ['holders', `Shareholders (${holders.length})`], ['auditor', 'Auditor'], ['figures', 'Figures'], ...(review.kyc ? [['kyc', 'Director KYC']] : []), ['dates', dates.meeting_dates.length ? 'Meetings and dates' : 'Meetings and dates (to fill)']];
 
   return (
-    <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_300px] lg:h-[calc(100vh-300px)] lg:min-h-[420px]">
+    <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_240px] 2xl:grid-cols-[minmax(0,1fr)_300px] lg:h-[calc(100vh-300px)] lg:min-h-[420px]">
       <div className={`flex flex-col min-h-0 border ${s.card}`}>
         <div className={`flex flex-wrap gap-1 p-2 border-b ${s.line}`} role="tablist" aria-label="Details read">
           {tabs.map(([id, label]) => (

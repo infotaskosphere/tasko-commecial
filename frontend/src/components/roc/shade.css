@@ -1,0 +1,22 @@
+/*
+ * ROC Sphere: each page has its own colour shade, so it is clear which page is open. The page sets
+ * --onx-shade (dark), --onx-shade-mid and --onx-shade-tint; only colours change here, and the blue
+ * header card stays as it is on every page.
+ */
+.roc-shade .app-page-header + div .tabular-nums { color: var(--onx-shade-mid) !important; }
+
+/* tab rows: a light tint of the shade, the open tab underlined in it */
+html body #root#root#root .roc-shade :is([role="tablist"], .onx-tabs.onx-tabs) { background: var(--onx-shade-tint) !important; }
+html body #root#root#root .roc-shade :is([role="tablist"], .onx-tabs.onx-tabs) > :is([aria-selected="true"], [aria-pressed="true"], [data-on="true"]) {
+  color: var(--onx-shade) !important; box-shadow: inset 0 -3px 0 var(--onx-shade-mid), 0 1px 4px rgba(15, 23, 42, .2) !important;
+}
+
+/* the chosen row, the add button and the type badge */
+.roc-shade .bg-blue-600, .roc-shade .hover\:bg-blue-700:hover { background-color: var(--onx-shade-mid) !important; }
+.roc-shade .bg-blue-50 { background-color: var(--onx-shade-tint) !important; }
+.roc-shade .border-blue-200 { border-color: var(--onx-shade-mid) !important; }
+.roc-shade .text-blue-700 { color: var(--onx-shade) !important; }
+
+html.dark body #root#root#root .roc-shade :is([role="tablist"], .onx-tabs.onx-tabs) { background: #1e293b !important; }
+html.dark body #root#root#root .roc-shade :is([role="tablist"], .onx-tabs.onx-tabs) > :is([aria-selected="true"], [aria-pressed="true"], [data-on="true"]) { color: #fff !important; }
+html.dark .roc-shade .bg-blue-50 { background-color: transparent !important; }

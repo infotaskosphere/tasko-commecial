@@ -22,7 +22,7 @@ const TABS = [
 ];
 const CRORE = 10000000;
 
-export default function DocumentsStep({ company, companies, form, setForm, catalog, edited, onTouch, isDark }) {
+export default function DocumentsStep({ section, company, companies, form, setForm, catalog, edited, onTouch, isDark }) {
   const s = styles(isDark);
   const [tab, setTab] = useState('adt');
   const [appointing, setAppointing] = useState(true);
@@ -46,9 +46,15 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
 
   const capital = Number(form.details?.paid_up_capital || company.paid_up_capital || 0);
   const turnover = Number(form.figures.revenue || company.last_year_turnover || 0);
-  const small = capital <= 10 * CRORE && turnover <= 100 * CRORE;
-  const annual = kind || (small ? 'MGT-7A' : 'MGT-7');
-  const spec = TABS.find((t) => t.id === tab);
+  const companyType = section === 's8' ? 'section_8' : company.category === 'public' ? 'public' : 'private';
+  // neither a Section 8 nor a public company is ever a small company
+  const small = companyType === 'private' && capital <= 10 * CRORE && turnover <= 100 * CRORE;
+  const annual = companyType !== 'private' ? 'MGT-7' : kind || (small ? 'MGT-7A' : 'MGT-7');
+  // a Section 8 company's usual set also carries the shorter AGM notice
+  const tabs = TABS.map((t) => (companyType === 'section_8' && (t.id === 'aoc4' || t.id === 'mgt')
+    ? { ...t, docs: [...t.docs.slice(0, 1), 'agm_notice', ...t.docs.slice(1), ...(t.id === 'aoc4' ? ['list_shareholders'] : [])] } : t))
+    .map((t) => (companyType !== 'private' && t.id === 'mgt' ? { ...t, label: 'MGT-7 documents' } : t));
+  const spec = tabs.find((t) => t.id === tab);
   const wanted = tab === 'adt' && !appointing ? [] : spec.docs;
 
   useEffect(() => {
@@ -84,7 +90,7 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
   };
   const title = `${spec.label} - ${form.name || 'Company'}`;
 
-  const details = () => ({ ...form, documents: wanted, meeting_count: (form.meeting_dates || []).length, details: { ...form.details, form: annual } });
+  const details = () => ({ ...form, documents: wanted, meeting_count: (form.meeting_dates || []).length, details: { ...form.details, form: annual, company_type: companyType } });
   // every way out (PDF, Word, zip, print) is proofread first; a clean set goes straight on
   const proofThen = async (action, list, go) => {
     if (!list.length || busy) return;
@@ -158,23 +164,23 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
           onSave={(related) => { onTouch(); setForm((f) => ({ ...f, related })); }} onClose={() => setAsking(null)} />
       )}
       <div className={`flex flex-wrap gap-1 border p-1.5 ${s.card}`} role="tablist" aria-label="Forms">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { setTab(t.id); setShown(''); setDocs([]); }}
             className={`flex-1 h-8 px-2 text-[12px] font-semibold border ${tab === t.id ? 'text-white border-transparent' : `${s.line} ${s.muted}`}`}
             style={tab === t.id ? { background: NAVY } : undefined}>{t.label}</button>
         ))}
       </div>
-      <div className="grid gap-2 lg:grid-cols-[200px_minmax(0,1fr)_320px] lg:h-[calc(100vh-300px)] lg:min-h-[440px]">
-        <div className={`flex flex-col min-h-0 border ${s.card}`}>
-          <div className="flex-1 min-h-0 overflow-auto">
+      <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_260px] lg:grid-rows-[auto_minmax(0,1fr)] 2xl:grid-cols-[200px_minmax(0,1fr)_320px] 2xl:grid-rows-[minmax(0,1fr)] lg:h-[calc(100vh-200px)] lg:min-h-[520px]">
+        <div className={`flex flex-col lg:flex-row lg:items-start 2xl:flex-col 2xl:items-stretch lg:col-span-2 2xl:col-span-1 min-h-0 border ${s.card}`}>
+          <div className="flex-1 min-h-0 min-w-0 overflow-auto lg:flex lg:flex-wrap 2xl:block">
             {docs.map((d) => (
               <button key={d.key} type="button" onClick={() => setShown(d.key)} aria-current={current?.key === d.key ? 'true' : undefined}
-                className={`w-full text-left px-2.5 py-2 text-[12px] border-b border-l-4 ${s.line} ${s.text} ${current?.key === d.key ? `font-semibold ${s.soft}` : 'border-l-transparent'}`}
+                className={`w-full lg:w-auto 2xl:w-full text-left px-2.5 py-2 text-[12px] border-b border-l-4 ${s.line} ${s.text} ${current?.key === d.key ? `font-semibold ${s.soft}` : 'border-l-transparent'}`}
                 style={current?.key === d.key ? { borderLeftColor: NAVY } : undefined}>{name(d)}</button>
             ))}
             {!docs.length && <p className={`p-2.5 text-[12px] ${s.muted}`}>{loading ? 'Preparing…' : 'No papers for this year.'}</p>}
           </div>
-          <div className="p-2">
+          <div className="p-2 lg:p-1 2xl:p-2 shrink-0">
             <button type="button" className={`${s.btn} w-full`} disabled={!!busy || !docs.length} onClick={() => exportAs('zip', docs)}>
               {busy === 'zip' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}Download all (Word, zip)
             </button>
@@ -206,7 +212,7 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
         <div className={`min-h-0 overflow-auto border p-2 space-y-2 ${s.card}`}>
           {missing.length > 0 && note(`Still needed: ${missing.join('; ')}.`)}
           {warnings.map((w) => <React.Fragment key={w}>{note(w)}</React.Fragment>)}
-          <SidePanel tab={tab} form={form} setForm={(f) => { onTouch(); setForm(f); }} company={company} companies={companies} annual={annual} small={small} setKind={setKind}
+          <SidePanel tab={tab} form={form} setForm={(f) => { onTouch(); setForm(f); }} company={company} companies={companies} annual={annual} small={small} companyType={companyType} setKind={setKind}
             appointing={appointing} setAppointing={setAppointing} onChecks={() => setChecks(true)} onAsk={setAsking} isDark={isDark} />
         </div>
       </div>

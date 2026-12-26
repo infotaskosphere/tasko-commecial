@@ -25,6 +25,11 @@ def main(folder: str) -> None:
     with open(os.path.join(folder, "in.pkl"), "rb") as fh:
         job = pickle.load(fh)
     say = lambda text: print("PROGRESS " + text, flush=True)
+    if job.get("llp"):
+        from backend import roc_llp_read
+        with open(os.path.join(folder, "out.pkl"), "wb") as fh:
+            pickle.dump(roc_llp_read.read(job["llp"], say), fh)
+        return
     files = {}
     for kind, raw in job["pdfs"]:
         label = review_of.FILE_LABELS[kind].lower()

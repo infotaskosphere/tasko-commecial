@@ -1,5 +1,9 @@
 """ROC Sphere annual compliance papers. Every name and number here is made up."""
+import re
+
 from backend import roc_compliance as rc
+from backend import roc_llp_deed as deeds
+from backend.roc_proofread import BLANK_RE, plain, proofread
 
 
 def _body(**over):
@@ -24,7 +28,7 @@ def _pages(body):
 
 def test_all_papers_with_one_attendance_sheet_per_meeting():
     pages = _pages(_body())
-    assert len(pages) == 19 and {"aoc2", "mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
+    assert len(pages) == 20 and {"aoc2", "mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
     assert "15TH DAY OF APRIL, 2025" in pages["bm_attendance_1"]          # earliest meeting first
     assert rc.missing_details(_body()) == []
     assert "audit_report" not in pages
@@ -61,7 +65,7 @@ def test_typed_text_cannot_add_markup():
 def test_llp_papers_and_export():
     body = _body(entity="llp", meeting_date="2026-05-10", documents=[k for k, _, _ in rc.LLP_DOCS])
     pages = _pages(body)
-    assert len(pages) == 4 and "DESIGNATED PARTNER" in pages["llp_solvency"] and "LLPIN" in pages["llp_partners"]
+    assert len(pages) == 6 and "DESIGNATED PARTNER" in pages["llp_solvency"] and "LLPIN" in pages["llp_partners"]
     flow = rc.parse_pages(list(pages.values()), rc.MAX_DOCS)
     opt = rc.PageOptions.read({})
     assert rc.make_docx(flow, opt)[:2] == b"PK" and rc.make_pdf(flow, opt)[:4] == b"%PDF"
@@ -135,7 +139,8 @@ def test_clean_papers_are_never_held_back():
     people = [{"name": "Asha Sample", "din": "00000001", "appointed": "01/04/2020", "relative": "Ravi Sample", "address": "1 A Road"},
               {"name": "Vijay Sample", "din": "00000002", "appointed": "01/04/2020", "relative": "Om Sample", "address": "2 B Road"}]
     llp = _body(entity="llp", cin="AAA-0001", meeting_date="2026-09-01", documents=[k for k, _, _ in rc.LLP_DOCS],
-                people=[{**p, "contribution": "100"} for p in people])
+                people=[{**p, "contribution": "100", "share": "50"} for p in people],
+                deed={"deed_date": "2026-08-27", "original_date": "2024-04-10", "business": "Trading.", "changes": "New office."})
     for body in (_body(people=people), llp):
         for doc in rc.build_documents(body):
             stops = [f["text"] for f in proofread(body, rc._data(body), [doc]) if f["level"] == "fix"]
@@ -148,3 +153,99 @@ def test_rewording_the_page_clears_a_contradiction():
     assert "no qualification" in _proof(body, [report])
     report = {**report, "html": report["html"].replace("There were no qualifications", "The auditors made qualifications")}
     assert "no qualification" not in _proof(body, [report])
+
+
+def test_section_8_papers_do_not_read_like_a_private_company():
+    data = _body(details={"form": "MGT-7", "company_type": "section_8"}, documents=["directors_report", "agm_notice"],
+                meeting_dates=["2025-05-10", "2025-12-20"])
+    report, notice = (p["html"] for p in rc.build_documents(data))
+    assert "prohibited from declaration or payment of any dividend" in report and "Section 8 Company" in report
+    assert "Private Company" not in report
+    assert "SHORTER NOTICE OF ANNUAL GENERAL MEETING" in notice and "must also be a member" in notice
+    assert any("six calendar months" in w for w in rc.warnings(data))
+    assert not any("120 days" in w or "small company" in w for w in rc.warnings(data))
+
+
+def test_a_name_ending_limited_without_private_is_a_public_company():
+    from backend import roc_sphere as rs
+    kind = lambda name, client_type="other": rs._client_entity_category({"company_name": name, "client_type": client_type})
+    assert kind("Sample Traders Limited") == "public"
+    assert kind("Sample Energy P Ltd") == "private" and kind("Sample (P) Limited") == "private"
+    assert kind("Sample Care Foundation") is None and kind("Sample Care Foundation", "section_8") == "section_8"
+
+
+def _llp(document, **deed):
+    partners = [{"name": "Asha Sample", "din": "00000001", "relative": "Ravi Sample", "address": "1 A Road", "contribution": "75,000", "share": "75"},
+                {"name": "Vijay Sample", "din": "00000002", "relative": "Om Sample", "address": "2 B Road", "contribution": "25000", "share": "25%"}]
+    return _body(entity="llp", name="Sample Partners LLP", cin="AAA-0002", people=partners, members=[], documents=[document],
+                 deed={"deed_date": "2026-08-27", "business": "Trading in sample goods.\nConsultancy.", **deed})
+
+
+def test_llp_deed_is_complete_and_numbers_its_clauses():
+    body = _llp("llp_deed")
+    assert rc.missing_details(body) == []
+    page = _pages(body)["llp_deed"]
+    assert "27th day of August, 2026" in page and "Rs. 1,00,000/- (Rupees One Lakh only)" in page
+    assert not BLANK_RE.search(plain(page)) and "Consultancy." in page
+    heads = [int(n) for n in re.findall(r"<b>(\d+)\.&nbsp;&nbsp;<u>", page)]
+    assert heads == list(range(1, len(heads) + 1)) and len(heads) > 12
+    assert proofread(body, {**rc._data(body), "missing": []}, [{"key": "llp_deed", "title": "Deed", "html": page}]) == []
+
+
+def test_llp_supplementary_replaces_or_only_records_changes():
+    full = _llp("llp_supplementary", original_date="2024-04-10", changes="Change of registered office.")
+    short = _llp("llp_supplementary", original_date="2024-04-10", changes="Change of registered office.", form="changes", business="")
+    assert rc.missing_details(full) == [] and rc.missing_details(short) == []
+    a, z = _pages(full)["llp_supplementary"], _pages(short)["llp_supplementary"]
+    assert "supersedes the Original LLP Agreement dated 10/04/2024" in a and "ARBITRATION" not in z.upper()
+    assert "continue unchanged" in z and "SCHEDULE III" in z and len(z) < len(a) / 2
+
+
+def test_llp_deed_says_what_is_wrong():
+    body = _llp("llp_deed")
+    body.people[1].share = "20"
+    body.people[1].designated = False
+    missing = rc.missing_details(body)
+    assert "two designated partners" in missing and "profit shares adding up to 100% (now 95%)" in missing
+    found = proofread(body, {**rc._data(body), "missing": missing}, [{"key": "llp_deed", "title": "Deed", "html": _pages(body)["llp_deed"]}])
+    assert sum(f["level"] == "fix" for f in found) >= 2
+
+
+def test_amounts_in_words_are_indian():
+    assert deeds.words(12_345_678) == "One Crore Twenty Three Lakh Forty Five Thousand Six Hundred Seventy Eight"
+    assert deeds.indian(12_345_678) == "1,23,45,678" and deeds.indian(1000.5) == "1,000.50"
+
+
+def test_a_partner_who_is_not_designated_does_not_sign_the_yearly_papers():
+    body = _llp("llp_resolution")
+    body.documents = ["llp_resolution", "llp_attendance", "llp_partners"]
+    body.people.append(rc.Person(name="Kiran Sample", designated=False, contribution="10"))
+    pages = _pages(body)
+    assert "KIRAN SAMPLE" not in pages["llp_resolution"] + pages["llp_attendance"] and "KIRAN SAMPLE" in pages["llp_partners"]
+
+
+def test_an_llp_agreement_is_read_for_its_partners_business_and_shares():
+    from backend import roc_llp_read as reader
+    text = ("THIS Agreement of LLP made at Surat on 27th day of AUGUST, 2026\nBETWEEN\n"
+            "ASHA KIRAN SAMPLE son of KIRAN RAVI SAMPLE Permanent resident of R/O: 1 Example Road, Surat 395001 Which expression shall mean the first party.\nAND\n"
+            "VIJAY OM SAMPLE daughter of OM HARI SAMPLE residing at 2 Demo Street, Surat, 395002. which expression shall mean\n"
+            "The object of the SAMPLE LLP shall be To carry on the business of trading in sample goods.\n"
+            "Sr. No. | Name of Partner | Share in Capital | Amount\n1. | ASHA KIRAN SAMPLE | 60% | 60,000/-\n2. | VIJAY OM SAMPLE | 40% | 40,000/-")
+    read = reader.read_agreement(text)
+    assert (read["date"], read["place"]) == ("2026-08-27", "Surat")
+    assert read["business"] == "To carry on the business of trading in sample goods."
+    assert [p["name"] for p in read["partners"]] == ["ASHA KIRAN SAMPLE", "VIJAY OM SAMPLE"]
+    assert read["partners"][0]["relative"] == "KIRAN RAVI SAMPLE" and read["partners"][1]["address"].endswith("395002")
+    assert reader.shares_of(text, "Vijay Om Sample") == {"share": "40", "contribution": "40000"}
+    cert = reader.read_certificate("LLPIN: AAA-0002 It is hereby certified that SAMPLE PARTNERS LLP is incorporated on 5 May 2020")
+    assert cert == {"cin": "AAA-0002", "name": "SAMPLE PARTNERS LLP", "date_of_incorporation": "2020-05-05"}
+
+
+def test_master_data_decides_who_the_partners_are():
+    from backend import roc_llp_read as reader
+    master = {"company_name": "SAMPLE PARTNERS LLP", "cin": "AAA-0002",
+              "_directors": [{"name": "Asha Sample", "din": "00000001", "designation": "Designated Partner"},
+                             {"name": "Kiran Sample", "din": "00000003", "designation": "Partner"}]}
+    out = reader.read({"master": master, "names": []}, lambda t: None)
+    assert out["found"]["cin"] == "AAA-0002"
+    assert [(p["name"], p["designated"]) for p in out["partners"]] == [("ASHA SAMPLE", True), ("KIRAN SAMPLE", False)]

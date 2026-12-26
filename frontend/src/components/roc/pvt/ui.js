@@ -1,5 +1,5 @@
 // Square-cornered controls shared by the Pvt Annual Compliance screens.
-export const NAVY = '#0D3B66';
+export const NAVY = 'var(--onx-shade, #0D3B66)';   // each ROC Sphere page sets its own shade
 
 export const styles = (isDark) => {
   const line = isDark ? 'border-slate-700' : 'border-slate-200';

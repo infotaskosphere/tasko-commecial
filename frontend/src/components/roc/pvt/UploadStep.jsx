@@ -3,7 +3,7 @@ import React from 'react';
 import { ArrowRight, CheckCircle2, Loader2, Upload, X } from 'lucide-react';
 import { NAVY, styles } from './ui';
 
-const BLUE = '#1d4ed8';
+const BLUE = 'var(--onx-shade-mid, #1d4ed8)';
 
 export const SLOTS = [
   { key: 'master', title: 'MCA master data', tag: 'Needed', accept: '.pdf,.xlsx,.xlsm', hint: 'PDF or Excel' },
@@ -27,7 +27,7 @@ export default function UploadStep({ files, onFile, onRead, onByHand, reading, p
   const ready = files.master || files.audit;
   return (
     <div className={`border ${s.card} p-3 space-y-3`}>
-      <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="grid gap-2 sm:grid-cols-3 2xl:grid-cols-6">
         {SLOTS.map((slot) => {
           const many = slot.many ? files[slot.key] || [] : null;
           const file = many ? (many.length ? { name: many.map((f) => f.name).join(', ') } : null) : files[slot.key];
