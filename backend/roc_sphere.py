@@ -48,6 +48,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from backend.live_collection import LiveCollection
 from backend.dependencies import db, get_current_user, check_module_permission
+from backend.docx_layout import a4, keep_rows_with_next, rows_whole, set_widths
 from backend.models import User
 from backend.upload_limits import read_upload
 
@@ -3973,16 +3974,17 @@ async def get_cs_practice_tasks(company_id: str, financial_year: Optional[str] =
 # DOCX GENERATION
 # ─────────────────────────────────────────────────────────────────────────
 
-def _base_doc():
+def _base_doc(margin_cm: float = 2.54, landscape: bool = False):
+    """An A4 page, ready to print as it is."""
     from docx import Document
     from docx.shared import Pt
     document = Document()
     style = document.styles["Normal"]
     style.font.name = "Times New Roman"
     style.font.size = Pt(12)
-    sections = document.sections
-    for s in sections:
-        s.top_margin = s.bottom_margin = s.left_margin = s.right_margin = document.sections[0].left_margin
+    style.paragraph_format.widow_control = True
+    style.paragraph_format.space_after = Pt(6)
+    a4(document.sections[0], margin_cm, landscape)
     return document
 
 
@@ -3992,6 +3994,7 @@ def _heading(document, text, size=14, center=True, bold=True, underline=False):
     p = document.add_paragraph()
     if center:
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.keep_with_next = True
     run = p.add_run(text)
     run.bold = bold
     run.underline = underline
@@ -4004,10 +4007,47 @@ def _para(document, text, center=False, bold=False, italic=False):
     p = document.add_paragraph()
     if center:
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    elif len(text) > 100:
+        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    if bold or text.endswith(":"):            # a sub-heading or a lead-in stays with what follows
+        p.paragraph_format.keep_with_next = True
     run = p.add_run(text)
     run.bold = bold
     run.italic = italic
     return p
+
+
+def _columns(document, table, shares, header: bool = False, size: Optional[float] = None):
+    """Fit the table to the page with the columns in the given proportion; rows stay whole and headings repeat."""
+    from docx.shared import Pt
+    section = document.sections[0]
+    width = (section.page_width - section.left_margin - section.right_margin) / 360000
+    set_widths(table, [width * x / sum(shares) for x in shares])
+    rows_whole(table, 1 if header else 0)
+    for row in table.rows:
+        for cell in row.cells:
+            for par in cell.paragraphs:
+                par.paragraph_format.space_after = Pt(0)
+                for run in par.runs:
+                    if size:
+                        run.font.size = Pt(size)
+    if header:
+        for cell in table.rows[0].cells:
+            for par in cell.paragraphs:
+                for run in par.runs:
+                    run.bold = True
+
+
+def _keep_together(document, first: int):
+    """From paragraph number `first` to the end is one block (the certification and signatures): never split, never
+    left alone on the next page without the lines above it."""
+    paragraphs = document.paragraphs
+    while first > 0:                          # back to the last line that says something
+        first -= 1
+        if paragraphs[first].text.strip():
+            break
+    for par in paragraphs[first:-1]:
+        par.paragraph_format.keep_with_next = True
 
 
 def _company_email(company: Dict[str, Any]) -> str:
@@ -4033,12 +4073,8 @@ def _meeting_financial_year(meeting_date: str) -> str:
 
 
 def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequest, prepared_by: str) -> bytes:
-    d = _base_doc()
+    d = _base_doc(1.9)
     section = d.sections[0]
-    section.top_margin = Inches(0.60)
-    section.bottom_margin = Inches(0.65)
-    section.left_margin = Inches(0.75)
-    section.right_margin = Inches(0.75)
 
     name = company.get("company_name", "").upper()
     cin = company.get("cin") or "—"
@@ -4092,6 +4128,7 @@ def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequ
         row.cells[1].text = str(value)
         for run in row.cells[0].paragraphs[0].runs:
             run.bold = True
+    _columns(d, meta, [28, 72])
 
     d.add_paragraph()
     if req.directors_present:
@@ -4102,8 +4139,9 @@ def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequ
 
     for i, item in enumerate(req.resolutions, 1):
         _para(d, f"{i}. {item.particulars}", bold=True)
-        _para(d, f'“RESOLVED THAT {item.resolution_text.strip().rstrip(".")}.”')
+        resolved = _para(d, f'“RESOLVED THAT {item.resolution_text.strip().rstrip(".")}.”')
         if item.proposed_by or item.seconded_by:
+            resolved.paragraph_format.keep_with_next = True
             bits = []
             if item.proposed_by:
                 bits.append(f"Proposed by: {item.proposed_by}")
@@ -4112,7 +4150,7 @@ def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequ
             _para(d, " | ".join(bits), italic=True)
         d.add_paragraph()
 
-    d.add_paragraph()
+    closing = len(d.paragraphs)
     _para(d, "CERTIFIED TRUE COPY", bold=True, center=True)
     d.add_paragraph()
     _para(d, f"For {name}", bold=True)
@@ -4121,6 +4159,7 @@ def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequ
     _para(d, f"{din_label}: ______________________________")
     _para(d, f"Date: {_fmt_date(datetime.now())}")
     _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    _keep_together(d, closing)
 
     footer = section.footer.paragraphs[0]
     footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -4132,12 +4171,8 @@ def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequ
     return buf.getvalue()
 
 def build_general_meeting_resolution_doc(company: Dict[str, Any], req: GeneralMeetingResolutionRequest, prepared_by: str) -> bytes:
-    d = _base_doc()
+    d = _base_doc(1.9)
     section = d.sections[0]
-    section.top_margin = Inches(0.60)
-    section.bottom_margin = Inches(0.65)
-    section.left_margin = Inches(0.75)
-    section.right_margin = Inches(0.75)
     name = company.get("company_name", "").upper()
     cin = company.get("cin") or "—"
     address = company.get("registered_office_address") or "—"
@@ -4159,25 +4194,29 @@ def build_general_meeting_resolution_doc(company: Dict[str, Any], req: GeneralMe
         row.cells[1].text = str(value)
         for run in row.cells[0].paragraphs[0].runs:
             run.bold = True
+    _columns(d, meta, [28, 72])
     if getattr(req, "template_legal_basis", None):
         _para(d, f"Drafting / legal basis: {req.template_legal_basis}", italic=True)
     d.add_paragraph()
     for i, item in enumerate(req.resolutions, 1):
         _para(d, f"{i}. {item.particulars}", bold=True)
-        _para(d, f'“RESOLVED THAT {item.resolution_text.strip().rstrip(".")}.”')
+        resolved = _para(d, f'“RESOLVED THAT {item.resolution_text.strip().rstrip(".")}.”')
         if item.proposed_by or item.seconded_by:
+            resolved.paragraph_format.keep_with_next = True
             bits = []
             if item.proposed_by: bits.append(f"Proposed by: {item.proposed_by}")
             if item.seconded_by: bits.append(f"Seconded by: {item.seconded_by}")
             _para(d, " | ".join(bits), italic=True)
         d.add_paragraph()
+    closing = len(d.paragraphs)
     _para(d, "CERTIFIED TRUE COPY", bold=True, center=True)
     d.add_paragraph()
     _para(d, f"For {name}", bold=True)
     _para(d, "Chairman / Authorised Signatory")
-    _para(d, "Signature: ______________________________")
+    _para(d, "Signature: ______________________________").paragraph_format.space_before = Pt(24)
     _para(d, f"Date: {_fmt_date(datetime.now())}")
     _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    _keep_together(d, closing)
     footer = section.footer.paragraphs[0]
     footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
     fr = footer.add_run(f"{name}  |  CIN: {cin}  |  ROC Sphere")
@@ -4245,12 +4284,13 @@ def build_notice_doc(company: Dict[str, Any], req: MeetingNoticeRequest, prepare
                      "himself/herself, and such proxy need not be a member of the Company.")
             _para(d, "2. Proxies, in order to be effective, must be received at the Registered Office not less than 48 hours "
                      "before the commencement of the meeting.")
-    d.add_paragraph()
+    closing = len(d.paragraphs)
     _para(d, order_label)
     _para(d, "For " + name, bold=True)
     d.add_paragraph()
-    _para(d, sign_label)
+    _para(d, sign_label).paragraph_format.space_before = Pt(18)
     _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    _keep_together(d, closing)
 
     buf = io.BytesIO()
     d.save(buf)
@@ -4362,7 +4402,8 @@ def build_minutes_doc(company: Dict[str, Any], req: MinutesRequest, prepared_by:
         for i, r in enumerate(resolutions, 1):
             _para(d, f"{i}. {r.particulars}", bold=True)
             _para(d, f'The following resolution was proposed and seconded as applicable and was considered by the Meeting:')
-            _para(d, f'“RESOLVED THAT {r.resolution_text.strip().rstrip(".")}.”')
+            resolved = _para(d, f'“RESOLVED THAT {r.resolution_text.strip().rstrip(".")}.”')
+            resolved.paragraph_format.keep_with_next = bool(r.proposed_by or r.seconded_by)
             if r.proposed_by or r.seconded_by:
                 bits = []
                 if r.proposed_by:
@@ -4375,14 +4416,16 @@ def build_minutes_doc(company: Dict[str, Any], req: MinutesRequest, prepared_by:
             else:
                 _para(d, "The resolution was considered by the Directors and was passed / noted as applicable, subject to the actual proceedings and dissent, if any.")
 
+    closing = len(d.paragraphs)
     _para(d, "CLOSE OF THE MEETING", bold=True)
     _para(d, "There being no other business to transact, the Meeting concluded with a vote of thanks to the Chair.")
     d.add_paragraph()
     _para(d, f"Date: {_fmt_date(meeting_date)}")
     _para(d, f"Place: {venue}")
     d.add_paragraph()
-    _para(d, "CHAIRMAN", bold=True)
+    _para(d, "CHAIRMAN", bold=True).paragraph_format.space_before = Pt(24)
     _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    _keep_together(d, closing)
 
     buf = io.BytesIO()
     d.save(buf)
@@ -4419,12 +4462,17 @@ def build_shareholders_doc(company: Dict[str, Any], prepared_by: str) -> bytes:
         row[3].text = s.get("class_of_shares") or "Equity"
         row[4].text = f"{_num(s.get('shares_held')):,.0f}"
         row[5].text = f"{pct}%"
+    _columns(d, table, [8, 29, 23, 13, 15, 12], header=True, size=10.5)
+    keep_rows_with_next(table, 2)            # the totals are never alone on the next page
 
+    closing = len(d.paragraphs)
     d.add_paragraph()
     _para(d, f"Total Paid-up Share Capital: Rs. {_num(company.get('paid_up_capital')):,.0f}", bold=True)
     _para(d, f"Authorized Share Capital: Rs. {_num(company.get('authorized_capital')):,.0f}", bold=True)
     d.add_paragraph()
     _para(d, f"Prepared by: {prepared_by} (Taskosphere ROC Sphere)", italic=True)
+    for par in d.paragraphs[closing:-1]:
+        par.paragraph_format.keep_with_next = True
 
     buf = io.BytesIO()
     d.save(buf)
@@ -4432,7 +4480,7 @@ def build_shareholders_doc(company: Dict[str, Any], prepared_by: str) -> bytes:
 
 
 def build_share_transfer_register_doc(company: Dict[str, Any], prepared_by: str) -> bytes:
-    d = _base_doc()
+    d = _base_doc(1.5, landscape=True)
     name = company.get("company_name", "").upper()
     _heading(d, name, size=16)
     _para(d, f"CIN: {company.get('cin') or '—'}", center=True)
@@ -4466,6 +4514,8 @@ def build_share_transfer_register_doc(company: Dict[str, Any], prepared_by: str)
         row[6].text = f"{_num(transfer.get('number_of_shares')):,.0f}"
         row[7].text = f"{_num(transfer.get('consideration')):,.2f}"
         row[8].text = transfer.get("sh4_status") or "Pending review"
+    _columns(d, table, [6, 11, 15, 15, 13, 11, 8, 12, 9], header=True, size=10)
+    keep_rows_with_next(table, 2)
     d.add_paragraph()
     _para(d, "Prepared by: " + prepared_by + " (ROC Sphere)", italic=True)
     _para(d, "This register is a controlled working draft and must be reconciled with the Register of Members and executed SH-4 instruments.", italic=True)
@@ -4505,20 +4555,24 @@ def build_sh4_doc(company: Dict[str, Any], req: ShareTransferRequest, prepared_b
         cells = table.add_row().cells
         cells[0].text = label
         cells[1].text = str(value)
+    _columns(d, table, [40, 60], size=11)
     d.add_paragraph()
+    execution = len(d.paragraphs)
     _para(d, "Declaration by transferor", bold=True)
     _para(d, "I / We hereby transfer the above securities to the transferee named above, subject to the terms and conditions applicable to the company and the Companies Act, 2013.")
+    _para(d, "Transferor signature: ______________________________").paragraph_format.space_before = Pt(18)
+    _para(d, "Transferee signature: ______________________________").paragraph_format.space_before = Pt(18)
+    _para(d, "Witness name, address and signature: ______________________________").paragraph_format.space_before = Pt(18)
+    _keep_together(d, execution)
     d.add_paragraph()
-    _para(d, "Transferor signature: ______________________________")
-    _para(d, "Transferee signature: ______________________________")
-    _para(d, "Witness name, address and signature: ______________________________")
-    d.add_paragraph()
+    office = len(d.paragraphs)
     _para(d, "For office use", bold=True)
     _para(d, "Board approval date: " + _fmt_date(req.board_resolution_date))
     _para(d, "Registration / SH-4 status: " + (req.sh4_status or "Pending review"))
     _para(d, "Company authorised signatory: ______________________________")
     _para(d, "Prepared by: " + prepared_by + " (ROC Sphere)", italic=True)
     _para(d, "Draft only — verify stamp duty, execution, witness details, board approval and applicable exemptions before use.", italic=True)
+    _keep_together(d, office)
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()
@@ -4550,11 +4604,14 @@ def build_share_certificate_doc(company: Dict[str, Any], req: ShareCertificateRe
         cells = table.add_row().cells
         cells[0].text = label
         cells[1].text = str(value)
+    _columns(d, table, [40, 60])
     d.add_paragraph()
-    _para(d, "Authorised signatory: ______________________________")
-    _para(d, "Authorised signatory: ______________________________")
+    signing = len(d.paragraphs)
+    _para(d, "Authorised signatory: ______________________________").paragraph_format.space_before = Pt(24)
+    _para(d, "Authorised signatory: ______________________________").paragraph_format.space_before = Pt(24)
     _para(d, "Prepared by: " + prepared_by + " (ROC Sphere)", italic=True)
     _para(d, "Draft only — verify certificate numbering, Register of Members, share allotment/transfer records and applicable statutory requirements before issue.", italic=True)
+    _keep_together(d, signing)
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()
@@ -4583,6 +4640,7 @@ def build_checklist_doc(company: Dict[str, Any], checklist: List[Dict[str, Any]]
         row[2].text = item["due_date_rule"]
         row[3].text = item["frequency"]
         row[4].text = "Yes" if item["applicable"] else "No"
+    _columns(d, table, [13, 38, 22, 14, 13], header=True, size=10)
 
     d.add_paragraph()
     _para(d, "This checklist is a drafting aid generated from the company's category, capital and turnover as "

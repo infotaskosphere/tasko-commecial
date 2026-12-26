@@ -32,6 +32,7 @@ from docx import Document as DocxDocument
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
+from backend.docx_layout import a4
 from backend.live_collection import LiveCollection
 from backend.dependencies import db, check_module_permission, get_current_user
 from backend.models import User
@@ -1393,11 +1394,19 @@ def _summary_sections(company, filings, events):
     }
 
 
+def _readable(value) -> str:
+    """A record as words ("Name: …; Din: …"), so that nobody has to tidy up raw data in the document."""
+    if isinstance(value, dict):
+        parts = [f"{str(k).replace('_', ' ').title()}: {_readable(v)}" for k, v in value.items() if v not in (None, "", [], {})]
+        return "; ".join(parts) or "—"
+    if isinstance(value, (list, tuple)):
+        return ", ".join(_readable(v) for v in value) or "—"
+    return "—" if value in (None, "") else str(value)
+
+
 def _build_summary_doc(company, summary, prepared_by):
     doc = DocxDocument()
-    sec = doc.sections[0]
-    sec.top_margin = Pt(36)
-    sec.bottom_margin = Pt(36)
+    a4(doc.sections[0], 2.0)
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = p.add_run(str(company.get("company_name") or "Company").upper())
@@ -1412,10 +1421,10 @@ def _build_summary_doc(company, summary, prepared_by):
         doc.add_heading(title, level=2)
         if isinstance(rows, dict):
             for key, value in rows.items():
-                doc.add_paragraph(f"{key.replace('_', ' ').title()}: {value}")
+                doc.add_paragraph(f"{key.replace('_', ' ').title()}: {_readable(value)}")
         elif isinstance(rows, list):
-            for item in rows:
-                doc.add_paragraph(json.dumps(item, ensure_ascii=False, default=str))
+            for n, item in enumerate(rows, 1):
+                doc.add_paragraph(f"{n}. {_readable(item)}")
         else:
             doc.add_paragraph(str(rows or "—"))
 

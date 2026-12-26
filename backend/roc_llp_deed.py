@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from backend.roc_compliance_text import b, center, gap, left, p, table, v
+from backend.roc_compliance_text import b, center, gap, left, p, table, together, v
 
 ACT = "Limited Liability Partnership Act, 2008"
 _ONES = ("", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen",
@@ -56,7 +56,7 @@ class Clauses:
 
     def head(self, title: str) -> "Clauses":
         self.no, self.sub = self.no + 1, 0
-        self.out.append(p(f"<b>{self.no}.&nbsp;&nbsp;<u>{title}</u></b>", "left", 6))
+        self.out.append(p(f"<b>{self.no}.&nbsp;&nbsp;<u>{title}</u></b>", "left", 6, keep=True))
         return self
 
     def add(self, *texts: str) -> "Clauses":
@@ -118,15 +118,15 @@ def _contribution_table(d: Dict[str, Any], people: List[Dict[str, Any]], last: s
 def _signatures(d: Dict[str, Any]) -> str:
     people = d["people"] or [{"name": "", "designated": True}]
     rows = "".join(
-        '<tr><td style="width:60%;vertical-align:top;border:0"><p style="margin:0;text-align:left">'
+        f'<tr><td style="width:60%;vertical-align:top;border:0">{gap()}<p style="margin:0;text-align:left">'
         f"{i}. {b(v(x['name']))}<br>{'Designated Partner' if x['designated'] else 'Partner'}</p></td>"
-        '<td style="width:40%;vertical-align:bottom;border:0"><p style="margin:0;text-align:left">'
-        "<br><br>_______________________________</p></td></tr>" for i, x in enumerate(people, 1))
+        f'<td style="width:40%;vertical-align:top;border:0">{gap()}<p style="margin:0;text-align:left">'
+        "<br>____________________________</p></td></tr>" for i, x in enumerate(people, 1))
     witnesses = [["Witness", "Name, address and occupation", "Signature"], ["1.", gap(3), ""], ["2.", gap(3), ""]]
-    return (p(b("IN WITNESS WHEREOF, the parties have signed this Agreement on the day and year first written above."), "left", 12) +
-            left(f"Signed and delivered for and on behalf of {b(v(d['name']))}", 6) +
-            f'<table style="width:100%;border-collapse:collapse;border:0">{rows}</table>' + gap(2) +
-            table(witnesses, [14, 56, 30]))
+    return together(p(b("IN WITNESS WHEREOF, the parties have signed this Agreement on the day and year first written above."), "left", 12),
+                    left(f"Signed and delivered for and on behalf of {b(v(d['name']))}", 6),
+                    f'<table style="width:100%;border-collapse:collapse;border:0">{rows}</table>', gap(2),
+                    table(witnesses, [14, 56, 30]))
 
 
 def _other_clauses(c: Clauses, d: Dict[str, Any]) -> None:

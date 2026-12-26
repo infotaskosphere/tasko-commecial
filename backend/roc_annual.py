@@ -343,8 +343,10 @@ def schedule3_checks(f: Dict[str, Dict[str, Any]]) -> List[Dict[str, str]]:
 def board_report_docx(company: Dict[str, Any], a: Dict[str, Any]) -> bytes:
     """A draft Board's Report skeleton following s.134(3). Figures come from the analysis; [bracketed] items must be completed."""
     from docx import Document
+    from backend.docx_layout import a4, rows_whole, set_widths
     fig = a.get("figures") or {}
     d = Document()
+    width = a4(d.sections[0])
     d.add_heading(f"Board's Report — {company.get('company_name', '')}", 1)
     d.add_paragraph("To the Members,")
     d.add_paragraph(f"Your Directors present the report on the business and operations of the Company together with the audited financial statements for the year ended [31 March 20XX]. CIN: {company.get('cin') or '[CIN]'}.")
@@ -357,6 +359,8 @@ def board_report_docx(company: Dict[str, Any], a: Dict[str, Any]) -> bytes:
         for v in fig.values():
             row = t.add_row().cells
             row[0].text, row[1].text, row[2].text = v["label"], f"{v.get('current'):,.0f}" if v.get("current") is not None else "-", f"{v.get('previous'):,.0f}" if v.get("previous") is not None else "-"
+        set_widths(t, [width * 0.5, width * 0.25, width * 0.25])
+        rows_whole(t, 1)
     else:
         d.add_paragraph("[Insert financial highlights]")
     d.add_paragraph("[Describe the operations, the state of affairs and the outlook.]")
@@ -381,7 +385,9 @@ def board_report_docx(company: Dict[str, Any], a: Dict[str, Any]) -> bytes:
     for h, body in sections:
         d.add_heading(h, 2)
         d.add_paragraph(body)
-    d.add_paragraph("\nFor and on behalf of the Board of Directors\n\n[Name], Director (DIN [ ])\nPlace: [ ]   Date: [ ]")
+    closing = d.add_paragraph("\nFor and on behalf of the Board of Directors\n\n[Name], Director (DIN [ ])\nPlace: [ ]   Date: [ ]")
+    closing.paragraph_format.keep_together = True
+    d.paragraphs[-2].paragraph_format.keep_with_next = True
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()

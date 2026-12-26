@@ -209,8 +209,10 @@ def build_word_report(meta: Dict[str, Any], sections: List[Dict[str, Any]]) -> b
     from docx import Document
     from docx.shared import Pt, RGBColor, Inches
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from backend.docx_layout import a4
 
     document = Document()
+    a4(document.sections[0], 2.0)
     style = document.styles["Normal"]
     style.font.name = "Calibri"
     style.font.size = Pt(10)

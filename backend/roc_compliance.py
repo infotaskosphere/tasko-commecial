@@ -651,7 +651,8 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
             data = packed.getvalue()
         else:
             flow = parse_pages(pages, MAX_DOCS)
-            data = make_pdf(flow, opt) if format == "pdf" else make_docx(flow, opt)
+            title = f"{_clean(body.company or body.name)} - annual compliance"
+            data = make_pdf(flow, opt, title) if format == "pdf" else make_docx(flow, opt)
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:

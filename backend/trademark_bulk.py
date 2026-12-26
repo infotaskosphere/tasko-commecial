@@ -674,8 +674,10 @@ def build_bulk_docx(items: List[dict], branding: Dict[str, Any], analytics: Dict
     from docx import Document
     from docx.shared import Pt, RGBColor, Inches
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from backend.docx_layout import a4
 
     doc = Document()
+    a4(doc.sections[0], 2.0)
     style = doc.styles["Normal"]
     style.font.name = "Calibri"; style.font.size = Pt(10)
 

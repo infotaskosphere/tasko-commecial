@@ -393,6 +393,40 @@ function PageSetup({ options, set }) {
  * OneNexa is: the browser's print box (choose "Save as PDF" there to keep every font), and in the desktop software
  * the "Save as PDF / Print" box named after the window's title.
  */
+/* A letterhead that opens a document prints at the top of each of its pages: a table heading is what browsers repeat.
+   Only up to the closing line of the letterhead; anything typed below it stays where it is. */
+function withRunningHead(html) {
+  const box = document.createElement('template');
+  box.innerHTML = html;
+  const first = box.content.firstElementChild;
+  if (!first?.hasAttribute('data-running-head')) return html;
+  const parts = [...first.childNodes];
+  const end = parts.findIndex((n) => n.nodeName === 'HR');
+  const head = document.createElement('div');
+  head.append(...parts.slice(0, end < 0 ? parts.length : end + 1));
+  return `<table class="run"><thead><tr><td>${head.innerHTML}</td></tr></thead><tbody><tr><td>${box.innerHTML}</td></tr></tbody></table>`;
+}
+
+/* Signatures are not left alone on a new page: the last two rows of a table just above them go with them. */
+function withSignedRows(html) {
+  const box = document.createElement('template');
+  box.innerHTML = html;
+  box.content.querySelectorAll('div[style*="page-break-inside"]').forEach((block) => {
+    const table = block.previousElementSibling;
+    if (table?.tagName !== 'TABLE' || table.rows.length < 5) return;
+    const widths = [...table.rows[0].cells].map((c) => c.style.width);
+    const tail = table.cloneNode(false);
+    const moved = [table.rows[table.rows.length - 2], table.rows[table.rows.length - 1]];
+    [...moved[0].cells].forEach((c, i) => { if (widths[i]) c.style.width = widths[i]; });
+    table.style.tableLayout = 'fixed';
+    tail.style.tableLayout = 'fixed';
+    tail.style.marginTop = '-1px';
+    tail.append(...moved);
+    block.prepend(tail);
+  });
+  return box.innerHTML;
+}
+
 function printPages(htmls, options, title) {
   const paper = options.paper === 'A4' ? 'A4' : options.paper === 'Letter' ? 'Letter' : 'Legal';
   const m = { normal: '2.54cm', moderate: '2.54cm 1.91cm', narrow: '1.27cm', wide: '2.54cm 5.08cm' }[options.margins] || '2.54cm';
@@ -405,7 +439,8 @@ function printPages(htmls, options, title) {
     .pg{page-break-after:always}.pg:last-child{page-break-after:auto}
     p,div,h1,h2,h3,h4,h5,h6{margin:0}ul,ol{margin:0 0 10pt;padding-left:36pt}${markerCss()}${LIST_CSS}blockquote{margin:0 0 0 30pt;padding:0;border:0}
     table{border-collapse:collapse}td{vertical-align:top}hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}hr[data-pb]{border:0;margin:0;page-break-after:always}
-  </style></head><body>${htmls.map((h) => `<div class="pg">${h}</div>`).join('')}</body></html>`);
+    p{orphans:2;widows:2}tr{page-break-inside:avoid}table.run{width:100%}table.run>thead>tr>td,table.run>tbody>tr>td{padding:0;border:0}table.run>tbody>tr{page-break-inside:auto}
+  </style></head><body>${htmls.map((h) => `<div class="pg">${withRunningHead(withSignedRows(h))}</div>`).join('')}</body></html>`);
   win.document.close();
   setTimeout(() => { try { win.focus(); win.print(); } catch { /* the window was closed */ } }, 300);
 }

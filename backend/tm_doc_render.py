@@ -67,11 +67,12 @@ class Para:
     border: bool = False
     marker: str = ""           # list bullet / number, written before the text with a hanging indent
     size: float = 0.0          # size of an empty paragraph
+    keep_next: bool = False    # same page as what follows (a heading, part of a signature block)
 
 
 @dataclass
 class Rule:
-    pass
+    keep_next: bool = False
 
 
 @dataclass
@@ -89,7 +90,19 @@ class Table:
     rows: List[List[Cell]] = field(default_factory=list)
     widths: List[float] = field(default_factory=list)   # share of the page width per column (sums to 1)
     border: bool = False
+    head_rows: int = 0         # printed again at the top of each further page
+    after: float = 0.0
+    keep_next: bool = False
+    keep_tail: bool = False    # the last rows go with what follows (a signature block is never left alone)
 
+
+@dataclass
+class RunningHead:
+    """A letterhead printed at the top of every page of its document. It also starts that document's first page."""
+    blocks: List[Any] = field(default_factory=list)
+
+
+SHORT_TABLE = 9                # rows; a table this short is not split over two pages
 
 # ── value readers ──────────────────────────────────────────────────────────────
 
@@ -324,8 +337,9 @@ def _para_from(tag: Tag, ctx: Ctx, marker: str = "", extra_left: float = 0.0, fi
         if key in css:
             bg = read_background(css[key]) or bg
     border = any(css.get(k, "").strip().lower() not in ("", "none", "0") for k in ("border", "border-top", "border-bottom", "border-left", "border-right"))
+    keep = "avoid" in (css.get("page-break-after", "").lower(), css.get("break-after", "").lower())
     return Para(runs=runs, align=align, before=before, after=after, left=max(0.0, left), first=first, line=line, bg=bg, border=border,
-                marker=marker, size=st.size)
+                marker=marker, size=st.size, keep_next=keep)
 
 
 def _blocks(parent: Tag, ctx: Ctx, out: List[Any], depth: int = 0) -> None:
@@ -359,7 +373,20 @@ def _blocks(parent: Tag, ctx: Ctx, out: List[Any], depth: int = 0) -> None:
         flush()
         name = ch.name
         css = parse_style(ch.get("style"))
-        if name == "hr":
+        if name == "div" and ch.get("data-running-head") and depth == 0:
+            head: List[Any] = []
+            _blocks(ch, Ctx(align=ctx.align, left=ctx.left, st=ctx.st), head, depth + 1)
+            out.append(RunningHead(head))
+        elif name == "div" and "avoid" in (css.get("page-break-inside", "").lower(), css.get("break-inside", "").lower()):
+            group: List[Any] = []
+            _blocks(ch, Ctx(align=css.get("text-align", "").lower() or ctx.align, left=ctx.left, st=_apply_inline(ctx.st, ch)), group, depth + 1)
+            for item in group[:-1]:
+                if hasattr(item, "keep_next"):
+                    item.keep_next = True
+            if out and isinstance(out[-1], Table):
+                out[-1].keep_tail = True
+            out.extend(group)
+        elif name == "hr":
             out.append(PageBreak() if ch.get("data-pb") or "pb" in (ch.get("class") or []) else Rule())
         elif name in ("ul", "ol"):
             _list(ch, ctx, out, depth)
@@ -479,7 +506,13 @@ def _table(tag: Tag, ctx: Ctx, depth: int) -> Table:
     free = [i for i in range(cols) if i >= len(widths) or not widths[i]]
     share = [(widths[i] if i < len(widths) and widths[i] else (rest / len(free) if free else 1.0 / max(cols, 1))) for i in range(cols)]
     total = sum(share) or 1.0
-    return Table(rows=rows, widths=[x / total for x in share], border=border)
+    head_rows = 0
+    for tr in tag.find_all("tr"):
+        if tr.parent.name != "thead":
+            break
+        head_rows += 1
+    margin = read_box(css["margin"])[2] if css.get("margin") else (read_length(css.get("margin-bottom", "")) or 0.0)
+    return Table(rows=rows, widths=[x / total for x in share], border=border, head_rows=head_rows, after=margin)
 
 
 def parse_html(html: str) -> List[Any]:
@@ -489,7 +522,31 @@ def parse_html(html: str) -> List[Any]:
     root = soup.body or soup
     out: List[Any] = []
     _blocks(root, Ctx(), out)
-    return out
+    for item, following in zip(out, out[1:]):       # "as follows:" stays with what it introduces
+        if isinstance(item, Para) and isinstance(following, (Para, Table)) and "".join(r.text for r in item.runs).rstrip().endswith(":"):
+            item.keep_next = True
+    return _place_head(out)
+
+
+def _place_head(items: List[Any]) -> List[Any]:
+    """Only a letterhead that opens the document repeats, and only up to its closing line: anything typed after it
+    (or a letterhead moved further down) stays where it is in the text."""
+    start = next((i for i, x in enumerate(items) if not (isinstance(x, Para) and not x.runs)), None)
+    flat: List[Any] = []
+    head: List[Any] = []
+    for i, item in enumerate(items):
+        if not isinstance(item, RunningHead):
+            flat.append(item)
+            continue
+        if i != start:
+            flat.extend(item.blocks)
+            continue
+        rule = next((n for n, x in enumerate(item.blocks) if isinstance(x, Rule)), len(item.blocks) - 1)
+        head = item.blocks[:rule + 1]
+        flat.extend(item.blocks[rule + 1:])
+    if not head:
+        return flat
+    return [RunningHead(head)] + flat[start:]
 
 
 def parse_pages(pages: List[str], limit: int = 0) -> List[Any]:
@@ -498,10 +555,15 @@ def parse_pages(pages: List[str], limit: int = 0) -> List[Any]:
     if len(pages) > limit:
         raise ValueError(f"At most {limit} documents can be exported at once.")
     flow: List[Any] = []
-    for i, html in enumerate(pages):
-        if i:
+    parsed = [parse_html(html) for html in pages]
+    headed = any(items and isinstance(items[0], RunningHead) for items in parsed)
+    for i, items in enumerate(parsed):
+        if headed:                      # each document starts with its own letterhead, or with none
+            if not (items and isinstance(items[0], RunningHead)):
+                items = [RunningHead()] + items
+        elif i:
             flow.append(PageBreak())
-        flow.extend(parse_html(html))
+        flow.extend(items)
     while flow and isinstance(flow[-1], PageBreak):
         flow.pop()
     return flow
@@ -542,11 +604,14 @@ class PageOptions:
 
 def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
     from docx import Document
+    from docx.enum.section import WD_SECTION
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Cm, Pt, RGBColor
+
+    from backend.docx_layout import keep_rows_with_next, rows_whole, set_widths
 
     doc = Document()
     sec = doc.sections[0]
@@ -561,6 +626,7 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
     st.element.rPr.rFonts.set(qn("w:eastAsia"), opt.base_font)
     st.paragraph_format.space_after = Pt(0)
     st.paragraph_format.line_spacing = DEFAULT_LINE
+    st.paragraph_format.widow_control = True
     ALIGN = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT, "justify": WD_ALIGN_PARAGRAPH.JUSTIFY}
 
     if opt.page_numbers:
@@ -623,6 +689,8 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
         pf.line_spacing = p.line
         if break_before:
             pf.page_break_before = True
+        if p.keep_next:
+            pf.keep_with_next = True
         if p.marker:
             pf.tab_stops.add_tab_stop(Pt(p.left or 36))
         pPr = par._p.get_or_add_pPr()
@@ -641,9 +709,12 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
             par.add_run().font.size = Pt(p.size)
         return par
 
-    def add_rule(container, break_before: bool):
+    def add_rule(container, break_before: bool, keep: bool = False):
         par = container.add_paragraph()
+        if keep:
+            par.paragraph_format.keep_with_next = True
         par.paragraph_format.space_after = Pt(10)
+        par.paragraph_format.line_spacing = Pt(4)          # a line, not an empty line of text above it
         if break_before:
             par.paragraph_format.page_break_before = True
         bd = OxmlElement("w:pBdr")
@@ -653,7 +724,7 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
         bd.append(e)
         par._p.get_or_add_pPr().append(bd)
 
-    def write_flow(container, items, width_cm, top_level=False):
+    def write_flow(container, items, width_cm):
         pending = False
         for it in items:
             if isinstance(it, PageBreak):
@@ -662,7 +733,7 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
             if isinstance(it, Para):
                 add_para(container, it, pending)
             elif isinstance(it, Rule):
-                add_rule(container, pending)
+                add_rule(container, pending, it.keep_next)
             elif isinstance(it, Table):
                 if pending:
                     bp = container.add_paragraph()
@@ -676,21 +747,67 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
                 if it.border:
                     t.style = "Table Grid"
                 t.alignment = WD_TABLE_ALIGNMENT.CENTER
-                t.autofit = False
+                set_widths(t, [width_cm * share for share in it.widths], borderless=not it.border)
                 for ri, row in enumerate(it.rows):
                     for ci, cell in enumerate(row):
                         c = t.rows[ri].cells[ci]
-                        c.width = Cm(width_cm * it.widths[ci])
                         c.paragraphs[0]._p.getparent().remove(c.paragraphs[0]._p)
                         write_flow(c, cell.blocks, width_cm * it.widths[ci])
                         if not c.paragraphs:
                             c.add_paragraph()
+                rows_whole(t, it.head_rows)
+                if len(it.rows) <= SHORT_TABLE:
+                    for row in t.rows[:-1]:
+                        for cell in row.cells:
+                            for par in cell.paragraphs:
+                                par.paragraph_format.keep_with_next = True
+                if it.keep_next or it.keep_tail:
+                    keep_rows_with_next(t, 0 if it.keep_next else 2)
                 spacer = container.add_paragraph()
-                spacer.paragraph_format.space_after = Pt(0)
+                spacer.paragraph_format.space_after = Pt(it.after)
                 spacer.paragraph_format.line_spacing = Pt(2)
+                if it.keep_next or it.keep_tail:
+                    spacer.paragraph_format.keep_with_next = True
             pending = False
 
-    write_flow(doc, flow, text_width_cm, top_level=True)
+    def new_section():
+        """A new page whose header can differ. No empty paragraph is left behind to spill onto a page of its own."""
+        section = doc.add_section(WD_SECTION.NEW_PAGE)
+        holders = [el for el in doc.element.body.iterchildren() if el.tag == qn("w:p") or el.tag == qn("w:tbl")]
+        last, before = holders[-1], holders[-2] if len(holders) > 1 else None
+        if before is not None and before.tag == qn("w:p") and not last.findall(qn("w:r")):
+            own = last.pPr.find(qn("w:sectPr"))
+            target = before.get_or_add_pPr()
+            if own is not None and target.find(qn("w:sectPr")) is None:
+                target.append(own)
+                last.getparent().remove(last)
+        return section
+
+    def write_head(section, blocks):
+        header = section.header
+        header.is_linked_to_previous = False
+        section.header_distance = Cm(min(1.27, mtb / 2))
+        if not blocks:
+            return
+        first = header.paragraphs[0]._p
+        write_flow(header, [x for x in blocks if isinstance(x, (Para, Rule))], text_width_cm)
+        if len(header.paragraphs) > 1:
+            first.getparent().remove(first)
+
+    # one Word section for each document that has its own letterhead; otherwise the whole file is one section
+    parts: List[Tuple[Optional[RunningHead], List[Any]]] = [(None, [])]
+    for item in flow:
+        if not isinstance(item, RunningHead):
+            parts[-1][1].append(item)
+        elif parts[-1] == (None, []):
+            parts[-1] = (item, [])
+        else:
+            parts.append((item, []))
+    for i, (head, items) in enumerate(parts):
+        section = new_section() if i else doc.sections[0]
+        if head is not None:
+            write_head(section, head.blocks)
+        write_flow(doc, items, text_width_cm)
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
@@ -731,6 +848,8 @@ def fonts_substituted(flow: List[Any], opt: PageOptions) -> List[str]:
         for it in items:
             if isinstance(it, Para):
                 names.update(r.st.font for r in it.runs if r.st.font)
+            elif isinstance(it, RunningHead):
+                walk(it.blocks)
             elif isinstance(it, Table):
                 for row in it.rows:
                     for c in row:
@@ -745,15 +864,17 @@ def _pdf_text(s: str) -> str:
     return s.encode("cp1252", "replace").decode("cp1252")
 
 
-def make_pdf(flow: List[Any], opt: PageOptions) -> bytes:
+def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark documents") -> bytes:
     from reportlab.lib.colors import HexColor
     from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
     from reportlab.lib.units import cm
-    from reportlab.platypus import HRFlowable, PageBreak as RLBreak, Paragraph, SimpleDocTemplate, Spacer, Table as RLTable, TableStyle
+    from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, HRFlowable, KeepTogether, NextPageTemplate,
+                                    PageBreak as RLBreak, PageTemplate, Paragraph, Spacer, Table as RLTable, TableStyle)
     from reportlab.lib.styles import ParagraphStyle
 
     w, h = opt.size_cm()
     mlr, mtb = opt.margin_cm()
+    head_top = min(1.27, mtb / 2) * cm
     frame_w = (w - 2 * mlr) * cm
     AL = {"left": TA_LEFT, "center": TA_CENTER, "right": TA_RIGHT, "justify": TA_JUSTIFY}
 
@@ -793,45 +914,112 @@ def make_pdf(flow: List[Any], opt: PageOptions) -> bytes:
                                spaceBefore=p.before, spaceAfter=p.after, leftIndent=p.left, firstLineIndent=0 if p.marker else p.first,
                                bulletIndent=max(0.0, p.left - 18), bulletFontName=base_face, bulletFontSize=size,
                                backColor=HexColor("#" + p.bg) if p.bg else None, borderColor=HexColor("#000000") if p.border else None,
-                               borderWidth=0.75 if p.border else 0, borderPadding=3 if p.border else 0)
+                               borderWidth=0.75 if p.border else 0, borderPadding=3 if p.border else 0, allowWidows=0, allowOrphans=0)
         if not body:
             body = "&nbsp;"
         return Paragraph(body, style, bulletText=_pdf_marker(p.marker) if p.marker else None)
 
     def flow_to_flowables(items, avail):
         out: List[Any] = []
+
+        def add(flowable, keep: bool = False):
+            flowable.keep_next = keep
+            out.append(flowable)
+
         for it in items:
             if isinstance(it, PageBreak):
-                out.append(RLBreak())
+                add(RLBreak())
             elif isinstance(it, Rule):
-                out.append(HRFlowable(width="100%", thickness=0.6, color=HexColor("#808080"), dash=(3, 2), spaceBefore=0, spaceAfter=10))
+                add(HRFlowable(width="100%", thickness=0.6, color=HexColor("#808080"), dash=(3, 2), spaceBefore=0, spaceAfter=10), it.keep_next)
             elif isinstance(it, Para):
-                out.append(para_flowable(it, avail))
+                add(para_flowable(it, avail), it.keep_next)
             elif isinstance(it, Table) and it.rows:
                 widths = [avail * x for x in it.widths]
-                data = [[flow_to_flowables(c.blocks, widths[ci]) or [Spacer(1, 1)] for ci, c in enumerate(row)] for row in it.rows]
-                t = RLTable(data, colWidths=widths)
+                data = [[flow_to_flowables(c.blocks, widths[ci] - (8 if it.border else 0)) or [Spacer(1, 1)] for ci, c in enumerate(row)]
+                        for row in it.rows]
+                t = RLTable(data, colWidths=widths, repeatRows=it.head_rows if len(it.rows) > it.head_rows else 0)
                 cmds = [("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 4 if it.border else 0),
                         ("RIGHTPADDING", (0, 0), (-1, -1), 4 if it.border else 0), ("TOPPADDING", (0, 0), (-1, -1), 2 if it.border else 0),
                         ("BOTTOMPADDING", (0, 0), (-1, -1), 2 if it.border else 0)]
                 if it.border:
                     cmds.append(("GRID", (0, 0), (-1, -1), 0.5, HexColor("#000000")))
                 t.setStyle(TableStyle(cmds))
-                out.append(t)
-                out.append(Spacer(1, 2))
+                if len(it.rows) <= SHORT_TABLE and t.wrap(avail, h * cm)[1] < (h - 2 * mtb) * cm * 0.5:
+                    t.splitByRow = 0                      # a short table moves to the next page whole
+                add(t, it.keep_next)
+                add(Spacer(1, max(it.after, 2)), it.keep_next)
         return out
 
-    story = flow_to_flowables(flow, frame_w)
+    def together(items, width, height):
+        """Headings and signature blocks stay on one page with what they belong to."""
+        out, i = [], 0
+        while i < len(items):
+            chain = [items[i]]
+            while chain[-1].keep_next and i + len(chain) < len(items) and not isinstance(items[i + len(chain)], (RLBreak, NextPageTemplate)):
+                chain.append(items[i + len(chain)])
+            i += len(chain)
+            if len(chain) == 1:
+                out.extend(chain)
+                continue
+            tall = sum(f.wrap(width, height)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in chain)
+            if tall <= height * 0.6:
+                out.append(KeepTogether(chain))
+            else:                        # too long to move as one: only make sure it does not start at the very foot
+                out.append(CondPageBreak(90))
+                out.extend(chain)
+        return out
+
+    def head_of(blocks):
+        items = flow_to_flowables(blocks, frame_w)
+        tall = sum(f.wrap(frame_w, h * cm)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in items)
+        return items, tall
+
+    def painter(items):
+        def paint(canvas, _doc):
+            canvas.saveState()
+            y = h * cm - head_top
+            for f in items:
+                _fw, fh = f.wrap(frame_w, h * cm)
+                y -= f.getSpaceBefore()
+                f.drawOn(canvas, mlr * cm, y - fh)
+                y -= fh + f.getSpaceAfter()
+            if opt.page_numbers:
+                canvas.setFont("Helvetica", 9)
+                canvas.drawCentredString(w * cm / 2, mtb * cm / 2.2, str(canvas.getPageNumber()))
+            canvas.restoreState()
+        return paint
+
+    templates: List[Any] = []
+
+    def template(head_blocks) -> str:
+        items, tall = head_of(head_blocks) if head_blocks else ([], 0.0)
+        if tall > h * cm * 0.4:          # not a letterhead any more: leave it in the text
+            items, tall = [], 0.0
+        top = min((h - mtb) * cm, h * cm - head_top - tall) if tall else (h - mtb) * cm
+        name = f"d{len(templates)}"
+        frame = Frame(mlr * cm, mtb * cm, frame_w, top - mtb * cm, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+        templates.append(PageTemplate(id=name, frames=[frame], onPage=painter(items)))
+        return name
+
+    parts: List[Tuple[List[Any], List[Any]]] = [([], [])]
+    for item in flow:
+        if not isinstance(item, RunningHead):
+            parts[-1][1].append(item)
+        elif parts[-1] == ([], []):
+            parts[-1] = (item.blocks, [])
+        else:
+            parts.append((item.blocks, []))
+    story: List[Any] = []
+    for i, (head, items) in enumerate(parts):
+        name = template(head)
+        if i:
+            story.extend([NextPageTemplate(name), RLBreak()])
+        frame_h = templates[-1].frames[0]._height
+        story.extend(together(flow_to_flowables(items, frame_w), frame_w, frame_h))
     while story and isinstance(story[-1], RLBreak):
         story.pop()
     buf = io.BytesIO()
-    pdf = SimpleDocTemplate(buf, pagesize=(w * cm, h * cm), leftMargin=mlr * cm, rightMargin=mlr * cm, topMargin=mtb * cm, bottomMargin=mtb * cm,
-                            title="Trademark documents", author="")
-
-    def footer(canvas, _doc):
-        if opt.page_numbers:
-            canvas.setFont("Helvetica", 9)
-            canvas.drawCentredString(w * cm / 2, mtb * cm / 2.2, str(canvas.getPageNumber()))
-
-    pdf.build(story or [Spacer(1, 1)], onFirstPage=footer, onLaterPages=footer)
+    pdf = BaseDocTemplate(buf, pagesize=(w * cm, h * cm), leftMargin=mlr * cm, rightMargin=mlr * cm, topMargin=mtb * cm,
+                          bottomMargin=mtb * cm, title=title, author="", pageTemplates=templates)
+    pdf.build(story or [Spacer(1, 1)])
     return buf.getvalue()

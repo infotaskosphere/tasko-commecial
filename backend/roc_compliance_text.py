@@ -23,16 +23,23 @@ def b(text: str) -> str:
     return f"<b>{text}</b>"
 
 
-def p(text: str, align: str = "justify", after: int = 8) -> str:
-    return f'<p style="text-align:{align};margin:0 0 {after}pt;line-height:{LINE}">{text}</p>'
+def p(text: str, align: str = "justify", after: int = 8, keep: bool = False) -> str:
+    """keep: stays on the same page as what follows (a heading, or the line that introduces a table)."""
+    stay = ";page-break-after:avoid" if keep else ""
+    return f'<p style="text-align:{align};margin:0 0 {after}pt;line-height:{LINE}{stay}">{text}</p>'
 
 
-def center(text: str, after: int = 8) -> str:
-    return p(text, "center", after)
+def center(text: str, after: int = 8, keep: bool = False) -> str:
+    return p(text, "center", after, keep)
 
 
-def left(text: str, after: int = 0) -> str:
-    return p(text, "left", after)
+def left(text: str, after: int = 0, keep: bool = False) -> str:
+    return p(text, "left", after, keep)
+
+
+def together(*parts: str) -> str:
+    """One block that is never split over two pages: the closing words, the signatures, the place and date."""
+    return '<div style="page-break-inside:avoid">' + "".join(parts) + "</div>"
 
 
 def gap(lines: int = 1) -> str:
@@ -43,18 +50,17 @@ def rule() -> str:
     return '<hr style="border:0;border-top:1px solid #000;margin:2pt 0 10pt">'
 
 
-def new_page(d: Dict[str, Any]) -> str:
-    """The reference report repeats the company's heading on every page."""
-    return '<hr data-pb="1">' + letterhead(d)
-
-
 def heading(no: int, text: str) -> str:
-    return p(f"<b>{no}&nbsp;&nbsp;&nbsp;<u>{text}:</u></b>", "left", 6)
+    return p(f"<b>{no}&nbsp;&nbsp;&nbsp;<u>{text}:</u></b>", "left", 6, keep=True)
 
 
 def table(rows: List[List[str]], widths: List[int], head: int = 1, aligns: List[str] | None = None, tall: bool = False) -> str:
     out = ['<table border="1" style="width:100%;border-collapse:collapse;margin:0 0 10pt;border:1px solid #000">']
     for r, row in enumerate(rows):
+        if r == 0 and head:
+            out.append("<thead>")
+        if r == head:
+            out.append(("</thead>" if head else "") + "<tbody>")
         out.append("<tr>")
         for i, cell in enumerate(row):
             align = "center" if r < head else (aligns[i] if aligns else "left")
@@ -63,13 +69,14 @@ def table(rows: List[List[str]], widths: List[int], head: int = 1, aligns: List[
             out.append(f'<td style="width:{widths[i]}%;border:1px solid #000;padding:2pt 4pt;vertical-align:top">'
                        f'<p style="margin:0;text-align:{align}">{body}</p>{extra}</td>')
         out.append("</tr>")
-    out.append("</table>")
+    out.append(("</tbody>" if len(rows) > head else "</thead>") + "</table>")
     return "".join(out)
 
 
 def letterhead(d: Dict[str, Any], email_label: str = "EMAIL I’D") -> str:
     lines = [v(d["name"]), f"REG ADD: {v(d['office'])}", f"{d['id_label']}: {v(d['cin'])}", f"{email_label}: {v(d['email'])}"]
-    return center("<b>" + "<br>".join(lines) + "</b>", 0) + rule()
+    # marked so that the downloaded file prints it at the top of every page of the paper, as the firm's own reports do
+    return '<div data-running-head="1">' + center("<b>" + "<br>".join(lines) + "</b>", 0) + rule() + "</div>"
 
 
 def signer(person: Dict[str, str], title: str, id_label: str) -> List[str]:
@@ -81,11 +88,11 @@ def one_signature(d: Dict[str, Any]) -> str:
             left("<br>".join(signer(d["sign1"], d["title"], d["din_label"]))))
 
 
-def two_signatures(d: Dict[str, Any]) -> str:
+def two_signatures(d: Dict[str, Any], space: int = 4) -> str:
     def cell(person):
         lines = "<br>".join(["_______________________________"] + signer(person, d["title"], d["din_label"]))
         return f'<td style="width:50%;vertical-align:top;border:0"><p style="margin:0;text-align:left">{lines}</p></td>'
-    return gap(4) + f'<table style="width:100%;border-collapse:collapse;border:0"><tr>{cell(d["sign1"])}{cell(d["sign2"])}</tr></table>'
+    return gap(space) + f'<table style="width:100%;border-collapse:collapse;border:0"><tr>{cell(d["sign1"])}{cell(d["sign2"])}</tr></table>'
 
 
 def place_date(d: Dict[str, Any]) -> str:
@@ -117,7 +124,7 @@ def consent_request(d: Dict[str, Any]) -> str:
             p(f"The company is planning to hold <b>Annual General Meeting</b> on <b>{v(d['agm_long'])}</b> and in accordance with "
               "provisions of Section 139 of Companies Act, 2013, we need your consent and certificate under section 141 of "
               "Companies Act, 2013 for your appointment as Statutory Auditor of Company.", after=14) +
-            left("Thanking You,<br>Yours Faithfully,", 12) + left(f"For And on Behalf Of<br>{b(v(d['name']))}") + one_signature(d))
+            together(left("Thanking You,<br>Yours Faithfully,", 12), left(f"For And on Behalf Of<br>{b(v(d['name']))}"), one_signature(d)))
 
 
 def auditor_consent(d: Dict[str, Any]) -> str:
@@ -129,7 +136,7 @@ def auditor_consent(d: Dict[str, Any]) -> str:
               f"Auditor of {b(v(d['name']))} under Section 139(1) of the Companies Act, 2013, to hold office from the conclusion "
               f"of the Annual General Meeting to be held on {v(d['agm_long'])} till the conclusion of the Annual General Meeting "
               f"to be held in the year {v(d['until_year'])}, if so appointed by the members.", after=14) +
-            left("Thanking You,<br>Yours Faithfully,") + auditor_signature(d))
+            together(left("Thanking You,<br>Yours Faithfully,"), auditor_signature(d)))
 
 
 def auditor_certificate(d: Dict[str, Any]) -> str:
@@ -150,8 +157,8 @@ def auditor_certificate(d: Dict[str, Any]) -> str:
                    "Companies (Audit and Auditors) Rules, 2014]") +
             p(f"With reference to the proposed appointment as Statutory Auditor of {b(v(d['name']))}, I certify that:") +
             f'<ol style="margin:0 0 10pt;padding-left:36pt">{lis}</ol>' +
-            p(f"Pending proceedings with respect to professional matters of conduct: {v(a.get('proceedings') or 'NIL')}.") +
-            auditor_signature(d))
+            together(p(f"Pending proceedings with respect to professional matters of conduct: {v(a.get('proceedings') or 'NIL')}."),
+                     auditor_signature(d)))
 
 
 def resolution(d: Dict[str, Any]) -> str:
@@ -165,7 +172,7 @@ def resolution(d: Dict[str, Any]) -> str:
               "Chartered Accountants, be and is hereby appointed as Auditor of the Company to hold office from the conclusion of this "
               "Annual General Meeting (AGM) till the conclusion of the AGM of the Company to be held in the year "
               f"{v(d['until_year'])}, at such remuneration as may be agreed upon between the Board of Directors and Statutory Auditor.", after=14) +
-            left(b(f"CERTIFIED TRUE COPY OF RESOLUTION<br>{v(d['name'])}")) + one_signature(d))
+            together(left(b(f"CERTIFIED TRUE COPY OF RESOLUTION<br>{v(d['name'])}")), one_signature(d)))
 
 
 def intimation(d: Dict[str, Any]) -> str:
@@ -176,7 +183,7 @@ def intimation(d: Dict[str, Any]) -> str:
               "Accountants is appointed as Statutory Auditors of the Company in Annual General meeting of the Company, held on "
               f"{b(v(d['agm_long']))} for the {b('Financial Year ' + v(d['next_fy']) + ' to ' + v(d['last_fy']))}, on such terms and "
               "conditions and at remuneration as mutually agreed.", after=14) +
-            left("Thanking You,<br>Yours Faithfully,", 12) + left(f"For And On Behalf Of<br>{b(v(d['name']))}") + one_signature(d))
+            together(left("Thanking You,<br>Yours Faithfully,", 12), left(f"For And On Behalf Of<br>{b(v(d['name']))}"), one_signature(d)))
 
 
 # ── annual return papers ───────────────────────────────────────────────────────
@@ -217,12 +224,12 @@ def directors_report(d: Dict[str, Any]) -> str:
            p("Your directors have pleasure in presenting their Annual Report on the business and operations of the company together "
              f"with the Audited Statement of Accounts for the year ended {v(d['year_end_intro'])}."),
            heading(1, "Financial Summary"),
-           p(f"The Financial Results of the Company during the Financial Year ended on {end_mixed} are as under:"),
-           left(b("(Amount in Rs.)"), 4), table(fin_rows, [56, 22, 22] if len(years) > 1 else [72, 28], aligns=["left"] + ["right"] * len(years)),
+           p(f"The Financial Results of the Company during the Financial Year ended on {end_mixed} are as under:", keep=True),
+           left(b("(Amount in Rs.)"), 4, keep=True), table(fin_rows, [56, 22, 22] if len(years) > 1 else [72, 28], aligns=["left"] + ["right"] * len(years)),
            heading(2, "State of Affairs"),
            p(f"During the year under review, the revenue from operations of the company was Rs. {v(f['revenue'])}/-{before('revenue')}. "
              f"The total expenses were Rs. {v(f['total_expenses'])}/-{before('total_expenses')}. The company has {result} at the end of the financial year."),
-           new_page(d), heading(3, "Change in Nature of Business"),
+           heading(3, "Change in Nature of Business"),
            p("During the year under review, there was no change in the nature of business activities of the Company."),
            heading(4, "Dividend"),
            p("The Company, being a company registered under Section 8 of the Companies Act, 2013, is prohibited from declaration or "
@@ -235,10 +242,10 @@ def directors_report(d: Dict[str, Any]) -> str:
            p(f"During the Financial Year {fy}, there was no change in the share capital of the Company."),
            heading(7, "Web link of Annual Return"),
            p("The Company doesn’t have any website. The extract of the Annual Return of the Company is attached with the Board’s Report."),
-           heading(8, "Meetings"), left(b("Board Meetings:"), 6),
-           p(f"During the Financial Year {fy}, {v(d['meeting_count'])} ({v(d['meeting_count_words'])}) meetings of the Board of Directors of the company were held."),
+           heading(8, "Meetings"), left(b("Board Meetings:"), 6, keep=True),
+           p(f"During the Financial Year {fy}, {v(d['meeting_count'])} ({v(d['meeting_count_words'])}) meetings of the Board of Directors of the company were held.", keep=True),
            table(meet_rows, [12, 30, 26, 32], aligns=["left", "left", "center", "center"]),
-           left("PRESENCE/ATTENDANCE OF DIRECTORS IN THE MEETINGS:", 6),
+           left("PRESENCE/ATTENDANCE OF DIRECTORS IN THE MEETINGS:", 6, keep=True),
            table(att_rows, [8, 34, 20, 20, 18], aligns=["left", "left", "center", "center", "center"])]
     fixed = [
         ("Particulars of Loan, Guarantees and Investments under Section 186",
@@ -262,26 +269,25 @@ def directors_report(d: Dict[str, Any]) -> str:
          ("As the Company being a Section 8 Company, " if s8 else "As the Company being a Public Company, " if public else
           "As the Company being a Private Company, ") + "the element of risk threatening the Company’s existence is very minimal and does not have any Risk management Policy. However regular measures have been taken by the Company depending upon the scale and operations of the Company."),
     ]
-    out.append(new_page(d))
     out += [heading(no, title) + p(body) for no, (title, body) in enumerate(fixed, 9)]
-    out += [new_page(d), heading(18, "Details of Directors and Key Managerial Personnel"),
-            left("<b>(A) Details of Directors and Key Managerial Personnel</b>"),
+    out += [heading(18, "Details of Directors and Key Managerial Personnel"),
+            left("<b>(A) Details of Directors and Key Managerial Personnel</b>", keep=True),
             p("There has been no change in the constitution of Board during the year under review i.e. the structure of the Board remains same."),
-            left("<b>(B) Declaration by Independent Director</b>"),
+            left("<b>(B) Declaration by Independent Director</b>", keep=True),
             p("The provisions of Section 149 pertaining to the appointment of Independent Directors does not apply to our Company."),
             heading(19, "Corporate Social Responsibility (CSR) Policy"),
             p("The Company is not required to constitute a Corporate Social Responsibility Committee as it does not fall within purview of Section 135(1) of the Companies Act, 2013 and hence it is not required to formulate policy on corporate social responsibility."),
             heading(20, "Company’s Policy Relating to Directors Appointment, Payment of Remuneration and Discharge of their Duties"),
             p("The provisions of Section 178(1) relating to constitution of Nomination and Remuneration Committee are not applicable to the Company and hence the Company has not devised any policy relating to appointment of Directors, payment of Managerial remuneration, Directors qualifications, positive attributes, independence of Directors and other related matters as provided under Section 178(3) of the Companies Act, 2013."),
             heading(21, "Directors Responsibility Statement"),
-            p("In accordance with the provisions of Section 134(5) of the Companies Act 2013, your directors confirm that:"),
+            p("In accordance with the provisions of Section 134(5) of the Companies Act 2013, your directors confirm that:", keep=True),
             '<ol style="list-style-type:lower-alpha;margin:0 0 10pt;padding-left:36pt">' + "".join(f'<li style="text-align:justify">{t}</li>' for t in (
                 f"in the preparation of the annual accounts for the financial year ended {end_mixed}, the applicable accounting standards had been followed along with proper explanation relating to material departures;",
                 f"the directors had selected such accounting policies and applied them consistently and made judgments and estimates that are reasonable and prudent so as to give a true and fair view of the state of affairs of the Company as at {end_mixed} and of the profit /loss of the Company for that period;",
                 "the directors had taken proper and sufficient care for the maintenance of adequate accounting records in accordance with the provisions of the Companies Act 2013 for safeguarding the assets of the company and for preventing and detecting fraud and other irregularities;",
                 "the directors had prepared the annual accounts on a going concern basis;",
                 "the directors had devised proper systems to ensure compliance with the provisions of all applicable laws and that such systems were adequate and operating effectively.")) + "</ol>",
-            new_page(d), heading(22, "Deposits"), p("The company has neither accepted nor renewed any deposits during the year under review."),
+            heading(22, "Deposits"), p("The company has neither accepted nor renewed any deposits during the year under review."),
             heading(23, "Statutory Auditor"),
             p(f"At the Board Meeting held on {v(a['bm_date_long'])}, M/s. {v(a['name'])}. Chartered Accountants, (M. NO.: {v(a['mem_no'])}) "
               f"were appointed as Auditors of the Company for financial year {fy} who shall hold office till the conclusion of Annual "
@@ -302,9 +308,9 @@ def directors_report(d: Dict[str, Any]) -> str:
             p(f"Company doesn’t have any subsidiaries so there is no need to prepare consolidated financial statement for the F. Y. {fy}."),
             heading(29, "Internal Financial Control"),
             p("The company has in place adequate internal financial controls with reference to financial statements. During the year, such controls were tested and no reportable material weakness in the design and operations was observed."),
-            heading(30, "Acknowledgment"),
-            p("Your directors would like to express their sincere appreciation for the assistance and co-operation received from the banks, Government authorities, customers, vendors and members during the year under review. Your directors also wish to place on record their deep sense of appreciation for the committed services by the Company’s executives, staff and workers."),
-            new_page(d), left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}"), two_signatures(d), place_date(d)]
+            together(heading(30, "Acknowledgment"),
+                     p("Your directors would like to express their sincere appreciation for the assistance and co-operation received from the banks, Government authorities, customers, vendors and members during the year under review. Your directors also wish to place on record their deep sense of appreciation for the committed services by the Company’s executives, staff and workers."),
+                     left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}"), two_signatures(d), place_date(d))]
     return "".join(out)
 
 
@@ -312,8 +318,8 @@ def list_directors(d: Dict[str, Any]) -> str:
     rows = [["SR. NO.", "DIN", "NAME OF DIRECTORS", "BEGIN DATE"]] + [
         [f"{i}.", v(x["din"]), v(x["name"]), v(x["appointed"])] for i, x in enumerate(d["people"], 1)]
     return (letterhead(d) + gap() + center(f"<b><u>LIST OF DIRECTORS AS ON {v(d['year_end'])}</u></b>", 14) +
-            table(rows, [10, 17, 52, 21]) + gap() + left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") +
-            two_signatures(d) + place_date(d))
+            table(rows, [10, 17, 52, 21]) + together(gap(), left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}"),
+                                                     two_signatures(d), place_date(d)))
 
 
 def list_shareholders(d: Dict[str, Any]) -> str:
@@ -322,8 +328,8 @@ def list_shareholders(d: Dict[str, Any]) -> str:
              for i, m in enumerate(d["members"], 1)]
     rows.append(["", "<b>TOTAL</b>", "", "", b(v(d["total_shares"])), "", b(v(d["total_amount"]))])
     return (letterhead(d) + center(f"<b>LIST OF SHAREHOLDERS AS ON {v(d['year_end'])}</b>") +
-            table(rows, [8, 30, 9, 13, 13, 12, 15], aligns=["left", "left", "center", "center", "center", "center", "center"]) +
-            left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
+            table(rows, [7, 31, 10, 13, 11, 14, 14], aligns=["left", "left", "center", "center", "center", "center", "center"]) +
+            together(left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}"), two_signatures(d), place_date(d)))
 
 
 def s8_declaration(d: Dict[str, Any]) -> str:
@@ -334,7 +340,7 @@ def s8_declaration(d: Dict[str, Any]) -> str:
                            b(f"CP No.: {v(c['cp_no'])}"), b(f"Membership No.: {v(c['mem_no'])}"), b("UDIN:")])
     cell = lambda text, width: (f'<td style="width:{width}%;vertical-align:top;border:0">'
                                 f'<p style="margin:0;text-align:left;line-height:{LINE}">{text}</p></td>')
-    return (gap(2) + center(b("<u>DECLARATION</u>"), 24) +
+    return (gap(2) + center(b("<u>DECLARATION</u>"), 24, keep=True) +
             p(f"I, hereby declare that {b(v(d['name']))} ({v(d['cin'])}), being a company incorporated under Section 8 of the "
               "Companies Act, 2013, has a turnover below the threshold limit as prescribed under the Companies Act, 2013 for the "
               f"financial year {v(d['fy'])}.", after=14) +
@@ -343,10 +349,10 @@ def s8_declaration(d: Dict[str, Any]) -> str:
               "MGT-7, irrespective of its turnover or profit.", after=14) +
             p("Accordingly, Form MGT-7 is being filed by the company for the relevant financial year in compliance with the "
               "statutory requirements of the Companies Act, 2013.", after=14) +
-            p("This declaration is made true and correct to the best of my knowledge and belief and is issued for record and "
-              "compliance purposes.", after=14) + gap(4) +
-            '<table style="width:100%;border-collapse:collapse;border:0"><tr>' +
-            cell(b(f"Place: {v(d['place'])}<br>Date:"), 55) + cell(signing, 45) + "</tr></table>")
+            together(p("This declaration is made true and correct to the best of my knowledge and belief and is issued for record and "
+                       "compliance purposes.", after=14), gap(4),
+                     '<table style="width:100%;border-collapse:collapse;border:0"><tr>' +
+                     cell(b(f"Place: {v(d['place'])}<br>Date:"), 55) + cell(signing, 45) + "</tr></table>"))
 
 
 def _attendance_table(names: List[str], who: str = "NAME OF MEMBERS") -> str:
@@ -371,8 +377,8 @@ def agm_notice(d: Dict[str, Any]) -> str:
                  else "A Proxy need not be a Member of the Company.")) +
             p(f"The Audited Financial Statements, Auditor’s Report, and Board’s Report were approved and signed by the Board of "
               f"Directors on {v(d['report_date'])}.") +
-            p("Members are requested to bring their attendance slip duly filled in at the meeting.") + gap() +
-            left(f"By Order of the Board<br>For {b(v(d['name']))}") + one_signature(d) + place_date(d))
+            together(p("Members are requested to bring their attendance slip duly filled in at the meeting."), gap(),
+                     left(f"By Order of the Board<br>For {b(v(d['name']))}"), one_signature(d), place_date(d)))
 
 
 def agm_attendance(d: Dict[str, Any]) -> str:
@@ -405,10 +411,10 @@ def mbp1(d: Dict[str, Any], person: Dict[str, Any]) -> str:
             p(f"I, {b(v(person['name']))}, son/daughter/spouse of {b(v(person['relative']))}, resident of {b(v(person['address']))}, "
               "being a director in the company hereby give notice of my interest or concern in the following company or companies, "
               "bodies corporate, firms or other association of individuals:-") +
-            table(rows, [8, 34, 26, 14, 18], aligns=["left", "left", "left", "center", "center"]) +
-            gap(3) + left("------------------------------------------") +
-            left("<br>".join([b(v(person["name"])), b(d["title"]), b(f"{d['din_label']}: {v(person['din'])}")])) + gap() +
-            left(b(f"PLACE: {v(d['disclosure_place'])}<br>Date: {v(d['disclosure_date'])}")))
+            table(rows, [7, 32, 25, 18, 18], aligns=["left", "left", "left", "center", "center"]) +
+            together(gap(3), left("------------------------------------------"),
+                     left("<br>".join([b(v(person["name"])), b(d["title"]), b(f"{d['din_label']}: {v(person['din'])}")])), gap(),
+                     left(b(f"PLACE: {v(d['disclosure_place'])}<br>Date: {v(d['disclosure_date'])}"))))
 
 
 def interest_list(d: Dict[str, Any], person: Dict[str, Any]) -> str:
@@ -416,9 +422,9 @@ def interest_list(d: Dict[str, Any], person: Dict[str, Any]) -> str:
     rows += [[f"{i}.", v(x["cin"] or "-"), v(x["name"])] for i, x in enumerate(person["interests"], 1)] or [["", "NIL", "NIL"]]
     return (center(b(v(d["name"])), 4) + center(b("Detail of LLP(s) and/or Company(s) in which Director is interested"), 14) +
             left(b(f"Name: {v(person['name'])}<br>Designation: Director<br>{d['din_label']}: {v(person['din'])}"), 10) +
-            table(rows, [10, 30, 60]) + gap(3) + left("------------------------------------------") +
-            left(b(v(person["name"]))) +
-            left(b(f"DATE: {v(d['disclosure_date'])}<br>PLACE: {v(d['disclosure_place'])}")))
+            table(rows, [10, 30, 60]) +
+            together(gap(3), left("------------------------------------------"), left(b(v(person["name"]))),
+                     left(b(f"DATE: {v(d['disclosure_date'])}<br>PLACE: {v(d['disclosure_place'])}"))))
 
 
 # ── LLP (standard drafts) ──────────────────────────────────────────────────────
@@ -434,7 +440,7 @@ def llp_resolution(d: Dict[str, Any]) -> str:
             p(f"<b>RESOLVED FURTHER THAT</b> {b(v(d['sign1']['name']))} and {b(v(d['sign2']['name']))}, Designated Partners, be and are hereby "
               "authorised to sign the said statement and to file Form 8 and Form 11 with the Registrar of Companies, and to do all acts "
               "necessary for this purpose.”", after=14) +
-            left(b(f"CERTIFIED TRUE COPY<br>For {v(d['name'])}")) + two_signatures(d) + place_date(d))
+            together(left(b(f"CERTIFIED TRUE COPY<br>For {v(d['name'])}")), two_signatures(d), place_date(d)))
 
 
 def llp_solvency(d: Dict[str, Any]) -> str:
@@ -442,9 +448,9 @@ def llp_solvency(d: Dict[str, Any]) -> str:
             center("[Declaration of the Designated Partners under Section 34 of the Limited Liability Partnership Act, 2008]") +
             p(f"We, the Designated Partners of {b(v(d['name']))}, declare that in our opinion the LLP is able to pay its debts in full as "
               f"they become due in the normal course of business, as at {v(d['year_end_long'])}.") +
-            p("We further declare that we are responsible for maintaining proper books of account, for safeguarding the assets of the "
-              "LLP and for preventing and detecting fraud and other irregularities, and that the Statement of Account has been prepared "
-              "from those books.") + two_signatures(d) + place_date(d))
+            together(p("We further declare that we are responsible for maintaining proper books of account, for safeguarding the assets of the "
+                       "LLP and for preventing and detecting fraud and other irregularities, and that the Statement of Account has been prepared "
+                       "from those books."), two_signatures(d), place_date(d)))
 
 
 def llp_partners(d: Dict[str, Any]) -> str:
@@ -452,7 +458,7 @@ def llp_partners(d: Dict[str, Any]) -> str:
         [f"{i}.", v(x["din"]), v(x["name"]), v(x["appointed"]), v(x.get("contribution"))] for i, x in enumerate(d["people"], 1)]
     rows.append(["", "", "<b>TOTAL</b>", "", b(v(d["total_contribution"]))])
     return (letterhead(d) + center(f"<b><u>LIST OF PARTNERS AND CONTRIBUTION AS ON {v(d['year_end'])}</u></b>", 14) +
-            table(rows, [9, 16, 39, 17, 19]) + gap() + left(f"For and on behalf of<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
+            table(rows, [8, 15, 37, 16, 24]) + together(gap(), left(f"For and on behalf of<br>{b(v(d['name']))}"), two_signatures(d), place_date(d)))
 
 
 def llp_attendance(d: Dict[str, Any]) -> str:
@@ -463,9 +469,10 @@ def llp_attendance(d: Dict[str, Any]) -> str:
 
 # ── Form AOC-2 ────────────────────────────────────────────────────────────────
 
-def _particulars(rows: List[List[str]]) -> str:
+def _particulars(rows: List[List[str]], nil: bool = False) -> str:
+    # with nothing to report, a wide middle column keeps each particular on one line and the form on one page
     return table([["SL. No.", "Particulars", "Details"]] + [[f"{chr(96 + n)})", label, value] for n, (label, value) in enumerate(rows, 1)],
-                 [10, 45, 45], aligns=["center", "left", "left"])
+                 [11, 74, 15] if nil else [10, 45, 45], aligns=["center", "left", "left"])
 
 
 def aoc2(d: Dict[str, Any]) -> str:
@@ -486,7 +493,7 @@ def aoc2(d: Dict[str, Any]) -> str:
            center("(Pursuant to clause (h) of sub-section (3) of section 134 of the Act and Rule 8(2) of the Companies (Accounts) Rules, 2014)", 8),
            p("Form for disclosure of particulars of contracts/arrangements entered into by the company with related parties referred to in "
              "sub-section (1) of section 188 of the Companies Act, 2013 including certain arm’s length transactions under third proviso thereto."),
-           left(b("1. Details of contracts or arrangements or transactions not at arm’s length basis"), 6)]
+           left(b("1. Details of contracts or arrangements or transactions not at arm’s length basis"), 6, keep=True)]
     for party in d["related"]["other"] or [None]:
         out.append(_particulars([
             ["Name(s) of the related party and nature of relationship", who(party)],
@@ -497,8 +504,8 @@ def aoc2(d: Dict[str, Any]) -> str:
             ["Date(s) of approval by the Board", cell(party, "approval")],
             ["Amount paid as advances, if any", cell(party, "advance")],
             ["Date on which the special resolution was passed in general meeting as required under first proviso to section 188",
-             cell(party, "special")]]))
-    out.append(left(b("2. Details of material contracts or arrangements or transactions at arm’s length basis"), 6))
+             cell(party, "special")]], nil=not party))
+    out.append(left(b("2. Details of material contracts or arrangements or transactions at arm’s length basis"), 6, keep=True))
     for party in d["related"]["arms"] or [None]:
         out.append(_particulars([
             ["Name(s) of the related party and nature of relationship", who(party)],
@@ -506,8 +513,8 @@ def aoc2(d: Dict[str, Any]) -> str:
             ["Duration of the contracts/arrangements/transactions", cell(party, "duration")],
             ["Salient terms of the contracts or arrangements or transactions including the value, if any", cell(party, "amount")],
             ["Date(s) of approval by the Board, if any", cell(party, "approval")],
-            ["Amount paid as advances, if any", cell(party, "advance")]]))
-    out.append(left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
+            ["Amount paid as advances, if any", cell(party, "advance")]], nil=not party))
+    out.append(together(left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}"), two_signatures(d, 2), place_date(d)))
     return "".join(out)
 
 

@@ -264,7 +264,9 @@ def make_docx(title: str, body: str) -> bytes:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
+    from backend.docx_layout import a4
     doc = Document()
+    a4(doc.sections[0])
     st = doc.styles["Normal"]
     st.font.name, st.font.size = "Times New Roman", Pt(12)
     for i, line in enumerate((body or "").split("\n")):
