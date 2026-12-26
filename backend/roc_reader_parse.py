@@ -7,6 +7,7 @@ No web or database code here: the same functions can run inside the desktop soft
 """
 from __future__ import annotations
 
+import difflib
 import io
 import logging
 import re
@@ -419,14 +420,14 @@ DASH_RE = re.compile(r"^[-–—_]+$")
 # key: (statement, label pattern). The first matching line of the right statement wins.
 ROWS: Dict[str, Tuple[str, str]] = {
     "share_capital": ("bs", r"^share\s*capital"),
-    "reserves": ("bs", r"^reserves\s*(?:and|&)\s*surplus"),
+    "reserves": ("bs", r"^(?:reserves\s*(?:and|&)\s*surplus|surplus\b|other\s*equity)"),
     "long_term_borrowings": ("bs", r"^long[\s-]*term\s*borrowings"),
     "deferred_tax_liability": ("bs", r"^deferred\s*tax\s*liabilit"),
     "other_long_term_liabilities": ("bs", r"^other\s*long[\s-]*term\s*liabilities"),
     "long_term_provisions": ("bs", r"^long[\s-]*term\s*provisions"),
     "short_term_borrowings": ("bs", r"^short[\s-]*term\s*borrowings"),
-    "payables_msme": ("bs", r"(?:total\s*)?outstanding\s*dues\s*of\s*micro"),
-    "payables_other": ("bs", r"outstanding\s*dues\s*of\s*creditors\s*other"),
+    "payables_msme": ("bs", r"(?:total\s*)?ou[t]?standing\s*dues\s*of\s*micro"),
+    "payables_other": ("bs", r"ou[t]?standing\s*dues\s*of\s*creditors\s*other"),
     "other_current_liabilities": ("bs", r"^other\s*current\s*liabilities"),
     "short_term_provisions": ("bs", r"^short[\s-]*term\s*provisions"),
     "ppe": ("bs", r"^(?:property,?\s*plant\s*(?:and|&)\s*equipment(?!\s*and\s*intangible)|tangible\s*assets)"),
@@ -447,10 +448,12 @@ ROWS: Dict[str, Tuple[str, str]] = {
     "total_income": ("pl", r"^total\s*(?:income|revenue)"),
     "total_expenses": ("pl", r"^total\s*expenses"),
     "exceptional": ("pl", r"^exceptional\s*items"),
-    "prior_period": ("pl", r"^prior\s*period"),
+    "prior_period": ("pl", r"^prior[\s-]*period"),
     "profit_before_tax": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?before\s*tax"),
-    "current_tax": ("pl", r"^(?:\(?\d\)?\s*)?current\s*tax"),
-    "deferred_tax": ("pl", r"^(?:\(?\d\)?\s*)?deferred\s*tax"),
+    "current_tax": ("pl", r"^(?:\(?\w{1,3}\)?\s+)?current\s*tax"),
+    "deferred_tax": ("pl", r"^(?:\(?\w{1,3}\)?\s+)?deferred\s*tax"),
+    "earlier_tax": ("pl", r"(?:short|excess).{0,30}provision.{0,50}(?:prior|earlier|previous)\s*(?:years?|periods?)"
+                          r"|\btax(?:es|ation)?\b.{0,30}(?:prior|earlier)\s*years?"),
     "profit_after_tax": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?(?:for\s*the\s*(?:period|year)(?!\s*from)|after\s*tax)"),
 }
 LIABILITIES = ["share_capital", "reserves", "long_term_borrowings", "deferred_tax_liability",
@@ -479,7 +482,7 @@ def split_row(line: Line, columns: int) -> Tuple[str, List[Tuple[float, float]]]
     """A statement line as its label and its (amount, confidence) columns, current year first."""
     cells: List[Word] = []
     for w in line.words:
-        if w.text in ("|", "]", "["):
+        if w.text in ("|", "]", "[") or re.fullmatch(r"[.,;:’‘'\"`°]+", w.text):   # specks of a scan
             continue
         if re.fullmatch(r"\d+:\d{2}", w.text):               # a decimal point read as a colon
             w = Word(w.text.replace(":", "."), min(w.conf, 50), w.box)
@@ -490,6 +493,8 @@ def split_row(line: Line, columns: int) -> Tuple[str, List[Tuple[float, float]]]
     tail: List[Word] = []
     while cells and amount(cells[-1].text) is not None:
         tail.insert(0, cells.pop())
+    while len(tail) > columns and any(w.text in ("_", "__") for w in tail):   # a smudge between two columns
+        tail.remove(next(w for w in tail if w.text in ("_", "__")))
     # a small whole number in front of the amounts is the note number
     if tail and re.fullmatch(r"\d{1,2}(?:\.\d)?", tail[0].text) and (len(tail) > columns or not cells == []):
         if len(tail) > 1:
@@ -524,7 +529,12 @@ def parse_financials(pages: List[Page]) -> Dict[str, Any]:
     whole = " ".join(p.text for p in where["bs"] + where["pl"]) or " ".join(p.text for p in pages[:30])
     m = (re.search(r"\b(?:in|amounts?\s*in)\b[^\n]{0,20}?\b(hundred|thousand|lakh|lac|crore|million)s?\b", whole, re.I)
          or re.search(r"\b(hundred|thousand|lakh|lac|crore|million)s?\b", whole, re.I))
-    out: Dict[str, Any] = {"unit": UNITS[m[1].lower()] if m else 1, "unit_name": (m[1].title() + "s") if m else "Rupees",
+    word = m[1].lower() if m else ""
+    if not word:       # written as figures instead: (₹ in '000), Rs. in 00
+        zeros = re.search(r"(?:₹|\brs\b\.?|\binr\b|\brupees\b|\bamounts?\b)\s*(?:in\s*)?['’‘`]?\s*(000|00)(?:['’]?s\b|(?![\d,.]))", whole, re.I)
+        word = {"000": "thousand", "00": "hundred"}[zeros[1]] if zeros else ""
+    word = "lakh" if word == "lac" else word
+    out: Dict[str, Any] = {"unit": UNITS[word] if word else 1, "unit_name": (word.title() + "s") if word else "Rupees",
                            "rows": {}, "has_statements": bool(where["bs"] or where["pl"])}
     # two year columns? read it from the headings, and failing that from how most rows are laid out
     years = re.findall(r"31\W{0,3}(?:s?t\b)?[\s./-]{0,3}(?:03|march)\b[\s.,/-]*(20\d\d)", whole, re.I)
@@ -532,12 +542,25 @@ def parse_financials(pages: List[Page]) -> Dict[str, Any]:
     columns = 2 if len(set(years)) > 1 or (widths and sum(n == 2 for n in widths) * 2 > len(widths)) else 1
     out["columns"] = columns
 
+    # accounts printed to two decimals: a bare "325" among them is 3.25 with its point lost
+    printed = [w.text for page in where["bs"] + where["pl"] for line in page.lines for w in line.words if amount(w.text) is not None]
+    decimals = sum(bool(re.search(r"\d\.\d{2}\)?$", t)) for t in printed)
+    paise = decimals >= 6 and decimals * 2 > sum(bool(re.search(r"\d{2}", t)) and not re.fullmatch(r"\(?20\d\d\)?", t) for t in printed)
+
     totals: List[Dict[str, Any]] = []
     for kind in ("bs", "pl"):
         for page in where[kind]:
+            before = ""
             for line in page.lines:
                 label, values = split_row(line, columns)
-                if kind == "bs" and re.match(r"^total\b", label or line.text, re.I) and values and not re.search(r"outstanding", label, re.I):
+                if paise and values:
+                    lost = [w.text for w in line.words if re.fullmatch(r"\(?\d{3,}\)?", w.text)]
+                    values = [(v / 100, min(c, 40)) if any(amount(t) == v for t in lost) else (v, c) for v, c in values]
+                # "… creditors other than micro enterprises and small" / "enterprises 12.00": one label on two lines
+                if values and before and re.fullmatch(r"(?:small\s*)?enterprises", label, re.I):
+                    label = f"{before} {label}"
+                before = "" if values else label
+                if kind == "bs" and re.match(r"^total\b", label or line.text, re.I) and values and not re.search(r"ou[t]?standing", label, re.I):
                     totals.append({"line": line, "values": values})
                 if not values:
                     continue
@@ -573,7 +596,7 @@ def check_financials(fin: Dict[str, Any]) -> List[Dict[str, Any]]:
                 income - value("total_expenses") - value("exceptional") - value("prior_period"))
     if "profit_after_tax" in rows and "profit_before_tax" in rows:
         compare("profit_after_tax", "Profit after tax", rows["profit_after_tax"]["current"],
-                value("profit_before_tax") - value("current_tax") - value("deferred_tax"))
+                value("profit_before_tax") - value("current_tax") - value("deferred_tax") - value("earlier_tax"))
     return problems
 
 
@@ -594,3 +617,53 @@ def parse_holdings(pages: List[Page]) -> List[Dict[str, Any]]:
             name = m[1].strip().upper()
             holders.setdefault(name, {"name": name, "shares": Found.at(int(m[2].replace(",", "")), line, m[2])})
     return list(holders.values())
+
+
+# ── related parties (the note to the accounts) → Form AOC-2 ─────────────────────
+
+_RELATION = re.compile(r"\s+((?:relative\s+of\s+(?:a\s+|the\s+)?(?:director|kmp)|(?:whole[\s-]*time\s+|managing\s+)?director|"
+                       r"key\s+manag\w+\s+personnel|kmp|(?:associate|subsidiary|holding|sister|group)\s*(?:enterprise|company|concern|entity)?|"
+                       r"enterprise\s+(?:over|in)\s+which.*|member|shareholder))\b", re.I)
+
+
+def parse_related_parties(pages: List[Page]) -> List[Dict[str, Any]]:
+    """This year's transactions with each related party, as the note lists them: nature, then a line for each name."""
+    parties: Dict[str, str] = {}
+    found: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    mode, nature, columns = "", "", 2
+    simple = lambda s: re.sub(r"[^a-z]", "", s.lower())
+    for line in _all_lines(pages):
+        text = re.sub(r"\s+", " ", line.text).strip()
+        if re.search(r"name\s+of\s+(?:the\s+)?related\s+part|relationship\s*$", text, re.I):
+            mode = "names"
+        elif re.search(r"transactions?\s+(?:during|for)\s+the\s+(?:year|period)|nature\s+of\s+transaction", text, re.I):
+            mode, nature = "deals", ""
+        elif mode and re.search(r"outstanding\s+balance|balances?\s+(?:as\s+)?(?:at|outstanding)|previous\s+year\s+(?:comparative|figure)", text, re.I):
+            mode = ""
+        elif mode == "names":
+            clean = re.sub(r"[|:;“”\"‘’]+|\s-\s", " ", text)
+            m = _RELATION.search(clean)
+            if m:
+                name = re.sub(r"^[^A-Za-z]+", "", clean[:m.start()])
+                name = re.sub(r"(?:\s+\S{1,2})+$", "", name).strip() if len(name.split()) > 2 else name.strip()
+                if len(simple(name)) >= 4:
+                    parties[name] = m[1].strip().capitalize()
+        elif mode == "deals":
+            label, values = split_row(line, columns)
+            if not values:
+                if re.match(r"^[A-Z][A-Za-z' /()-]{3,60}$", label) and not re.search(r"currency|continued|limited|financial", label, re.I):
+                    nature = label
+                continue
+            if not nature or not label:
+                continue
+            key = simple(label)
+            party = next((n for n in parties if simple(n) == key or simple(n) in key or
+                          difflib.SequenceMatcher(None, simple(n), key).ratio() >= 0.85), None)
+            current = values[0] if len(values) == columns else None
+            if party is None or current is None or not current[0]:
+                continue
+            row = found.setdefault((party, nature), {"party": party, "relation": parties[party], "nature": nature,
+                                                     "amount": 0.0, "conf": 100.0, "page": line.page})
+            row["amount"] = round(row["amount"] + abs(current[0]), 2)
+            row["conf"] = min(row["conf"], current[1])
+    return list(found.values())

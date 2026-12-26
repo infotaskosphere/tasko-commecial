@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Loader2, Plus, Trash2 } from 'lucide-react';
 import DateFields from './DateFields';
-import { NAVY, ROW_INPUT, money, styles } from './ui';
+import { NAVY, ROW_INPUT, isFigure, money, styles } from './ui';
 
 const LEVEL = {
   green: 'border-emerald-300 bg-emerald-50 text-emerald-900',
@@ -65,7 +65,7 @@ export default function CheckStep({ review, values, setValue, directors, setDire
       return (
         <tr key={`${title}-${r.key}`} className={`border-t ${s.line}`}>
           <td className={`px-2.5 py-1 ${s.text}`}>{r.label}</td>
-          <td className="px-2 py-1 w-40"><input style={ROW_INPUT} className={`${s.input} text-right`} inputMode="decimal" value={values[key] ?? r.current ?? ''} aria-label={r.label} onChange={(e) => setValue(key, e.target.value)} /></td>
+          <td className="px-2 py-1 w-40"><input style={isFigure(values[key]) ? ROW_INPUT : { ...ROW_INPUT, borderColor: '#dc2626', background: '#fef2f2' }} className={`${s.input} text-right`} inputMode="decimal" title={isFigure(values[key]) ? undefined : 'Type the number only, without words'} value={values[key] ?? r.current ?? ''} aria-label={r.label} onChange={(e) => setValue(key, e.target.value)} /></td>
           <td className={`px-2 py-1 text-right ${s.muted}`}>{money(r.previous)}</td>
           <td className="px-2 py-1 text-center w-14">{mark(key, r.sure)}</td>
         </tr>
@@ -114,13 +114,22 @@ export default function CheckStep({ review, values, setValue, directors, setDire
             </div>
           )}
           {tab === 'figures' && (
+            <>
+            <p className={`flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] ${s.muted}`}>
+              The accounts are in
+              <select className={`${s.input} !h-7 !w-auto`} aria-label="Unit of the accounts" value={values.unit_name ?? review.unit_name} onChange={(e) => setValue('unit_name', e.target.value)}>
+                {['Rupees', 'Hundreds', 'Thousands', 'Lakhs', 'Millions', 'Crores'].map((u) => <option key={u}>{u}</option>)}
+              </select>
+              Type figures as printed; the documents show full rupees (1.1 in lakhs becomes 1,10,000).
+            </p>
             <table className="w-full text-[12px]">
-              {head([`Item (₹ in ${String(review.unit_name).toLowerCase()})`, 'This year', 'Last year', ''])}
+              {head([`Item (₹ in ${String(values.unit_name ?? review.unit_name).toLowerCase()})`, 'This year', 'Last year', ''])}
               <tbody>
                 {figureRows(review.balance, 'Balance sheet')}
                 {figureRows([...review.figures, ...unread], 'Profit and loss')}
               </tbody>
             </table>
+            </>
           )}
         </div>
         <div className={`flex items-center justify-between gap-2 p-2 border-t ${s.line}`}>

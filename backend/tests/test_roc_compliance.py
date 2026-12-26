@@ -24,7 +24,7 @@ def _pages(body):
 
 def test_all_papers_with_one_attendance_sheet_per_meeting():
     pages = _pages(_body())
-    assert len(pages) == 18 and {"mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
+    assert len(pages) == 19 and {"aoc2", "mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
     assert "15TH DAY OF APRIL, 2025" in pages["bm_attendance_1"]          # earliest meeting first
     assert rc.missing_details(_body()) == []
     assert "audit_report" not in pages

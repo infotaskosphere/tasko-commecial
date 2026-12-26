@@ -67,7 +67,9 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         blanks = len(BLANK_RE.findall(text))
         if blanks:
             # a data sheet is a working paper; some of its lines are filled on the MCA portal itself
-            say("check" if kind.endswith("_sheet") else "fix", f"{blanks} blank{'s' if blanks > 1 else ''} still to be filled.", where)
+            need = "" if kind.endswith("_sheet") or not data.get("missing") else f" Still needed: {'; '.join(data['missing'])}."
+            say("check" if kind.endswith("_sheet") else "fix",
+                f"{blanks} blank{'s' if blanks > 1 else ''} still to be filled, marked red on the page.{need}", where)
         if name and name not in flat:
             say("fix", f"The company name is not written as “{name}” anywhere on this page.", where)
         other = sorted(set(CIN_RE.findall(flat)) - {cin}) if cin and kind not in ("mbp1", "interest_list") else []
@@ -84,6 +86,11 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         double = DOUBLE_RE.search(text)
         if double:
             say("check", f"A word is repeated: “{double[0]}”.", where)
+
+    waiting = sum(not r.answered for r in body.related)
+    if "aoc2" in kinds and waiting:
+        say("fix", f"Answer the questions on {waiting} related party transaction{'s' if waiting > 1 else ''} "
+                   "(Related parties on the right).", "Form AOC-2")
 
     if cin and len(cin) == 21 and not CIN_RE.fullmatch(cin):
         say("fix", f"The CIN {cin} is not in the usual pattern.")
@@ -117,6 +124,27 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
     # what the fixed wording says, against what the details show. Rewording the sentence on the page clears it.
     if report:
         where = "Directors' report"
+        # the profit or loss worked out from the figures must be the one the audited accounts print
+        printed = next((_number(row[1]) for row in data["statements"]
+                        if len(row) > 1 and row[0].lower() == "profit after tax"), None)
+        worked = _number(data["fin"].get("pat_abs"))
+        if printed is not None and worked is not None:
+            worked = -worked if data["is_loss"] else worked
+            if abs(worked - printed) > (_number(data["details"].get("tolerance")) or 2):
+                said = lambda n: f"a {'loss' if n < 0 else 'profit'} of Rs. {abs(n):,.0f}"
+                say("fix", f"The report works out {said(worked)}, but the audited accounts show {said(printed)}. "
+                           "Check expenses and every tax line under Figures.", where)
+        last = next((_number(row[2]) for row in data["statements"]
+                     if len(row) > 2 and row[0].lower() == "profit after tax"), None)
+        before = data.get("prev") or {}
+        worked_last = _number(before.get("pat_abs"))
+        if last is not None and worked_last is not None:
+            worked_last = -worked_last if before.get("is_loss") else worked_last
+            if abs(worked_last - last) > (_number(data["details"].get("tolerance")) or 2):
+                say("fix", f"Previous year: the report works out Rs. {worked_last:,.0f}, but the accounts show Rs. {last:,.0f}. "
+                           "Check the previous year's figures on the right.", where)
+        if body.related and not any(r.include for r in body.related):
+            say("check", "The accounts list related party transactions, but none is included in Form AOC-2.", where)
         start = date(year_end.year - 1, 4, 1)
         joined = [p["name"] for p in data["people"] if start <= (_day(p["appointed"]) or date.min) <= year_end]
         if joined and SAYS_NO_CHANGE_IN_BOARD in report_text:

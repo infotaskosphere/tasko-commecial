@@ -68,7 +68,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
 
   const baseForm = (extra) => ({
     ...emptyForm('pvt'), ...fromCompany('pvt', company), fy_start: fy,
-    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, ...dates, documents: [], details: {}, statements: [],
+    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, ...dates, documents: [], details: {}, statements: [], related: [], related_approval: '',
     ...extra,
   });
 
@@ -78,18 +78,29 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
     const n = ++poll.current;
     setReading(true); setError(''); setProgress('Sending the files…');
     try {
-      const { data: job } = await upload(`${READER}/companies/${companyId}/jobs`, data, { timeout: 180000, _silent: true });
+      const send = async () => (await upload(`${READER}/companies/${companyId}/jobs`, data, { timeout: 180000, _silent: true })).data.job_id;
+      let jobId = await send();
       let missed = 0;
+      let resent = 0;
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
         if (n !== poll.current) return;
         let now;
         try {
-          ({ data: now } = await api.get(`${READER}/jobs/${job.job_id}`, { _silent: true }));
+          if (!jobId) jobId = await send();
+          ({ data: now } = await api.get(`${READER}/jobs/${jobId}`, { _silent: true }));
           missed = 0;
         } catch (e) {
           // one slow answer must not lose a long reading; a refusal (expired, signed out) still ends it
           const code = e?.response?.status;
+          if (code === 404 && jobId && resent < 2) {
+            // the server restarted and forgot the reading: the files are still here, so send them again
+            resent += 1;
+            jobId = '';
+            if (n !== poll.current) return;
+            setProgress('The server restarted. Sending your files again…');
+            continue;
+          }
           if ((code >= 400 && code < 500) || (missed += 1) >= 20) throw e;
           if (n !== poll.current) return;
           setProgress('The connection is slow. Still reading…');
@@ -100,7 +111,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
         if (now.status === 'done') {
           const review = now.result;
           Object.keys(edited.current).forEach((k) => delete edited.current[k]);
-          patch({ step: 2, jobId: job.job_id, review, values: {}, directors: review.directors, holders: review.shareholders, directory: false, ticked: [], form: null });
+          patch({ step: 2, jobId, review, values: {}, directors: review.directors, holders: review.shareholders, directory: false, ticked: [], form: null });
           if (review.doubts.length) setAsking(0);
           break;
         }
@@ -145,8 +156,9 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
         step: 3,
         form: baseForm({
           ...p, people: p.people.length ? p.people : fromCompany('pvt', company).people, members: p.members.length ? p.members : fromCompany('pvt', company).members,
-          auditor: { ...AUDITOR, ...(config?.auditor || {}), ...p.auditor }, figures: { ...FIGURES, ...p.figures },
+          auditor: { ...AUDITOR, ...(config?.auditor || {}), ...p.auditor }, figures: { ...FIGURES, ...p.figures }, previous: { ...FIGURES, ...p.previous },
           details: data.details, statements: data.statements,
+          related: (data.prefill.related || []).map((r) => ({ ...r, answered: false, include: true, arms_length: true, terms: '', duration: '', approval_date: '', advance: '', justification: '', special_resolution: '' })),
         }),
       });
       toast.success(data.client_updated.length ? 'Saved. The client directory is updated.' : 'Saved.');
@@ -216,7 +228,7 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
       )}
 
       {asking !== null && review && (
-        <DoubtPopup doubts={review.doubts} start={asking} values={state.values} unit={review.unit_name} isDark={isDark}
+        <DoubtPopup doubts={review.doubts} start={asking} values={state.values} unit={state.values.unit_name ?? review.unit_name} isDark={isDark}
           onAnswer={setValue} onClose={() => setAsking(null)} onOpenPage={openPage} />
       )}
     </div>

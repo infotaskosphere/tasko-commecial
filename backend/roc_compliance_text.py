@@ -188,12 +188,16 @@ def directors_report(d: Dict[str, Any]) -> str:
     end_mixed = v(d["year_end_mixed"])
     loss = d["is_loss"]
     result = f"incurred loss of Rs. {v(f['pat_abs'])}/-" if loss else f"earned profit of Rs. {v(f['pat_abs'])}/-"
-    fin_rows = [["Particulars", f"Year ended {end_mixed}"]] + [[label, v(f[key]) if key else ""] for label, key in (
+    years = [f] + ([d["prev"]] if d.get("prev") else [])
+    ends = [end_mixed, v(d["prev_year_end_mixed"])]
+    fin_rows = [["Particulars"] + [f"Year ended {ends[i]}" for i in range(len(years))]] + [
+        [label] + [v(y[key]) if key else "" for y in years] for label, key in (
         ("Revenue from Operations", "revenue"), ("Other Income", "other_income"), ("<b>Total Revenue</b>", "total_revenue"),
         ("<b>Total Expenses</b>", "total_expenses"), ("<b>Profit/(Loss) before tax and prior period expense</b>", "pbt_before_prior"),
         ("Prior period expense", "prior_period"), ("<b>Profit/(Loss) before tax &amp; Exceptional Items/Extraordinary items</b>", "pbt_before_exceptional"),
         ("Less: Exceptional Items/Extraordinary items", "exceptional"), ("<b>Profit/(Loss) before tax</b>", "pbt"),
-        ("Less: Tax Expense", ""), ("Current Tax", "current_tax"), ("Deferred Tax", "deferred_tax"), ("<b>Profit/(Loss) after tax</b>", "pat"))]
+        ("Less: Tax Expense", ""), ("Current Tax", "current_tax"), ("Deferred Tax", "deferred_tax"), ("Tax of earlier years", "earlier_tax"), ("<b>Profit/(Loss) after tax</b>", "pat"))
+        if key != "earlier_tax" or any(y.get(key) not in (None, "", "-", "0") for y in years)]
     meetings = d["meetings"]
     strength = len(d["people"])
     meet_rows = [["Sr. No.", "Date of Meeting", "Board Strength", "No. of directors present"]] + [
@@ -207,7 +211,7 @@ def directors_report(d: Dict[str, Any]) -> str:
              f"with the Audited Statement of Accounts for the year ended {v(d['year_end_intro'])}."),
            heading(1, "Financial Summary"),
            p(f"The Financial Results of the Company during the Financial Year ended on {end_mixed} are as under:"),
-           left(b("(Amount in Rs.)"), 4), table(fin_rows, [72, 28], aligns=["left", "right"]),
+           left(b("(Amount in Rs.)"), 4), table(fin_rows, [56, 22, 22] if len(years) > 1 else [72, 28], aligns=["left"] + ["right"] * len(years)),
            heading(2, "State of Affairs"),
            p(f"During the year under review, the revenue from operations of the company was {v(f['revenue'])}/- The total expenses was "
              f"Rs. {v(f['total_expenses'])}/- The company has {result} at the end of the financial year."),
@@ -231,6 +235,8 @@ def directors_report(d: Dict[str, Any]) -> str:
         ("Particulars of Loan, Guarantees and Investments under Section 186",
          "The company has not made any loan or given guarantee or provided security or made investment under section 186 of the Companies Act 2013 during the year under review."),
         ("Particulars of Contracts or Arrangements with Related Parties",
+         "The particulars of contracts or arrangements with related parties referred to in Section 188(1) of the Companies Act 2013 are given in Form AOC-2, annexed to this report."
+         if d["related"]["arms"] or d["related"]["other"] else
          "The Company has not entered into related parties’ transaction as defined under Section 188 of the Companies Act 2013 during the year under review."),
         ("Details Of Fraud Reported By Auditors",
          f"There is no fraud reported by auditors under section (12) of Section 143 of the Companies Act, 2013, for the financial year {fy}."),
@@ -401,6 +407,56 @@ def llp_attendance(d: Dict[str, Any]) -> str:
                 "REGISTERED OFFICE OF THE LLP."), after=2) + gap(2) + _attendance_table([x["name"] for x in d["people"]]))
 
 
+# ── Form AOC-2 ────────────────────────────────────────────────────────────────
+
+def _particulars(rows: List[List[str]]) -> str:
+    return table([["SL. No.", "Particulars", "Details"]] + [[f"{chr(96 + n)})", label, value] for n, (label, value) in enumerate(rows, 1)],
+                 [10, 45, 45], aligns=["center", "left", "left"])
+
+
+def aoc2(d: Dict[str, Any]) -> str:
+    """Section 134(3)(h) and rule 8(2) of the Companies (Accounts) Rules, 2014. One table for each related party."""
+    def cell(party, key):
+        deals = party["deals"] if party else []
+        if not party:
+            return "-NIL-"
+        values = [v(x[key]) for x in deals]
+        if len(set(values)) == 1 and key not in ("nature", "amount"):
+            return values[0]
+        return "<br>".join(f"{n}. {x}" for n, x in enumerate(values, 1)) if len(values) > 1 else values[0]
+
+    def who(party):
+        return f"{v(party['party'])}<br>{v(party['relation'])}" if party else "-NIL-"
+
+    out = [center(b("FORM NO. AOC-2"), 4),
+           center("(Pursuant to clause (h) of sub-section (3) of section 134 of the Act and Rule 8(2) of the Companies (Accounts) Rules, 2014)", 8),
+           p("Form for disclosure of particulars of contracts/arrangements entered into by the company with related parties referred to in "
+             "sub-section (1) of section 188 of the Companies Act, 2013 including certain arm’s length transactions under third proviso thereto."),
+           left(b("1. Details of contracts or arrangements or transactions not at arm’s length basis"), 6)]
+    for party in d["related"]["other"] or [None]:
+        out.append(_particulars([
+            ["Name(s) of the related party and nature of relationship", who(party)],
+            ["Nature of contracts/arrangements/transactions", cell(party, "nature")],
+            ["Duration of the contracts/arrangements/transactions", cell(party, "duration")],
+            ["Salient terms of the contracts or arrangements or transactions including the value, if any", cell(party, "amount")],
+            ["Justification for entering into such contracts or arrangements or transactions", cell(party, "justification")],
+            ["Date(s) of approval by the Board", cell(party, "approval")],
+            ["Amount paid as advances, if any", cell(party, "advance")],
+            ["Date on which the special resolution was passed in general meeting as required under first proviso to section 188",
+             cell(party, "special")]]))
+    out.append(left(b("2. Details of material contracts or arrangements or transactions at arm’s length basis"), 6))
+    for party in d["related"]["arms"] or [None]:
+        out.append(_particulars([
+            ["Name(s) of the related party and nature of relationship", who(party)],
+            ["Nature of contracts/arrangements/transactions", cell(party, "nature")],
+            ["Duration of the contracts/arrangements/transactions", cell(party, "duration")],
+            ["Salient terms of the contracts or arrangements or transactions including the value, if any", cell(party, "amount")],
+            ["Date(s) of approval by the Board, if any", cell(party, "approval")],
+            ["Amount paid as advances, if any", cell(party, "advance")]]))
+    out.append(left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}") + two_signatures(d) + place_date(d))
+    return "".join(out)
+
+
 # ── data sheets: what to type into the MCA form ───────────────────────────────
 
 def _sheet(d: Dict[str, Any], title: str, rows: List[List[str]]) -> str:
@@ -427,7 +483,7 @@ def aoc4_sheet(d: Dict[str, Any]) -> str:
     if not d["statements"]:
         return head
     rows = [["ITEM", "THIS YEAR", "PREVIOUS YEAR"]] + [[v(c) for c in (row + ["", "", ""])[:3]] for row in d["statements"]]
-    return head + gap() + left(f"Amounts in {v(x.get('unit_name'))}, as in the financial statements.", 6) + table(rows, [52, 24, 24])
+    return head + gap() + left(f"Amounts in {v(x.get('unit_name'))}.", 6) + table(rows, [52, 24, 24])
 
 
 def return_sheet(d: Dict[str, Any]) -> str:

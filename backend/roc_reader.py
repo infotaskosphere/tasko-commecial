@@ -27,11 +27,12 @@ from pydantic import BaseModel, Field
 
 from backend import roc_reader_review as review_of
 from backend import roc_sphere
+from backend.roc_errors import ExplainedRoute
 from backend.dependencies import check_module_permission
 from backend.models import User
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/roc-sphere/reader", tags=["ROC document reading"])
+router = APIRouter(prefix="/roc-sphere/reader", tags=["ROC document reading"], route_class=ExplainedRoute)
 VIEW = check_module_permission("roc_sphere", "view")
 EDIT = check_module_permission("roc_sphere", "edit")
 
@@ -230,7 +231,7 @@ async def _company_and_client(company_id: str):
 
 def _values(job: Dict[str, Any], typed: Dict[str, str]) -> Dict[str, Any]:
     known = {k: f["value"] for k, f in job["result"]["fields"].items()}
-    known.update({k: v.strip() for k, v in typed.items() if k in known or k.startswith("row:")})
+    known.update({k: v.strip() for k, v in typed.items() if k in known or k == "unit_name" or k.startswith("row:")})
     return known
 
 
@@ -270,7 +271,16 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
     if unanswered:
         raise HTTPException(422, f"Please confirm: {', '.join(unanswered)}.")
     values = _values(job, body.values)
+    wrong = review_of.bad_figures(result, values)
+    if wrong:
+        raise HTTPException(422, f"Type a number only (no words) for: {', '.join(wrong)}.")
     directors = [d.model_dump() for d in body.directors if d.name.strip()]
+    read_unit, result = result["unit"], review_of.with_unit(result, values.get("unit_name") or "")
+    if result["unit"] != read_unit:
+        # a capital worked out from the statements was scaled with the wrong unit: scale it again
+        row = next((r for r in result["balance"] if r["key"] == "share_capital"), None)
+        if row and row["current"] is not None and values.get("paid_up_capital") == row["current"] * read_unit:
+            values["paid_up_capital"] = row["current"] * result["unit"]
 
     changes: Dict[str, Any] = {}
     for key, target in (("company_name", "company_name"), ("cin", "cin"), ("pan", "pan"),
@@ -315,14 +325,19 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
                     "contribution": ""} for d in directors],
         "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}", "address": h.get("address", "")} for h in holders],
         "figures": review_of.figure_inputs(result, values),
+        "previous": review_of.previous_inputs(result),
+        "related": [{"party": r["party"], "relation": r["relation"], "nature": r["nature"],
+                     "amount": review_of.in_rupees(r["amount"], result["unit"])} for r in result.get("related") or []],
         "auditor": ({"name": auditor if auditor.upper().startswith("CA ") else f"CA {auditor}",
                      "mem_no": values.get("membership_no") or ""} if auditor else {}),
     }
-    statements = [[r["label"], _cell(values.get(f"row:{r['key']}", r["current"])), _cell(r["previous"])]
+    statements = [[r["label"], review_of.in_rupees(values.get(f"row:{r['key']}", r["current"]), result["unit"]),
+                   review_of.in_rupees(r["previous"], result["unit"])]
                   for r in result["balance"] + result["figures"]]
     details = {k: _cell(values.get(k)) for k in ("frn", "firm_name", "membership_no", "udin", "signed_on", "opinion",
                                                  "authorized_capital", "paid_up_capital", "pan", "auditor_role")}
-    details["unit_name"] = result["unit_name"]
+    details["unit_name"] = "Rupees"      # every figure above is already in full rupees
+    details["tolerance"] = str(max(2, result["unit"] // 50))    # what rounding in the printed accounts can explain
     return {"client_updated": saved, "prefill": prefill, "statements": statements, "details": details,
             "checks": result["checks"]}
 

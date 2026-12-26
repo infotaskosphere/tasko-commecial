@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend import document_log
+from backend.roc_errors import ExplainedRoute
 from backend.roc_proofread import proofread
 from backend import roc_compliance_text as text
 from backend.dependencies import check_module_permission, db
@@ -27,7 +28,7 @@ from backend.models import User
 from backend.tm_doc_render import PageOptions, make_docx, make_pdf, parse_pages
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/roc-sphere/compliance", tags=["ROC annual compliance"])
+router = APIRouter(prefix="/roc-sphere/compliance", tags=["ROC annual compliance"], route_class=ExplainedRoute)
 VIEW = check_module_permission("roc_sphere", "view")
 EDIT = check_module_permission("roc_sphere", "edit")
 IST = ZoneInfo("Asia/Kolkata")
@@ -47,6 +48,7 @@ PVT_DOCS = [
     ("bm_attendance", "Board meeting attendance sheets", "annual"),
     ("adt1_sheet", "ADT-1 data sheet", "sheet"),
     ("aoc4_sheet", "AOC-4 data sheet", "sheet"),
+    ("aoc2", "Form AOC-2 (related parties)", "annual"),
     ("return_sheet", "Annual return data sheet", "sheet"),
     ("mbp1", "Form MBP-1", "disclosure"),
     ("interest_list", "Interest in other entities", "disclosure"),
@@ -100,6 +102,24 @@ class Figures(BaseModel):
     exceptional: str = ""
     current_tax: str = ""
     deferred_tax: str = ""
+    earlier_tax: str = ""                    # short (or excess, as a minus) tax of earlier years
+
+
+class Related(BaseModel):
+    """One transaction with a related party, for Form AOC-2."""
+    party: str = ""
+    relation: str = ""
+    nature: str = ""
+    amount: str = ""
+    include: bool = True
+    answered: bool = True                    # False until the questions about it have been answered
+    terms: str = ""
+    arms_length: bool = True
+    duration: str = ""
+    approval_date: str = ""                  # empty: the date given for all of them
+    advance: str = ""
+    justification: str = ""                  # asked only when not at arm's length
+    special_resolution: str = ""             # asked only when not at arm's length
 
 
 class ComplianceIn(BaseModel):
@@ -135,9 +155,12 @@ class ComplianceIn(BaseModel):
     signer2: int = 1
     auditor: AuditorIn = Field(default_factory=AuditorIn)
     figures: Figures = Field(default_factory=Figures)
+    previous: Figures = Field(default_factory=Figures)   # the year before, shown beside this year
     documents: List[str] = Field(default_factory=list, max_length=20)
     details: Dict[str, str] = Field(default_factory=dict)                  # read from the year's papers
     statements: List[List[str]] = Field(default_factory=list, max_length=80)
+    related: List[Related] = Field(default_factory=list, max_length=150)
+    related_approval: str = ""               # the Board meeting that approved them
 
 
 # ── helpers ────────────────────────────────────────────────────────────────────
@@ -223,7 +246,7 @@ def _figures(f: Figures) -> Dict[str, Any]:
     before_prior = total - z["total_expenses"]
     before_exceptional = before_prior - z["prior_period"]
     pbt = before_exceptional - z["exceptional"]
-    pat = pbt - z["current_tax"] - z["deferred_tax"]
+    pat = pbt - z["current_tax"] - z["deferred_tax"] - z["earlier_tax"]
     out = {k: (_money(v) or "-") for k, v in value.items()}
     out.update({
         "revenue": _money(value["revenue"]), "total_expenses": _money(value["total_expenses"]),
@@ -302,9 +325,30 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "total_shares": _money(total) if members else "", "total_amount": _money(total * face) if members and face is not None else "",
         "total_contribution": _money(contribution) if contribution else "",
         "fin": fin, "is_loss": fin["is_loss"], "auditor": auditor,
+        "prev": _figures(body.previous) if any(_clean(x) for x in body.previous.model_dump().values()) else None,
+        "prev_year_end_mixed": f"31st March, {start}",
         "details": {k: _clean(x)[:200] for k, x in body.details.items()},
         "statements": [[_clean(c)[:120] for c in row[:3]] for row in body.statements],
+        "related": _related(body),
     }
+
+
+def _related(body: ComplianceIn) -> Dict[str, List[Dict[str, Any]]]:
+    """The chosen transactions, party by party, apart for those at arm's length and those not."""
+    out: Dict[str, Dict[str, Dict[str, Any]]] = {"arms": {}, "other": {}}
+    for row in body.related:
+        if not row.include or not _clean(row.party):
+            continue
+        group = out["arms" if row.arms_length else "other"]
+        party = group.setdefault(_clean(row.party).upper(), {"party": _clean(row.party).upper(), "relation": _clean(row.relation), "deals": []})
+        amount = _number(row.amount)
+        party["deals"].append({
+            "nature": _clean(row.nature),
+            "amount": " - ".join(x for x in (_clean(row.terms), f"{_money(amount)}/-" if amount is not None else "") if x),
+            "duration": _clean(row.duration) or "-", "advance": _clean(row.advance) or "-",
+            "approval": _slash(row.approval_date or body.related_approval),
+            "justification": _clean(row.justification), "special": _slash(row.special_resolution) or _clean(row.special_resolution) or "-"})
+    return {k: list(v.values()) for k, v in out.items()}
 
 
 def _catalog(entity: str):
@@ -384,8 +428,16 @@ def missing_details(body: ComplianceIn) -> List[str]:
     if "directors_report" in chosen:
         if not d["fin"]["pat"]:
             missing.append("revenue and total expenses")
+        if d["prev"] and not d["prev"]["pat"]:
+            missing.append("previous year's revenue and total expenses")
         if not d["auditor"]["bm_date_long"]:
             missing.append("date the auditor was appointed by the Board")
+    if "aoc2" in chosen:
+        deals = [x for side in d["related"].values() for party in side for x in party["deals"]]
+        if any(not x["approval"] for x in deals):
+            missing.append("date the Board approved the related party transactions")
+        if any(not x["justification"] for party in d["related"]["other"] for x in party["deals"]):
+            missing.append("justification for each transaction not at arm's length")
     if chosen & {"list_shareholders", "agm_attendance"} and not d["members"]:
         missing.append("shareholders")
     if "list_shareholders" in chosen and any(not m["address"] for m in d["members"]):
@@ -446,7 +498,7 @@ async def proof(body: ProofIn, user: User = Depends(VIEW)):
     pages = [p.model_dump() for p in body.pages]
     if sum(len(p["html"]) for p in pages) > 3_000_000:
         raise HTTPException(422, "Too much to proofread at once. Download fewer documents at a time.")
-    findings = proofread(body.data, _data(body.data), pages)
+    findings = proofread(body.data, {**_data(body.data), "missing": missing_details(body.data)}, pages)
     findings += [{"level": "check", "where": "", "text": text} for text in warnings(body.data)]
     return {"findings": findings, "pages": len(pages)}
 

@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, X } from 'lucide-react';
-import { NAVY, money, styles } from './ui';
+import { NAVY, isFigure, money, styles } from './ui';
 
 export default function DoubtPopup({ doubts, start, values, unit, onAnswer, onClose, onOpenPage, isDark }) {
   const s = styles(isDark);
@@ -21,7 +21,9 @@ export default function DoubtPopup({ doubts, start, values, unit, onAnswer, onCl
 
   if (!d) return null;
   const answer = typed.trim() || pick;
+  const wrong = d.money && !isFigure(answer);
   const confirm = () => {
+    if (wrong) return;
     onAnswer(d.key, answer);
     const next = doubts.findIndex((x, i) => i > at && String(values[x.key] ?? '').trim() === '');
     if (next >= 0) setAt(next);
@@ -54,12 +56,13 @@ export default function DoubtPopup({ doubts, start, values, unit, onAnswer, onCl
             ))}
             <input className={s.input} value={typed} placeholder="Type the correct value" aria-label="Type the correct value"
               onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && answer) confirm(); }} />
+            {wrong && <p className="text-[11.5px] text-red-700">Type the number only, without words.</p>}
           </div>
         </div>
         <div className={`flex flex-wrap items-center gap-2 p-2.5 border-t ${s.line}`}>
           {d.page ? <button type="button" className={s.btn} onClick={() => onOpenPage(d.file_kind, d.page)}><ExternalLink className="w-3.5 h-3.5" />Open full page</button> : null}
           <button type="button" className={`${s.btn} ml-auto`} onClick={() => (at < doubts.length - 1 ? setAt(at + 1) : onClose())}>Ask me later</button>
-          <button type="button" className={s.primary} style={{ background: NAVY }} disabled={!answer} onClick={confirm}>Confirm and next</button>
+          <button type="button" className={s.primary} style={{ background: NAVY }} disabled={!answer || wrong} onClick={confirm}>Confirm and next</button>
         </div>
         <p className={`px-2.5 pb-2 text-[11px] ${s.muted}`}>Documents can be made only after every doubtful value is confirmed.</p>
       </div>

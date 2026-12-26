@@ -31,7 +31,7 @@ function Section({ title, note, open, onToggle, s, children }) {
   );
 }
 
-export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, onChecks, isDark }) {
+export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, onChecks, onAsk, isDark }) {
   const s = styles(isDark);
   const [opened, setOpened] = useState({ adt: 'appoint', aoc4: 'dates', mgt: 'dates', disclosures: 'interests' });
   const section = (id, title, children, note) => (
@@ -221,10 +221,52 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
           </>
         ))}
         {section('figures', 'Figures, in rupees', (
-          <div className="grid grid-cols-2 gap-2">
-            {FIGURE_LABELS.map(([k, label]) => <React.Fragment key={k}>{field(label, form.figures[k], (v) => set({ figures: { ...form.figures, [k]: v } }), { inputMode: 'decimal' })}</React.Fragment>)}
+          <div className="space-y-1.5">
+            {FIGURE_LABELS.map(([k, label]) => (
+              <React.Fragment key={k}>{two(
+                field(`${label}, this year`, form.figures[k], (v) => set({ figures: { ...form.figures, [k]: v } }), { inputMode: 'decimal' }),
+                field('Previous year', form.previous?.[k], (v) => set({ previous: { ...form.previous, [k]: v } }), { inputMode: 'decimal', 'aria-label': `${label}, previous year` }),
+              )}</React.Fragment>
+            ))}
           </div>
         ))}
+        {section('related', 'Related parties (AOC-2)', (
+          <>
+            <p className={`text-[11px] ${s.muted}`}>Read from the note to the accounts. Check each amount there, and untick what section 188 does not cover.</p>
+            {form.related?.length > 0 && (
+              <button type="button" className={`${s.btn} w-full`} onClick={() => onAsk(Math.max(0, form.related.findIndex((r) => r.answered === false)))}>
+                {form.related.some((r) => r.answered === false) ? `Answer the questions (${form.related.filter((r) => r.answered === false).length} left)` : 'Go through the questions again'}
+              </button>
+            )}
+            {field('Board approved these on', form.related_approval, (v) => set({ related_approval: v }), { type: 'date' })}
+            {(form.related || []).map((r, i) => {
+              const put = (p) => set({ related: form.related.map((x, k) => (k === i ? { ...x, ...p } : x)) });
+              const cell = (key, label, extra) => field(label, r[key], (v) => put({ [key]: v }), extra);
+              return (
+                <div key={i} className={`border p-1.5 space-y-1 ${s.line}`}>
+                  <div className="flex items-center gap-2">
+                    <label className={`mr-auto flex items-center gap-1.5 text-[11.5px] font-semibold ${s.text}`}>
+                      <input type="checkbox" checked={r.include !== false} onChange={(e) => put({ include: e.target.checked })} />Include in AOC-2
+                    </label>
+                    <button type="button" className={`${s.btn} !h-6 !px-1.5`} aria-label={`Remove transaction ${i + 1}`} onClick={() => set({ related: form.related.filter((_, k) => k !== i) })}><Trash2 className="w-3 h-3" /></button>
+                  </div>
+                  {r.include !== false && (
+                    <>
+                      {two(cell('party', 'Related party'), cell('relation', 'Relationship'))}
+                      {two(cell('nature', 'Transaction'), cell('amount', 'Amount (Rs.)', { inputMode: 'decimal' }))}
+                      {two(cell('duration', 'Duration'), cell('advance', 'Advance, if any'))}
+                      <label className={`flex items-center gap-1.5 text-[11.5px] ${s.text}`}>
+                        <input type="checkbox" checked={r.arms_length === false} onChange={(e) => put({ arms_length: !e.target.checked })} />Not at arm’s length
+                      </label>
+                      {r.arms_length === false && <>{cell('justification', 'Justification')}{cell('special_resolution', 'Special resolution passed on', { type: 'date' })}</>}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+            <button type="button" className={`${s.btn} w-full`} onClick={() => set({ related: [...(form.related || []), { party: '', relation: '', nature: '', amount: '', include: true, arms_length: true }] })}><Plus className="w-3.5 h-3.5" />Add a transaction</button>
+          </>
+        ), form.related?.length ? `${form.related.filter((r) => r.include !== false).length} included` : '')}
         {form.statements?.length > 0 && section('statements', 'AOC-4 data sheet figures', (
           form.statements.map((row, i) => (
             <div key={i}>

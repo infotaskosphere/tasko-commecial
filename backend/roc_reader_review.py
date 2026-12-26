@@ -7,6 +7,7 @@ import base64
 import io
 import re
 from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
 from backend import roc_reader_parse as parse
@@ -34,11 +35,12 @@ FIGURE_ROWS = [("revenue", "Revenue from operations"), ("other_income", "Other i
                ("total_income", "Total income"), ("total_expenses", "Total expenses"),
                ("exceptional", "Exceptional items"), ("prior_period", "Prior period items"),
                ("profit_before_tax", "Profit before tax"), ("current_tax", "Current tax"),
-               ("deferred_tax", "Deferred tax"), ("profit_after_tax", "Profit after tax")]
+               ("deferred_tax", "Deferred tax"), ("earlier_tax", "Tax of earlier years"),
+               ("profit_after_tax", "Profit after tax")]
 BALANCE_ROWS = [(k, k.replace("_", " ").capitalize()) for k in parse.LIABILITIES + parse.ASSETS]
 # the figures that go into the papers: a doubtful one of these is always asked about
 USED_ROWS = {"share_capital", "revenue", "other_income", "total_expenses", "exceptional", "prior_period",
-             "current_tax", "deferred_tax", "profit_before_tax", "profit_after_tax"}
+             "current_tax", "deferred_tax", "earlier_tax", "profit_before_tax", "profit_after_tax"}
 FORMATS = {"cin": CIN_RE, "pan": PAN_RE, "tan": TAN_RE, "udin": re.compile(r"\d{8}[A-Z0-9]{10}"),
            "frn": re.compile(r"\d{6,7}[A-Z]"), "membership_no": re.compile(r"\d{6}")}
 
@@ -292,6 +294,7 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any],
 
     return {"fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
             "shareholders_from": holders_from, "figures": figures, "balance": balance,
+            "related": parse.parse_related_parties(fin_pages) if fin_pages else [],
             "unit": fin["unit"], "unit_name": fin["unit_name"], "face_value": face}
 
 
@@ -347,11 +350,58 @@ def figure_inputs(review: Dict[str, Any], values: Dict[str, Any]) -> Dict[str, s
     """The directors' report works in rupees; the statements may be in hundreds or thousands."""
     out = {}
     rows = {r["key"]: r["current"] for r in review["figures"]}
-    for key in ("revenue", "other_income", "total_expenses", "prior_period", "exceptional", "current_tax", "deferred_tax"):
+    for key in ("revenue", "other_income", "total_expenses", "prior_period", "exceptional", "current_tax", "deferred_tax",
+                "earlier_tax"):
         amount = values.get(f"row:{key}", rows.get(key))
         if amount not in (None, ""):
-            out[key] = f"{float(str(amount).replace(',', '')) * review['unit']:.2f}".rstrip("0").rstrip(".")
+            number = to_number(amount)
+            if number is not None:
+                out[key] = in_rupees(number, review["unit"])
     return out
+
+
+def previous_inputs(review: Dict[str, Any]) -> Dict[str, str]:
+    """Last year's column of the same figures, in whole rupees."""
+    last = {**review, "figures": [{**r, "current": r.get("previous")} for r in review["figures"]]}
+    return figure_inputs(last, {})
+
+
+UNIT_NAMES = {"Rupees": 1, "Hundreds": 100, "Thousands": 1_000, "Lakhs": 100_000, "Millions": 1_000_000,
+              "Crores": 10_000_000}
+
+
+def in_rupees(amount: Any, unit: int) -> str:
+    """A figure of the statements as whole rupees: 1.1 in lakhs is 110000."""
+    number = to_number(amount) if amount not in (None, "") else None
+    if number is None:
+        return ""
+    return str(int((Decimal(str(number)) * unit).quantize(Decimal(1), rounding=ROUND_HALF_UP)))
+
+
+def with_unit(review: Dict[str, Any], name: str) -> Dict[str, Any]:
+    """The reading with the unit a person chose, where the one read from the page was wrong."""
+    unit = UNIT_NAMES.get(str(name).strip())
+    if unit is None or unit == review["unit"]:
+        return review
+    return {**review, "unit": unit, "unit_name": str(name).strip()}
+
+
+def to_number(text: Any) -> Optional[float]:
+    """A figure as a person types it: commas, Rs. or ₹, brackets for a loss, a dash for nil. None if it is not one."""
+    s = re.sub(r"(?i)rs\.?|inr|₹|/-|,|\s", "", str(text))
+    if s in ("-", "–", "—") or s.lower() == "nil":
+        return 0.0
+    if re.fullmatch(r"\(\d+(\.\d+)?\)", s):
+        s = "-" + s[1:-1]
+    return float(s) if re.fullmatch(r"-?(\d+(\.\d*)?|\.\d+)", s) else None
+
+
+def bad_figures(review: Dict[str, Any], values: Dict[str, Any]) -> List[str]:
+    """Names of the figure boxes that hold something other than a number."""
+    labels = {r["key"]: r["label"] for r in review["figures"] + review.get("balance", [])}
+    labels.update({d["key"][4:]: d["label"] for d in review.get("doubts", []) if d["key"].startswith("row:")})
+    return [labels.get(k[4:], k[4:]) for k, v in values.items()
+            if k.startswith("row:") and str(v).strip() and to_number(v) is None]
 
 
 def today_iso() -> str:

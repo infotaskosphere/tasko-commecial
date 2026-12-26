@@ -15,11 +15,12 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from backend import roc_sphere
+from backend.roc_errors import ExplainedRoute
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 from backend.roc_compliance import ComplianceIn
 
-router = APIRouter(prefix="/roc-sphere/drafts", tags=["ROC drafts"])
+router = APIRouter(prefix="/roc-sphere/drafts", tags=["ROC drafts"], route_class=ExplainedRoute)
 VIEW = check_module_permission("roc_sphere", "view")
 IST = ZoneInfo("Asia/Kolkata")
 MAX_BYTES = 80_000                             # one draft

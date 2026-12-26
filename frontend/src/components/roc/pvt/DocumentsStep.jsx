@@ -1,6 +1,6 @@
 // Step 3: the papers of each form on its own tab. Left: the papers. Centre: the page. Right: what is still to fill.
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, FileArchive, FileText, Loader2, Pencil, Printer } from 'lucide-react';
+import { Check, ChevronLeft, FileArchive, FileText, Loader2, Pencil, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
@@ -9,13 +9,14 @@ import ROCAnnualTab from '../ROCAnnualTab.jsx';
 import PagePreview from '../PagePreview';
 import SidePanel from './SidePanel';
 import ProofPopup from './ProofPopup';
+import RelatedPopup from './RelatedPopup';
 import { blobError, errMsg } from '../AnnualDocsTab';
 import { NAVY, styles } from './ui';
 
 const BASE = '/roc-sphere/compliance';
 const TABS = [
   { id: 'adt', label: 'ADT documents', docs: ['consent_request', 'auditor_consent', 'auditor_certificate', 'resolution', 'intimation', 'adt1_sheet'] },
-  { id: 'aoc4', label: 'AOC-4 documents', docs: ['directors_report', 'bm_attendance', 'aoc4_sheet'] },
+  { id: 'aoc4', label: 'AOC-4 documents', docs: ['directors_report', 'aoc2', 'bm_attendance', 'aoc4_sheet'] },
   { id: 'mgt', label: 'MGT-7 / MGT-7A documents', docs: ['list_shareholders', 'list_directors', 'agm_attendance', 'bm_attendance', 'return_sheet'] },
   { id: 'disclosures', label: 'MBP-1 / Director interests', docs: ['mbp1', 'interest_list'] },
 ];
@@ -38,6 +39,8 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
   const [busy, setBusy] = useState('');
   const [shown, setShown] = useState('');
   const [editing, setEditing] = useState(false);
+  const [asking, setAsking] = useState(null);          // which related party transaction is being asked about
+  const asked = useRef(false);
   const editor = useRef(null);
   const seq = useRef(0);
 
@@ -66,6 +69,12 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
     }, 400);
     return () => clearTimeout(id);
   }, [form, tab, appointing, annual]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // on reaching the AOC-4 papers, ask about each related party transaction not yet answered
+  useEffect(() => {
+    const first = (form.related || []).findIndex((r) => r.answered === false);
+    if (tab === 'aoc4' && first >= 0 && !asked.current) { asked.current = true; setAsking(first); }
+  }, [tab, form.related]);
 
   const name = (d) => d.title.replace(/^\d+\.\s*/, '');
   const current = docs.find((d) => d.key === shown) || docs[0];
@@ -132,6 +141,7 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
           if (changed) onTouch();
         }} options={options} onOptions={setOptions}
           actions={<>
+            <button type="button" className={s.primary} style={{ background: '#16a34a' }} onClick={() => { setEditing(false); toast.success('Your changes are saved.'); }}><Check className="w-3.5 h-3.5" />Save and continue</button>
             <button type="button" className={s.btn} onClick={() => print(docs)}><Printer className="w-3.5 h-3.5" />Print all</button>
             <button type="button" className={s.btn} disabled={!!busy} onClick={() => exportAs('pdf', docs)}><FileText className="w-3.5 h-3.5" />PDF</button>
             <button type="button" className={s.primary} style={{ background: NAVY }} disabled={!!busy} onClick={() => exportAs('docx', docs)}><FileText className="w-3.5 h-3.5" />Word</button>
@@ -143,6 +153,10 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
   return (
     <div className="space-y-2">
       {popup}
+      {asking !== null && (
+        <RelatedPopup rows={form.related || []} start={asking} approval={form.related_approval} isDark={isDark}
+          onSave={(related) => { onTouch(); setForm((f) => ({ ...f, related })); }} onClose={() => setAsking(null)} />
+      )}
       <div className={`flex flex-wrap gap-1 border p-1.5 ${s.card}`} role="tablist" aria-label="Forms">
         {TABS.map((t) => (
           <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { setTab(t.id); setShown(''); setDocs([]); }}
@@ -193,7 +207,7 @@ export default function DocumentsStep({ company, companies, form, setForm, catal
           {missing.length > 0 && note(`Still needed: ${missing.join('; ')}.`)}
           {warnings.map((w) => <React.Fragment key={w}>{note(w)}</React.Fragment>)}
           <SidePanel tab={tab} form={form} setForm={(f) => { onTouch(); setForm(f); }} company={company} companies={companies} annual={annual} small={small} setKind={setKind}
-            appointing={appointing} setAppointing={setAppointing} onChecks={() => setChecks(true)} isDark={isDark} />
+            appointing={appointing} setAppointing={setAppointing} onChecks={() => setChecks(true)} onAsk={setAsking} isDark={isDark} />
         </div>
       </div>
     </div>

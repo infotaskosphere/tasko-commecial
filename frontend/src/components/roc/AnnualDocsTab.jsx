@@ -15,9 +15,9 @@ import ProofPopup from './pvt/ProofPopup';
 import useRocDraft, { DraftNote } from './useRocDraft';
 
 export const AUDITOR = { name: '', title: 'CHARTERED ACCOUNTANT', mem_no: '', address: '', proceedings: '' };
-export const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '' };
+export const FIGURES = { revenue: '', other_income: '', total_expenses: '', prior_period: '', exceptional: '', current_tax: '', deferred_tax: '', earlier_tax: '' };
 export const FIGURE_LABELS = [['revenue', 'Revenue from operations'], ['other_income', 'Other income'], ['total_expenses', 'Total expenses'],
-  ['prior_period', 'Prior period expense'], ['exceptional', 'Exceptional items'], ['current_tax', 'Current tax'], ['deferred_tax', 'Deferred tax']];
+  ['prior_period', 'Prior period expense'], ['exceptional', 'Exceptional items'], ['current_tax', 'Current tax'], ['deferred_tax', 'Deferred tax'], ['earlier_tax', 'Tax of earlier years']];
 
 /** The year that has just ended: FY 2025-26 from April 2026 to March 2027. */
 export const lastFyStart = () => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() - 1 : d.getFullYear() - 2; };
@@ -31,12 +31,27 @@ export const emptyForm = (entity) => ({
 // Kept outside the component so moving to another tab and back loses nothing.
 const DRAFTS = {};
 
-export const errMsg = (e, fallback) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fallback);
+// What actually went wrong, in words: the server's own message, the box it refused, or why nothing came back.
+export const errMsg = (e, fallback) => {
+  const detail = e?.response?.data?.detail;
+  if (typeof detail === 'string') return detail;
+  const what = fallback.replace(/ Please try again\.$/, '');
+  if (Array.isArray(detail) && detail.length) {
+    const d = detail[0];
+    return `${what} Reason: ${(d.loc || []).filter((x) => x !== 'body').join(' → ')}: ${d.msg}`;
+  }
+  const code = e?.response?.status;
+  if (code) return `${what} Reason: the server answered with error ${code}${code >= 502 ? ' (it may be restarting; try again in a minute)' : ''}.`;
+  if (e?.code === 'ECONNABORTED') return `${what} Reason: the server took too long to answer.`;
+  if (e?.request) return `${what} Reason: the server could not be reached. Check your internet connection.`;
+  return e?.message ? `${what} Reason: ${e.message}` : fallback;
+};
 export async function blobError(e, fallback) {
   const d = e?.response?.data;
   if (d instanceof Blob) {
-    try { const j = JSON.parse(await d.text()); if (typeof j.detail === 'string') return j.detail; } catch { /* not JSON */ }
-    return fallback;
+    let data = {};
+    try { data = JSON.parse(await d.text()); } catch { /* not JSON */ }
+    return errMsg({ response: { ...e.response, data } }, fallback);
   }
   return errMsg(e, fallback);
 }

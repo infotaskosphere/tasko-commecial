@@ -178,3 +178,58 @@ def test_the_reading_runs_in_its_own_process_and_reports_progress():
     result = rr._in_own_process(job, {"pdfs": [("audit", out.getvalue())], "master": {}, "holders": []})
     assert result["files"] == {"audit": {"pages": 1, "scanned": 0, "turned": 0}}
     assert job["progress"] == "Checking the figures"
+
+
+def test_words_in_a_figure_box_do_not_break_the_save():
+    from backend import roc_reader_review as review_of
+
+    review = {"unit": 100000, "figures": [{"key": "revenue", "label": "Revenue from operations", "current": None}],
+              "balance": [], "doubts": []}
+    typed = {"row:revenue": "Rupees in lakhs"}
+    assert review_of.figure_inputs(review, typed) == {}
+    assert review_of.bad_figures(review, typed) == ["Revenue from operations"]
+    assert review_of.figure_inputs(review, {"row:revenue": "Rs. 12.50"}) == {"revenue": "1250000"}
+    assert review_of.to_number("(3,000)") == -3000 and review_of.to_number("NIL") == 0
+
+
+def test_accounts_in_lakhs_and_other_units_become_full_rupees():
+    from backend import roc_reader_parse as parse
+    from backend import roc_reader_review as review_of
+
+    assert review_of.in_rupees("1.1", 100000) == "110000"
+    assert review_of.in_rupees(-2.345, 1000) == "-2345"
+    assert review_of.in_rupees("", 100) == ""
+    for heading, unit in (("(Rupees in Lakhs)", 100000), ("Rs. in Lacs", 100000), ("(₹ in hundreds)", 100),
+                          ("Amount in Thousands", 1000), ("(₹ in '000)", 1000), ("Rs. in 00", 100),
+                          ("(Amount in ₹)", 1)):
+        assert parse.parse_financials([page(heading)])["unit"] == unit, heading
+    review = {"unit": 1, "unit_name": "Rupees"}
+    assert review_of.with_unit(review, "Lakhs")["unit"] == 100000
+    assert review_of.with_unit(review, "nonsense") is review
+
+
+def test_a_loss_after_tax_of_earlier_years_and_lost_decimal_points():
+    fin = parse.parse_financials([page(
+        "Balance sheet as at 31 March 2026", "(Rupees in lakhs)", "31 March 2026 31 March 2025",
+        "Share capital 2 5.00 5.00", "Surplus 3 21.40 | 20.15", "Deferred tax assets (net) 9 2.10 _ 1.90",
+        "Cash and bank balances 12 325 4.60"), page(
+        "Statement of profit and loss", "31 March 2026 31 March 2025", "Revenue from operations 14 250.75 240.10 .",
+        "Total expenses 240.75 228.00", "Profit before tax 10.00 12.10", "ws Current tax 4.00 -",
+        "Deferred tax (credit) (0.50) (1.20)", "(Excess) / short provision for tax relating to prior years 7.25 -",
+        "Profit for the year (0.75) 13.30", number=2)])
+    now = {k: r["current"].value for k, r in fin["rows"].items()}
+    assert now["revenue"] == 250.75
+    assert (now["cash"], now["reserves"], now["deferred_tax_asset"]) == (3.25, 21.4, 2.1)
+    assert (now["current_tax"], now["earlier_tax"], now["profit_after_tax"]) == (4.0, 7.25, -0.75)
+    assert not [p for p in parse.check_financials(fin) if p["key"].startswith("profit")]
+
+
+def test_related_party_transactions_are_read_from_the_note():
+    found = parse.parse_related_parties([page(
+        "Name of Related party Relationship", "Asha Sample Director", "Ravi Sample Relative of Director",
+        "Nature of Transaction Related Party 31 March 2026 31 March 2025", "Transactions during the year:",
+        "Rent paid", "Asha Sample 1.20 1.20", "Sale of services", "Ravi Sample - 2.00",
+        "Borrowing taken during the year", "Ravi Sample 3.10 4.00", "Outstanding balance as at year-end:",
+        "Asha Sample 8.00 8.50")])
+    assert [(r["party"], r["nature"], r["amount"]) for r in found] == [
+        ("Asha Sample", "Rent paid", 1.2), ("Ravi Sample", "Borrowing taken during the year", 3.1)]

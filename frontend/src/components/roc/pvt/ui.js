@@ -23,3 +23,9 @@ export const money = (v) => {
 
 // inputs inside a table row: the app's own field height is too tall for a list this long
 export const ROW_INPUT = { height: 28, minHeight: 28, boxShadow: 'none' };
+
+// a figure as a person types it: commas, Rs., ₹, brackets for a loss, a dash or NIL for nothing
+export const isFigure = (v) => {
+  const x = String(v ?? '').replace(/rs\.?|inr|₹|\/-|,|\s/gi, '');
+  return x === '' || /^(-|–|—|nil)$/i.test(x) || /^(\(\d+(\.\d+)?\)|-?(\d+(\.\d*)?|\.\d+))$/.test(x);
+};

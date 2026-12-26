@@ -34,7 +34,7 @@ export default function ProofPopup({ findings, action, onFix, onContinue, isDark
               </div>
             ) : null;
           })}
-          <p className={`text-[11px] ${s.muted}`}>{blocked ? `Correct the red points first; ${action} opens once they are cleared. ` : ''}This compares your details and pages. It does not check grammar or give a legal opinion.</p>
+          <p className={`text-[11px] ${s.muted}`}>{blocked ? `Correct the points listed under “To correct” first; ${action} opens once they are cleared. ` : ''}This compares your details and pages. It does not check grammar or give a legal opinion.</p>
         </div>
         <div className={`flex justify-end gap-2 p-2 border-t ${s.line}`}>
           {!blocked && <button type="button" className={s.btn} onClick={onContinue}>{action === 'printing' ? 'Print anyway' : 'Download anyway'}</button>}
