@@ -153,3 +153,28 @@ def test_shareholder_address_is_split_from_the_name():
     from backend.roc_reader import _name_and_address
     assert _name_and_address("Asha Sample R/O- 1 Sample Road,\nSurat") == ("Asha Sample", "1 Sample Road, Surat")
     assert _name_and_address("Asha Sample") == ("Asha Sample", "")
+
+
+def test_the_same_file_in_two_boxes_is_read_once(monkeypatch):
+    from backend import roc_reader as rr
+    seen = {}
+    monkeypatch.setattr(rr, "_in_own_process", lambda job, work: seen.update(work) or {})
+    rr._read({}, {"audit": ("a.pdf", b"one"), "financials": ("b.pdf", b"one"), "certificate": ("c.pdf", b"two")})
+    assert [k for k, _ in seen["pdfs"]] == ["certificate", "audit"]
+
+
+def test_the_reading_runs_in_its_own_process_and_reports_progress():
+    import io
+    import pdfplumber  # noqa: F401  (the worker needs it)
+    from reportlab.pdfgen import canvas
+    from backend import roc_reader as rr
+    out = io.BytesIO()
+    page = canvas.Canvas(out)
+    for i, line in enumerate(["INDEPENDENT AUDITOR'S REPORT", "To the Members of SAMPLE TRADERS PRIVATE LIMITED",
+                              "Report on the audit of the financial statements for the year ended 31st March 2026"]):
+        page.drawString(40, 780 - 20 * i, line)
+    page.save()
+    job = {}
+    result = rr._in_own_process(job, {"pdfs": [("audit", out.getvalue())], "master": {}, "holders": []})
+    assert result["files"] == {"audit": {"pages": 1, "scanned": 0, "turned": 0}}
+    assert job["progress"] == "Checking the figures"

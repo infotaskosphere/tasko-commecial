@@ -10,7 +10,14 @@ from __future__ import annotations
 
 import re
 import asyncio
+import hashlib
 import logging
+import os
+import pickle
+import subprocess
+import sys
+import tempfile
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -18,7 +25,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from backend import roc_reader_parse as parse
 from backend import roc_reader_review as review_of
 from backend import roc_sphere
 from backend.dependencies import check_module_permission
@@ -32,6 +38,8 @@ EDIT = check_module_permission("roc_sphere", "edit")
 MAX_FILE = 25 * 1024 * 1024
 KEEP_SECONDS = 3600
 MAX_JOBS = 12
+READ_LIMIT = 20 * 60                           # a reading that takes longer than this is stopped
+WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "roc_reader_worker.py")
 JOBS: Dict[str, Dict[str, Any]] = {}
 _ONE_AT_A_TIME = asyncio.Semaphore(1)          # OCR uses a whole processor core
 _RUNNING: set = set()
@@ -86,8 +94,7 @@ def _shareholder_rows(name: str, raw: bytes) -> List[Dict[str, Any]]:
 
 
 def _read(job: Dict[str, Any], uploads: Dict[str, tuple]) -> Dict[str, Any]:
-    """The slow part, run on a worker thread."""
-    files: Dict[str, Dict[str, Any]] = {}
+    """The slow part, waited for on a worker thread. The PDFs are read in a process of their own."""
     master: Dict[str, Any] = {}
     holders: List[Dict[str, Any]] = []
     if "master" in uploads:
@@ -95,19 +102,40 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple]) -> Dict[str, Any]:
         master = roc_sphere.extract_mca_master_data(name, raw)
     if "shareholders" in uploads:
         holders = _shareholder_rows(*uploads["shareholders"])
+    pdfs = []
     for kind in ("certificate", "audit", "financials"):
-        if kind not in uploads:
-            continue
-        name, raw = uploads[kind]
-        job["progress"] = f"Reading the {review_of.FILE_LABELS[kind].lower()}"
-        pages = parse.read_pdf(raw, lambda n, total, k=kind: job.update(
-            progress=f"Reading the {review_of.FILE_LABELS[k].lower()}: page {n} of {total}"))
-        files[kind] = {"raw": raw, "pages": pages}
-    job["progress"] = "Checking the figures"
-    result = review_of.build_review(files, master, holders)
-    result["files"] = {kind: {"pages": len(f["pages"]), "scanned": sum(p.scanned for p in f["pages"]),
-                              "turned": sum(bool(p.turned) for p in f["pages"])} for kind, f in files.items()}
-    return result
+        # the same file in two boxes is read once
+        if kind in uploads and all(uploads[kind][1] != raw for _, raw in pdfs):
+            pdfs.append((kind, uploads[kind][1]))
+    return _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders})
+
+
+def _in_own_process(job: Dict[str, Any], work: Dict[str, Any]) -> Dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="roc-read-") as folder:          # removed with the files afterwards
+        with open(os.path.join(folder, "in.pkl"), "wb") as fh:
+            pickle.dump(work, fh)
+        errors = os.path.join(folder, "errors.txt")
+        with open(errors, "wb") as log:
+            # one thread for each page: more only fight each other inside a container
+            child = subprocess.Popen([sys.executable, WORKER, folder], stdout=subprocess.PIPE, stderr=log,
+                                     text=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+            stop = threading.Timer(READ_LIMIT, child.kill)
+            stop.start()
+            try:
+                for line in child.stdout:
+                    if line.startswith("PROGRESS "):
+                        job["progress"] = line[9:].strip()
+                code = child.wait()
+            finally:
+                stop.cancel()
+                if child.poll() is None:
+                    child.kill()
+        if code != 0:
+            with open(errors, "rb") as fh:
+                tail = fh.read()[-2000:].decode("utf-8", "replace")
+            raise RuntimeError(f"reading stopped with code {code}: {tail}")
+        with open(os.path.join(folder, "out.pkl"), "rb") as fh:               # written by our own worker
+            return pickle.load(fh)
 
 
 async def _run(job_id: str, uploads: Dict[str, tuple]) -> None:
@@ -148,9 +176,14 @@ async def start(company_id: str,
     if "master" not in uploads and "audit" not in uploads:
         raise HTTPException(400, "Choose at least the master data or the audit report.")
     _forget_old()
+    # sending the same files again (after a slow connection) joins the reading already under way
+    same = hashlib.sha256(b"".join(f"{k}:{hashlib.sha256(raw).hexdigest()};".encode() for k, (_, raw) in sorted(uploads.items()))).hexdigest()
+    for job_id, job in JOBS.items():
+        if (job["user"], job["company"], job.get("same")) == (user.id, company_id, same) and job["status"] != "failed":
+            return {"job_id": job_id}
     job_id = uuid.uuid4().hex
     JOBS[job_id] = {"at": time.time(), "user": user.id, "company": company_id, "status": "reading",
-                    "progress": "Waiting to start"}
+                    "progress": "Waiting to start", "same": same}
     task = asyncio.create_task(_run(job_id, uploads))
     _RUNNING.add(task)
     task.add_done_callback(_RUNNING.discard)

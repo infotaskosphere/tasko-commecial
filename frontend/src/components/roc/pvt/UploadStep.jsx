@@ -6,8 +6,8 @@ import { NAVY, styles } from './ui';
 export const SLOTS = [
   { key: 'master', title: 'MCA master data', tag: 'Needed', accept: '.pdf,.xlsx,.xlsm', hint: 'PDF or Excel' },
   { key: 'certificate', title: 'Certificate of incorporation', tag: 'Recommended', accept: '.pdf', hint: 'PDF' },
-  { key: 'audit', title: 'Independent audit report', tag: 'Needed', accept: '.pdf', hint: 'PDF, typed or scanned' },
-  { key: 'financials', title: 'Financial statements', tag: 'If separate', accept: '.pdf', hint: 'PDF' },
+  { key: 'audit', title: 'Independent audit report', tag: 'Needed', accept: '.pdf', hint: 'Financials in the same file? Upload it here only' },
+  { key: 'financials', title: 'Financial statements', tag: 'Only if a separate file', accept: '.pdf', hint: 'PDF' },
   { key: 'shareholders', title: 'List of shareholders', tag: 'Optional', accept: '.docx,.xlsx,.xlsm', hint: 'Word or Excel' },
 ];
 
@@ -63,7 +63,7 @@ export default function UploadStep({ files, onFile, onRead, onByHand, reading, p
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <p className={`text-[11.5px] ${s.muted}`}>The files are read, then discarded. Only the details you approve are saved.</p>
         <div className="flex flex-wrap items-center gap-2">
-          {reading && <span className={`inline-flex items-center gap-1.5 text-[12px] ${s.muted}`} role="status"><Loader2 className="w-4 h-4 animate-spin" />{progress || 'Reading…'} A scanned report takes about a minute.</span>}
+          {reading && <span className={`inline-flex items-center gap-1.5 text-[12px] ${s.muted}`} role="status"><Loader2 className="w-4 h-4 animate-spin" />{progress || 'Reading…'} A long scanned report can take several minutes.</span>}
           <button type="button" className={s.btn} disabled={disabled || reading} onClick={onByHand}>Fill by hand instead</button>
           <button type="button" className={s.primary} style={{ background: NAVY }} disabled={disabled || reading || !ready} onClick={onRead}>Read documents<ArrowRight className="w-3.5 h-3.5" /></button>
         </div>

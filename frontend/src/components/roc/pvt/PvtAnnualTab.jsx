@@ -79,10 +79,22 @@ export default function PvtAnnualTab({ companies, onReload, onSync, syncing, isD
     setReading(true); setError(''); setProgress('Sending the files…');
     try {
       const { data: job } = await upload(`${READER}/companies/${companyId}/jobs`, data, { timeout: 180000, _silent: true });
+      let missed = 0;
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
         if (n !== poll.current) return;
-        const { data: now } = await api.get(`${READER}/jobs/${job.job_id}`, { _silent: true });
+        let now;
+        try {
+          ({ data: now } = await api.get(`${READER}/jobs/${job.job_id}`, { _silent: true }));
+          missed = 0;
+        } catch (e) {
+          // one slow answer must not lose a long reading; a refusal (expired, signed out) still ends it
+          const code = e?.response?.status;
+          if ((code >= 400 && code < 500) || (missed += 1) >= 20) throw e;
+          if (n !== poll.current) return;
+          setProgress('The connection is slow. Still reading…');
+          continue;
+        }
         if (n !== poll.current) return;
         if (now.status === 'failed') throw Object.assign(new Error(), { response: { data: { detail: now.error } } });
         if (now.status === 'done') {
