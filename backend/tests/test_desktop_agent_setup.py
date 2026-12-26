@@ -216,3 +216,38 @@ def test_power_alert_text_and_recipients(env, monkeypatch):
     assert "RECEPTION-PC (Riya Shah) was turned on at 09:12 AM, Tue 22 Dec 2026" in msgs[0]["message"]
     assert msgs[0]["to"] == "919825012345@s.whatsapp.net" and msgs[0]["sessionId"] == "sess-1"
     assert mails[0][1] == "RECEPTION-PC was turned on"
+
+
+def test_latest_agent_matches_the_agent_in_the_repository():
+    import json
+    from pathlib import Path
+    from backend import desktop_agent_setup as setup
+    package = Path(__file__).resolve().parents[2] / "dsc-agent" / "package.json"
+    assert setup.LATEST_AGENT == json.loads(package.read_text())["version"]
+
+
+def test_only_a_switched_on_computer_with_an_older_agent_asks_for_the_update(monkeypatch):
+    import asyncio
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from backend import dependencies, desktop_agent_setup as setup
+    now = setup.pairing._now()
+
+    def agents(*rows):
+        class Found:
+            async def to_list(self, n):
+                return [r for r in rows if r["last_heartbeat"] >= self.since]
+
+        class Agents:
+            def find(self, query, *_):
+                found = Found()
+                found.since = query["last_heartbeat"]["$gte"]
+                return found
+        monkeypatch.setattr(dependencies, "db", SimpleNamespace(desktop_agents=Agents()))
+        return asyncio.run(setup._outdated("u1"))
+
+    on, off = now.isoformat(), (now - timedelta(hours=2)).isoformat()
+    assert agents({"machine_name": "PC1", "agent_version": "4.7.0", "last_heartbeat": on}) == {
+        "machine_name": "PC1", "version": "4.7.0", "latest": setup.LATEST_AGENT}
+    assert agents({"machine_name": "PC1", "agent_version": setup.LATEST_AGENT, "last_heartbeat": on}) is None
+    assert agents({"machine_name": "PC1", "agent_version": "4.7.0", "last_heartbeat": off}) is None

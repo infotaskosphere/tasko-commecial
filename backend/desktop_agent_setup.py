@@ -40,6 +40,8 @@ SETTINGS = "desktop_agent_settings"          # one document per company: {compan
 SEEN_FOR_GATE = timedelta(minutes=10)
 # One install gives everything: the OneNexa software, with the desktop agent built in (onenexa_Offline-Software).
 DOWNLOAD_URL = "https://github.com/infotaskosphere/onenexa_Offline-Software/releases/latest/download/OneNexaSetup.exe"
+# The agent inside that installer. A test keeps this equal to dsc-agent/package.json.
+LATEST_AGENT = "4.8.0"
 
 
 def _role_value(user: Any) -> str:
@@ -215,6 +217,27 @@ async def _settings(company_id: str) -> Dict[str, Any]:
     return {"required": doc.get("required", True) is not False, "exempt_user_ids": list(doc.get("exempt_user_ids") or [])}
 
 
+def _numbers(version: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in (str(version).split(".") + ["0", "0"])[:3])
+
+
+async def _outdated(user_id: str) -> Optional[dict]:
+    """This person's computer that is switched on now and runs an older agent, if any."""
+    from backend.dependencies import db
+    since = (pairing._now() - timedelta(minutes=10)).isoformat()
+    try:
+        rows = await db.desktop_agents.find({"user_id": user_id, "last_heartbeat": {"$gte": since}},
+                                            {"_id": 0, "machine_name": 1, "agent_version": 1, "platform": 1}).to_list(10)
+    except Exception:
+        logger.warning("desktop gate: could not read the agent versions", exc_info=True)
+        return None
+    for row in rows:
+        version = row.get("agent_version") or ""
+        if version and row.get("platform", "win32") == "win32" and _numbers(version) < _numbers(LATEST_AGENT):
+            return {"machine_name": row.get("machine_name") or "Your computer", "version": version, "latest": LATEST_AGENT}
+    return None
+
+
 @router.get("/gate")
 async def gate(request: Request, current_user: User = Depends(get_current_user)):
     """Must this person set up the desktop app before using the web app, and have they?"""
@@ -229,7 +252,7 @@ async def gate(request: Request, current_user: User = Depends(get_current_user))
         {"_id": 0, "machine_name": 1})
     required = s["required"] and not exempt and not is_platform_owner(current_user)
     return {"required": required, "connected": bool(device), "machine_name": (device or {}).get("machine_name"),
-            "exempt": exempt, "download_url": DOWNLOAD_URL}
+            "exempt": exempt, "download_url": DOWNLOAD_URL, "update": await _outdated(str(current_user.id))}
 
 
 class GateSettingsIn(BaseModel):
