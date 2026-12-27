@@ -9,7 +9,7 @@ helpers directly — go through this module.
 Selection:
     AI_PROVIDER=gemini  -> Gemini vision (single + multipage)
     AI_PROVIDER=groq    -> Groq vision via groq_batch_processor
-    (unset)             -> auto: prefer Gemini if GEMINI_API_KEY is set,
+    (unset)             -> auto: prefer Gemini if a Gemini key is set (see gemini_reader),
                           else Groq.
 
 Public API:
@@ -35,6 +35,7 @@ from typing import Callable, List, Optional, Tuple
 from fastapi import HTTPException
 
 from backend.ai import groq_batch_processor as _groq
+from backend.gemini_reader import gemini_key, read_images
 
 logger = logging.getLogger("ai_provider")
 
@@ -46,91 +47,19 @@ def get_provider() -> str:
         return "gemini"
     if p == "groq":
         return "groq"
-    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+    if gemini_key():
         return "gemini"
     return "groq"
 
 
-def _gemini_key() -> str:
-    return (os.environ.get("GEMINI_API_KEY")
-            or os.environ.get("GOOGLE_API_KEY")
-            or os.environ.get("GOOGLE_AI_STUDIO_API_KEY")
-            or "").strip()
-
-
-def _gemini_model() -> str:
-    return (os.environ.get("GEMINI_VISION_MODEL") or "gemini-2.5-flash").strip()
-
-
-# ─── Gemini vision (lazy import of httpx) ─────────────────────────────────────
+# ─── Gemini vision ────────────────────────────────────────────────────────────
 async def _gemini_vision_single(image_b64: str, mime_type: str, prompt: str) -> str:
-    import httpx
-    key = _gemini_key()
-    if not key:
-        raise HTTPException(status_code=500,
-                            detail="GEMINI_API_KEY is not configured on the server.")
-    url = (f"https://generativelanguage.googleapis.com/v1beta/"
-           f"models/{_gemini_model()}:generateContent")
-    body = {
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"text": prompt},
-                {"inline_data": {"mime_type": mime_type, "data": image_b64}},
-            ],
-        }],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048},
-    }
-    async with httpx.AsyncClient(timeout=90) as client:
-        resp = await client.post(url, params={"key": key},
-                                 headers={"Content-Type": "application/json"},
-                                 json=body)
-    if resp.status_code == 429:
-        raise HTTPException(status_code=429,
-                            detail="Gemini quota exceeded. Please wait a moment and try again.")
-    if resp.status_code != 200:
-        raise HTTPException(status_code=422,
-                            detail=f"Gemini API error {resp.status_code}: {resp.text[:300]}")
-    data = resp.json()
-    try:
-        parts = data["candidates"][0]["content"]["parts"]
-        return "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-    except (KeyError, IndexError, TypeError):
-        raise HTTPException(status_code=422, detail="Gemini returned an empty response.")
+    return await read_images([(image_b64, mime_type)], prompt)
 
 
 async def _gemini_vision_multipage(page_images_b64: List[Tuple[str, str]],
                                    prompt: str) -> str:
-    import httpx
-    key = _gemini_key()
-    if not key:
-        raise HTTPException(status_code=500,
-                            detail="GEMINI_API_KEY is not configured on the server.")
-    url = (f"https://generativelanguage.googleapis.com/v1beta/"
-           f"models/{_gemini_model()}:generateContent")
-    parts: list = [{"text": prompt}]
-    for img_b64, mime in page_images_b64:
-        parts.append({"inline_data": {"mime_type": mime, "data": img_b64}})
-    body = {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048},
-    }
-    async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(url, params={"key": key},
-                                 headers={"Content-Type": "application/json"},
-                                 json=body)
-    if resp.status_code == 429:
-        raise HTTPException(status_code=429,
-                            detail="Gemini quota exceeded. Please wait a moment and try again.")
-    if resp.status_code != 200:
-        raise HTTPException(status_code=422,
-                            detail=f"Gemini API error {resp.status_code}: {resp.text[:300]}")
-    data = resp.json()
-    try:
-        rparts = data["candidates"][0]["content"]["parts"]
-        return "".join(p.get("text", "") for p in rparts if isinstance(p, dict))
-    except (KeyError, IndexError, TypeError):
-        raise HTTPException(status_code=422, detail="Gemini returned an empty response.")
+    return await read_images(page_images_b64, prompt)
 
 
 # ─── Public provider-agnostic API ─────────────────────────────────────────────
@@ -140,7 +69,8 @@ _FALLBACK_STATUS = {400, 402, 408, 413, 422, 429, 500, 502, 503, 504}
 
 def _should_fallback(err: Exception) -> bool:
     """Fallback for any HTTP error worth retrying, or any non-HTTP transport error."""
-    if not os.environ.get("GROQ_API_KEY"):
+    # Groq stands in only when someone has named a vision model for it: its old default is gone
+    if not (os.environ.get("GROQ_API_KEY") and os.environ.get("GROQ_VISION_MODEL")):
         return False
     if isinstance(err, HTTPException):
         return err.status_code in _FALLBACK_STATUS

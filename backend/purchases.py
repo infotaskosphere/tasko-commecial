@@ -30,6 +30,7 @@ from backend.models import User
 # of duplicating the Groq integration.
 from backend.ai_document_reader import _groq_vision, _groq_vision_multipage
 from backend.upload_limits import read_upload
+from backend.gemini_reader import MODEL, gemini_key as find_gemini_key
 
 router = APIRouter(tags=["Purchases"])
 
@@ -206,16 +207,14 @@ async def _extract_text_from_upload(contents: bytes, filename: str) -> str:
 
 
 async def _ai_extract_fields(text_content: str) -> dict:
-    import os as _os
-
-    gemini_key = _os.environ.get("GEMINI_API_KEY", "")
+    gemini_key = find_gemini_key()
     if not gemini_key:
         return {}
     try:
         import google.generativeai as genai
 
         genai.configure(api_key=gemini_key)
-        model = genai.GenerativeModel("gemini-2.0-flash")
+        model = genai.GenerativeModel(MODEL)
         prompt = (
             "You are reading a purchase/vendor invoice. Extract these fields as STRICT JSON only, "
             "no markdown fences, no explanation:\n"

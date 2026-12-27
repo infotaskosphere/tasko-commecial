@@ -22,7 +22,6 @@ Adds, on top of what "Employee Interviews" already did:
 """
 
 import io
-import os
 import re
 import uuid
 import logging
@@ -36,6 +35,7 @@ from bson import ObjectId
 from backend.dependencies import db, get_current_user, create_audit_log, _get_perm
 from backend.governance_core import has_action_access
 from backend.upload_limits import read_upload
+from backend.gemini_reader import MODEL, gemini_key as find_gemini_key, read_images
 
 router = APIRouter(prefix="/recruitment", tags=["Recruitment"])
 logger = logging.getLogger(__name__)
@@ -543,84 +543,37 @@ def _heuristic_fields(text: str) -> dict:
     return out
 
 
-async def _groq_vision_structured_resume(page_images_b64: list, filename: str) -> dict:
-    """Use Groq vision to directly extract structured candidate fields from
-    scanned PDF page images. Returns a dict of extracted fields.
+_SCANNED_RESUME_PROMPT = (
+    "You are an expert HR assistant. Analyze this resume image and extract candidate details.\n"
+    "Respond with ONLY valid JSON (no markdown, no code fences, no explanation) using these exact keys:\n"
+    '{"full_name":"","email":"","phone":"","position":"","department":"",'
+    '"experience_years":0,"current_company":"","skills":[],"education":""}\n\n'
+    "Rules:\n"
+    "- full_name: the person's full name (usually the largest text at top)\n"
+    "- email: email address\n"
+    "- phone: phone number with country code if present\n"
+    "- position: most recent or primary job title / role sought\n"
+    "- department: one of Sales, IT, HR, Accounts, Legal, Marketing, Operations, GST, TDS, ROC, TM, Other\n"
+    "- experience_years: total years as a number (0 if fresher)\n"
+    "- current_company: most recent or primary company name\n"
+    "- skills: array of skill keywords (max 15)\n"
+    "- education: highest or most relevant degree\n"
+    "- Leave blank/0/[] if genuinely not found. Never invent data.\n"
+)
 
-    This is more reliable than transcribing text first then parsing with
-    heuristics, because the vision model can understand layout and context."""
-    import httpx
+
+async def _vision_structured_resume(page_images_b64: list, filename: str) -> dict:
+    """Candidate fields read straight from the page images of a scanned résumé.
+
+    Reading the layout is more reliable than transcribing first and guessing from the text."""
     import json
 
-    groq_key = os.environ.get("GROQ_API_KEY", "")
-    if not groq_key:
-        logger.warning(
-            "GROQ_API_KEY not set — cannot extract structured data from scanned PDF."
-        )
-        return {}
-
-    content = []
-    for img_b64 in page_images_b64:
-        content.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
-            }
-        )
-    content.append(
-        {
-            "type": "text",
-            "text": (
-                "You are an expert HR assistant. Analyze this resume image and extract candidate details.\n"
-                "Respond with ONLY valid JSON (no markdown, no code fences, no explanation) using these exact keys:\n"
-                '{"full_name":"","email":"","phone":"","position":"","department":"",'
-                '"experience_years":0,"current_company":"","skills":[],"education":""}\n\n'
-                "Rules:\n"
-                "- full_name: the person's full name (usually the largest text at top)\n"
-                "- email: email address\n"
-                "- phone: phone number with country code if present\n"
-                "- position: most recent or primary job title / role sought\n"
-                "- department: one of Sales, IT, HR, Accounts, Legal, Marketing, Operations, GST, TDS, ROC, TM, Other\n"
-                "- experience_years: total years as a number (0 if fresher)\n"
-                "- current_company: most recent or primary company name\n"
-                "- skills: array of skill keywords (max 15)\n"
-                "- education: highest or most relevant degree\n"
-                "- Leave blank/0/[] if genuinely not found. Never invent data.\n"
-            ),
-        }
-    )
-
-    payload = {
-        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-        "messages": [{"role": "user", "content": content}],
-        "max_tokens": 2000,
-    }
-
     try:
-        async with httpx.AsyncClient(timeout=90) as client:
-            resp = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {groq_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-        if resp.status_code == 429:
-            logger.warning("Groq quota exceeded during structured resume extraction.")
-            return {}
-        if resp.status_code != 200:
-            logger.warning(
-                f"Groq API error {resp.status_code} during structured resume extraction."
-            )
-            return {}
-
-        raw = resp.json()["choices"][0]["message"]["content"]
-        # Clean markdown code fences if present
+        raw = await read_images([(img, "image/jpeg") for img in page_images_b64], _SCANNED_RESUME_PROMPT)
         raw = re.sub(r"^```(json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
         return json.loads(raw)
     except Exception as e:
-        logger.warning(f"Groq vision structured extraction failed: {e}")
+        logger.warning(f"Structured reading of a scanned resume failed: {e}")
         return {}
 
 
@@ -628,7 +581,7 @@ async def _extract_resume_text(contents: bytes, filename: str) -> str:
     """Extract text from PDF/DOCX/TXT resume with table support.
 
     Text-based PDFs → Gemini (same pattern as ai_document_reader.py).
-    Scanned/image PDFs → Groq vision (up to 4 pages).
+    Scanned/image PDFs → Gemini vision (up to 4 pages).
     DOCX / TXT → parsed locally.
     """
     import base64
@@ -659,10 +612,10 @@ async def _extract_resume_text(contents: bytes, filename: str) -> str:
             try:
                 import google.generativeai as genai
 
-                gemini_key = os.environ.get("GEMINI_API_KEY", "")
+                gemini_key = find_gemini_key()
                 if gemini_key:
                     genai.configure(api_key=gemini_key)
-                    model = genai.GenerativeModel("gemini-2.0-flash")
+                    model = genai.GenerativeModel(MODEL)
                     prompt = (
                         "Below is raw text extracted from a resume PDF. "
                         "Return only the cleaned, fully transcribed resume text preserving all sections, "
@@ -679,20 +632,11 @@ async def _extract_resume_text(contents: bytes, filename: str) -> str:
                 )
             return text  # fall back to raw pdfplumber text
 
-        # Scanned PDF (no text layer) — render pages as images → Groq vision
+        # Scanned PDF (no text layer) — render pages as images → Gemini vision
         try:
-            import httpx
-
-            groq_key = os.environ.get("GROQ_API_KEY", "")
-            if not groq_key:
-                raise HTTPException(
-                    status_code=500,
-                    detail="GROQ_API_KEY is not configured on the server.",
-                )
-
             page_images_b64 = []
             with pdfplumber.open(io.BytesIO(contents)) as pdf:
-                for page in pdf.pages[:4]:  # max 4 pages for Groq
+                for page in pdf.pages[:4]:  # the first 4 pages
                     pil_img = page.to_image(resolution=150).original
                     if pil_img.mode not in ("RGB", "L"):
                         pil_img = pil_img.convert("RGB")
@@ -705,46 +649,10 @@ async def _extract_resume_text(contents: bytes, filename: str) -> str:
                     status_code=422, detail="No pages could be rendered from this PDF."
                 )
 
-            content = []
-            for img_b64 in page_images_b64:
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
-                    }
-                )
-            content.append(
-                {
-                    "type": "text",
-                    "text": "Transcribe ALL text from these resume pages exactly as it appears, preserving structure, sections, and all details.",
-                }
+            return await read_images(
+                [(img, "image/jpeg") for img in page_images_b64],
+                "Transcribe ALL text from these resume pages exactly as it appears, preserving structure, sections, and all details.",
             )
-
-            payload = {
-                "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                "messages": [{"role": "user", "content": content}],
-                "max_tokens": 3000,
-            }
-            async with httpx.AsyncClient(timeout=90) as client:
-                resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {groq_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                )
-            if resp.status_code == 429:
-                raise HTTPException(
-                    status_code=429,
-                    detail="Groq quota exceeded. Please wait a moment and try again.",
-                )
-            if resp.status_code != 200:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Groq API error {resp.status_code}: {resp.text[:300]}",
-                )
-            return resp.json()["choices"][0]["message"]["content"]
         except HTTPException:
             raise
         except Exception as e:
@@ -780,14 +688,14 @@ async def _extract_resume_text(contents: bytes, filename: str) -> str:
 async def _ai_structure_resume(resume_text: str) -> dict:
     """Use Gemini to extract structured candidate fields from resume text.
 
-    Falls back gracefully if GEMINI_API_KEY is absent.
+    Falls back gracefully if there is no Gemini key.
     """
     import json
 
-    gemini_key = os.environ.get("GEMINI_API_KEY", "")
+    gemini_key = find_gemini_key()
     if not gemini_key:
         logger.warning(
-            "GEMINI_API_KEY not set — skipping AI structuring, using heuristics only."
+            "Gemini API key not set — skipping AI structuring, using heuristics only."
         )
         return {}
 
@@ -795,7 +703,7 @@ async def _ai_structure_resume(resume_text: str) -> dict:
         import google.generativeai as genai
 
         genai.configure(api_key=gemini_key)
-        model = genai.GenerativeModel("gemini-2.0-flash")
+        model = genai.GenerativeModel(MODEL)
     except ImportError:
         logger.warning("google-generativeai not installed — skipping AI structuring.")
         return {}
@@ -983,7 +891,7 @@ async def parse_resume(
     """Extracts text from an uploaded resume and returns structured candidate
     fields the frontend can drop straight into the Add Candidate form.
 
-    For scanned PDFs (no text layer), uses Groq vision to directly extract
+    For scanned PDFs (no text layer), Gemini reads the page images to extract
     structured fields from page images, bypassing unreliable text extraction."""
     assert_can_manage(current_user)
     contents = await read_upload(file, refuse=True)
@@ -1010,15 +918,14 @@ async def parse_resume(
                     break
 
         if not has_text:
-            # Scanned PDF — use Groq vision to directly extract structured fields
+            # Scanned PDF — read the structured fields from the page images
             is_scanned_pdf = True
             logger.info(
-                "Scanned PDF detected — using Groq vision for structured extraction"
+                "Scanned PDF detected — reading its page images"
             )
 
             try:
-                groq_key = os.environ.get("GROQ_API_KEY", "")
-                if groq_key:
+                if find_gemini_key():
                     page_images_b64 = []
                     with pdfplumber.open(io.BytesIO(contents)) as pdf:
                         for page in pdf.pages[:4]:  # max 4 pages
@@ -1033,60 +940,28 @@ async def parse_resume(
 
                     if page_images_b64:
                         # Get structured fields directly from vision
-                        scanned_fields = await _groq_vision_structured_resume(
+                        scanned_fields = await _vision_structured_resume(
                             page_images_b64, filename
                         )
                         logger.info(
-                            f"Groq vision extracted fields: {list(scanned_fields.keys())}"
+                            f"Fields read from the scan: {list(scanned_fields.keys())}"
                         )
 
                         # Also get raw text transcription for AI assessment
-                        import httpx
-
-                        content = []
-                        for img_b64 in page_images_b64:
-                            content.append(
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": f"data:image/jpeg;base64,{img_b64}"
-                                    },
-                                }
+                        try:
+                            resume_text = await read_images(
+                                [(img, "image/jpeg") for img in page_images_b64],
+                                "Transcribe ALL text from these resume pages exactly as it appears.",
                             )
-                        content.append(
-                            {
-                                "type": "text",
-                                "text": "Transcribe ALL text from these resume pages exactly as it appears.",
-                            }
-                        )
-
-                        payload = {
-                            "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                            "messages": [{"role": "user", "content": content}],
-                            "max_tokens": 3000,
-                        }
-                        async with httpx.AsyncClient(timeout=90) as client:
-                            resp = await client.post(
-                                "https://api.groq.com/openai/v1/chat/completions",
-                                headers={
-                                    "Authorization": f"Bearer {groq_key}",
-                                    "Content-Type": "application/json",
-                                },
-                                json=payload,
-                            )
-                        if resp.status_code == 200:
-                            resume_text = resp.json()["choices"][0]["message"][
-                                "content"
-                            ]
-                        else:
-                            logger.warning(
-                                f"Groq text transcription failed: {resp.status_code}"
-                            )
+                        except HTTPException as e:
+                            logger.warning(f"Scanned resume transcription failed: {e.detail}")
+                            if not scanned_fields:
+                                raise  # nothing was read: say why, rather than show a blank candidate
                 else:
-                    logger.warning("GROQ_API_KEY not set — cannot process scanned PDF")
+                    logger.warning("Gemini API key not set — cannot process scanned PDF")
                     raise HTTPException(
                         status_code=500,
-                        detail="GROQ_API_KEY is not configured on the server.",
+                        detail="Gemini API key is not configured on the server.",
                     )
             except HTTPException:
                 raise
@@ -1203,16 +1078,16 @@ async def _ai_assess_resume(resume_text: str, position: str) -> dict:
     call fails or no API key is configured."""
     import json
 
-    gemini_key = os.environ.get("GEMINI_API_KEY", "")
+    gemini_key = find_gemini_key()
     if not gemini_key:
-        logger.warning("GEMINI_API_KEY not set — skipping AI resume assessment.")
+        logger.warning("Gemini API key not set — skipping AI resume assessment.")
         return _default_assessment()
 
     try:
         import google.generativeai as genai
 
         genai.configure(api_key=gemini_key)
-        model = genai.GenerativeModel("gemini-2.0-flash")
+        model = genai.GenerativeModel(MODEL)
     except ImportError:
         logger.warning(
             "google-generativeai not installed — skipping AI resume assessment."

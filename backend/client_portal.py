@@ -486,6 +486,7 @@ import secrets as _secrets
 
 PORTAL_RESET_MAX_ATTEMPTS = 5  # wrong codes before a reset code is cancelled
 import string as _string
+from backend.gemini_reader import MODEL, gemini_key as find_gemini_key, read_images
 
 _PWD_ALPHABET = _string.ascii_uppercase + _string.ascii_lowercase + _string.digits
 
@@ -2552,7 +2553,7 @@ def _keyword_classify(filename: str, text_snippet: str = "") -> str:
 
 async def _ai_classify_document(filename: str, file_bytes: bytes, mime: str, available_subfolders: list) -> dict:
     """
-    Use Gemini (text PDF / Excel) or Groq vision (image / scanned PDF) to classify
+    Use Gemini (text PDF, Excel, image or scanned PDF) to classify
     a document and identify which client it belongs to.
 
     Returns:
@@ -2586,8 +2587,7 @@ Rules:
 """
 
     try:
-        gemini_key = __import__("os").environ.get("GEMINI_API_KEY", "")
-        groq_key   = __import__("os").environ.get("GROQ_API_KEY", "")
+        gemini_key = find_gemini_key()
         import json as _json
 
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
@@ -2597,7 +2597,7 @@ Rules:
             try:
                 import pdfplumber, google.generativeai as genai
                 genai.configure(api_key=gemini_key)
-                model = genai.GenerativeModel("gemini-2.0-flash")
+                model = genai.GenerativeModel(MODEL)
                 text_pages = []
                 with pdfplumber.open(_io.BytesIO(file_bytes)) as pdf:
                     for page in pdf.pages[:5]:
@@ -2615,9 +2615,9 @@ Rules:
             except Exception:
                 pass  # fall through to Groq
 
-        # ── Images + scanned PDFs → Groq vision ────────────────────────────
-        if ext in ("pdf", "jpg", "jpeg", "png", "webp") and groq_key:
-            import base64 as _b64, httpx
+        # ── Images + scanned PDFs → Gemini vision ────────────────────────────
+        if ext in ("pdf", "jpg", "jpeg", "png", "webp") and gemini_key:
+            import base64 as _b64
             images_b64 = []
             if ext == "pdf":
                 try:
@@ -2638,37 +2638,21 @@ Rules:
                 images_b64.append(("image/jpeg", _b64.b64encode(buf.getvalue()).decode()))
 
             if images_b64:
-                content_parts = []
-                for mime_t, b64 in images_b64:
-                    content_parts.append({"type": "image_url", "image_url": {"url": f"data:{mime_t};base64,{b64}"}})
-                content_parts.append({"type": "text", "text": base_prompt})
-                payload = {
-                    "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                    "messages": [{"role": "user", "content": content_parts}],
-                    "max_tokens": 512,
-                }
-                async with httpx.AsyncClient(timeout=30) as client:
-                    resp = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                        json=payload,
-                    )
-                if resp.status_code == 200:
-                    raw = resp.json()["choices"][0]["message"]["content"].strip().strip("```json").strip("```").strip()
-                    try:
-                        result = _json.loads(raw)
-                        if result.get("suggested_folder") not in available_subfolders:
-                            result["suggested_folder"] = _keyword_classify(filename)
-                        return result
-                    except Exception:
-                        pass
+                try:
+                    raw = await read_images([(b64, mime_t) for mime_t, b64 in images_b64], base_prompt, max_tokens=4096, timeout=60)
+                    result = _json.loads(raw.strip().strip("```json").strip("```").strip())
+                    if result.get("suggested_folder") not in available_subfolders:
+                        result["suggested_folder"] = _keyword_classify(filename)
+                    return result
+                except Exception as e:
+                    logger.warning(f"Reading an uploaded picture failed: {getattr(e, 'detail', e)}")
 
         # ── Excel / CSV → Gemini text ───────────────────────────────────────
         if ext in ("xlsx", "xls", "csv") and gemini_key:
             try:
                 import google.generativeai as genai
                 genai.configure(api_key=gemini_key)
-                model = genai.GenerativeModel("gemini-2.0-flash")
+                model = genai.GenerativeModel(MODEL)
                 if ext == "csv":
                     text = file_bytes.decode("utf-8", errors="replace")[:6000]
                 else:
