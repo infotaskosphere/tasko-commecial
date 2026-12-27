@@ -1,11 +1,13 @@
-// "Download all": the papers of every form, each with a tick box; the ticked ones leave together in one ZIP.
-import React, { useEffect } from 'react';
+// "Download all": the papers of every form, each with a tick box; the ticked ones leave together in one ZIP, as Word,
+// PDF or both, asked when Download is pressed.
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileArchive, Loader2, X } from 'lucide-react';
+import { FileArchive, FileText, Files, Loader2, X } from 'lucide-react';
 import { NAVY, styles } from './ui';
 
 export default function DownloadAll({ groups, skipped, setSkipped, missing = [], loading, busy, onClose, onDownload, isDark }) {
   const s = styles(isDark);
+  const [asking, setAsking] = useState(false);          // "Word, PDF or both?"
   useEffect(() => {
     const esc = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', esc);
@@ -47,13 +49,25 @@ export default function DownloadAll({ groups, skipped, setSkipped, missing = [],
             ))}
           </div>
         </div>
+        {asking && chosen.length > 0 && (
+          <div role="group" aria-label="Choose the file type" className={`flex flex-wrap items-stretch gap-2 p-2 border-t-2 ${s.soft}`} style={{ borderColor: NAVY }}>
+            <span className={`self-center text-[12.5px] font-semibold mr-auto ${s.text}`}>Download {chosen.length} {chosen.length === 1 ? 'document' : 'documents'} as</span>
+            {[['word', 'Word', 'can be edited', FileText], ['pdf', 'PDF', 'ready to sign', FileText], ['both', 'Both', 'Word and PDF', Files]].map(([kind, label, hint, Icon]) => (
+              <button key={kind} type="button" disabled={!!busy} onClick={() => onDownload(chosen, kind)}
+                className={`flex items-center gap-2 px-3 py-1.5 min-w-[132px] border text-left disabled:opacity-50 ${s.card} ${s.text}`} style={{ borderColor: NAVY }}>
+                <Icon className="w-4 h-4 shrink-0" style={{ color: NAVY }} />
+                <span><span className="block text-[12.5px] font-bold leading-tight">{label}</span><span className={`block text-[10.5px] leading-tight ${s.muted}`}>{hint}</span></span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className={`flex flex-wrap items-center gap-2 p-2 border-t ${s.line}`}>
           <button type="button" className={s.btn} onClick={() => setSkipped([])}>Tick all</button>
           <button type="button" className={s.btn} onClick={() => setSkipped(all.map((d) => d.key))}>Untick all</button>
-          <span className={`text-[11.5px] mr-auto ${s.muted}`}>{chosen.length} of {all.length} chosen · Word files, one folder for each form</span>
+          <span className={`text-[11.5px] mr-auto ${s.muted}`}>{chosen.length} of {all.length} chosen · one folder for each form</span>
           <button type="button" className={s.btn} onClick={onClose}>Cancel</button>
-          <button type="button" className={s.primary} style={{ background: NAVY }} disabled={loading || !!busy || !chosen.length} onClick={() => onDownload(chosen)}>
-            <FileArchive className="w-3.5 h-3.5" />Download ZIP
+          <button type="button" className={s.primary} style={{ background: NAVY }} disabled={loading || !!busy || !chosen.length} aria-expanded={asking} onClick={() => setAsking(true)}>
+            <FileArchive className="w-3.5 h-3.5" />Download
           </button>
         </div>
       </div>

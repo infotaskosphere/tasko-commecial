@@ -91,6 +91,32 @@ def test_one_word_file_for_each_paper_in_a_zip():
     assert names == ["01 Consent request.docx", "02 List of directors.docx"]
 
 
+def test_the_zip_holds_pdfs_or_both_as_asked(monkeypatch):
+    import asyncio
+    import io
+    import zipfile
+
+    from backend import roc_compliance as rc
+
+    said = []
+
+    async def note(*args):
+        said.append(args[-1])
+
+    monkeypatch.setattr(rc.document_log, "record", note)
+    body = rc.DownloadIn(name="Sample", pages=[{"key": "a", "title": "1. Consent request", "html": "<p>One</p>", "folder": "ADT-1"}])
+
+    async def names(files):
+        res = await rc.download(body, format="zip", files=files, user=None)
+        packed = zipfile.ZipFile(io.BytesIO(b"".join([chunk async for chunk in res.body_iterator])))
+        assert all(packed.read(n)[:4] == (b"%PDF" if n.endswith(".pdf") else b"PK\x03\x04") for n in packed.namelist())
+        return packed.namelist()
+
+    assert asyncio.run(names("pdf")) == ["ADT-1/01 Consent request.pdf"]
+    assert asyncio.run(names("both")) == ["ADT-1/01 Consent request.docx", "ADT-1/01 Consent request.pdf"]
+    assert said == ["PDF (zip)", "Word and PDF (zip)"]
+
+
 def _proof(body, pages=None):
     from backend.roc_proofread import proofread
     pages = pages or [dict(p) for p in rc.build_documents(body)]

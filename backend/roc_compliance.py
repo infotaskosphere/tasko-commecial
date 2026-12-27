@@ -12,7 +12,7 @@ import zipfile
 import logging
 import re
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -630,7 +630,9 @@ async def proof(body: ProofIn, user: User = Depends(VIEW)):
 
 
 @router.post("/download")
-async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx|pdf|zip)$"), user: User = Depends(VIEW)):
+async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx|pdf|zip)$"),
+                   files: Annotated[str, Query(pattern="^(word|pdf|both)$")] = "word", user: User = Depends(VIEW)):
+    """`files`: what a ZIP holds for each paper."""
     if body.part in PARTS:
         need_part(user, body.part, "export")
     chosen = [p for p in body.pages if _clean(re.sub(r"<[^>]*>", " ", p.html))]
@@ -640,7 +642,7 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
     opt = PageOptions.read(body.options)
     safe = lambda value, fallback: re.sub(r"[^A-Za-z0-9 ._-]+", "", _clean(value)).strip()[:80] or fallback
     try:
-        if format == "zip":                      # one Word file for each paper
+        if format == "zip":                      # each paper as its own Word file, PDF, or both
             if len(chosen) > MAX_DOCS:
                 raise ValueError(f"Download at most {MAX_DOCS} documents at a time.")
             packed = io.BytesIO()
@@ -648,8 +650,11 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
                 for i, p in enumerate(chosen, 1):
                     title = re.sub(r"^\d+\.\s*", "", p.title or p.key)
                     folder = safe(p.folder, "").strip(". ")
-                    z.writestr(f"{folder + '/' if folder else ''}{i:02d} {safe(title, 'Document')}.docx",
-                               make_docx(parse_pages([p.html], MAX_DOCS), opt))
+                    stem = f"{folder + '/' if folder else ''}{i:02d} {safe(title, 'Document')}"
+                    if files != "pdf":
+                        z.writestr(f"{stem}.docx", make_docx(parse_pages([p.html], MAX_DOCS), opt))
+                    if files != "word":
+                        z.writestr(f"{stem}.pdf", make_pdf(parse_pages([p.html], MAX_DOCS), opt, title or "Document"))
             data = packed.getvalue()
         else:
             flow = parse_pages(pages, MAX_DOCS)
@@ -665,7 +670,8 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
     what = ("LLP Agreement" if kinds == {"llp_deed"} else "Supplementary LLP Agreement" if kinds == {"llp_supplementary"}
             else "LLP Compliance" if all(k.startswith("llp_") for k in kinds) else "Annual Compliance")
     await document_log.record(user, "ROC Sphere", body.company or body.name, [p.title or p.key for p in chosen],
-                              {"docx": "Word", "pdf": "PDF", "zip": "Word (zip)"}[format])
+                              {"docx": "Word", "pdf": "PDF"}.get(format)
+                              or {"word": "Word (zip)", "pdf": "PDF (zip)", "both": "Word and PDF (zip)"}[files])
     mt = {"pdf": "application/pdf", "zip": "application/zip",
           "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}[format]
     return StreamingResponse(io.BytesIO(data), media_type=mt,

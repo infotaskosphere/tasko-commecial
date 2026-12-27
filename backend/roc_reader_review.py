@@ -275,8 +275,16 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                 doubt(f"row:{key}", label, "This could not be read from the profit and loss account. Please type it "
                       "(type 0 if it is nil).", [], None, "", True)
     else:
-        checks.append({"level": "red", "title": "No balance sheet or profit and loss found.",
-                       "text": "Upload the financial statements to fill the figures."})
+        text = "Upload the financial statements to fill the figures."
+        photographed = sum(p.scanned for p in fin_pages)
+        if photographed:
+            text = (f"{photographed} scanned {'page was' if photographed == 1 else 'pages were'} read and none could be made "
+                    "out as a balance sheet or profit and loss account. If they are in this file, scan those pages again "
+                    "flat and in good light, or type the figures.")
+        checks.append({"level": "red", "title": "No balance sheet or profit and loss found.", "text": text})
+    if fin["has_statements"] and not fin["rows"]:
+        checks.append({"level": "red", "title": "The statements were found but no figure could be read.",
+                       "text": "Scan those pages again flat and in good light, or type the figures."})
     if audit_pages and not audit.get("has_report"):
         checks.append({"level": "red", "title": "No independent auditor's report in this file.",
                        "text": "Upload the signed report as well."})

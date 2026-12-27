@@ -27,6 +27,7 @@ export default function EntityFrame({
   extra, company, right, before, tabs = [], tab, onTab, subtabs, subtab, onSubtab, children,
   // a page whose list is not companies (LexDraft) says what each line, the header and its figures hold
   labelOf, subline, figures, placeholder, emptyText, search: typed, onSearch,
+  done,                                                 // id -> mark, for companies whose papers are finished
 }) {
   const s = styles(isDark);
   const [kept, setKept] = useState('');
@@ -75,7 +76,9 @@ export default function EntityFrame({
                   <span className="font-medium block truncate">{c.company_name}</span>
                   <span className={`text-[10px] block truncate ${on ? 'text-blue-100' : s.muted}`}>{kind(c)}</span>
                 </span>
-                <ChevronRight size={12} className="shrink-0" />
+                {done?.[c.id]
+                  ? <span className={`shrink-0 px-1.5 py-0.5 text-[9.5px] font-bold border ${on ? 'border-white text-white' : 'border-green-600 text-green-700 bg-green-50'}`}>DONE</span>
+                  : <ChevronRight size={12} className="shrink-0" />}
               </button>
             );
           })}</Batched>

@@ -58,13 +58,15 @@ def main(folder: str) -> None:
     for kind, raw in job["pdfs"]:
         grouped.setdefault(kind, []).append(raw)
     parts = {}                                  # pages in each file of a card that holds more than one
+    accounts = "financials" if "financials" in grouped else "audit"            # where the statements should be
     for kind, raws in grouped.items():
         raw = raws[0]
         if len(raws) > 1:
             raw, parts[kind] = _joined(raws)
         label = review_of.FILE_LABELS[kind].lower()
         say(f"Reading the {label}")
-        pages = parse.read_pdf(raw, lambda n, total: say(f"Reading the {label}: page {n} of {total}"))
+        pages = parse.read_pdf(raw, lambda n, total: say(f"Reading the {label}: page {n} of {total}"),
+                               lambda n: say(f"Reading the {label}: checking page {n} again"), statements=kind == accounts)
         files[kind] = {"raw": raw, "pages": pages}
     say("Checking the figures")
     result = review_of.build_review(files, job["master"], job["holders"], job.get("learned"))

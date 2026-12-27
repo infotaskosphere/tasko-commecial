@@ -79,10 +79,11 @@ def learn_labels(lines: List[Dict[str, Any]], typed: Dict[str, float], read: Dic
     for key, value in typed.items():
         if not value or read.get(key) == value:
             continue
-        hits = [x for x in lines if abs((x.get("current") or 0) - value) < 0.005]
+        hits = {label_key(x["label"]) for x in lines if abs((x.get("current") or 0) - value) < 0.005}
+        hits = {name for name in hits if len(name) >= 4}       # a line with no name of its own teaches nothing
         if len(hits) != 1:
             continue
-        label = label_key(hits[0]["label"])
+        label = hits.pop()
         if 4 <= len(label) <= 60 and 1 <= len(label.split()) <= 8 and not label.startswith("total"):
             out.pop(label, None)
             out[label] = key

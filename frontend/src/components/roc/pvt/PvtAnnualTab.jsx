@@ -1,6 +1,6 @@
 // ROC Sphere → Pvt Annual Compliance. 1. upload the year's papers, 2. check what was read, 3. make the documents.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ClipboardCheck, FileText, Upload } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, FileText, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
 import { AUDITOR, FIGURES, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
@@ -44,6 +44,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
   const poll = useRef(0);
   const [register, setRegister] = useState(null);      // meetings prepared in ROC Yearly Compliance for this company and year
   const edited = useRef(DRAFTS[section]?.edited || {});
+  const [done, setDone] = useState({});                // companies whose papers for this year are marked done
   const patch = (p) => setState((x) => ({ ...x, ...p }));
 
   useEffect(() => { DRAFTS[section] = { companyId, fy, state, edited: edited.current }; }, [section, companyId, fy, state]);
@@ -52,6 +53,12 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     api.get('/roc-sphere/clients-unmarked', { _silent: true, cache: false }).then(({ data }) => setUnmarked(data || [])).catch(() => {});
   }, [section, companies]);
   useEffect(() => () => { poll.current += 1; }, []);
+  useEffect(() => {
+    let on = true;
+    setDone({});
+    api.get(`/roc-sphere/drafts/done/pvt/${fy}`, { _silent: true, cache: false }).then(({ data }) => on && setDone(data.done || {})).catch(() => {});
+    return () => { on = false; };
+  }, [fy]);
   useEffect(() => {
     api.get('/roc-sphere/compliance/config', { params: { entity: 'pvt' }, _silent: true })
       .then(({ data }) => setConfig(data)).catch((e) => toast.error(errMsg(e, 'Could not load the annual compliance settings.')));
@@ -97,6 +104,22 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     moved.current = false; setSwitching('');
     setCompanyId(id); setState(blank()); setReading(false); setError(''); setAsking(null);
     Object.keys(edited.current).forEach((k) => delete edited.current[k]);
+  };
+
+  const finish = async (missing) => {
+    if (missing?.length && !window.confirm(`Still needed: ${missing.join('; ')}.\n\nMark this company as done anyway?`)) return;
+    try {
+      const { data } = await api.post(`/roc-sphere/drafts/${companyId}/pvt/${fy}/done`, { done: true }, { _silent: true });
+      setDone((x) => ({ ...x, [companyId]: { at: data.done_at, by: data.done_by } }));
+      toast.success(`${company.company_name} is marked done for FY ${fy}-${String((fy + 1) % 100).padStart(2, '0')}.`);
+      choose('');                                      // closed: the list is ready for the next company
+    } catch (e) { toast.error(errMsg(e, 'Could not mark it done. Please try again.')); }
+  };
+  const reopen = async () => {
+    try {
+      await api.post(`/roc-sphere/drafts/${companyId}/pvt/${fy}/done`, { done: false }, { _silent: true });
+      setDone((x) => { const next = { ...x }; delete next[companyId]; return next; });
+    } catch (e) { toast.error(errMsg(e, 'Could not reopen it. Please try again.')); }
   };
 
   // picking another company with papers loaded asks first, so a wrong pick costs nothing
@@ -287,7 +310,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         extra={s8 ? { title: 'In your clients, not yet marked Section 8', items: unmarked.map((c) => ({ id: c.client_id, label: c.company_name })), onSelect: mark } : undefined}
         onSync={onSync} syncing={syncing}
         addButton={<NewClientButton compact section={section} onReload={onReload} onAdded={(c) => pick(String(c.id))} isDark={isDark} />}
-        tabs={STEPS} tab={state.step} onTab={go}>
+        tabs={STEPS} tab={state.step} onTab={go} done={done}>
 
       {switching && (
         <div role="alertdialog" aria-label="Change company" className={`flex flex-wrap items-center gap-2 border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-2 text-[12px]`}>
@@ -301,6 +324,14 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         <p className="border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-1.5 text-[12px]">The papers name <b>{otherName}</b>, but <b>{company.company_name}</b> is chosen. If that is wrong, pick the right company on the left and keep the documents.</p>
       )}
 
+      {company && done[companyId] && (
+        <div role="status" className="flex flex-wrap items-center gap-2 border border-green-600 bg-green-50 text-green-900 px-2.5 py-1.5 text-[12px]">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span className="mr-auto">Marked done by {done[companyId].by || 'your team'} on {new Date(done[companyId].at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}.</span>
+          <button type="button" className="font-semibold underline" onClick={reopen}>Reopen</button>
+          <button type="button" className="h-7 px-3 font-semibold border border-green-700" onClick={() => choose('')}>Close company</button>
+        </div>
+      )}
       {company && <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} />}
 
       {(state.step === 1 || !company) && (
@@ -319,7 +350,8 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       )}
       {company && state.step === 3 && state.form && (
         <DocumentsStep section={section} company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
-          catalog={config?.documents || []} savedCertifier={config?.certifier} onCertifier={(c) => setConfig((x) => ({ ...x, certifier: c }))} edited={edited} onTouch={draft.touch} isDark={isDark} />
+          catalog={config?.documents || []} savedCertifier={config?.certifier} onCertifier={(c) => setConfig((x) => ({ ...x, certifier: c }))} edited={edited} onTouch={draft.touch} isDark={isDark}
+          done={!!done[companyId]} onDone={finish} />
       )}
 
       {asking !== null && review && (

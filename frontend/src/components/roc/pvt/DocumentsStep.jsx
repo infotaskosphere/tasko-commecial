@@ -1,6 +1,6 @@
 // Step 3: the papers of each form on its own tab. Left: the papers. Centre: the page. Right: what is still to fill.
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronLeft, FileArchive, FileText, Loader2, Pencil, Printer } from 'lucide-react';
+import { Check, CheckCircle2, ChevronLeft, FileArchive, FileText, Loader2, Pencil, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
@@ -26,7 +26,7 @@ const TABS = [
 ];
 const CRORE = 10000000;
 
-export default function DocumentsStep({ section, company, companies, form, setForm, catalog, edited, onTouch, isDark, savedCertifier, onCertifier }) {
+export default function DocumentsStep({ section, company, companies, form, setForm, catalog, edited, onTouch, isDark, savedCertifier, onCertifier, done, onDone }) {
   const s = styles(isDark);
   const { user } = useAuth();
   const canPrint = mayRoc(user, section, 'print');
@@ -118,11 +118,11 @@ export default function DocumentsStep({ section, company, companies, form, setFo
     toast.success('Proofread: nothing to correct.');
     go();
   };
-  const download = async (format, list, pages, fileName) => {
+  const download = async (format, list, pages, fileName, files) => {
     setBusy(format);
     try {
       const { data, headers } = await api.post(`${BASE}/download`, { pages, options, part: section, company: form.name, name: fileName || `${form.name} ${list.length === 1 ? name(list[0]) : spec.id.toUpperCase()}` },
-        { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
+        { params: files ? { format, files } : { format }, responseType: 'blob', timeout: files && files !== 'word' ? 300000 : 120000, _silent: true });
       downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `${title}.${format}`));
       toast.success('Downloaded.');
     } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
@@ -152,11 +152,11 @@ export default function DocumentsStep({ section, company, companies, form, setFo
   const groups = tabs.map((t) => ({ label: t.label, folder: folders[t.id],
     docs: (all?.docs || []).filter((d) => t.docs.includes(d.key.replace(/_\d+$/, '')))
       .sort((a, b) => t.docs.indexOf(a.key.replace(/_\d+$/, '')) - t.docs.indexOf(b.key.replace(/_\d+$/, ''))) })).filter((g) => g.docs.length);
-  const downloadAll = (list) => {
+  const downloadAll = (list, files) => {
     const pages = pagesOf(list).map((p, i) => ({ ...p, folder: list[i].folder }));
     setAll(null);
     // proofread for the papers chosen, not for those left out
-    proofThen('downloading', list, () => download('zip', list, pages, `${form.name} all forms`), [...new Set(list.map((d) => d.key.replace(/_\d+$/, '')))]);
+    proofThen('downloading', list, () => download('zip', list, pages, `${form.name} all forms`, files), [...new Set(list.map((d) => d.key.replace(/_\d+$/, '')))]);
   };
   const popup = proof && (
     <ProofPopup findings={proof.findings} action={proof.action} isDark={isDark} onFix={() => setProof(null)}
@@ -221,10 +221,15 @@ export default function DocumentsStep({ section, company, companies, form, setFo
             ))}
             {!docs.length && <p className={`p-2.5 text-[12px] ${s.muted}`}>{loading ? 'Preparing…' : 'No papers for this year.'}</p>}
           </div>
-          <div className="p-2 lg:p-1 2xl:p-2 shrink-0">
+          <div className="p-2 lg:p-1 2xl:p-2 shrink-0 space-y-1.5">
             <button type="button" className={`${s.primary} w-full`} style={{ background: NAVY }} disabled={!!busy || !!all} onClick={openAll}>
               {busy === 'zip' || busy === 'proof' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}Download all forms
             </button>
+            {!done && (
+              <button type="button" className={`${s.primary} w-full`} style={{ background: '#15803d' }} disabled={!!busy} onClick={() => onDone(missing)}>
+                <CheckCircle2 className="w-3.5 h-3.5" />Done, close company
+              </button>
+            )}
           </div>
         </div>
 

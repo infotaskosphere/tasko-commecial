@@ -76,3 +76,29 @@ def test_unknown_company_and_size_cap():
     assert e.value.status_code == 404
     out = run(rd.save(rd.DraftIn(form={"name": "x"}, edited={"a": "y" * rd.MAX_BYTES}), "c1", "pvt", 2025, USER))
     assert out["pages_left_out"] and run(rd.read("c1", "pvt", 2025, USER))["draft"]["edited"] == {}
+
+
+def test_done_is_marked_listed_and_reopened_without_touching_the_details(monkeypatch):
+    async def listed():
+        return (await rd.done_list("pvt", 2025, USER))["done"]
+
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def limit(self, _):
+            return self
+
+        async def to_list(self, _):
+            return self.rows
+
+    rd.db.roc_drafts.find = lambda q, *_: Cursor([r for r in rd.db.roc_drafts.rows
+                                                  if r["entity"] == q["entity"] and r["fy"] == q["fy"] and r.get("done_at")])
+    # marked done before anything was typed: there is still nothing to restore, and the first save is accepted
+    mark = run(rd.mark_done(rd.DoneIn(), "c1", "pvt", 2025, USER))
+    assert mark["done_by"] == "Asha Sample" and list(run(listed())) == ["c1"]
+    assert run(rd.read("c1", "pvt", 2025, USER))["draft"] is None
+    first = put(name="Sample Traders")
+    assert run(rd.read("c1", "pvt", 2025, USER))["draft"]["saved_at"] == first["saved_at"] and list(run(listed())) == ["c1"]
+    run(rd.mark_done(rd.DoneIn(done=False), "c1", "pvt", 2025, USER))
+    assert run(listed()) == {} and run(rd.read("c1", "pvt", 2025, USER))["draft"]["form"]["name"] == "Sample Traders"

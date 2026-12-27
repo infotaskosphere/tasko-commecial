@@ -41,6 +41,27 @@ async def _key(company_id: str, entity: str, fy: int) -> dict:
     return {"roc_company_id": company_id, "entity": entity, "fy": fy}
 
 
+class DoneIn(BaseModel):
+    done: bool = True
+
+
+@router.get("/done/{entity}/{fy}")
+async def done_list(entity: str = ENTITY, fy: int = FY, user: User = Depends(VIEW)):
+    """The companies whose papers for this year are marked done."""
+    rows = await db.roc_drafts.find({"entity": entity, "fy": fy, "done_at": {"$gt": ""}},
+                                    {"_id": 0, "roc_company_id": 1, "done_at": 1, "done_by": 1}).limit(KEEP).to_list(KEEP)
+    return {"done": {r["roc_company_id"]: {"at": r["done_at"], "by": r.get("done_by", "")} for r in rows}}
+
+
+@router.post("/{company_id}/{entity}/{fy}/done")
+async def mark_done(body: DoneIn, company_id: str, entity: str = ENTITY, fy: int = FY, user: User = Depends(VIEW)):
+    key = await _key(company_id, entity, fy)
+    mark = ({"done_at": datetime.now(IST).isoformat(timespec="seconds"), "done_by": " ".join(str(user.full_name or "").split())[:80]}
+            if body.done else {"done_at": "", "done_by": ""})
+    await db.roc_drafts.update_one(key, {"$set": {**key, **mark}}, upsert=True)
+    return {"done_at": mark["done_at"], "done_by": mark["done_by"]}
+
+
 def _public(row: dict) -> dict:
     return {k: row.get(k) for k in ("form", "edited", "saved_at", "saved_by")}
 
@@ -48,14 +69,14 @@ def _public(row: dict) -> dict:
 @router.get("/{company_id}/{entity}/{fy}")
 async def read(company_id: str, entity: str = ENTITY, fy: int = FY, user: User = Depends(VIEW)):
     row = await db.roc_drafts.find_one(await _key(company_id, entity, fy), {"_id": 0})
-    return {"draft": _public(row) if row else None}
+    return {"draft": _public(row) if row and row.get("form") else None}
 
 
 @router.put("/{company_id}/{entity}/{fy}")
 async def save(body: DraftIn, company_id: str, entity: str = ENTITY, fy: int = FY, user: User = Depends(VIEW)):
     key = await _key(company_id, entity, fy)
     old = await db.roc_drafts.find_one(key, {"_id": 0, "saved_at": 1, "saved_by": 1})
-    if old and old.get("saved_at") != body.base:
+    if old and old.get("saved_at") and old["saved_at"] != body.base:     # a row may hold only the "done" mark
         raise HTTPException(409, f"{old.get('saved_by') or 'Someone'} saved newer details for this company.")
     form, edited, left_out = body.form.model_dump(), body.edited, False
     if len(json.dumps([form, edited])) > MAX_BYTES:

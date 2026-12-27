@@ -69,6 +69,7 @@ class Page:
     scanned: bool
     turned: int = 0              # degrees the page was turned to read it
     size: int = 0                # long side of the page picture in pixels, where it is not rendered at DPI
+    alts: List[List[Line]] = field(default_factory=list)       # other readings of a statement page
 
     @property
     def text(self) -> str:
@@ -115,6 +116,22 @@ def _orientation(image) -> int:
         return 0                 # a page with too little text has no orientation
 
 
+def _evened(image):
+    """The page with its lighting evened out, so that paper is white everywhere. A phone photo has shadows and grey
+    corners; taken as they are, a shaded stretch of paper looks like one large ink mark, the table-line remover wipes
+    it out with the figures on it, and the whole statement reads blank."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    width, height = image.size
+    # the paper's own brightness: the lightest thing near every spot, so letters and thin rules drop out of it
+    small = image.resize((max(1, width // 8), max(1, height // 8)), Image.BILINEAR)
+    small = small.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(4))
+    paper = np.asarray(small.resize((width, height), Image.BILINEAR), dtype=np.float32)
+    page = np.asarray(image, dtype=np.float32)
+    return Image.fromarray(np.clip(page * 255.0 / np.maximum(paper, 64.0), 0, 255).astype(np.uint8))
+
+
 def _without_rules(image):
     """The page without its table lines, which otherwise swallow the figures beside them."""
     import numpy as np
@@ -143,9 +160,9 @@ def _without_rules(image):
     return Image.fromarray(page)
 
 
-def _ocr_lines(image, number: int) -> List[Line]:
+def _ocr_lines(image, number: int, evened: bool = True) -> List[Line]:
     import pytesseract
-    data = pytesseract.image_to_data(_without_rules(image), config="--psm 6", output_type=pytesseract.Output.DICT, timeout=120)
+    data = pytesseract.image_to_data(_without_rules(_evened(image) if evened else image), config="--psm 6", output_type=pytesseract.Output.DICT, timeout=120)
     lines: Dict[tuple, List[Word]] = {}
     for i, raw_text in enumerate(data["text"]):
         text = (raw_text or "").strip()
@@ -171,7 +188,63 @@ def _text_lines(pdf_page, number: int, size: int = 0) -> List[Line]:
                           for w in sorted(row, key=lambda w: w["x0"])]) for row in rows]
 
 
-def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None) -> List[Page]:
+def _skew(image) -> float:
+    """Degrees to turn a slightly crooked page so that its lines lie level."""
+    import numpy as np
+    from PIL import Image
+
+    small = _evened(image).resize((max(1, image.width // 3), max(1, image.height // 3)))
+    ink = Image.fromarray(((np.asarray(small) < 150) * 255).astype(np.uint8))
+    sharpness = lambda angle: float(np.square(np.asarray(ink.rotate(angle, resample=Image.NEAREST), dtype=np.float64).sum(axis=1)).sum())
+    return max((float(a) for a in np.arange(-5, 5.01, 0.25)), key=sharpness)
+
+
+def _closer_reading(raw: bytes, page: Page) -> List[Line]:
+    """The page drawn half as large again, with its boxes brought back to the usual scale."""
+    from pdf2image import convert_from_bytes
+    size = int(page.size * 1.5) if page.size else None
+    image = convert_from_bytes(raw, dpi=DPI * 3 // 2, size=size, first_page=page.number, last_page=page.number,
+                               grayscale=True, thread_count=1)[0]
+    if page.turned:
+        image = image.rotate(-page.turned, expand=True)
+    return [Line(x.page, [Word(w.text, w.conf, tuple(int(v / 1.5) for v in w.box)) for w in x.words])
+            for x in _ocr_lines(image, page.number)]
+
+
+def _other_readings(raw: bytes, page: Page) -> List[List[Line]]:
+    """The same page read in other ways: each slips in different places, and the statement's arithmetic then chooses."""
+    from PIL import Image
+    found = [_closer_reading(raw, page)]
+    image = render_page(raw, page.number, page.turned, page.size)
+    angle = _skew(image)
+    if angle:                       # turned about its middle without growing, so the boxes stay where they were
+        found.append(_ocr_lines(image.rotate(angle, resample=Image.BICUBIC, fillcolor=255), page.number))
+    found.append(_ocr_lines(image, page.number, evened=False))
+    return found
+
+
+def _read_statements_again(raw: bytes, pages: List[Page], say: Callable[[int], None], expected: bool) -> None:
+    """A balance sheet or profit and loss account read from a scan is read more than once. When one of them cannot
+    even be found in the file that should hold it, every scanned page gets a closer look first."""
+    where = statement_pages(pages)
+    if expected and not (where["bs"] and where["pl"]):
+        for page in pages:
+            if page.scanned and page.lines:
+                say(page.number)
+                closer = _closer_reading(raw, page)
+                trial = statement_pages([Page(page.number, closer, True)])
+                if trial["bs"] or trial["pl"]:
+                    page.lines, page.alts = closer, [page.lines]
+        where = statement_pages(pages)
+    for page in where["bs"] + where["pl"]:
+        if page.scanned:
+            say(page.number)
+            page.alts = page.alts + _other_readings(raw, page)
+
+
+def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None,
+             again: Optional[Callable[[int], None]] = None, statements: bool = False) -> List[Page]:
+    """`statements`: this file should hold the balance sheet and profit and loss account, so look harder for them."""
     import pdfplumber
     pages: List[Page] = []
     with pdfplumber.open(io.BytesIO(raw)) as pdf:
@@ -195,6 +268,10 @@ def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None) 
             sheet.close()                # or every page's content stays in memory until the end
             if progress:
                 progress(number, total)
+    try:
+        _read_statements_again(raw, pages, again or (lambda number: None), statements)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:      # the first reading still stands
+        logger.warning("roc reader: the statements could not be read again: %s", exc)
     return pages
 
 
@@ -285,7 +362,13 @@ def _most_common(found: List[Found], code: bool = False, same: Callable[[Any], A
     twice = code and keys.count(same(best.value)) > 1
     if twice:
         best.conf = max(best.conf, SURE)
-    others = sorted({str(f.value) for f in found if same(f.value) != same(best.value) and (not twice or f.conf >= SURE)})
+    def stray(f: Found) -> bool:          # one letter off a code that is printed far more often: a stamp misread
+        a, b = str(same(f.value)), str(same(best.value))
+        return (code and len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
+                and keys.count(same(best.value)) >= 3 * keys.count(same(f.value)))
+
+    others = sorted({str(f.value) for f in found
+                     if same(f.value) != same(best.value) and (not twice or f.conf >= SURE) and not stray(f)})
     if others:
         best.note = f"Also printed as {', '.join(others[:3])}"
     return best
@@ -341,7 +424,7 @@ def parse_certificate(pages: List[Page]) -> Dict[str, Found]:
 
 # ── who signed ────────────────────────────────────────────────────────────────
 
-_NOT_A_NAME = re.compile(r"^(?:director|managing|whole|time|proprietor|partner|chartered|accountants?|for|place|date|udin|din|dun|"
+_NOT_A_NAME = re.compile(r"^(?:board|directors|behalf|director|managing|whole|time|proprietor|partner|chartered|accountants?|for|place|date|udin|din|dun|"
                          r"mno|frn|foundation|private|limited|ltd|company|secretary|sd|and|the)$", re.I)
 
 
@@ -394,6 +477,8 @@ def _signature_names(pages: List[Page]) -> Dict[str, str]:
                     words = column(row)
                     if any(re.fullmatch(r"(?i)for|foundation|limited|accountants", w.text.strip(".,")) for w in words):
                         break
+                    if any(w.text.strip(".,") in ("the", "on", "of", "and", "in", "by", "as", "to") for w in words):
+                        break                # a sentence printed above the signature, not part of the name
                     good = [w.text.strip(".,|") for w in words if w.conf >= 30 and re.fullmatch(r"[A-Z][A-Za-z]+\.?", w.text.strip(",|"))]
                     good = [t for t in good if len(t) > 1 and not _NOT_A_NAME.match(t)]
                     if any(t.isupper() and len(t) > 2 for t in good):
@@ -452,6 +537,14 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
             if m and "firm_name" not in out:
                 name = re.split(r"\b[Ff][Oo][Rr]\s+", m[1])[-1]
                 out["firm_name"] = Found.at(name.strip().upper(), part, name)
+    if "firm_name" not in out:          # "For Rao & Mehta" over "Chartered Accountants": no "& Co" to know it by
+        for i, parts in enumerate(pieces):
+            for part in parts:
+                m = re.match(r"^\W*[Ff][Oo][Rr],?\s+(?:M/[Ss]\.?\s*)?([A-Z][A-Za-z.' ]*(?:&|\b[Aa][Nn][Dd]\b)\s*[A-Z][A-Za-z.' ]*?)"
+                             r"(?=\s+[Ff][Oo][Rr]\b|[^A-Za-z.']*$)", part.text)
+                below = " ".join(other.text for row in pieces[i + 1:i + 3] for other in row)
+                if m and "firm_name" not in out and re.search(r"chartered\s*accountants", part.text + " " + below, re.I):
+                    out["firm_name"] = Found.at(m[1].strip().upper(), part, m[1].split()[0])
     for i, parts in enumerate(pieces):
         for part in parts:
             if not re.search(r"\((?:Partner|Proprietor|Prop\.?)\)|^(?:Partner|Proprietor)\b", part.text, re.I):
@@ -555,7 +648,9 @@ ROWS: Dict[str, Tuple[str, str]] = {
     "total_expenses": ("pl", r"^total\s*expenses"),
     "exceptional": ("pl", r"^exceptional\s*items"),
     "prior_period": ("pl", r"^prior[\s-]*period"),
-    "profit_before_tax": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?before\s*tax"),
+    "profit_before_tax": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?"
+                                r"(?:after\s*exceptional[\w\s,&]*?(?:and|&)\s*)?before\s*tax"),
+    "profit_before_exceptional": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?before\s*exceptional"),
     "current_tax": ("pl", r"^(?:\(?\w{1,3}\)?\s+)?current\s*tax"),
     "deferred_tax": ("pl", r"^(?:\(?\w{1,3}\)?\s+)?deferred\s*tax"),
     "earlier_tax": ("pl", r"(?:short|excess).{0,30}provision.{0,50}(?:prior|earlier|previous)\s*(?:years?|periods?)"
@@ -664,36 +759,124 @@ def parse_financials(pages: List[Page], labels: Optional[Dict[str, str]] = None)
     paise = decimals >= 6 and decimals * 2 > sum(bool(re.search(r"\d{2}", t)) and not re.fullmatch(r"\(?20\d\d\)?", t) for t in printed)
     out["paise"] = paise
 
-    totals: List[Dict[str, Any]] = []
+    _choose_figures(pages, where, columns, paise, labels or {}, out)
+    return out
+
+
+def _as_read(lines: List[Line], columns: int, paise: bool):
+    """(label, {"current": (amount, confidence), "previous": ...}, line) for every line of one reading that has figures."""
+    before = ""
+    for line in lines:
+        label, values = split_row(line, columns, paise)
+        if columns == 2 and len(values) == 1 and values[0][0] == 0:        # one dash read of the two
+            values = values * 2
+        if paise and values:
+            lost = [w.text for w in line.words if re.fullmatch(r"\(?\d{3,}\)?", w.text)]
+            values = [(v / 100, min(c, 40)) if any(amount(t) == v for t in lost) else (v, c) for v, c in values]
+        # "… creditors other than micro enterprises and small" / "enterprises 12.00": one label on two lines
+        if values and before and re.fullmatch(r"(?:small\s*)?enterprises", label, re.I):
+            label = f"{before} {label}"
+        before = "" if values else label
+        if values:
+            yield label, {"current": values[0], "previous": values[1] if len(values) > 1 else None}, line
+
+
+def _choose_figures(pages: List[Page], where: Dict[str, List[Page]], columns: int, paise: bool,
+                    learned: Dict[str, str], out: Dict[str, Any]) -> None:
+    """Every reading of the statement pages offers its figures; the arithmetic of the statements picks among them."""
+    from backend import roc_reader_solve as solve
+    from backend import roc_reader_table as table
+
+    seen_on: Dict[float, set] = {}              # every amount printed anywhere in the file, and on which pages
+    for page in pages:
+        for lines in [page.lines] + page.alts:
+            for line in lines:
+                for w in line.words:
+                    number = amount(w.text.strip("|"))
+                    if number:
+                        seen_on.setdefault(abs(round(number, 2)), set()).add(page.number)
+
+    cands: Dict[Tuple[str, str], List[tuple]] = {}
+    totals: Dict[str, List[tuple]] = {"current": [], "previous": []}
+    labelled: set = set()                       # rows whose line is there, read or not
+    places: Dict[str, Found] = {}
     for kind in ("bs", "pl"):
         for page in where[kind]:
-            before = ""
-            for line in page.lines:
-                label, values = split_row(line, columns, paise)
-                if columns == 2 and len(values) == 1 and values[0][0] == 0:        # one dash read of the two
-                    values = values * 2
-                if paise and values:
-                    lost = [w.text for w in line.words if re.fullmatch(r"\(?\d{3,}\)?", w.text)]
-                    values = [(v / 100, min(c, 40)) if any(amount(t) == v for t in lost) else (v, c) for v, c in values]
-                # "… creditors other than micro enterprises and small" / "enterprises 12.00": one label on two lines
-                if values and before and re.fullmatch(r"(?:small\s*)?enterprises", label, re.I):
-                    label = f"{before} {label}"
-                before = "" if values else label
-                if kind == "bs" and re.match(r"^total\b", label or line.text, re.I) and values and not re.search(r"ou[t]?standing", label, re.I):
-                    totals.append({"line": line, "values": values})
-                if not values:
-                    continue
-                out["lines"].append({"statement": kind, "label": label, "current": values[0][0]})
-                learnt = (labels or {}).get(label_key(label))
-                for key, (statement, pattern) in ROWS.items():
-                    if statement == kind and key not in out["rows"] and (learnt == key or re.search(pattern, label, re.I)):
-                        out["rows"][key] = {"current": Found(values[0][0], values[0][1], page.number, line.box),
-                                            "previous": Found(values[1][0], values[1][1], page.number, line.box)
-                                            if len(values) > 1 else None}
-    out["totals"] = [{"current": Found(t["values"][0][0], t["values"][0][1], t["line"].page, t["line"].box),
-                      "previous": Found(t["values"][1][0], t["values"][1][1], t["line"].page, t["line"].box)
-                      if len(t["values"]) > 1 else None} for t in totals]
-    return out
+            for index, lines in enumerate([page.lines] + page.alts):
+                readings = [list(_as_read(lines, columns, paise))]
+                if page.scanned and not paise:
+                    readings += table.statement_readings(lines, columns)
+                for how, reading in enumerate(readings):
+                    source = (page.number, index)       # support is counted by reading of the page, not by way of parsing
+                    got: set = set()
+                    sums = []
+                    for label, values, line in reading:
+                        if index == 0 and values["current"]:
+                            entry = {"statement": kind, "label": label, "current": values["current"][0]}
+                            if how == 0 or entry not in out["lines"]:
+                                out["lines"].append(entry)
+                        if kind == "bs" and re.match(r"^total\b", label or line.text, re.I) and not re.search(r"ou[t]?standing", label, re.I):
+                            sums.append((line, values))
+                        for key, (statement, pattern) in ROWS.items():
+                            if statement != kind or key in got or not (learned.get(label_key(label)) == key or re.search(pattern, label, re.I)):
+                                continue
+                            got.add(key)
+                            labelled.add(key)
+                            places.setdefault(key, Found(0.0, 40.0, page.number, line.box))
+                            for year in ("current", "previous"):
+                                if values[year]:
+                                    cands.setdefault((key, year), []).append(
+                                        (Found(values[year][0], values[year][1], page.number, line.box), source))
+                    for line, values in sums[:1] + sums[1:][-1:]:           # the two sides of the balance sheet
+                        for year in ("current", "previous"):
+                            if values[year] and values[year][0]:
+                                totals[year].append((Found(values[year][0], values[year][1], page.number, line.box), source))
+
+    for year in ("current", "previous"):       # "Profit before exceptional items and tax" serves when no other line does
+        spare = cands.pop(("profit_before_exceptional", year), None)
+        if spare and ("profit_before_tax", year) not in cands:
+            cands[("profit_before_tax", year)] = spare
+            labelled.add("profit_before_tax")
+            places.setdefault("profit_before_tax", spare[0][0])
+    printed_here = sorted(abs(f.value) for rows in cands.values() for f, _ in rows if f.value)
+    scanned = any(p.scanned for p in where["bs"] + where["pl"])       # a printed PDF is read exactly: nothing to doubt
+    typical = printed_here[len(printed_here) // 2] if printed_here and scanned else 0.0
+    chosen: Dict[str, Dict[str, Found]] = {}
+    total_of: Dict[str, Found] = {}
+    for year in ("current", "previous"):
+        options = {key: solve.choices(rows, seen_on, typical, key) for (key, when), rows in cands.items() if when == year}
+        sheet = {k: v for k, v in options.items() if ROWS[k][0] == "bs"}
+        sum_options = solve.choices(totals[year], seen_on, typical, "total") if totals[year] else []
+        picked, total, sides = solve.balance(sheet, sum_options, [LIABILITIES, ASSETS], seen_on, labelled, places)
+        account = {k: v for k, v in options.items() if ROWS[k][0] == "pl"}
+        profit_picked, agreed = solve.profit(account, seen_on, labelled, places)
+        agreed |= {key for side in sides for key in side}
+        if year == "previous":          # a line with a figure this year and only a dash last year, in a sum that holds
+            for key in agreed - set(picked) - set(profit_picked):
+                if key in solve.MAY_BE_NIL and "current" in chosen.get(key, {}):
+                    at = chosen[key]["current"]
+                    chosen[key][year] = Found(0.0, solve.CONFIRMED, at.page, at.box)
+        for key, option in {**picked, **profit_picked}.items():
+            sure = max(option.found.conf, solve.CONFIRMED) if key in agreed else option.found.conf
+            chosen.setdefault(key, {})[year] = Found(option.value, sure, option.found.page, option.found.box,
+                                                     "worked out from the totals" if option.derived else "")
+        if total is not None:
+            total_of[year] = Found(total.value, max(total.found.conf, solve.CONFIRMED) if sides else total.found.conf,
+                                   total.found.page, total.found.box)
+
+    for key in ROWS:                                   # in the usual order of a statement
+        years = chosen.get(key) if key != "profit_before_exceptional" else None
+        if not years:
+            continue
+        current = years.get("current")
+        if current is None:
+            if key not in solve.MAY_BE_NIL:
+                continue
+            current = Found(0.0, 40.0, years["previous"].page, years["previous"].box)
+        out["rows"][key] = {"current": current, "previous": years.get("previous")}
+    out["totals"] = [total_of] if "current" in total_of else []
+    if out["totals"]:
+        out["totals"][0].setdefault("previous", None)
 
 
 def check_financials(fin: Dict[str, Any], year: str = "current") -> List[Dict[str, Any]]:
