@@ -1238,6 +1238,7 @@ from backend import desktop_computer_activity as _desktop_computer_activity  # n
 from backend import desktop_wa_archive as _desktop_wa_archive  # noqa: E402,F401
 # History of ROC documents made, kept on the super admin's computer.
 from backend import desktop_doc_history as _desktop_doc_history  # noqa: E402,F401
+from backend import desktop_docmatic as _desktop_docmatic  # noqa: E402,F401  (DocMatic files on the super admin's computer)
 
 # Pop-up alerts for the desktop software (new tasks, reminders due).
 from backend import desktop_alerts as _desktop_alerts  # noqa: E402,F401

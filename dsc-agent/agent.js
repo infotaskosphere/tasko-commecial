@@ -134,6 +134,7 @@ const depotShare = depotShareModule.create({ apiClient, getToken: () => authToke
 const waArchive = require('./modules/waArchive').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
 // History of ROC documents made, kept on the super admin's computer (Documents\OneNexa Document History).
 const docHistory = require('./modules/docHistory').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+const docmatic = require('./modules/docmatic').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
 
 // Everything done on this computer: folders and files, websites, idle periods, turned on / off, printing ... The full
 // detail stays on this computer (Documents is not touched; the log lives in the agent's own data folder); OneNexa
@@ -222,6 +223,7 @@ function applyAuth(token, userId, source) {
   try { depotShare.start(); } catch (e) { console.warn('[agent] Documents Depot folder sharing could not start:', e.message); }
   try { waArchive.start(); } catch (e) { console.warn('[agent] WhatsApp chat keeping could not start:', e.message); }
   try { docHistory.start(); } catch (e) { console.warn('[agent] Document history could not start:', e.message); }
+  try { docmatic.start(); } catch (e) { console.warn('[agent] DocMatic copies could not start:', e.message); }
 
   if (!monitoringStarted) {
     monitoringStarted = true;

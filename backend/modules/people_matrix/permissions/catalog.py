@@ -82,6 +82,9 @@ MODULE_HIERARCHY = {
             # Agreements and deeds outside company law. It comes with ROC Sphere and follows it until unticked.
             {"flag": "can_view_lexdraft", "label": "LexDraft", "actions": ["view", "export"],
              "included": True, "parent": "can_view_roc_sphere"},
+            # PDF and Office tools. It comes with ROC Sphere and follows it until unticked.
+            {"flag": "can_view_docmatic", "label": "DocMatic", "actions": ["view", "export"],
+             "included": True, "parent": "can_view_roc_sphere"},
             {"flag": "can_view_mis_report", "label": "MIS Report", "actions": ["view", "create", "edit", "delete", "export", "print"]},
             {"flag": "can_view_salary_slips", "label": "Salary Slip Generator", "actions": ["view", "create", "edit", "delete", "export", "print"]},
         ],
@@ -178,7 +181,7 @@ LEGACY_PAGE_SELECTION_ALIASES = {
 INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents", "can_view_document_checklist": "can_view_quotations",
                               "can_view_roc_pvt": "can_view_roc_sphere", "can_view_roc_s8": "can_view_roc_sphere",
                               "can_view_roc_llp": "can_view_roc_sphere",
-                              "can_view_lexdraft": "can_view_roc_sphere"}
+                              "can_view_lexdraft": "can_view_roc_sphere", "can_view_docmatic": "can_view_roc_sphere"}
 # Licences saved before such a page existed keep it when they had the page it came from.
 # A licence saved after (marked with SPLIT_PAGE_MARKER) chooses the page explicitly.
 SPLIT_OUT_LICENSE_PAGES = {"records": {"can_view_documents_depot": "can_view_documents"}, "proposals": {"can_view_document_checklist": "can_view_quotations"}}

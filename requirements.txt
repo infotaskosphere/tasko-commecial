@@ -178,3 +178,10 @@ pdf2image==1.17.0
 pdfminer.six==20260107
 # Backup compression (.onx backups)
 zstandard>=0.23.0
+
+# DocMatic (PDF and Office tools)
+pikepdf==10.16.0
+pypdfium2==5.14.0
+docxcompose==2.2.0
+uharfbuzz==0.57.0
+opencv-python-headless==5.0.0.93

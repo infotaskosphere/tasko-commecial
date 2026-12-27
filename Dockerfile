@@ -3,6 +3,13 @@
 # wa-bridge/ as its root folder, and the frontend stays on Vercel.
 #
 # Bookworm (Debian 12) is pinned because Playwright 1.44's --with-deps knows its packages.
+
+# DocMatic "Remove background": the model is fetched and checked here, served to the browser, and runs there.
+FROM python:3.12-slim-bookworm AS cutout
+RUN pip install --no-cache-dir onnx==1.24.0 numpy==2.3.3
+COPY backend/docmatic/fetch_cutout_model.py backend/docmatic/light_birefnet.py /tmp/
+RUN python /tmp/fetch_cutout_model.py /tmp/cutout.onnx
+
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -21,6 +28,15 @@ RUN apt-get update \
       7zip antiword catdoc tesseract-ocr poppler-utils ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
+# DocMatic (PDF and Office tools): LibreOffice for Office files, Ghostscript for PDF/A, Indian-language OCR, and
+# fonts, including ones the same width as Calibri, Cambria, Arial and Times so that pages break where they should.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui ghostscript \
+      tesseract-ocr-hin tesseract-ocr-guj tesseract-ocr-mar \
+      fonts-noto-core fonts-dejavu-core fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea \
+ && rm -rf /var/lib/apt/lists/*
+
 # Python packages first, so code-only changes reuse this layer.
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
@@ -28,6 +44,8 @@ RUN pip install -r requirements.txt
 # Chromium for the IP India eFiling sign-in, plus the system libraries it needs.
 RUN playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=cutout /tmp/cutout.onnx /opt/docmatic/cutout.onnx
 
 COPY . .
 

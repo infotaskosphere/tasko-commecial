@@ -186,6 +186,7 @@ MODULE_PREFIXES = {
         "/salary-slips",
         "/roc-sphere",
         "/lexdraft",
+        "/docmatic",
         "/databridge",
         # Trademark Sphere / MIS APIs that previously had no module owner.
         "/trademark-qc",
@@ -371,6 +372,7 @@ FEATURE_PREFIXES = {
         "can_view_trademark_document": ("/trademark-sphere/documents",),      # more specific than /trademark-sphere
         "can_view_roc_sphere": ("/roc-sphere",),
         "can_view_lexdraft": ("/lexdraft",),
+        "can_view_docmatic": ("/docmatic",),
         "can_view_mis_report": ("/mis-report",),
         "compliance_mis_data": ("/mis",),
         "compliance_trademark_data": (

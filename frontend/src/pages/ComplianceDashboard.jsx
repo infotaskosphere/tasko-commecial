@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck, ArrowLeftRight, Shield, AlertTriangle, CalendarClock,
-  CheckCircle2, Layers, ListChecks, FileBarChart2, Receipt, Landmark, Waypoints, ScrollText,
+  CheckCircle2, Layers, ListChecks, FileBarChart2, Receipt, Landmark, Waypoints, ScrollText, Files
 } from 'lucide-react';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
@@ -36,6 +36,11 @@ const MODULES = [
     path: '/lexdraft', icon: ScrollText, label: 'LexDraft',
     description: 'Agreements, deeds, powers of attorney and wills, filled in and downloaded as Word.',
     color: '#0D3B66', permission: 'can_view_lexdraft',
+  },
+  {
+    path: '/docmatic', icon: Files, label: 'DocMatic',
+    description: 'Merge, convert, edit, sign and protect PDF and Office files.',
+    color: '#0D3B66', permission: 'can_view_docmatic',
   },
   {
     path: '/databridge', icon: Waypoints, label: 'Databridge',
