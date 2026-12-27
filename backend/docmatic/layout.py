@@ -254,8 +254,9 @@ def _text_words(page) -> list:
     return words
 
 
-def read(path: str, name: str, folder: str, *, pictures: bool = True, ocr: str = "eng") -> List[Page]:
-    """`path` may be turned or cropped; positions in the answer are those the person sees, from the top left."""
+def read(path: str, name: str, folder: str, *, pictures: bool = True, ocr="eng") -> List[Page]:
+    """`path` may be turned or cropped; positions in the answer are those the person sees, from the top left.
+    `ocr` is the languages to read scans in, or a function giving them, asked only when a page really is a scan."""
     import pdfplumber
 
     flat = plain_copy(path, name, folder)
@@ -276,6 +277,8 @@ def read(path: str, name: str, folder: str, *, pictures: bool = True, ocr: str =
                                    and t.bbox[1] - 1 <= (w["top"] + w["bottom"]) / 2 <= t.bbox[3] + 1 for t, _ in tables)
             words = _text_words(page)
             scanned = len("".join(w["text"] for w in words)) < 8
+            if scanned and callable(ocr):
+                ocr = ocr()
             if scanned and ocr and "eng" in installed_languages():
                 picture = draw(drawn, index, 250, longest=4200)
                 dpi = picture.width * 72 / page.width

@@ -347,6 +347,16 @@ def test_pdf_to_word_keeps_words_tables_and_headings(tmp_path):
     assert [c.text for c in doc.tables[0].rows[2].cells] == ["Reserves", "(25,430.50)", "12,000"]
 
 
+def test_pdf_to_word_asks_for_scan_reading_only_for_a_scan(tmp_path, monkeypatch):
+    for module in ("layout", "render"):
+        monkeypatch.setattr(f"backend.docmatic.{module}.installed_languages", lambda: frozenset())
+    typed = run(tmp_path, "pdfword", [(statement(tmp_path / "s.pdf"), "Sample statement.pdf")])
+    assert names(typed) == ["Sample statement.docx"] and not typed["notes"]
+    Image.new("RGB", (800, 1000), "white").save(tmp_path / "scan.pdf", "PDF")
+    with pytest.raises(Problem, match="cannot read English scans"):
+        run(tmp_path, "pdfword", [(tmp_path / "scan.pdf", "scan.pdf")])
+
+
 def test_pdf_to_excel_turns_figures_into_numbers_without_losing_any(tmp_path):
     from openpyxl import load_workbook
 

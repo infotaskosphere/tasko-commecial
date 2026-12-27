@@ -153,7 +153,7 @@ def to_docx(pages, target) -> None:
     doc.save(str(target))
 
 
-def pdf_to_docx(path: str, name: str, target, folder: str, ocr: str = "eng") -> bool:
+def pdf_to_docx(path: str, name: str, target, folder: str, ocr="eng") -> bool:
     """Returns True when some pages were scans, read with OCR."""
     pages = read(path, name, folder, ocr=ocr)
     if not any(p.blocks for p in pages):
@@ -165,7 +165,7 @@ def pdf_to_docx(path: str, name: str, target, folder: str, ocr: str = "eng") -> 
 def word(inputs, options, extras, out):
     from backend.docmatic.render import ocr_languages
 
-    ocr = ocr_languages(options.get("language"))
+    ocr = lambda: ocr_languages(options.get("language"))      # needed for scanned pages only
     for item in inputs:
         if pdf_to_docx(item["path"], item["name"], out.path(item["name"], "docx"), str(out.folder), ocr):
             out.note(f"{item['name']} had scanned pages. Their words were read by OCR: please proofread them.")
