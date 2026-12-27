@@ -152,3 +152,13 @@ def test_scanned_resume_upload_route(only_aiweave_key, monkeypatch):
     admin = types.SimpleNamespace(id="u1", role="admin", permissions={})
     out = asyncio.run(recruitment.parse_resume(file=types.SimpleNamespace(filename="cv.pdf"), current_user=admin))
     assert "Asha Sample" in str(out)
+
+
+def test_no_feature_still_asks_for_a_gemini_model_google_shut_down():
+    import pathlib
+    import re
+    root = pathlib.Path(gemini_reader.__file__).parent
+    asked = re.compile(r"""["']gemini-(1\.\d|2\.0)[\w.-]*["']""")
+    left = [str(p.relative_to(root)) for p in root.rglob("*.py")
+            if "tests" not in p.parts and asked.search(p.read_text(encoding="utf-8", errors="ignore"))]
+    assert left == []

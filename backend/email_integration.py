@@ -50,7 +50,7 @@ def _gemini_model():
         try:
             import google.generativeai as genai
             genai.configure(api_key=key)
-            _GEMINI_MODEL = genai.GenerativeModel("gemini-2.0-flash-lite")
+            _GEMINI_MODEL = genai.GenerativeModel("gemini-3.5-flash-lite")
         except Exception:
             return None
     return _GEMINI_MODEL

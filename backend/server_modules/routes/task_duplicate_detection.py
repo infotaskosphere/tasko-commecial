@@ -19,6 +19,7 @@ import httpx
 import os
 from backend.server import api_router, logger  # created in backend/server.py before route modules load
 from backend.groq_models import TEXT_MODEL, tuning
+from backend.gemini_reader import MODEL
 
 @api_router.get("/tasks/analytics")
 async def get_task_analytics(
@@ -31,7 +32,7 @@ async def get_task_analytics(
 @api_router.post("/tasks/detect-duplicates")
 async def detect_duplicate_tasks(current_user: User = Depends(get_current_user)):
     """
-    Use Gemini AI (gemini-2.0-flash) to find duplicate tasks.
+    Use Gemini AI to find duplicate tasks.
 
     """
     import json as _json, re as _re
@@ -47,7 +48,7 @@ async def detect_duplicate_tasks(current_user: User = Depends(get_current_user))
         import google.generativeai as _genai
 
         _genai.configure(api_key=gemini_key)
-        _model = _genai.GenerativeModel("gemini-2.0-flash")
+        _model = _genai.GenerativeModel(MODEL)
     except ImportError:
         raise HTTPException(
             status_code=503, detail="google-generativeai package not installed."
@@ -137,7 +138,7 @@ async def detect_duplicate_compliance(body: dict, current_user: User = Depends(g
         import google.generativeai as _genai
 
         _genai.configure(api_key=gemini_key)
-        _model = _genai.GenerativeModel("gemini-2.0-flash")
+        _model = _genai.GenerativeModel(MODEL)
     except ImportError:
         raise HTTPException(status_code=503, detail="google-generativeai package not installed.")
 
