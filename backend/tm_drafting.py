@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.trademark_portfolio import _clean, _need_view
+from backend.groq_models import text_model, tuning
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/trademark-sphere/drafting", tags=["Trademark Drafting"])
@@ -145,8 +146,9 @@ async def _ai_polish(kind: str, draft: str) -> Optional[str]:
         if groq:
             from openai import AsyncOpenAI
             client = AsyncOpenAI(api_key=groq, base_url="https://api.groq.com/openai/v1")
-            r = await client.chat.completions.create(model=os.getenv("TM_DRAFT_LLM_MODEL", "llama-3.3-70b-versatile"),
-                                                     messages=[{"role": "user", "content": prompt}], temperature=0.2, max_tokens=2500)
+            model = text_model("TM_DRAFT_LLM_MODEL")
+            r = await client.chat.completions.create(model=model, extra_body=tuning(model),
+                                                     messages=[{"role": "user", "content": prompt}], temperature=0.2, max_tokens=4000)
             return (r.choices[0].message.content or "").strip() or None
         if gem:
             from google import genai

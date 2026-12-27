@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .parsers import fy_bounds, parse_date, period_date, r2
+from backend.groq_models import text_model, tuning
 
 logger = logging.getLogger(__name__)
 
@@ -615,11 +616,12 @@ async def llm_json(prompt: str, max_tokens: int = 1800) -> Optional[Any]:
         if groq:
             from openai import AsyncOpenAI
             client = AsyncOpenAI(api_key=groq, base_url="https://api.groq.com/openai/v1")
+            model = text_model("GST_ANNUAL_LLM_MODEL")
             resp = await client.chat.completions.create(
-                model=os.getenv("GST_ANNUAL_LLM_MODEL", "llama-3.3-70b-versatile"),
+                model=model, extra_body=tuning(model),
                 messages=[{"role": "system", "content": "You are an Indian GST expert (CA). Reply with JSON only."},
                           {"role": "user", "content": prompt}],
-                temperature=0.1, max_tokens=max_tokens, response_format={"type": "json_object"},
+                temperature=0.1, max_tokens=max_tokens + 1200, response_format={"type": "json_object"},
             )
             return json.loads(resp.choices[0].message.content or "null")
         gem = os.getenv("GEMINI_API_KEY", "")

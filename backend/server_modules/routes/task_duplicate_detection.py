@@ -18,6 +18,7 @@ from fastapi import HTTPException
 import httpx
 import os
 from backend.server import api_router, logger  # created in backend/server.py before route modules load
+from backend.groq_models import TEXT_MODEL, tuning
 
 @api_router.get("/tasks/analytics")
 async def get_task_analytics(
@@ -172,7 +173,7 @@ async def detect_duplicate_tasks_grok(
     payload: dict, current_user: User = Depends(get_current_user)
 ):
     """
-    Use Groq API (llama-3.3-70b-versatile) to find duplicate tasks.
+    Use Groq API to find duplicate tasks.
     Expects optional body: { "tasks": [...], "exclude_completed": true }
     Falls back to fetching tasks from DB if no tasks provided in payload.
     """
@@ -246,7 +247,8 @@ async def detect_duplicate_tasks_grok(
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": "llama-3.3-70b-versatile",
+                    "model": TEXT_MODEL,
+                    **tuning(TEXT_MODEL),
                     "messages": [
                         {
                             "role": "system",
@@ -255,7 +257,7 @@ async def detect_duplicate_tasks_grok(
                         {"role": "user", "content": prompt},
                     ],
                     "temperature": 0.1,
-                    "max_tokens": 1024,
+                    "max_tokens": 3072,
                 },
             )
 

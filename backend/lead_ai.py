@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import HTTPException
+from backend.groq_models import text_model, tuning
 
 logger = logging.getLogger("lead_ai")
 
@@ -90,11 +91,7 @@ def _groq_key() -> str:
 
 
 def _groq_model() -> str:
-    return (
-        os.environ.get("GROQ_TEXT_MODEL")
-        or os.environ.get("GROQ_MODEL")
-        or "llama-3.3-70b-versatile"
-    ).strip()
+    return text_model("GROQ_TEXT_MODEL", "GROQ_MODEL")
 
 
 def _confidence_threshold() -> float:
@@ -872,8 +869,10 @@ async def _call_groq(prompt: str) -> str:
             detail="Groq API key is not configured on the server.",
         )
 
+    model = _groq_model()
     payload = {
-        "model": _groq_model(),
+        "model": model,
+        **tuning(model),
         "messages": [
             {
                 "role": "system",
@@ -888,7 +887,7 @@ async def _call_groq(prompt: str) -> str:
             },
         ],
         "temperature": 0,
-        "max_tokens": 2048,
+        "max_tokens": 3072,
         "response_format": {
             "type": "json_object"
         },

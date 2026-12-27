@@ -123,9 +123,9 @@ MODEL_CATALOG: Dict[str, ModelCapability] = {
         capabilities=["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]
     ),
     # Groq
-    "llama-3.3-70b-versatile": ModelCapability(
-        id="llama-3.3-70b-versatile", provider="groq", name="Llama 3.3 70B Versatile",
-        context_window=128000, supports_vision=False, supports_tools=True,
+    "openai/gpt-oss-120b": ModelCapability(
+        id="openai/gpt-oss-120b", provider="groq", name="GPT-OSS 120B",
+        context_window=131072, supports_vision=False, supports_tools=True,
         supports_json=True, supports_reasoning=True, supports_streaming=True,
         is_free=True, cost_tier="FREE", input_cost_per_m=0.0, output_cost_per_m=0.0,
         capabilities=["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]

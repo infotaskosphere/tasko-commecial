@@ -49,6 +49,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import HTTPException
+from backend.groq_models import text_model, tuning
 
 logger = logging.getLogger("whatsapp_lead_ai")
 
@@ -95,11 +96,7 @@ def _groq_key() -> str:
 def _groq_model() -> str:
     # Prefer a text model setting. Fall back to the existing general Groq model
     # if one is already configured, without changing any existing environment.
-    return (
-        os.environ.get("GROQ_TEXT_MODEL")
-        or os.environ.get("GROQ_MODEL")
-        or "llama-3.3-70b-versatile"
-    ).strip()
+    return text_model("GROQ_TEXT_MODEL", "GROQ_MODEL")
 
 
 # -----------------------------------------------------------------------------
@@ -322,14 +319,16 @@ async def _call_groq(prompt: str) -> str:
             detail="Groq API key is not configured on the server.",
         )
 
+    model = _groq_model()
     payload = {
-        "model": _groq_model(),
+        "model": model,
+        **tuning(model),
         "messages": [{
             "role": "user",
             "content": prompt,
         }],
         "temperature": 0,
-        "max_tokens": 1024,
+        "max_tokens": 2048,
         "response_format": {"type": "json_object"},
     }
 

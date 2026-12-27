@@ -100,7 +100,7 @@ MODELS=[
  {"id":"qwen-plus","provider":"qwen","name":"Qwen Plus","capabilities":["chat","reasoning","coding","document_analysis","structured_output"]},
  {"id":"mistral-large-latest","provider":"mistral","name":"Mistral Large","capabilities":["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]},
  {"id":"llama-3.3-70b","provider":"llama","name":"Llama 3.3 70B","capabilities":["chat","reasoning","coding","document_analysis","structured_output"]},
- {"id":"llama-3.3-70b-versatile","provider":"groq","name":"Llama 3.3 70B Versatile","capabilities":["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]},
+ {"id":"openai/gpt-oss-120b","provider":"groq","name":"GPT-OSS 120B","capabilities":["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]},
  {"id":"openrouter/auto","provider":"openrouter","name":"OpenRouter Auto","capabilities":["chat","reasoning","coding","vision","document_analysis","tool_calling"]},
  {"id":"qwen2.5-coder:32b","provider":"ollama","name":"Qwen 2.5 Coder 32B (Local)","capabilities":["coding","debugging","tool_calling","structured_output"],"isLocal":True,"isFree":True},
  {"id":"llama3.3:70b","provider":"ollama","name":"Llama 3.3 70B (Local)","capabilities":["chat","reasoning","coding","document_analysis","structured_output"],"isLocal":True,"isFree":True},

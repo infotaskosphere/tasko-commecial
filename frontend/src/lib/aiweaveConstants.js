@@ -112,7 +112,7 @@ export const INITIAL_MODELS = [
   ["qwen-plus","qwen","Qwen Plus",["chat","reasoning","coding","document_analysis","structured_output"]],
   ["mistral-large-latest","mistral","Mistral Large",["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]],
   ["llama-3.3-70b","llama","Llama 3.3 70B",["chat","reasoning","coding","document_analysis","structured_output"]],
-  ["llama-3.3-70b-versatile","groq","Llama 3.3 70B Versatile",["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]],
+  ["openai/gpt-oss-120b","groq","GPT-OSS 120B",["chat","reasoning","coding","document_analysis","tool_calling","structured_output"]],
   ["openrouter/auto","openrouter","OpenRouter Auto",["chat","reasoning","coding","vision","document_analysis","tool_calling"]],
   ["qwen2.5-coder:32b","ollama","Qwen 2.5 Coder 32B (Local)",["coding","debugging","tool_calling","structured_output"],true],
   ["llama3.3:70b","ollama","Llama 3.3 70B (Local)",["chat","reasoning","coding","document_analysis","structured_output"],true],

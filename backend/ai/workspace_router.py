@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from backend.dependencies import db, get_current_user
 from backend.upload_limits import read_upload
+from backend.groq_models import text_model, tuning
 
 logger = logging.getLogger("ai_document_workspace")
 
@@ -90,11 +91,10 @@ async def _text_ai(prompt: str) -> str:
     if groq_key:
         try:
             import httpx
+            model = text_model("GROQ_TEXT_MODEL")
             payload = {
-                "model": os.environ.get(
-                    "GROQ_TEXT_MODEL",
-                    "llama-3.3-70b-versatile",
-                ),
+                "model": model,
+                **tuning(model),
                 "messages": [
                     {
                         "role": "system",

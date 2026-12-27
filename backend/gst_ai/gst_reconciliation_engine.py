@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from backend.dependencies import db, get_current_user, build_client_query
 from backend.models import User
 from backend.upload_limits import read_upload
+from backend.groq_models import TEXT_MODEL, tuning
 
 logger   = logging.getLogger(__name__)
 router   = APIRouter(prefix="/gst-reconciliation", tags=["gst-reconciliation"])
@@ -1727,7 +1728,8 @@ Keep the response clear, professional, and actionable. Use Indian GST terminolog
 
     try:
         completion = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=TEXT_MODEL,
+            extra_body=tuning(TEXT_MODEL),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
         )

@@ -37,6 +37,7 @@ from backend.modules.finix_ai.reconciliation.models_gst import ReconciliationSes
 from backend.models import User
 from backend.platform_owner import is_platform_owner
 from backend.upload_limits import read_upload
+from backend.groq_models import TEXT_MODEL, tuning
 
 logger   = logging.getLogger(__name__)
 router   = APIRouter(prefix="/gst-reconciliation", tags=["gst-reconciliation"])
@@ -1701,7 +1702,8 @@ Keep the response clear, professional, and actionable. Use Indian GST terminolog
 
     try:
         completion = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=TEXT_MODEL,
+            extra_body=tuning(TEXT_MODEL),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
         )
