@@ -1,11 +1,11 @@
-// "Download all": the papers of every form, each with a tick box; the ticked ones leave together in one ZIP, as Word,
-// PDF or both, asked when Download is pressed.
+// "Download Documents" and "Download Forms": each paper with a tick box; the ticked ones leave together in one ZIP, as
+// Word, PDF or both, asked when Download is pressed.
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileArchive, FileText, Files, Loader2, X } from 'lucide-react';
 import { NAVY, styles } from './ui';
 
-export default function DownloadAll({ groups, skipped, setSkipped, missing = [], loading, busy, onClose, onDownload, isDark }) {
+export default function DownloadAll({ what = 'documents', groups, skipped, setSkipped, missing = [], loading, busy, onClose, onDownload, isDark }) {
   const s = styles(isDark);
   const [asking, setAsking] = useState(false);          // "Word, PDF or both?"
   useEffect(() => {
@@ -30,13 +30,13 @@ export default function DownloadAll({ groups, skipped, setSkipped, missing = [],
 
   return createPortal(
     <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/50 p-3">
-      <div role="dialog" aria-modal="true" aria-label="Download all" className={`w-full max-w-[760px] max-h-[86vh] flex flex-col border ${s.card}`}>
+      <div role="dialog" aria-modal="true" aria-label={`Download ${what}`} className={`w-full max-w-[760px] max-h-[86vh] flex flex-col border ${s.card}`}>
         <div className="flex items-center justify-between px-3 py-2 text-white" style={{ background: NAVY }}>
-          <span className="text-[13px] font-semibold">Download all: untick what you do not want</span>
+          <span className="text-[13px] font-semibold">Download {what}: untick what you do not want</span>
           <button type="button" onClick={onClose} aria-label="Close"><X className="w-4 h-4" /></button>
         </div>
         <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
-          {loading && <p role="status" className={`flex items-center gap-2 text-[12px] ${s.muted}`}><Loader2 className="w-4 h-4 animate-spin" />Preparing the documents…</p>}
+          {loading && <p role="status" className={`flex items-center gap-2 text-[12px] ${s.muted}`}><Loader2 className="w-4 h-4 animate-spin" />Preparing the {what}…</p>}
           {!loading && missing.length > 0 && <p className="border border-amber-300 bg-amber-50 text-amber-900 px-2.5 py-1.5 text-[11.5px]">Still needed: {missing.join('; ')}.</p>}
           <div className="grid gap-2 sm:grid-cols-2">
             {groups.map((g) => (
@@ -51,7 +51,7 @@ export default function DownloadAll({ groups, skipped, setSkipped, missing = [],
         </div>
         {asking && chosen.length > 0 && (
           <div role="group" aria-label="Choose the file type" className={`flex flex-wrap items-stretch gap-2 p-2 border-t-2 ${s.soft}`} style={{ borderColor: NAVY }}>
-            <span className={`self-center text-[12.5px] font-semibold mr-auto ${s.text}`}>Download {chosen.length} {chosen.length === 1 ? 'document' : 'documents'} as</span>
+            <span className={`self-center text-[12.5px] font-semibold mr-auto ${s.text}`}>Download {chosen.length} {chosen.length === 1 ? what.slice(0, -1) : what} as</span>
             {[['word', 'Word', 'can be edited', FileText], ['pdf', 'PDF', 'ready to sign', FileText], ['both', 'Both', 'Word and PDF', Files]].map(([kind, label, hint, Icon]) => (
               <button key={kind} type="button" disabled={!!busy} onClick={() => onDownload(chosen, kind)}
                 className={`flex items-center gap-2 px-3 py-1.5 min-w-[132px] border text-left disabled:opacity-50 ${s.card} ${s.text}`} style={{ borderColor: NAVY }}>

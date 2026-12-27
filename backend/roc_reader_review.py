@@ -11,6 +11,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
+from backend import roc_aoc4_parse as aoc4
 from backend import roc_reader_learn as learn
 from backend import roc_reader_parse as parse
 from backend.roc_reader_parse import CIN_RE, PAN_RE, SURE, TAN_RE, Found
@@ -343,7 +344,11 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
     return {"fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
             "shareholders_from": holders_from, "figures": figures, "balance": balance, "lines": fin.get("lines", []),
             "related": related,
-            "unit": fin["unit"], "unit_name": fin["unit_name"], "face_value": face}
+            "unit": fin["unit"], "unit_name": fin["unit_name"], "face_value": face,
+            # what the AOC-4 drafts quote: the report's own words and the lines only that form asks for
+            "report": aoc4.report_sections(audit_pages or fin_pages),
+            "caro_applies": audit["caro_applies"].value if audit.get("caro_applies") else None,
+            "accounts": aoc4.account_lines(fin_pages, fin.get("columns", 2), fin.get("paise", False))}
 
 
 # ── the KYC cards ─────────────────────────────────────────────────────────────
@@ -463,6 +468,18 @@ def previous_inputs(review: Dict[str, Any]) -> Dict[str, str]:
     """Last year's column of the same figures, in whole rupees."""
     last = {**review, "figures": [{**r, "current": r.get("previous")} for r in review["figures"]]}
     return figure_inputs(last, {})
+
+
+def account_inputs(review: Dict[str, Any]) -> Dict[str, List[str]]:
+    """The extra lines of the accounts as whole rupees, [this year, previous year]; earnings per share stay as printed."""
+    out: Dict[str, List[str]] = {}
+    for key, row in (review.get("accounts") or {}).items():
+        if key in aoc4.PER_SHARE:
+            pair = ["" if row.get(y) is None else f"{row[y]:.2f}" for y in ("current", "previous")]
+        else:
+            pair = [in_rupees(row.get(y), review["unit"]) for y in ("current", "previous")]
+        out[key] = pair + ([] if row.get("sure", True) else ["?"])          # "?": read from a faint scan
+    return out
 
 
 UNIT_NAMES = {"Rupees": 1, "Hundreds": 100, "Thousands": 1_000, "Lakhs": 100_000, "Millions": 1_000_000,

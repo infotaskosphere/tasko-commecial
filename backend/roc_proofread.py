@@ -12,6 +12,10 @@ import re
 from datetime import date, datetime
 from typing import Any, Dict, List
 
+from backend import roc_aoc4_forms as forms
+from backend import roc_llp_forms as llp_forms
+from backend import roc_mgt_forms as mgt_forms
+
 BLANK_RE = re.compile(r"(?<!_)_{10}(?!_)")          # a missing detail; signature lines are longer
 DOUBLE_RE = re.compile(r"\b(the|of|and|to|in|is|be|for|on|by|with|was|were)[ \t]+\1\b", re.I)
 # fixed sentences of the directors' report that the details can prove wrong
@@ -46,6 +50,9 @@ def _day(value: Any):
     return None
 
 
+E_FORMS = {*forms.FORMS, *mgt_forms.FORMS, *llp_forms.FORMS}
+
+
 def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """`data` is what the papers are written from; `pages` are the pages about to leave."""
     found: List[Dict[str, str]] = []
@@ -56,6 +63,10 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
     name, cin = data["name"], data["cin"]
     kinds = {re.sub(r"_\d+$", "", p.get("key", "")) for p in pages}
     filing = bool(kinds - {"mbp1", "interest_list", "llp_deed", "llp_supplementary"})   # a paper of the financial year
+    if getattr(body, "auditor_unasked", False) and kinds & {"consent_request", "auditor_consent", "auditor_certificate",
+                                                          "resolution", "intimation", "adt1_form"}:
+        say("check", "The year the present auditor was appointed is not chosen, so ADT-1 is taken as due. Confirm the five "
+                     "years are over.", "ADT-1")
     report_text = ""
     directors = {p["din"] for p in data["people"] if p["din"]}
     for page in pages:
@@ -67,12 +78,17 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         blanks = len(BLANK_RE.findall(text))
         if blanks:
             # a data sheet is a working paper; some of its lines are filled on the MCA portal itself
-            need = "" if kind.endswith("_sheet") or not data.get("missing") else f" Still needed: {'; '.join(data['missing'])}."
-            say("check" if kind.endswith("_sheet") else "fix",
+            # a data sheet or an e-form draft has boxes that are filled by hand or on the MCA portal
+            working = kind.endswith("_sheet") or kind in E_FORMS
+            need = "" if working or not data.get("missing") else f" Still needed: {'; '.join(data['missing'])}."
+            say("check" if working else "fix",
                 f"{blanks} blank{'s' if blanks > 1 else ''} still to be filled, marked red on the page.{need}", where)
+        reds = page.get("html", "").count(forms.RED_MARK) if kind in E_FORMS else 0
+        if reds > 2:                     # two are the heading's own: the word DRAFT and the word "red"
+            say("check", "Some answers are in red: worked out, assumed or faintly read. Check each before filing.", where)
         if name and name not in flat:
             say("fix", f"The company name is not written as “{name}” anywhere on this page.", where)
-        other = sorted(set(CIN_RE.findall(flat)) - {cin}) if cin and kind not in ("mbp1", "interest_list") else []
+        other = sorted(set(CIN_RE.findall(flat)) - {cin}) if cin and kind not in ("mbp1", "interest_list", "aoc2_form", "llp_form11") else []
         if other:
             say("fix", f"Another company's CIN is on this page: {', '.join(other)}.", where)
         wrong = sorted(set(DIN_RE.findall(flat)) - directors)
@@ -91,6 +107,10 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         for wanted in data.get("missing", []):
             if wanted.startswith(("profit shares adding", "two designated")):
                 say("fix", f"An LLP agreement needs {wanted}.", "LLP agreement")
+
+    if "llp_form8" in kinds:
+        for text in llp_forms.problems(data["accounts"]):
+            say("fix", text, "LLP Form 8")
 
     waiting = sum(not r.answered for r in body.related)
     if "aoc2" in kinds and waiting:

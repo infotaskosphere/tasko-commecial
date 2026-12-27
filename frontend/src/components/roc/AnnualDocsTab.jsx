@@ -1,7 +1,7 @@
 // ROC Sphere → Pvt | Public Ltd and Section 8 Annual Compliance (shared helpers) / LLP Compliance. Choose a company (filled from Clients), add the few things
 // that change each year, and the papers appear in the firm's wording, editable like Word, then Word / PDF / print.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarCheck, ChevronLeft, ChevronRight, FilePen, FileText, Loader2, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
+import { CalendarCheck, ChevronLeft, ChevronRight, FileArchive, FilePen, FileText, Loader2, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
@@ -10,6 +10,9 @@ import PagePreview from './PagePreview';
 import NewClientButton from './NewClientButton';
 import EntityFrame from './EntityFrame';
 import LlpUpload, { useLlpRead } from './llp/LlpUpload';
+import LlpForms from './llp/LlpForms';
+import DownloadAll from './pvt/DownloadAll';
+import { interestsFrom } from './pvt/SidePanel';
 
 const BASE = '/roc-sphere/compliance';
 const NAVY = 'var(--onx-shade, #0D3B66)';
@@ -26,6 +29,7 @@ export const FIGURE_LABELS = [['revenue', 'Revenue from operations'], ['other_in
 const DEED = { deed_date: '', original_date: '', form: 'full', business: '', changes: '', interest_rate: '12', city: '' };
 // what each choice on the LLP tab makes; "annual" is the ticked list
 const DEED_PAPERS = { deed: ['llp_deed'], supplementary: ['llp_supplementary'] };
+const FORM_PAPERS = ['llp_form8', 'llp_form11'];        // step 4: what is filled in on the MCA portal
 const PAPERS = [['annual', 'Annual papers'], ['deed', 'LLP deed'], ['supplementary', 'Supplementary deed']];
 
 /** The year that has just ended: FY 2025-26 from April 2026 to March 2027. */
@@ -81,7 +85,8 @@ export const fromCompany = (entity, c) => {
   }
   return {
     name: c.company_name || '', cin: c.cin || c.llpin || '', office: c.registered_office_address || '', email: c.email || '',
-    people: (list || []).filter((p) => !p.date_of_cessation).map((p) => ({ name: p.name || '', din: p.din || '', appointed: p.date_of_appointment || '', contribution: '', ...(p.designated === false ? { designated: false } : {}) })),
+    ...(entity === 'llp' && c.date_of_incorporation ? { details: { date_of_incorporation: String(c.date_of_incorporation).slice(0, 10) } } : {}),
+    people: (list || []).filter((p) => !p.date_of_cessation).map((p) => ({ name: p.name || '', din: p.din || '', appointed: p.date_of_appointment || '', contribution: '', ...(entity !== 'llp' && p.designation ? { designation: p.designation } : {}), ...(p.designated === false ? { designated: false } : {}) })),
     members: (c.shareholders || []).map((m) => ({ name: m.name || '', address: m.address || m.details || '', folio: m.folio_no || '', shares: String(m.shares_held || m.shares || '') })),
     signer1: 0, signer2: 1,
   };
@@ -112,7 +117,11 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
   const [editing, setEditing] = useState(false);
   const editorRef = useRef(null);
   const paper = llp ? form.paper || 'annual' : 'annual';
-  const payload = (f) => ({ ...f, documents: (llp && DEED_PAPERS[f.paper]) || f.documents });
+  const forms = llp && paper === 'annual' && step === 'forms';
+  const wanted = (llp && DEED_PAPERS[paper]) || (forms ? FORM_PAPERS : (form.documents || []).filter((k) => !FORM_PAPERS.includes(k)));
+  const payload = (f) => ({ ...f, documents: wanted });
+  const [all, setAll] = useState(null);                  // the download list, while it is open
+  const [skipped, setSkipped] = useState([]);
   const edited = useRef(DRAFTS[entity]?.edited || {});
   const seq = useRef(0);
 
@@ -126,7 +135,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
       setCatalog(data.documents || []);
       setForm((f) => ({
         ...f,
-        documents: f.documents || (data.documents || []).filter((d) => d.group !== 'deed').map((d) => d.key),
+        documents: f.documents || (data.documents || []).filter((d) => d.group !== 'deed' && d.group !== 'form').map((d) => d.key),
         auditor: f.auditor.name ? f.auditor : { ...AUDITOR, ...data.auditor },
         report_date: f.report_date || data.today,
       }));
@@ -148,7 +157,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
       } finally { if (n === seq.current) setLoading(false); }
     }, 400);
     return () => clearTimeout(id);
-  }, [form]);
+  }, [form, forms]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const mine = useMemo(() => companies.filter((c) => belongs(entity, c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies, entity]);
   const draft = useRocDraft({
@@ -173,6 +182,8 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
     Object.keys(edited.current).forEach((k) => delete edited.current[k]);
     setDocs([]);
     const patch = fromCompany(entity, c);
+    // Form 11 lists each partner's other companies and LLPs: taken from the client directory by DPIN
+    if (llp) patch.people = patch.people.map((p) => ({ ...p, interests: interestsFrom(companies, c, p.din) }));
     // filled from Clients, nothing typed yet; nothing typed for the previous company is carried over
     setForm((f) => ({ ...emptyForm(entity), fy_start: f.fy_start, documents: f.documents, auditor: f.auditor, report_date: f.report_date, paper: f.paper, ...patch }));
     if (c.client_id && (!patch.email || !patch.office)) {
@@ -197,15 +208,18 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
     catch (e) { toast.error(errMsg(e, 'Could not save the auditor.')); }
   };
 
+  const listed = docs.filter((d) => wanted.includes(d.key.replace(/_\d+$/, '')));      // never the other step's, while it loads
   // the pages as they stand: from the editor when it is open, otherwise with any changes made in it earlier
-  const currentPages = () => (editing && editorRef.current ? editorRef.current.getPages() : docs.map((d) => ({ key: d.key, html: edited.current[d.key] ?? d.html })))
-    .map((p) => ({ ...p, title: docs.find((d) => d.key === p.key)?.title || p.key }));
+  const pagesOf = (list) => {
+    const live = editing && editorRef.current ? editorRef.current.getPages() : [];
+    return list.map((d) => ({ key: d.key, title: d.title, html: live.find((p) => p.key === d.key)?.html ?? edited.current[d.key] ?? d.html }));
+  };
   const [proof, setProof] = useState(null);
   // proofread before the papers leave; a clean set goes straight on
-  const proofThen = async (action, go) => {
+  const proofThen = async (action, list, go) => {
     let findings = null;
     try {
-      const { data } = await api.post(`${BASE}/proofread`, { data: { ...form, documents: docs.map((d) => d.key.replace(/_\d+$/, '')) }, pages: currentPages() }, { _silent: true });
+      const { data } = await api.post(`${BASE}/proofread`, { data: { ...form, documents: [...new Set(list.map((d) => d.key.replace(/_\d+$/, '')))] }, pages: pagesOf(list) }, { _silent: true });
       findings = data.findings;
     } catch (e) { toast.error(errMsg(e, 'The papers could not be proofread, so nothing was made. Please try again.')); }
     if (!findings) return;                                   // nothing leaves unread
@@ -215,25 +229,33 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
   };
   const label = paper === 'deed' ? 'LLP Agreement' : paper === 'supplementary' ? 'Supplementary LLP Agreement' : llp ? 'LLP Compliance' : 'Annual Compliance';
   const title = `${label} - ${form.name || 'Company'}`;
-  const printNow = () => proofThen('printing', () => {
-    api.post('/document-log/printed', { module: 'ROC Sphere', company: form.name || '', documents: currentPages().map((p) => p.title) }, { _silent: true }).catch(() => {});
-    if (editing && editorRef.current) editorRef.current.print(title);
-    else printPages(currentPages().map((p) => p.html), options, title);
-  });
-
-  const exportAs = async (format) => {
-    const pages = currentPages();
-    if (!pages.length) { toast.error('Choose a company and at least one document first.'); return; }
+  const download = async (format, pages, fileName, files) => {
+    setBusy(format);
+    try {
+      const { data, headers } = await api.post(`${BASE}/download`, { pages, options, part: 'llp', company: form.name, name: fileName },
+        { params: files ? { format, files } : { format }, responseType: 'blob', timeout: files && files !== 'word' ? 300000 : 120000, _silent: true });
+      downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `${title}.${format}`));
+      toast.success('Downloaded.');
+    } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
+    setBusy('');
+  };
+  // one paper from the preview; every paper of the step from the editor
+  const printList = (list) => { const pages = pagesOf(list); return proofThen('printing', list, () => {
+    api.post('/document-log/printed', { module: 'ROC Sphere', company: form.name || '', documents: pages.map((p) => p.title) }, { _silent: true }).catch(() => {});
+    printPages(pages.map((p) => p.html), options, title);
+  }); };
+  const exportAs = async (format, list) => {
+    if (!list.length) { toast.error('Choose a company and at least one document first.'); return; }
     if (missing.length) toast.warning(`Still needed, so check the blanks: ${missing.join('; ')}.`, { duration: 9000 });
-    await proofThen('downloading', async () => {
-      setBusy(format);
-      try {
-        const { data, headers } = await api.post(`${BASE}/download`, { pages, options, part: 'llp', name: form.name }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
-        downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `${title}.${format}`));
-        toast.success(format === 'pdf' ? 'PDF downloaded.' : 'Word file downloaded.');
-      } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
-      setBusy('');
-    });
+    const pages = pagesOf(list);
+    await proofThen('downloading', list, () => download(format, pages, form.name));
+  };
+  const kind = forms ? 'forms' : 'documents';
+  const folder = forms ? 'LLP forms' : paper === 'annual' ? 'LLP documents' : 'LLP agreement';
+  const downloadAll = (list, files) => {
+    const pages = pagesOf(list).map((p) => ({ ...p, folder }));
+    setAll(null);
+    proofThen('downloading', list, () => download('zip', pages, `${form.name} ${forms ? 'MCA forms' : 'documents'}`, files));
   };
   const popup = proof && (
     <ProofPopup findings={proof.findings} action={proof.action} isDark={isDark} onFix={() => setProof(null)}
@@ -336,8 +358,8 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
 
   const documents = (
     <>
-      {note(llp ? 'Standard drafts: check the wording. Form 8 and Form 11 are still filed on the MCA portal.' : 'The audit report is not made here. The auditor’s consent and certificate are standard drafts.')}
-      {catalog.filter((d) => d.group !== 'deed').map((d) => (
+      {note(llp ? 'Standard drafts: check the wording. Form 8 and Form 11 are on step 4.' : 'The audit report is not made here. The auditor’s consent and certificate are standard drafts.')}
+      {catalog.filter((d) => d.group !== 'deed' && d.group !== 'form').map((d) => (
         <label key={d.key} className={`flex items-center gap-2 text-[12.5px] ${text}`}>
           <input type="checkbox" checked={!!form.documents?.includes(d.key)}
             onChange={(e) => set({ documents: e.target.checked ? [...form.documents, d.key] : form.documents.filter((k) => k !== d.key) })} />
@@ -382,12 +404,26 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
   };
 
   // one short step at a time; `need` marks the steps that still have something to fill
-  const steps = [
-    llp && { id: 'upload', label: 'Upload', need: /^$/, body: (
+  const heading = (t) => <p className={`text-[12px] font-bold border-b pb-1 ${line} ${text}`}>{t}</p>;
+  const meetingDate = dateInput('meeting_date', 'Partners’ meeting date');
+  // LLP: the same four steps as the company tabs (a deed has no MCA form here, so three)
+  const llpSteps = llp && [
+    { id: 'upload', label: '1. Upload documents', need: /^$/, body: (
       <LlpUpload reader={reader} form={form} chosen={!!companyId} onApply={applyRead} styles={{ text, muted, line, btn, primary }} />
     ) },
-    { id: 'company', label: llp ? 'LLP' : 'Company', need: /^(name|CIN|LLPIN|registered|email|place)/, body: company },
-    { id: 'people', label: llp ? 'Partners' : 'Directors', need: /^(directors|partners$|DIN|DPIN|two designated|profit|contribution|every partner)/, body: people },
+    { id: 'check', label: '2. Check the details', need: /^(name|LLPIN|registered|email|place|partners$|partners’|DPIN|two designated|profit|contribution|every partner)|partners' meeting/, body: (
+      <>
+        {heading('LLP')}{company}
+        {heading('Partners')}{people}
+        {paper === 'annual' && <>{heading('Meeting')}{meetingDate}</>}
+      </>
+    ) },
+    { id: 'documents', label: '3. Documents', need: /^(date of|what the|business)/, body: paper === 'annual' ? documents : deedStep },
+    paper === 'annual' && { id: 'forms', label: '4. Forms', need: /^figures/, body: <LlpForms form={form} onChange={change} styles={{ text, muted, line, input }} /> },
+  ].filter(Boolean);
+  const steps = llp ? llpSteps : [
+    { id: 'company', label: 'Company', need: /^(name|CIN|registered|email|place)/, body: company },
+    { id: 'people', label: 'Directors', need: /^(directors|DIN)/, body: people },
     !llp && { id: 'members', label: 'Shareholders', need: /^shareholders/, body: (
       <>
         {form.members.map((m, i) => (
@@ -422,7 +458,7 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
         </div>
       </>
     ) },
-    paper === 'annual' && { id: 'meetings', label: llp ? 'Meeting' : 'Meetings', need: /meeting/, body: llp ? dateInput('meeting_date', 'Partners’ meeting date') : (
+    { id: 'meetings', label: 'Meetings', need: /meeting/, body: (
       <>
         {note('Board meetings held in the year. One attendance sheet is made for each.')}
         {form.meeting_dates.map((m, i) => (
@@ -444,22 +480,22 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
         </div>
       </>
     ) },
-    paper !== 'annual' && { id: 'deed', label: 'Deed', need: /^(date of|what the|business)/, body: deedStep },
-    paper === 'annual' && { id: 'documents', label: 'Documents', need: /^$/, body: documents },
+    { id: 'documents', label: 'Documents', need: /^$/, body: documents },
   ].filter(Boolean);
   const at = Math.max(0, steps.findIndex((x) => x.id === step));
   const pending = (s) => missing.some((m) => s.need.test(m));
 
-  const current = docs.find((d) => d.key === shown) || docs[0];
-  const docAt = docs.indexOf(current);
+  const current = listed.find((d) => d.key === shown) || listed[0];
+  const docAt = listed.indexOf(current);
+  const downloadStep = llp && (steps[at].id === 'documents' || steps[at].id === 'forms');
 
-  const actions = (
+  const actions = (list) => (
     <>
-      {mayRoc(user, 'llp', 'print') && <button type="button" onClick={printNow} disabled={!docs.length} className={btn}><Printer className="w-3.5 h-3.5" />Print</button>}
-      <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('pdf')} className={btn}>
+      {mayRoc(user, 'llp', 'print') && <button type="button" onClick={() => printList(list)} disabled={!list.length} className={btn}><Printer className="w-3.5 h-3.5" />Print</button>}
+      <button type="button" disabled={!!busy || !list.length} onClick={() => exportAs('pdf', list)} className={btn}>
         {busy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}PDF
       </button>
-      <button type="button" disabled={!!busy || !docs.length} onClick={() => exportAs('docx')} className={primary} style={{ background: NAVY }}>
+      <button type="button" disabled={!!busy || !list.length} onClick={() => exportAs('docx', list)} className={primary} style={{ background: NAVY }}>
         {busy === 'docx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Word
       </button>
     </>
@@ -478,12 +514,12 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
       <div className="space-y-2 pb-6" data-testid={`roc-annual-${entity}`}>
         {popup}
         <div><button type="button" className={btn} onClick={() => setEditing(false)}><ChevronLeft className="w-3.5 h-3.5" />Back to details and preview</button></div>
-        <WordEditor ref={editorRef} docs={docs} initialEdited={edited.current} onEditedChange={(m) => {
+        <WordEditor ref={editorRef} docs={listed} initialEdited={edited.current} onEditedChange={(m) => {
             const changed = Object.entries(m).some(([k, v]) => edited.current[k] !== v);
-            edited.current = { ...m };
+            edited.current = { ...edited.current, ...m };
             if (changed) draft.touch();
           }}
-          options={options} onOptions={setOptions} actions={actions} />
+          options={options} onOptions={setOptions} actions={actions(listed)} />
       </div>
     );
   }
@@ -497,7 +533,11 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
         before={companyId ? <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} /> : null}
         tabs={llp ? PAPERS.map(([id, label]) => ({ id, label, icon: id === 'annual' ? CalendarCheck : id === 'deed' ? FileText : FilePen })) : []} tab={paper} onTab={choosePaper}
         subtabs={steps.map((x) => ({ id: x.id, label: x.label, dot: pending(x) }))} subtab={steps[at].id} onSubtab={setStep}>
-      <div className="grid gap-2 lg:grid-cols-[320px_minmax(0,1fr)] 2xl:grid-cols-[400px_minmax(0,1fr)] lg:h-[calc(100vh-256px)] lg:min-h-[480px]">
+      {all && (
+        <DownloadAll what={kind} groups={[{ label: folder, folder, docs: all.docs }].filter((g) => g.docs.length)} skipped={skipped} setSkipped={setSkipped}
+          missing={missing} loading={false} busy={busy} onClose={() => setAll(null)} onDownload={downloadAll} isDark={isDark} />
+      )}
+      <div className={`grid gap-2 lg:grid-cols-[320px_minmax(0,1fr)] 2xl:grid-cols-[400px_minmax(0,1fr)] lg:min-h-[480px] ${downloadStep ? 'lg:h-[calc(100vh-312px)]' : 'lg:h-[calc(100vh-256px)]'}`}>
         {/* details, one step at a time */}
         <div className={`flex flex-col min-h-0 border ${card}`}>
           <div className="flex-1 min-h-0 overflow-y-auto p-3 grid gap-3 content-start">{steps[at].body}</div>
@@ -513,13 +553,13 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
         {/* the paper, beside it */}
         <div className={`flex flex-col min-h-0 h-[70vh] lg:h-auto border ${card}`}>
           <div className={`flex flex-wrap items-center gap-1.5 p-2 border-b ${line}`}>
-            <button type="button" className={btn} disabled={docAt <= 0} onClick={() => setShown(docs[docAt - 1].key)} aria-label="Previous document"><ChevronLeft className="w-3.5 h-3.5" /></button>
+            <button type="button" className={btn} disabled={docAt <= 0} onClick={() => setShown(listed[docAt - 1].key)} aria-label="Previous document"><ChevronLeft className="w-3.5 h-3.5" /></button>
             <select className={`${input} !h-8 flex-1 !min-w-[200px]`} value={current?.key || ''} onChange={(e) => setShown(e.target.value)} aria-label="Document shown">
-              {docs.map((d, i) => <option key={d.key} value={d.key}>{i + 1} of {docs.length} · {d.title.replace(/^\d+\.\s*/, '')}</option>)}
+              {listed.map((d, i) => <option key={d.key} value={d.key}>{i + 1} of {listed.length} · {d.title.replace(/^\d+\.\s*/, '')}</option>)}
             </select>
-            <button type="button" className={btn} disabled={docAt < 0 || docAt >= docs.length - 1} onClick={() => setShown(docs[docAt + 1].key)} aria-label="Next document"><ChevronRight className="w-3.5 h-3.5" /></button>
-            <button type="button" className={btn} disabled={!docs.length} onClick={() => setEditing(true)}><Pencil className="w-3.5 h-3.5" />Edit pages</button>
-            {actions}
+            <button type="button" className={btn} disabled={docAt < 0 || docAt >= listed.length - 1} onClick={() => setShown(listed[docAt + 1].key)} aria-label="Next document"><ChevronRight className="w-3.5 h-3.5" /></button>
+            <button type="button" className={btn} disabled={!listed.length} onClick={() => setEditing(true)}><Pencil className="w-3.5 h-3.5" />Edit pages</button>
+            {actions(current ? [current] : [])}
           </div>
           {error && <div role="alert" className="border-b border-red-300 bg-red-50 text-red-800 px-3 py-1.5 text-[12px]">{error}</div>}
           <div className="flex-1 min-h-0">
@@ -531,6 +571,13 @@ export default function AnnualDocsTab({ entity, companies, onReload, onSync, syn
           </div>
         </div>
       </div>
+      {downloadStep && (
+        <div className={`mt-2 border p-2 ${card}`}>
+          <button type="button" className={`${primary} !h-9 w-full`} style={{ background: NAVY }} disabled={!!busy || loading || !listed.length} onClick={() => setAll({ docs: listed })}>
+            <FileArchive className="w-3.5 h-3.5" />{forms ? 'Download Forms' : 'Download Documents'}
+          </button>
+        </div>
+      )}
       </EntityFrame>
     </div>
   );

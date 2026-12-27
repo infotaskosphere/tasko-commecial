@@ -18,7 +18,7 @@ export default function RelatedPopup({ rows, start, approval, onSave, onClose, i
     const done = r.answered !== false;
     setA({ include: done ? yesNo(r.include !== false) : '', arms: done ? yesNo(r.arms_length !== false) : '',
       duration: r.duration || '', approval_date: r.approval_date || approval || '', advance: r.advance || '', terms: r.terms || '',
-      justification: r.justification || '', special_resolution: r.special_resolution || '' });
+      justification: r.justification || '', special_resolution: r.special_resolution || '', cin: r.cin || '' });
     setAll(false);
   }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -31,7 +31,7 @@ export default function RelatedPopup({ rows, start, approval, onSave, onClose, i
     const shared = { include: a.include === 'yes', arms_length: a.arms !== 'no', duration: a.duration, approval_date: a.approval_date,
       terms: a.terms, justification: a.justification, special_resolution: a.special_resolution, answered: true };
     const next = rows.map((x, i) => {
-      if (i === at) return { ...x, ...shared, advance: a.advance };
+      if (i === at) return { ...x, ...shared, advance: a.advance, cin: a.cin };
       return all && x.nature === r.nature && x.answered === false ? { ...x, ...shared } : x;     // an advance is each party's own
     });
     onSave(next);
@@ -80,6 +80,7 @@ export default function RelatedPopup({ rows, start, approval, onSave, onClose, i
                 {text('terms', 'Salient terms', { placeholder: 'Optional' })}
                 {text('advance', 'Advance paid, if any')}
               </div>
+              {text('cin', 'CIN / LLPIN / PAN of the party', { placeholder: 'For the AOC-2 form' })}
               {a.arms === 'no' && (
                 <>
                   {text('justification', 'Why was it entered into? (justification)')}

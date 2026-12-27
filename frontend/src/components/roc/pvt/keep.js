@@ -28,7 +28,7 @@ export const withSavedCards = (form, matched = {}) => {
 
 // typed only beside the documents, so the files never overwrite them
 const TYPED = ['related_approval', 'request_date', 'consent_date', 'agm_time', 'meeting_time', 'meeting_count', 'disclosure_date',
-  'disclosure_place', 'posh_received', 'posh_disposed', 'posh_pending', 'maternity', 'signer1', 'signer2', 'place'];
+  'disclosure_place', 'posh_received', 'posh_disposed', 'posh_pending', 'maternity', 'signer1', 'signer2', 'place', 'auditor_since', 'appointing'];
 // also asked on the check screen, so what comes from there is newer; the old one only fills a blank
 const DATES = ['agm_date', 'meeting_dates', 'meeting_absent', 'auditor_bm_date', 'report_date'];
 const blank = (v) => (Array.isArray(v) ? v.every(blank) : v === '' || v == null);
@@ -36,7 +36,7 @@ const blank = (v) => (Array.isArray(v) ? v.every(blank) : v === '' || v == null)
 /** Leaving the documents: the check screen must show what was last typed beside them, not what it had before. */
 export const backFromDocuments = (state) => {
   const form = state.form;
-  if (state.step !== 3 || !form) return {};
+  if (state.step < 3 || !form) return {};
   return {
     dates: Object.fromEntries(Object.keys(NO_DATES).map((k) => [k, form[k] ?? NO_DATES[k]])),
     directors: state.directors.map((d) => {
@@ -73,5 +73,9 @@ export function keepTyped(old, fresh) {
   out.figures = figures(old.figures, old.read_figures, fresh.figures);
   out.previous = figures(old.previous, old.read_previous, fresh.previous);
   out.related = related(old.related, fresh.related);
+  // the boxes of the AOC-4 drafts typed by hand stay; a reading with no audit report leaves the one already read
+  out.aoc = old.aoc || {};
+  if (!Object.keys(fresh.report || {}).length) { out.report = old.report || {}; out.report_unsure = old.report_unsure || {}; }
+  if (!Object.keys(fresh.accounts || {}).length) out.accounts = old.accounts || {};
   return out;
 }

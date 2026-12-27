@@ -22,10 +22,13 @@ from pydantic import BaseModel, Field
 from backend import document_log
 from backend.roc_errors import ExplainedRoute
 from backend.roc_proofread import proofread
+from backend import roc_aoc4_forms as forms
 from backend import roc_compliance_text as text
 from backend import roc_llp_deed as deeds
+from backend import roc_llp_forms as llp_forms
+from backend import roc_mgt_forms as mgt_forms
 from backend.roc_reader_review import address_of
-from backend.roc_parts import PARTS, need_part
+from backend.roc_parts import PARTS, need_part, part_of
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 from backend.tm_doc_render import PageOptions, make_docx, make_pdf, parse_pages
@@ -51,9 +54,17 @@ PVT_DOCS = [
     ("agm_attendance", "AGM attendance sheet", "annual"),
     ("agm_notice", "Shorter notice of AGM", "annual"),
     ("bm_attendance", "Board meeting attendance sheets", "annual"),
+    ("adt1_form", "Form ADT-1 (draft)", "form"),
     ("adt1_sheet", "ADT-1 data sheet", "sheet"),
     ("aoc4_sheet", "AOC-4 data sheet", "sheet"),
-    ("aoc2", "Form AOC-2 (related parties)", "annual"),
+    ("aoc2", "AOC-2 (annexed to Directors' report)", "annual"),
+    ("aoc4_form", "Form AOC-4 (draft)", "form"),
+    ("aoc2_form", "Form AOC-2 (draft)", "form"),
+    ("audit_extract", "Extract of Auditor's Report (draft)", "form"),
+    ("board_extract", "Extract of Board's Report (draft)", "form"),
+    ("mgt7a_form", "Form MGT-7A (draft)", "form"),
+    ("mgt7_form", "Form MGT-7 (draft)", "form"),
+    ("mgt8_form", "Form MGT-8 (draft)", "form"),
     ("return_sheet", "Annual return data sheet", "sheet"),
     ("mbp1", "Form MBP-1", "disclosure"),
     ("interest_list", "Interest in other entities", "disclosure"),
@@ -65,8 +76,12 @@ LLP_DOCS = [
     ("llp_attendance", "Partners' meeting attendance (draft)", "annual"),
     ("llp_deed", "LLP agreement (deed)", "deed"),
     ("llp_supplementary", "Supplementary LLP agreement", "deed"),
+    ("llp_form8", "LLP Form 8 (draft)", "form"),
+    ("llp_form11", "LLP Form 11 (draft)", "form"),
 ]
 DEED_KEYS = {"llp_deed", "llp_supplementary"}
+# the drafts of the e-forms, each with the module that writes it
+E_FORMS = {key: module for module in (forms, mgt_forms, llp_forms) for key in module.FORMS}
 
 
 class Interest(BaseModel):
@@ -82,6 +97,7 @@ class Person(BaseModel):
     din: str = ""
     appointed: str = ""
     contribution: str = ""
+    designation: str = ""                    # Form MGT-7: managing director, whole-time director ...
     relative: str = ""                       # MBP-1: son / daughter / spouse of
     address: str = ""                        # MBP-1: resident of
     share: str = ""                          # LLP deed: share in profit and loss, per cent
@@ -129,6 +145,7 @@ class Related(BaseModel):
     party: str = ""
     relation: str = ""
     nature: str = ""
+    cin: str = ""                            # CIN, LLPIN or PAN of the party, for the AOC-2 form
     amount: str = ""
     include: bool = True
     answered: bool = True                    # False until the questions about it have been answered
@@ -166,6 +183,9 @@ class ComplianceIn(BaseModel):
     agm_date: str = ""
     agm_time: str = "11:00"
     auditor_bm_date: str = ""                # Board meeting that appointed the outgoing auditor
+    appointing: bool = True                  # an auditor is appointed at this AGM (ADT-1 and its papers)
+    auditor_since: str = ""                  # the year of the AGM at which the present auditor was appointed
+    auditor_unasked: bool = False            # nobody has said; taken as due, and proofreading says so
     meeting_dates: List[str] = Field(default_factory=list, max_length=20)
     # how many board meetings were held; those without a date yet print as blanks. None: only the dated ones count
     meeting_count: Optional[int] = Field(None, ge=0, le=20)
@@ -189,11 +209,17 @@ class ComplianceIn(BaseModel):
     certifier: CertifierIn = Field(default_factory=CertifierIn)
     figures: Figures = Field(default_factory=Figures)
     previous: Figures = Field(default_factory=Figures)   # the year before, shown beside this year
-    documents: List[str] = Field(default_factory=list, max_length=20)
+    documents: List[str] = Field(default_factory=list, max_length=30)
     details: Dict[str, str] = Field(default_factory=dict)                  # read from the year's papers
     statements: List[List[str]] = Field(default_factory=list, max_length=80)
     related: List[Related] = Field(default_factory=list, max_length=150)
     related_approval: str = ""               # the Board meeting that approved them
+    # for the AOC-4 drafts: the auditor's report section by section, the words of it read faintly, further lines
+    # of the accounts [this year, previous year] and the boxes of the forms no paper answers, as typed
+    report: Dict[str, str] = Field(default_factory=dict, max_length=60)
+    report_unsure: Dict[str, List[str]] = Field(default_factory=dict, max_length=60)
+    accounts: Dict[str, List[str]] = Field(default_factory=dict, max_length=80)     # LLP: the figures of Form 8
+    aoc: Dict[str, str] = Field(default_factory=dict, max_length=100)
     deed: Deed = Field(default_factory=Deed)
 
 
@@ -347,6 +373,8 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
     auditor = {k: _clean(v) for k, v in body.auditor.model_dump().items()}
     auditor["name"] = auditor["name"].upper()
     auditor["bm_date_long"] = _mixed(body.auditor_bm_date)
+    since = _clean(body.auditor_since)
+    since = int(since) if re.fullmatch(r"(19|20)\d\d", since) else 0
     meetings, absent = _meetings(body)
     held = len(meetings)
     for x in people:
@@ -364,6 +392,7 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "year_end_mixed": f"31st March, {start + 1}", "year_end_intro": f"31ST March, {start + 1}",
         "meeting_count": str(held) if held else "", "meeting_count_words": _words(held) if held else "",
         "meeting_present": [str(sum(x["name"] not in away for x in people)) for away in absent],
+        "meeting_away": absent,
         "meetings": [_slash(x) if x else "" for x in meetings], "meeting_days": [_day_of(x) if x else "" for x in meetings],
         "meeting_time": _clock(body.meeting_time),
         "disclosure_date": _slash(body.disclosure_date) or (_slash(meetings[0]) if meetings and meetings[0] else ""),
@@ -375,6 +404,7 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "total_contribution": _money(contribution) if contribution else "",
         "share_total": share_total, "deed": agreement,
         "fin": fin, "is_loss": fin["is_loss"], "auditor": auditor,
+        "appointing": body.appointing, "auditor_since": since,
         "certifier": {k: _clean(x)[:120] for k, x in body.certifier.model_dump().items()},
         "prev": _figures(body.previous) if any(_clean(x) for x in body.previous.model_dump().values()) else None,
         "first_year": bool((born := _date(body.details.get("date_of_incorporation"))) and born >= date(start, 4, 1)),
@@ -382,6 +412,12 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "details": {k: _clean(x)[:200] for k, x in body.details.items()},
         "statements": [[_clean(c)[:120] for c in row[:3]] for row in body.statements],
         "related": _related(body),
+        "related_amounts": [r.amount for r in body.related if _clean(r.party) and _number(r.amount) is not None],
+        "agm": _slash(body.agm_date),
+        "report": {k: str(x)[:10_000] for k, x in body.report.items()},
+        "unsure": {k: [str(w)[:40] for w in x[:40]] for k, x in body.report_unsure.items()},
+        "accounts": {k: [str(c)[:24] for c in x[:3]] for k, x in body.accounts.items()},
+        "aoc": {k: _clean(x)[:600 if k.startswith("m8_") else 200] for k, x in body.aoc.items()},
     }
 
 
@@ -392,10 +428,11 @@ def _related(body: ComplianceIn) -> Dict[str, List[Dict[str, Any]]]:
         if not row.include or not _clean(row.party):
             continue
         group = out["arms" if row.arms_length else "other"]
-        party = group.setdefault(_clean(row.party).upper(), {"party": _clean(row.party).upper(), "relation": _clean(row.relation), "deals": []})
+        party = group.setdefault(_clean(row.party).upper(), {"party": _clean(row.party).upper(), "relation": _clean(row.relation), "deals": [], "cin": ""})
+        party["cin"] = party["cin"] or _clean(row.cin).upper()
         amount = _number(row.amount)
         party["deals"].append({
-            "nature": _clean(row.nature),
+            "nature": _clean(row.nature), "answered": row.answered,
             "amount": " - ".join(x for x in (_clean(row.terms), f"{_money(amount)}/-" if amount is not None else "") if x),
             "duration": _clean(row.duration) or "-", "advance": _clean(row.advance) or "-",
             "approval": _slash(row.approval_date or body.related_approval),
@@ -431,7 +468,8 @@ def build_documents(body: ComplianceIn) -> List[Dict[str, str]]:
         else:
             # the yearly LLP papers are passed and signed by the designated partners; the list shows every partner
             seen = {**d, "people": [x for x in d["people"] if x["designated"]]} if llp and key != "llp_partners" else d
-            out.append({"key": key, "title": title, "html": getattr(text, key)(seen)})
+            seen = d if key in llp_forms.FORMS else seen       # the e-forms count every partner
+            out.append({"key": key, "title": title, "html": getattr(E_FORMS.get(key, text), key)(seen)})
     return out
 
 
@@ -517,7 +555,7 @@ def missing_details(body: ComplianceIn) -> List[str]:
         missing += _missing_for_deed(body, d, chosen)
     if yearly and d["people"] and any(not x["din"] for x in d["people"] if x["designated"] or not llp):
         missing.append("DPIN / DIN of every partner" if llp else "DIN of every director")
-    auditor_docs = chosen & {"consent_request", "auditor_consent", "auditor_certificate", "resolution", "intimation"}
+    auditor_docs = chosen & {"consent_request", "auditor_consent", "auditor_certificate", "resolution", "intimation", "adt1_form"}
     if auditor_docs or "directors_report" in chosen:
         missing += [f"auditor's {label}" for label, ok in (("name", d["auditor"]["name"]), ("membership number", d["auditor"]["mem_no"])) if not ok]
     if auditor_docs and not d["agm_long"]:
@@ -526,7 +564,7 @@ def missing_details(body: ComplianceIn) -> List[str]:
         missing.append("auditor's address")
     if chosen & {"agm_attendance", "agm_notice"} and not d["agm_long"] and "AGM date" not in missing:
         missing.append("AGM date")
-    if chosen & {"directors_report", "bm_attendance"}:
+    if chosen & {"directors_report", "bm_attendance", "mgt7a_form", "mgt7_form"}:
         if not d["meetings"]:
             missing.append("number of board meetings" if body.meeting_count is not None else "board meeting dates")
         elif not all(d["meetings"]):
@@ -536,7 +574,7 @@ def missing_details(body: ComplianceIn) -> List[str]:
             missing.append("revenue and total expenses")
         if not d["first_year"] and not (d["prev"] or {}).get("pat"):
             missing.append("previous year's revenue and total expenses")
-        if not d["auditor"]["bm_date_long"]:
+        if not d["auditor"]["bm_date_long"] and (d["first_year"] or not d["auditor_since"]):
             missing.append("date the auditor was appointed by the Board")
     if "aoc2" in chosen:
         deals = [x for side in d["related"].values() for party in side for x in party["deals"]]
@@ -544,7 +582,7 @@ def missing_details(body: ComplianceIn) -> List[str]:
             missing.append("date the Board approved the related party transactions")
         if any(not x["justification"] for party in d["related"]["other"] for x in party["deals"]):
             missing.append("justification for each transaction not at arm's length")
-    if chosen & {"list_shareholders", "agm_attendance"} and not d["members"]:
+    if chosen & {"list_shareholders", "agm_attendance", "mgt7a_form", "mgt7_form"} and not d["members"]:
         missing.append("shareholders")
     if "list_shareholders" in chosen and any(not m["address"] for m in d["members"]):
         missing.append("shareholders' addresses")
@@ -558,6 +596,10 @@ def missing_details(body: ComplianceIn) -> List[str]:
             missing.append("date of the MBP-1")
     if chosen & {"llp_resolution", "llp_attendance"} and not d["meeting_long"]:
         missing.append("partners' meeting date")
+    if chosen & set(llp_forms.FORMS) and d["people"] and any(not x["_contribution"] for x in d["people"]):
+        missing.append("contribution of every partner")
+    if "llp_form8" in chosen and not llp_forms.statements(d["accounts"])[0].entered:
+        missing.append("figures of the year for Form 8")
     return missing
 
 
@@ -595,6 +637,21 @@ def _part(body: ComplianceIn) -> str:
 async def preview(body: ComplianceIn, user: User = Depends(VIEW)):
     need_part(user, _part(body))
     return {"documents": build_documents(body), "missing": missing_details(body), "warnings": warnings(body)}
+
+
+class SinceIn(BaseModel):
+    year: int = Field(ge=1990, le=2100)
+
+
+@router.put("/companies/{company_id}/auditor-since")
+async def save_auditor_since(company_id: str, body: SinceIn, user: User = Depends(EDIT)):
+    """The year of the AGM that appointed the present auditor: next year's ADT-1 is worked out from it."""
+    company = await db.roc_companies.find_one({"id": company_id}, {"_id": 0, "category": 1})
+    if company is None:
+        raise HTTPException(404, "Company not found")
+    need_part(user, part_of(company.get("category")), "edit")
+    await db.roc_companies.update_one({"id": company_id}, {"$set": {"auditor_since": body.year}})
+    return {"year": body.year}
 
 
 class PageIn(BaseModel):

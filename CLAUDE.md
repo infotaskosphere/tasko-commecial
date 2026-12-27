@@ -25,6 +25,12 @@ the desktop software (`onenexa_Offline-Software`, which loads this website): the
 printing, sign-in, pop-ups and anything that uses the office computer, and run `npm test` there. Say what was and
 was not checked on a real Windows or Mac computer.
 
+## A desktop agent change is a software release
+People update one thing: the OneNexa software. So every change in `dsc-agent/` is released as a new version of the
+software too: bump `dsc-agent/package.json`, run `scripts/sync-agent.sh` in `onenexa_Offline-Software`, bump that
+repository's version and publish its release together with the web deploy (`LATEST_AGENT` asks people to update as
+soon as it is deployed). Update notices say "OneNexa software", never "agent".
+
 ## Checks before pushing
 - Backend: `ENV_MODE=development python3 -m pytest -q -p no:cacheprovider -W ignore`
 - Desktop app: `cd dsc-agent && node --test tests/*.test.js` (Windows-only tests run in the installer workflow)

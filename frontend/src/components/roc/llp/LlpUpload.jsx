@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Plus, Upload, X } from 'lucide-react';
 import api, { upload } from '@/lib/api';
+import { BALANCE, INCOME } from './LlpForms';
 
 const READER = '/roc-sphere/reader';
 const BLUE = 'var(--onx-shade-mid, #1d4ed8)';
@@ -9,6 +10,7 @@ const SLOTS = [
   { key: 'master', title: 'LLP master data', hint: 'MCA · PDF or Excel', accept: '.pdf,.xlsx,.xlsm' },
   { key: 'certificate', title: 'Incorporation certificate', hint: 'PDF', accept: '.pdf' },
   { key: 'deed', title: 'LLP agreement in force', hint: 'PDF or Word', accept: '.pdf,.docx' },
+  { key: 'accounts', title: 'Balance sheet and P&L', hint: 'PDF, Word or Excel', accept: '.pdf,.doc,.docx,.xlsx,.xlsm' },
   { key: 'kyc', title: "Partners' KYC", hint: 'PAN and Aadhaar', accept: '.pdf,.jpg,.jpeg,.png', many: true },
 ];
 const bare = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -76,6 +78,8 @@ function mergePartners(people, found) {
   return out;
 }
 
+const LINES = Object.fromEntries([...BALANCE, ...INCOME].flatMap(([, rows]) => rows).map(([k, label]) => [k, label.replace(/ \(blank.*\)$/, '')]));
+
 /** What could go into the form: each item with what is there now. */
 function choices(result, form) {
   if (!result) return [];
@@ -84,6 +88,15 @@ function choices(result, form) {
   [['name', 'LLP name'], ['cin', 'LLPIN'], ['office', 'Registered office'], ['email', 'Email']]
     .forEach(([k, label]) => add(k, label, form[k], result.found[k], (f) => ({ ...f, [k]: result.found[k] })));
   add('place', 'Place of signing', form.place, result.place, (f) => ({ ...f, place: result.place }));
+  const born = result.found.date_of_incorporation;
+  add('born', 'Date of incorporation', form.details?.date_of_incorporation, born, (f) => ({ ...f, details: { ...f.details, date_of_incorporation: born } }));
+  const read = Object.entries(result.accounts || {});
+  const typed = form.accounts || {};
+  if (read.some(([k, row]) => row.some((v, y) => v !== (typed[k]?.[y] || '') && v !== ''))) {
+    out.push({ key: 'accounts', label: 'Figures for Form 8, from the accounts', now: Object.values(typed).some((r) => r.some(Boolean)) ? 'figures already typed' : '',
+      read: read.map(([k, row]) => `${LINES[k] || k} ${row.filter((v) => v !== '').join(' / ')}`).join('; '),
+      apply: (f) => ({ ...f, accounts: { ...f.accounts, ...result.accounts } }) });
+  }
   add('original', 'Original agreement date', form.deed?.original_date, result.original_date, (f) => ({ ...f, deed: { ...f.deed, original_date: result.original_date } }));
   add('business', 'Business of the LLP', form.deed?.business, result.business, (f) => ({ ...f, deed: { ...f.deed, business: result.business } }));
   if (result.partners.length && JSON.stringify(mergePartners(form.people, result.partners)) !== JSON.stringify(form.people)) {
@@ -152,12 +165,18 @@ export default function LlpUpload({ reader, form, chosen, onApply, styles: s }) 
             <label key={it.key} className={`flex gap-2 px-2.5 py-1.5 border-b text-[12px] ${s.line} ${s.text}`}>
               <input type="checkbox" className="mt-0.5" checked={ticked(it)} onChange={(e) => setTicks((t) => ({ ...t, [it.key]: e.target.checked }))} />
               <span className="min-w-0 break-words">
-                <b>{it.label}</b><br />{it.read.length > 160 ? `${it.read.slice(0, 160)}…` : it.read}
+                <b>{it.label}</b><br />{it.read.length > 160 && it.key !== 'accounts' ? `${it.read.slice(0, 160)}…` : it.read}
                 {it.now ? <span className={`block text-[11px] ${s.muted}`}>Now: {it.now.length > 80 ? `${it.now.slice(0, 80)}…` : it.now}</span> : null}
               </span>
             </label>
           ))}
           {result.notes.map((n) => <p key={n} className="px-2.5 py-1 text-[11.5px] text-amber-700">{n}</p>)}
+          {result.accounts_llp && form.name && !bare(result.accounts_llp).includes(bare(form.name).slice(0, 12)) && (
+            <p className="px-2.5 py-1 text-[11.5px] font-semibold text-red-700">The accounts name “{result.accounts_llp}”, not the LLP chosen. Check the file.</p>
+          )}
+          {result.accounts_year && result.accounts_year !== form.fy_start + 1 ? (
+            <p className="px-2.5 py-1 text-[11.5px] font-semibold text-red-700">The accounts are as on 31 March {result.accounts_year}, but FY {form.fy_start}-{String((form.fy_start + 1) % 100).padStart(2, '0')} is chosen.</p>
+          ) : null}
           {items.length > 0 && (
             <div className="p-2">
               <button type="button" className={`${s.btn} w-full`} disabled={!items.some(ticked)}

@@ -305,9 +305,9 @@ export default function DesktopAppGate() {
   const text = phase === 'setup'
     ? `${setupFor} is connected to your account. One last step.`
     : phase === 'waiting'
-      ? `${older ? 'The OneNexa Agent update' : 'OneNexa'} is downloading. Install it, sign in to it, then click Next.`
+      ? `${older ? 'The OneNexa software update' : 'OneNexa'} is downloading. Install it, sign in to it, then click Next.`
       : older
-        ? 'This computer has an older version. Download the OneNexa Agent update and open the file: it installs over the old one, with nothing to uninstall.'
+        ? 'This computer has an older version. Download the OneNexa software update and open the file: it installs over the old one, with nothing to uninstall.'
         : 'Your firm needs the OneNexa software on this computer. One installation gives you the software and the desktop agent.';
 
   return (
@@ -324,7 +324,7 @@ export default function DesktopAppGate() {
               <div className="flex items-center gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
                 <img src="/taskosphere-app.png" alt="" className="h-12 w-12 flex-none object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 <div className="min-w-0 text-sm">
-                  <p className="font-semibold text-slate-900 dark:text-white">{older ? 'OneNexa Agent update for Windows' : 'OneNexa software for Windows (desktop agent included)'}</p>
+                  <p className="font-semibold text-slate-900 dark:text-white">{older ? 'OneNexa software update for Windows' : 'OneNexa software for Windows (desktop agent included)'}</p>
                   <p className="text-slate-500 dark:text-slate-400">Windows 10 or 11 · no administrator rights needed · once per computer</p>
                 </div>
               </div>

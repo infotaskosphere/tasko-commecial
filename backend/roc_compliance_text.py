@@ -188,6 +188,92 @@ def intimation(d: Dict[str, Any]) -> str:
 
 # ── annual return papers ───────────────────────────────────────────────────────
 
+def auditor_words(d: Dict[str, Any]) -> str:
+    """The Statutory Auditor paragraph: an auditor appointed at an earlier AGM is told apart from one the Board chose."""
+    a, since = d["auditor"], d.get("auditor_since")
+    who = f"M/s. {v(a['name'])}. Chartered Accountants, (M. NO.: {v(a['mem_no'])})"
+    agm = _year_of(d)
+    if since and not d.get("first_year") and since < agm:
+        start = f"{who} were appointed as Auditors of the Company at the Annual General Meeting held in {since}"
+        if not d["appointing"]:
+            return f"{start} to hold office till the conclusion of the Annual General Meeting to be held in {since + 5}."
+        return (f"{start} and hold office till the conclusion of the ensuing Annual General Meeting. The Board recommends their "
+                f"re-appointment for a further term of five years, till the conclusion of the Annual General Meeting to be held in {agm + 5}.")
+    return (f"At the Board Meeting held on {v(a['bm_date_long'])}, {who} "
+            f"were appointed as Auditors of the Company for financial year {v(d['fy'])} who shall hold office till the conclusion of Annual "
+            f"General Meeting to be held for the financial year {v(d['fy_long'])}.")
+
+
+def _year_of(d: Dict[str, Any]) -> int:
+    return int(d["until_year"]) - 5 if d.get("until_year") else int(d["year_end"][-4:])
+
+
+def report_words(d: Dict[str, Any]) -> Dict[str, Any]:
+    """The wording of the Directors' report, so the Board's report extract of AOC-4 says the same thing."""
+    f = d["fin"]
+    fy, end_mixed, a = v(d["fy"]), v(d["year_end_mixed"]), d["auditor"]
+    result = f"incurred loss of Rs. {v(f['pat_abs'])}/-" if d["is_loss"] else f"earned profit of Rs. {v(f['pat_abs'])}/-"
+    prev = d.get("prev") or ({} if not d.get("first_year") else None)
+
+    def before(key: str) -> str:
+        return "" if prev is None else f" (previous year Rs. {v(prev.get(key, ''))}/-)"
+
+    kind = d["details"].get("company_type")
+    s8, public = kind == "section_8", kind == "public"
+    return {
+        "state": (f"During the year under review, the revenue from operations of the company was Rs. {v(f['revenue'])}/-{before('revenue')}. "
+                  f"The total expenses were Rs. {v(f['total_expenses'])}/-{before('total_expenses')}. The company has {result} at the end of the financial year."),
+        "business": "During the year under review, there was no change in the nature of business activities of the Company.",
+        "dividend": ("The Company, being a company registered under Section 8 of the Companies Act, 2013, is prohibited from declaration or "
+                     "payment of any dividend." if s8 else
+                     "The Board of Directors of your company, after considering holistically the relevant circumstances, has decided that it "
+                     "would be prudent, not to recommend any Dividend for the year under review."),
+        "reserves": f"During the year under review the company has {result} and the same has been transferred to the Reserves &amp; Surplus A/c.",
+        "fixed": [
+            ("Particulars of Loan, Guarantees and Investments under Section 186",
+             "The company has not made any loan or given guarantee or provided security or made investment under section 186 of the Companies Act 2013 during the year under review."),
+            ("Particulars of Contracts or Arrangements with Related Parties",
+             "The particulars of contracts or arrangements with related parties referred to in Section 188(1) of the Companies Act 2013 are given in Form AOC-2, annexed to this report."
+             if d["related"]["arms"] or d["related"]["other"] else
+             "The Company has not entered into related parties’ transaction as defined under Section 188 of the Companies Act 2013 during the year under review."),
+            ("Details Of Fraud Reported By Auditors",
+             f"There is no fraud reported by auditors under section (12) of Section 143 of the Companies Act, 2013, for the financial year {fy}."),
+            ("Explanation or Comments on Qualifications, Reservations or Adverse Remark Or Disclaimers made by the Auditors and Practicing Company Secretary in their Reports",
+             "There were no qualifications, reservations or adverse remarks made by the Auditors in their report. The provision relating to submission of Secretarial Audit Report is not applicable to the Company."),
+            ("Material changes and commitment if any affecting the financial position of the company occurred between the end of the financial year to which this financial statement relates and the date of the report",
+             "No material changes and commitments affecting the financial position of the Company occurred between the end of the financial year to which this financial statement relates on the date of this report."),
+            ("Details of significant &amp; material orders passed by the regulators or courts or tribunal",
+             "During the year under review no such significant and material orders passed by the regulators or courts or tribunals impacting the going concern status and company’s operations in future."),
+            ("Details of Subsidiary, Joint Venture or Associates", "The Company does not have any Subsidiary, Joint venture or Associate Company."),
+            ("Conservation of Energy, Technology, Absorption, Foreign Exchange Earnings and Outgo",
+             "The particulars as required under the provisions of Section 134(3) (m) of the Companies Act, 2013 in respect of conservation of energy and technology absorption have not been furnished considering the nature of activities undertaken by the company during the year under review."),
+            ("Risk Management Policy",
+             ("As the Company being a Section 8 Company, " if s8 else "As the Company being a Public Company, " if public else
+              "As the Company being a Private Company, ") + "the element of risk threatening the Company’s existence is very minimal and does not have any Risk management Policy. However regular measures have been taken by the Company depending upon the scale and operations of the Company."),
+        ],
+        "board_change": "There has been no change in the constitution of Board during the year under review i.e. the structure of the Board remains same.",
+        "independent": "The provisions of Section 149 pertaining to the appointment of Independent Directors does not apply to our Company.",
+        "csr": "The Company is not required to constitute a Corporate Social Responsibility Committee as it does not fall within purview of Section 135(1) of the Companies Act, 2013 and hence it is not required to formulate policy on corporate social responsibility.",
+        "s178": "The provisions of Section 178(1) relating to constitution of Nomination and Remuneration Committee are not applicable to the Company and hence the Company has not devised any policy relating to appointment of Directors, payment of Managerial remuneration, Directors qualifications, positive attributes, independence of Directors and other related matters as provided under Section 178(3) of the Companies Act, 2013.",
+        "deposits": "The company has neither accepted nor renewed any deposits during the year under review.",
+        "auditor": auditor_words(d),
+        "cost": "The provision of cost audit as per section 148 does not apply to our company.",
+        "audit_committee": "The provisions of Section 177 of the Companies Act, 2013 read with Rule 6 and 7 of the Companies (Meetings of the Board and its Powers) Rules, 2013 is not applicable to the Company.",
+        "posh": "As per the requirement of the Sexual Harassment of Women at Workplace (Prevention, Prohibition &amp; Redressal) Act, 2013 and rules made there under, Your Company has adopted a Sexual Harassment Policy for women to ensure healthy working environment without fear of prejudice, gender bias and sexual harassment.",
+        "comment": "The observations/ qualifications/ reservations/ adverse remarks, if any, of the Statutory Auditors, when read together with the relevant notes to the accounts and accounting policies are self-explanatory and do not call for any further comment",
+        "consolidated": f"Company doesn’t have any subsidiaries so there is no need to prepare consolidated financial statement for the F. Y. {fy}.",
+        "ifc": "The company has in place adequate internal financial controls with reference to financial statements. During the year, such controls were tested and no reportable material weakness in the design and operations was observed.",
+        "ack": "Your directors would like to express their sincere appreciation for the assistance and co-operation received from the banks, Government authorities, customers, vendors and members during the year under review. Your directors also wish to place on record their deep sense of appreciation for the committed services by the Company’s executives, staff and workers.",
+        "duties": [
+                f"in the preparation of the annual accounts for the financial year ended {end_mixed}, the applicable accounting standards had been followed along with proper explanation relating to material departures;",
+                f"the directors had selected such accounting policies and applied them consistently and made judgments and estimates that are reasonable and prudent so as to give a true and fair view of the state of affairs of the Company as at {end_mixed} and of the profit /loss of the Company for that period;",
+                "the directors had taken proper and sufficient care for the maintenance of adequate accounting records in accordance with the provisions of the Companies Act 2013 for safeguarding the assets of the company and for preventing and detecting fraud and other irregularities;",
+                "the directors had prepared the annual accounts on a going concern basis;",
+                "the directors had devised proper systems to ensure compliance with the provisions of all applicable laws and that such systems were adequate and operating effectively."],
+        "maternity": "The Company has complied with the provisions of the Maternity Benefit Act, 1961.",
+    }
+
+
 def directors_report(d: Dict[str, Any]) -> str:
     f = d["fin"]
     fy = v(d["fy"])
@@ -210,6 +296,7 @@ def directors_report(d: Dict[str, Any]) -> str:
     def before(key: str) -> str:
         return "" if prev is None else f" (previous year Rs. {v(prev.get(key, ''))}/-)"
 
+    w = report_words(d)
     meetings = d["meetings"]
     strength = len(d["people"])
     meet_rows = [["Sr. No.", "Date of Meeting", "Board Strength", "No. of directors present"]] + [
@@ -227,17 +314,13 @@ def directors_report(d: Dict[str, Any]) -> str:
            p(f"The Financial Results of the Company during the Financial Year ended on {end_mixed} are as under:", keep=True),
            left(b("(Amount in Rs.)"), 4, keep=True), table(fin_rows, [56, 22, 22] if len(years) > 1 else [72, 28], aligns=["left"] + ["right"] * len(years)),
            heading(2, "State of Affairs"),
-           p(f"During the year under review, the revenue from operations of the company was Rs. {v(f['revenue'])}/-{before('revenue')}. "
-             f"The total expenses were Rs. {v(f['total_expenses'])}/-{before('total_expenses')}. The company has {result} at the end of the financial year."),
+           p(w["state"]),
            heading(3, "Change in Nature of Business"),
-           p("During the year under review, there was no change in the nature of business activities of the Company."),
+           p(w["business"]),
            heading(4, "Dividend"),
-           p("The Company, being a company registered under Section 8 of the Companies Act, 2013, is prohibited from declaration or "
-             "payment of any dividend." if s8 else
-             "The Board of Directors of your company, after considering holistically the relevant circumstances, has decided that it "
-             "would be prudent, not to recommend any Dividend for the year under review."),
+           p(w["dividend"]),
            heading(5, "Amounts Transferred to Reserves"),
-           p(f"During the year under review the company has {result} and the same has been transferred to the Reserves &amp; Surplus A/c."),
+           p(w["reserves"]),
            heading(6, "Changes in Share Capital, If Any"),
            p(f"During the Financial Year {fy}, there was no change in the share capital of the Company."),
            heading(7, "Web link of Annual Return"),
@@ -247,69 +330,40 @@ def directors_report(d: Dict[str, Any]) -> str:
            table(meet_rows, [12, 30, 26, 32], aligns=["left", "left", "center", "center"]),
            left("PRESENCE/ATTENDANCE OF DIRECTORS IN THE MEETINGS:", 6, keep=True),
            table(att_rows, [8, 34, 20, 20, 18], aligns=["left", "left", "center", "center", "center"])]
-    fixed = [
-        ("Particulars of Loan, Guarantees and Investments under Section 186",
-         "The company has not made any loan or given guarantee or provided security or made investment under section 186 of the Companies Act 2013 during the year under review."),
-        ("Particulars of Contracts or Arrangements with Related Parties",
-         "The particulars of contracts or arrangements with related parties referred to in Section 188(1) of the Companies Act 2013 are given in Form AOC-2, annexed to this report."
-         if d["related"]["arms"] or d["related"]["other"] else
-         "The Company has not entered into related parties’ transaction as defined under Section 188 of the Companies Act 2013 during the year under review."),
-        ("Details Of Fraud Reported By Auditors",
-         f"There is no fraud reported by auditors under section (12) of Section 143 of the Companies Act, 2013, for the financial year {fy}."),
-        ("Explanation or Comments on Qualifications, Reservations or Adverse Remark Or Disclaimers made by the Auditors and Practicing Company Secretary in their Reports",
-         "There were no qualifications, reservations or adverse remarks made by the Auditors in their report. The provision relating to submission of Secretarial Audit Report is not applicable to the Company."),
-        ("Material changes and commitment if any affecting the financial position of the company occurred between the end of the financial year to which this financial statement relates and the date of the report",
-         "No material changes and commitments affecting the financial position of the Company occurred between the end of the financial year to which this financial statement relates on the date of this report."),
-        ("Details of significant &amp; material orders passed by the regulators or courts or tribunal",
-         "During the year under review no such significant and material orders passed by the regulators or courts or tribunals impacting the going concern status and company’s operations in future."),
-        ("Details of Subsidiary, Joint Venture or Associates", "The Company does not have any Subsidiary, Joint venture or Associate Company."),
-        ("Conservation of Energy, Technology, Absorption, Foreign Exchange Earnings and Outgo",
-         "The particulars as required under the provisions of Section 134(3) (m) of the Companies Act, 2013 in respect of conservation of energy and technology absorption have not been furnished considering the nature of activities undertaken by the company during the year under review."),
-        ("Risk Management Policy",
-         ("As the Company being a Section 8 Company, " if s8 else "As the Company being a Public Company, " if public else
-          "As the Company being a Private Company, ") + "the element of risk threatening the Company’s existence is very minimal and does not have any Risk management Policy. However regular measures have been taken by the Company depending upon the scale and operations of the Company."),
-    ]
-    out += [heading(no, title) + p(body) for no, (title, body) in enumerate(fixed, 9)]
+    out += [heading(no, title) + p(body) for no, (title, body) in enumerate(w["fixed"], 9)]
     out += [heading(18, "Details of Directors and Key Managerial Personnel"),
             left("<b>(A) Details of Directors and Key Managerial Personnel</b>", keep=True),
-            p("There has been no change in the constitution of Board during the year under review i.e. the structure of the Board remains same."),
+            p(w["board_change"]),
             left("<b>(B) Declaration by Independent Director</b>", keep=True),
-            p("The provisions of Section 149 pertaining to the appointment of Independent Directors does not apply to our Company."),
+            p(w["independent"]),
             heading(19, "Corporate Social Responsibility (CSR) Policy"),
-            p("The Company is not required to constitute a Corporate Social Responsibility Committee as it does not fall within purview of Section 135(1) of the Companies Act, 2013 and hence it is not required to formulate policy on corporate social responsibility."),
+            p(w["csr"]),
             heading(20, "Company’s Policy Relating to Directors Appointment, Payment of Remuneration and Discharge of their Duties"),
-            p("The provisions of Section 178(1) relating to constitution of Nomination and Remuneration Committee are not applicable to the Company and hence the Company has not devised any policy relating to appointment of Directors, payment of Managerial remuneration, Directors qualifications, positive attributes, independence of Directors and other related matters as provided under Section 178(3) of the Companies Act, 2013."),
+            p(w["s178"]),
             heading(21, "Directors Responsibility Statement"),
             p("In accordance with the provisions of Section 134(5) of the Companies Act 2013, your directors confirm that:", keep=True),
-            '<ol style="list-style-type:lower-alpha;margin:0 0 10pt;padding-left:36pt">' + "".join(f'<li style="text-align:justify">{t}</li>' for t in (
-                f"in the preparation of the annual accounts for the financial year ended {end_mixed}, the applicable accounting standards had been followed along with proper explanation relating to material departures;",
-                f"the directors had selected such accounting policies and applied them consistently and made judgments and estimates that are reasonable and prudent so as to give a true and fair view of the state of affairs of the Company as at {end_mixed} and of the profit /loss of the Company for that period;",
-                "the directors had taken proper and sufficient care for the maintenance of adequate accounting records in accordance with the provisions of the Companies Act 2013 for safeguarding the assets of the company and for preventing and detecting fraud and other irregularities;",
-                "the directors had prepared the annual accounts on a going concern basis;",
-                "the directors had devised proper systems to ensure compliance with the provisions of all applicable laws and that such systems were adequate and operating effectively.")) + "</ol>",
-            heading(22, "Deposits"), p("The company has neither accepted nor renewed any deposits during the year under review."),
+            '<ol style="list-style-type:lower-alpha;margin:0 0 10pt;padding-left:36pt">' + "".join(f'<li style="text-align:justify">{t}</li>' for t in w["duties"]) + "</ol>",
+            heading(22, "Deposits"), p(w["deposits"]),
             heading(23, "Statutory Auditor"),
-            p(f"At the Board Meeting held on {v(a['bm_date_long'])}, M/s. {v(a['name'])}. Chartered Accountants, (M. NO.: {v(a['mem_no'])}) "
-              f"were appointed as Auditors of the Company for financial year {fy} who shall hold office till the conclusion of Annual "
-              f"General Meeting to be held for the financial year {v(d['fy_long'])}."),
-            heading(24, "Cost Record"), p("The provision of cost audit as per section 148 does not apply to our company."),
+            p(w["auditor"]),
+            heading(24, "Cost Record"), p(w["cost"]),
             heading(25, "Disclosure of Composition of Audit Committee and providing Vigil Mechanism"),
-            p("The provisions of Section 177 of the Companies Act, 2013 read with Rule 6 and 7 of the Companies (Meetings of the Board and its Powers) Rules, 2013 is not applicable to the Company."),
+            p(w["audit_committee"]),
             heading(26, "Prevention of Sexual Harassment of women at workplace"),
-            p("As per the requirement of the Sexual Harassment of Women at Workplace (Prevention, Prohibition &amp; Redressal) Act, 2013 and rules made there under, Your Company has adopted a Sexual Harassment Policy for women to ensure healthy working environment without fear of prejudice, gender bias and sexual harassment."),
+            p(w["posh"]),
             # Rule 8(5)(x), as substituted from 14 July 2025: the three counts are stated
             table([["Sexual harassment complaints in the year", "Number"],
                    ["Received", v(d["posh"][0])], ["Disposed of", v(d["posh"][1])], ["Pending for more than ninety days", v(d["posh"][2])]],
                   [72, 28], aligns=["left", "right"]),
-            p("The Company has complied with the provisions of the Maternity Benefit Act, 1961.") if d["maternity"] else "",
+            p(w["maternity"]) if d["maternity"] else "",
             heading(27, "Board’s Comment on The Auditors’ Report"),
-            p("The observations/ qualifications/ reservations/ adverse remarks, if any, of the Statutory Auditors, when read together with the relevant notes to the accounts and accounting policies are self-explanatory and do not call for any further comment"),
+            p(w["comment"]),
             heading(28, "Consolidated Financial Statements"),
-            p(f"Company doesn’t have any subsidiaries so there is no need to prepare consolidated financial statement for the F. Y. {fy}."),
+            p(w["consolidated"]),
             heading(29, "Internal Financial Control"),
-            p("The company has in place adequate internal financial controls with reference to financial statements. During the year, such controls were tested and no reportable material weakness in the design and operations was observed."),
+            p(w["ifc"]),
             together(heading(30, "Acknowledgment"),
-                     p("Your directors would like to express their sincere appreciation for the assistance and co-operation received from the banks, Government authorities, customers, vendors and members during the year under review. Your directors also wish to place on record their deep sense of appreciation for the committed services by the Company’s executives, staff and workers."),
+                     p(w["ack"]),
                      left(f"For and on behalf of the Board of Directors<br>{b(v(d['name']))}"), two_signatures(d), place_date(d))]
     return "".join(out)
 
@@ -368,7 +422,8 @@ def agm_notice(d: Dict[str, Any]) -> str:
             '<ol style="margin:0 0 10pt;padding-left:36pt">' +
             f"<li style=\"text-align:justify\">To receive, consider and adopt the Audited Financial Statements of the Company for the financial "
             f"year ended {v(d['year_end_mixed'])}, together with the Reports of the Board of Directors and Auditors thereon.</li>"
-            "<li style=\"text-align:justify\">To appoint Statutory Auditors of the Company and to fix their remuneration.</li></ol>" +
+            + ("<li style=\"text-align:justify\">To appoint Statutory Auditors of the Company and to fix their remuneration.</li>"
+             if d["appointing"] else "") + "</ol>" +
             left(b("NOTES:"), 6) +
             p("This AGM is being convened at a shorter notice than prescribed under Section 101(1) of the Companies Act, 2013, with "
               "the consent of the requisite majority of Members entitled to vote at the Meeting.") +

@@ -1,6 +1,6 @@
 // ROC Sphere → Pvt Annual Compliance. 1. upload the year's papers, 2. check what was read, 3. make the documents.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ClipboardCheck, FileText, Upload } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, FileSpreadsheet, FileText, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
 import { AUDITOR, FIGURES, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
@@ -15,6 +15,7 @@ import { interestsFrom } from './SidePanel';
 import { backFromDocuments, keepTyped, withCards, withSavedCards } from './keep';
 import { withMeetings } from './link';
 import useRocDraft, { DraftNote } from '../useRocDraft';
+import { agmYear, auditorDue, firstYear } from './applies';
 import { NAVY, styles } from './ui';
 
 const READER = '/roc-sphere/reader';
@@ -112,6 +113,15 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       const { data } = await api.post(`/roc-sphere/drafts/${companyId}/pvt/${fy}/done`, { done: true }, { _silent: true });
       setDone((x) => ({ ...x, [companyId]: { at: data.done_at, by: data.done_by } }));
       toast.success(`${company.company_name} is marked done for FY ${fy}-${String((fy + 1) % 100).padStart(2, '0')}.`);
+      // an auditor appointed at this AGM holds office for five years: remembered, so ADT-1 is not asked for till then
+      const f = state.form;
+      if (f) {
+        const year = agmYear(f.agm_date, f.fy_start);
+        const first = firstYear(f.details?.date_of_incorporation || company.date_of_incorporation, f.fy_start);
+        if (auditorDue({ since: Number(f.auditor_since || company.auditor_since || 0), year, first, override: f.appointing })) {
+          api.put(`/roc-sphere/compliance/companies/${companyId}/auditor-since`, { year }, { _silent: true }).then(() => onReload()).catch(() => {});
+        }
+      }
       choose('');                                      // closed: the list is ready for the next company
     } catch (e) { toast.error(errMsg(e, 'Could not mark it done. Please try again.')); }
   };
@@ -155,7 +165,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
 
   const baseForm = (extra) => ({
     ...emptyForm('pvt'), ...fromCompany('pvt', company), fy_start: fy,
-    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, certifier: config?.certifier, ...dates, documents: [], details: {}, statements: [], related: [], related_approval: '',
+    auditor: { ...AUDITOR, ...(config?.auditor || {}) }, certifier: config?.certifier, ...dates, documents: [], details: {}, statements: [], related: [], related_approval: '', report: {}, report_unsure: {}, accounts: {}, aoc: {},
     ...extra,
   });
 
@@ -225,7 +235,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
 
   const review = state.review;
   const bare = (name) => String(name || '').toLowerCase().replace(/private|pvt|limited|ltd|[^a-z0-9]/g, '');
-  const readName = state.step === 3 ? state.form?.name : review?.fields?.company_name?.value;
+  const readName = state.step >= 3 ? state.form?.name : review?.fields?.company_name?.value;
   const otherName = readName && company && bare(readName) !== bare(company.company_name) ? readName : '';
   const dates = state.dates || { ...NO_DATES, report_date: config?.today || '' };
   const setDates = (p) => setState((x) => ({ ...x, dates: { ...(x.dates || { ...NO_DATES, report_date: config?.today || '' }), ...p } }));
@@ -260,8 +270,8 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       const fresh = baseForm({
           ...p, people, members: p.members.length ? p.members : fromCompany('pvt', company).members,
           auditor: { ...AUDITOR, ...(config?.auditor || {}), ...p.auditor }, figures: { ...FIGURES, ...p.figures }, previous: { ...FIGURES, ...p.previous },
-          details: data.details, statements: data.statements,
-          related: (data.prefill.related || []).map((r) => ({ ...r, read: r.amount, answered: false, include: true, arms_length: true, terms: '', duration: '', approval_date: '', advance: '', justification: '', special_resolution: '' })),
+          details: data.details, statements: data.statements, report: data.report || {}, report_unsure: data.report_unsure || {}, accounts: data.accounts || {},
+          related: (data.prefill.related || []).map((r) => ({ ...r, read: r.amount, answered: false, include: true, arms_length: true, cin: '', terms: '', duration: '', approval_date: '', advance: '', justification: '', special_resolution: '' })),
       });
       fresh.read_figures = fresh.figures; fresh.read_previous = fresh.previous; fresh.read_fy = fy;
       setState((x) => ({ ...x, step: 3, form: keepTyped(x.form, fresh) }));
@@ -285,13 +295,13 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     setTimeout(() => URL.revokeObjectURL(url), 600000);
   };
 
-  const STEPS = [{ id: 1, label: '1. Upload documents', icon: Upload }, { id: 2, label: '2. Check the details', icon: ClipboardCheck }, { id: 3, label: '3. Documents', icon: FileText }];
+  const STEPS = [{ id: 1, label: '1. Upload documents', icon: Upload }, { id: 2, label: '2. Check the details', icon: ClipboardCheck }, { id: 3, label: '3. Documents', icon: FileText }, { id: 4, label: '4. Forms', icon: FileSpreadsheet }];
   const go = (n) => {
     if (n === state.step || !companyId) return;
     const back = backFromDocuments(state);
     if (n === 1) patch({ step: 1, ...back });
     else if (n === 2 && review) patch({ step: 2, directory: false, ...back });
-    else if (n === 3 && state.form) patch({ step: 3 });
+    else if (n >= 3 && state.form) patch({ step: n });
   };
 
   const years = (
@@ -320,7 +330,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
           <button type="button" className="h-8 px-2 underline" onClick={() => setSwitching('')}>Cancel</button>
         </div>
       )}
-      {company && ((review && state.step === 2) || state.step === 3) && otherName && (
+      {company && ((review && state.step === 2) || state.step >= 3) && otherName && (
         <p className="border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-1.5 text-[12px]">The papers name <b>{otherName}</b>, but <b>{company.company_name}</b> is chosen. If that is wrong, pick the right company on the left and keep the documents.</p>
       )}
 
@@ -348,8 +358,8 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         <DirectoryStep changes={state.changes} linked={state.linked} ticked={state.ticked} setTicked={(t) => patch({ ticked: t })}
           onBack={() => patch({ directory: false })} onSkip={() => approve(false)} onSave={() => approve(true)} busy={busy} isDark={isDark} />
       )}
-      {company && state.step === 3 && state.form && (
-        <DocumentsStep section={section} company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
+      {company && state.step >= 3 && state.form && (
+        <DocumentsStep what={state.step === 4 ? 'forms' : 'documents'} section={section} company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
           catalog={config?.documents || []} savedCertifier={config?.certifier} onCertifier={(c) => setConfig((x) => ({ ...x, certifier: c }))} edited={edited} onTouch={draft.touch} isDark={isDark}
           done={!!done[companyId]} onDone={finish} />
       )}

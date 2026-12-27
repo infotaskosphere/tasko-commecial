@@ -2914,7 +2914,7 @@ MASTER_DATA_LABELS: List[tuple] = [
 def _match_master_label(line_lower: str):
     for field, phrases in MASTER_DATA_LABELS:
         for p in phrases:
-            if line_lower == p or line_lower.startswith(p + " ") or line_lower.startswith(p + ":"):
+            if line_lower == p or line_lower.startswith((p + " ", p + ":", p + "(")):     # "Paid up Capital(Rs)"
                 return field, p
     return None, None
 
@@ -3059,7 +3059,7 @@ def extract_mca_master_data(filename: str, raw: bytes) -> Dict[str, Any]:
         if field.startswith("_stop_"):
             i += 1
             continue
-        remainder = line[len(phrase):].strip(" :\t-")
+        remainder = re.sub(r"^\(\s*(?:in\s+)?(?:rs|inr|₹)\.?\s*\)", "", line[len(phrase):].strip(), flags=re.I).strip(" :\t-")
         if remainder:
             value_parts, j = [remainder], i + 1
         else:

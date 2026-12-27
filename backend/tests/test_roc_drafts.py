@@ -74,7 +74,9 @@ def test_unknown_company_and_size_cap():
     with pytest.raises(HTTPException) as e:
         put(company="nobody", name="x")
     assert e.value.status_code == 404
-    out = run(rd.save(rd.DraftIn(form={"name": "x"}, edited={"a": "y" * rd.MAX_BYTES}), "c1", "pvt", 2025, USER))
+    import random
+    huge = "".join(random.Random(1).choices("abcdefghijklmnopqrstuvwxyz0123456789", k=rd.MAX_BYTES * 3))     # packs badly
+    out = run(rd.save(rd.DraftIn(form={"name": "x"}, edited={"a": huge}), "c1", "pvt", 2025, USER))
     assert out["pages_left_out"] and run(rd.read("c1", "pvt", 2025, USER))["draft"]["edited"] == {}
 
 
@@ -102,3 +104,13 @@ def test_done_is_marked_listed_and_reopened_without_touching_the_details(monkeyp
     assert run(rd.read("c1", "pvt", 2025, USER))["draft"]["saved_at"] == first["saved_at"] and list(run(listed())) == ["c1"]
     run(rd.mark_done(rd.DoneIn(done=False), "c1", "pvt", 2025, USER))
     assert run(listed()) == {} and run(rd.read("c1", "pvt", 2025, USER))["draft"]["form"]["name"] == "Sample Traders"
+
+
+def test_long_text_is_packed_and_comes_back_whole():
+    report = {"opinion": "In our opinion the statements give a true and fair view. " * 100}
+    run(rd.save(rd.DraftIn(form={"name": "x", "report": report}, edited={"aoc4_form": "<p>0</p>" * 20000}), "c1", "pvt", 2025, USER))
+    row = rd.db.roc_drafts.rows[-1]
+    assert row["form"]["report"] == {} and len(row["form"]["report_z"]) < 600 and len(row["edited_z"]) < 2000
+    draft = run(rd.read("c1", "pvt", 2025, USER))["draft"]
+    assert draft["form"]["report"] == report and "report_z" not in draft["form"]
+    assert draft["edited"]["aoc4_form"] == "<p>0</p>" * 20000

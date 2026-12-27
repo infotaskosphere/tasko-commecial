@@ -169,7 +169,8 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
         if "master" in uploads:
             master = roc_sphere.extract_mca_master_data(*uploads["master"])
         return _in_own_process(job, {"llp": {"master": master, "kyc": list(cards), "names": uploads["names"],
-                                             "certificate": uploads.get("certificate"), "deed": uploads.get("deed")}})
+                                             "certificate": uploads.get("certificate"), "deed": uploads.get("deed"),
+                                             "accounts": uploads.get("accounts")}})
     if "cards_for" in uploads:                   # KYC cards on their own
         return _in_own_process(job, {"cards_for": uploads["cards_for"], "kyc": list(cards), "learned": learned or {}})
     if "master" in uploads:
@@ -296,14 +297,15 @@ async def _cards(kyc: Optional[List[UploadFile]]) -> List[tuple]:
 async def start_llp(company_id: str,
                     master: Optional[UploadFile] = File(None), certificate: Optional[UploadFile] = File(None),
                     deed: Optional[UploadFile] = File(None), kyc: Optional[List[UploadFile]] = File(None),
-                    names: str = Form("[]"), user: User = Depends(EDIT)):
-    """LLP papers: master data, certificate, the agreement in force and the partners' KYC."""
+                    accounts: Optional[UploadFile] = File(None), names: str = Form("[]"), user: User = Depends(EDIT)):
+    """LLP papers: master data, certificate, the agreement in force, the year's accounts and the partners' KYC."""
     need_part(user, "llp", "edit")
     if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
         raise HTTPException(404, "LLP not found")
-    allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "deed": (".pdf", ".docx")}
+    allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "deed": (".pdf", ".docx"),
+               "accounts": (".pdf", ".doc", ".docx", ".xlsx", ".xlsm")}
     uploads: Dict[str, Any] = {}
-    for kind, upload in (("master", master), ("certificate", certificate), ("deed", deed)):
+    for kind, upload in (("master", master), ("certificate", certificate), ("deed", deed), ("accounts", accounts)):
         if upload is None:
             continue
         name = upload.filename or kind
@@ -500,7 +502,8 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         "place": values.get("place") or "",
         "face_value": f"{result['face_value']:g}",
         "people": [{"name": d["name"], "din": d["din"], "appointed": d.get("date_of_appointment") or "",
-                    "contribution": "", "relative": d.get("relative") or "", "address": d.get("address") or ""} for d in directors],
+                    "contribution": "", "designation": d.get("designation") or "", "relative": d.get("relative") or "",
+                    "address": d.get("address") or ""} for d in directors],
         "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}",
                      # a shareholder who is a director lives where the director's KYC says
                      "address": h.get("address") or review_of.address_of(h["name"], directors)} for h in holders],
@@ -520,7 +523,14 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
                                                  "date_of_incorporation")}
     details["unit_name"] = "Rupees"      # every figure above is already in full rupees
     details["tolerance"] = str(max(2, result["unit"] // 50))    # what rounding in the printed accounts can explain
+    report = result.get("report") or {}
+    words = {**(report.get("text") or {})}
+    if words:
+        caro = result.get("caro_applies")
+        words["caro_applies"] = "" if caro is None else ("yes" if caro else "no")
+        words["scanned"] = "yes" if report.get("scanned") else ""
     return {"client_updated": saved, "prefill": prefill, "statements": statements, "details": details,
+            "report": words, "report_unsure": report.get("unsure") or {}, "accounts": review_of.account_inputs(result),
             "checks": result["checks"]}
 
 

@@ -1,6 +1,7 @@
 """ROC Sphere → LLP Compliance: what the uploaded LLP papers say.
 
-MCA master data, the certificate of incorporation, the LLP agreement in force and the partners' KYC cards.
+MCA master data, the certificate of incorporation, the LLP agreement in force, the year's accounts and the partners'
+KYC cards.
 Runs inside the reading process (roc_reader_worker), so it loads nothing of the server. Only what is clearly
 written is taken; a person checks every item before it goes into the form.
 """
@@ -10,6 +11,7 @@ import io
 import re
 from typing import Any, Dict, List
 
+from backend import roc_llp_accounts as accounts_of
 from backend import roc_reader_kyc as kyc
 from backend import roc_reader_parse as parse
 
@@ -171,5 +173,15 @@ def read(job: Dict[str, Any], say) -> Dict[str, Any]:
             mine.update({k: card[k] for k in ("relative", "address") if card.get(k)})
         notes += [f"{name}: could not be matched to a partner." for name in cards.get("unmatched", [])]
 
+    accounts = {"accounts": {}, "year": 0, "llp": ""}
+    if job.get("accounts"):
+        say("Reading the accounts")
+        try:
+            accounts = accounts_of.read(*job["accounts"], lambda n, t: say(f"Reading the accounts: page {n} of {t}"))
+            notes += accounts["notes"]
+        except Exception as e:                        # a damaged file must not lose what the other papers gave
+            notes.append(f"The accounts could not be read: {str(e)[:160]}")
+
     return {"llp": True, "found": found, "partners": partners, "original_date": agreement["date"],
-            "business": agreement["business"], "place": agreement["place"], "notes": notes}
+            "business": agreement["business"], "place": agreement["place"], "notes": notes,
+            "accounts": accounts["accounts"], "accounts_year": accounts["year"], "accounts_llp": accounts["llp"]}

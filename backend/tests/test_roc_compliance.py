@@ -30,7 +30,7 @@ def _pages(body):
 
 def test_all_papers_with_one_attendance_sheet_per_meeting():
     pages = _pages(_body())
-    assert len(pages) == 21 and {"aoc2", "s8_declaration", "mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
+    assert len(pages) == 29 and {"adt1_form", "mgt7a_form", "mgt7_form", "mgt8_form", "aoc4_form", "audit_extract", "aoc2", "s8_declaration", "mbp1_1", "mbp1_2", "interest_list_1", "bm_attendance_1", "bm_attendance_2", "adt1_sheet", "aoc4_sheet", "return_sheet"} <= set(pages)
     assert "15TH DAY OF APRIL, 2025" in pages["bm_attendance_1"]          # earliest meeting first
     assert rc.missing_details(_body()) == []
     assert "audit_report" not in pages
@@ -67,7 +67,7 @@ def test_typed_text_cannot_add_markup():
 def test_llp_papers_and_export():
     body = _body(entity="llp", meeting_date="2026-05-10", documents=[k for k, _, _ in rc.LLP_DOCS])
     pages = _pages(body)
-    assert len(pages) == 6 and "DESIGNATED PARTNER" in pages["llp_solvency"] and "LLPIN" in pages["llp_partners"]
+    assert len(pages) == 8 and {"llp_form8", "llp_form11"} <= set(pages) and "DESIGNATED PARTNER" in pages["llp_solvency"] and "LLPIN" in pages["llp_partners"]
     flow = rc.parse_pages(list(pages.values()), rc.MAX_DOCS)
     opt = rc.PageOptions.read({})
     assert rc.make_docx(flow, opt)[:2] == b"PK" and rc.make_pdf(flow, opt)[:4] == b"%PDF"

@@ -1,5 +1,8 @@
-// "A new version is released": shown on Windows when this person's computer runs an older desktop agent.
-// The server says which computer and version (/desktop/gate). "Later" brings it back after four hours.
+// "Update the OneNexa software": shown on Windows when this person's computer runs older software than is released.
+// The server notices it by the version of the desktop agent built into the software (/desktop/gate), but the person
+// only ever hears about the software: every agent change is released as a new version of the software. Inside the
+// software the button starts its own updater; in a browser it downloads the installer. "Later" brings it back after
+// four hours.
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Monitor } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -18,6 +21,7 @@ export default function AgentUpdatePopup() {
   const { user } = useAuth();
   const [update, setUpdate] = useState(null);
   const [downloaded, setDownloaded] = useState(false);
+  const [notYet, setNotYet] = useState(false);            // the software's updater found nothing newer to install
 
   const check = useCallback(async () => {
     if (snoozed()) return;
@@ -44,6 +48,7 @@ export default function AgentUpdatePopup() {
     try { localStorage.setItem(KEY, String(Date.now() + LATER_MS)); } catch { /* private mode */ }
     setUpdate(null);
     setDownloaded(false);
+    setNotYet(false);
   };
   const download = () => {
     const a = document.createElement('a');
@@ -55,24 +60,35 @@ export default function AgentUpdatePopup() {
     setDownloaded(true);
   };
 
+  // inside the software: it downloads and installs itself. Software too old to have this falls back to the download.
+  const install = async () => {
+    let result = null;
+    try { result = await window.onenexaDesktop?.action('update'); } catch { /* older software */ }
+    if (result === null || result === undefined || result === 'error') { download(); return; }
+    if (result === 'none') setNotYet(true); else later();   // its own pop-up has taken over
+  };
+  const inside = typeof window !== 'undefined' && !!window.onenexaDesktop;
+
   if (!update) return null;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) later(); }}>
       <DialogContent className="max-w-lg">
         <DialogHeader icon={Monitor} eyebrow="Update available">
-          <DialogTitle>A new OneNexa release is ready</DialogTitle>
+          <DialogTitle>Update the OneNexa software</DialogTitle>
           <DialogDescription>
-            {update.machine_name} runs desktop agent {update.version}. The latest is {update.latest}.
+            A newer version of the OneNexa software is ready for {update.machine_name}.
           </DialogDescription>
         </DialogHeader>
         <p className="m-0 text-sm text-slate-700 dark:text-slate-200">
           {downloaded
             ? 'Open the downloaded OneNexaSetup.exe on that computer. It installs over the old version; then sign in.'
-            : 'Download it and open the file on that computer. There is nothing to uninstall.'}
+            : notYet ? 'The new version is not published for download yet. OneNexa will offer it as soon as it is.'
+              : inside ? 'It installs over this version; your sign-in and settings stay. There is nothing to uninstall.'
+                : 'Download it and open the file on that computer. There is nothing to uninstall.'}
         </p>
         <DialogFooter className="sm:justify-between">
           <Button variant="ghost" onClick={later}>Later</Button>
-          <Button onClick={download} className="bg-blue-700 text-white hover:bg-blue-800"><Download className="mr-2 h-4 w-4" />{downloaded ? 'Download again' : 'Download and Install'}</Button>
+          {!notYet && <Button onClick={inside && !downloaded ? install : download} className="bg-blue-700 text-white hover:bg-blue-800"><Download className="mr-2 h-4 w-4" />{downloaded ? 'Download again' : inside ? 'Update software' : 'Download and Install'}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

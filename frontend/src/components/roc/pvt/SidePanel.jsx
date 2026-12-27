@@ -8,6 +8,47 @@ import DateFields from './DateFields';
 import { NAVY, styles } from './ui';
 
 const ATTACH = ['Financial statements', 'Audit report', 'Signed directors’ report', 'AOC-2, if there are related party contracts'];
+// boxes of the ADT-1 draft; a box with choices is a list, and an empty one keeps what the app worked out (shown in red)
+const ADT_BOXES = [
+  ['Appointment', [['appointment_nature', 'Nature of appointment', ['Appointment of Auditors in AGM', 'Re-appointment of Auditors in AGM', 'First auditor appointed by the Board', 'First auditor appointed by members', 'Appointment to fill a casual vacancy']],
+    ['auditor_category', 'Category of auditor', ['Auditor\u2019s firm', 'Individual']], ['previous_years', 'Years this auditor has already audited'], ['audit_committee', 'Audit Committee’s recommendation considered', ['Not Applicable', 'Yes', 'No']],
+    ['class_139_2', 'Class of company under section 139(2)', ['No', 'Yes']], ['joint_auditors', 'Joint auditors', ['No', 'Yes']], ['auditor_count', 'Number of auditors'], ['within_20', 'Within the limit of twenty companies', ['Yes', 'No']]]],
+  ['Auditor’s PAN and address', [['auditor_pan', 'PAN of auditor or firm'], ['auditor_area', 'Area / locality'], ['auditor_city', 'City'], ['auditor_district', 'District'], ['auditor_state', 'State'], ['auditor_email', 'Email']]],
+  ['Signing the e-form', [['resolution_no', 'Board resolution no.'], ['resolution_date', 'Resolution dated']]],
+];
+// boxes of the MGT-7A draft that none of the uploaded papers answer
+const MGT_BOXES = [
+  ['Office and contact', [['latitude', 'Latitude of registered office'], ['longitude', 'Longitude'], ['telephone', 'Telephone with STD code'], ['website', 'Website']]],
+  ['Business activity', [['activity_group', 'Main activity group code'], ['activity_group_desc', 'Description of that group'], ['activity_code', 'Business activity code'], ['activity_desc', 'Description of the business'], ['activity_turnover', '% of turnover']]],
+  ['Company secretary’s certificate', [['certify_mgt7', 'Certified by a company secretary (MGT-8)', ['Yes']]]],
+  ['Members and capital', [['public_holders', 'Shareholders who are not promoters (names, with commas)'], ['female_members', 'Shareholders who are women'], ['associates', 'Associate companies and joint ventures'], ['transfers', 'Share transfers in the year', ['Nil', 'Attached']], ['debentures_nc', 'Classes of debentures'], ['previous_agm_date', 'Last year’s AGM date']]],
+  ['Other answers', [['filing_type', 'Type of filing', ['Original', 'Revised']], ['remuneration', 'Remuneration of directors'], ['compliances', 'All compliances made', ['Yes', 'No']], ['penalties', 'Penalties'], ['compounding', 'Compounding of offences']]],
+  ['Signing the e-form', [['resolution_no', 'Board resolution no.'], ['resolution_date', 'Resolution dated']]],
+];
+// and those only MGT-7 asks
+const MGT7_BOXES = [
+  ['MGT-7 only', [['demat_shares', 'Shares held in demat form'], ['isin', 'ISIN of the equity shares'], ['rta', 'Number of registrar and transfer agents'], ['committee_meetings', 'Committee meetings held'],
+    ['holding_cin', 'CIN of the holding company']]],
+];
+// MGT-8: what is typed replaces the sentence the app worked out for that point
+const MGT8_BOXES = [
+  ['MGT-8: replace a point', [['m8_class', 'Kind of company'], ['m8_registers', 'Registers and records'], ['m8_filings', 'Forms and returns filed'], ['m8_meetings', 'Meetings and minutes'],
+    ['m8_abeyance', 'Rights held in abeyance'], ['m8_signing', 'Signing of accounts and Board’s report'], ['m8_auditor', 'Appointment of auditor'], ['m8_members_register', 'Closure of the register of members'], ['m8_loans185', 'Loans to directors (section 185)'],
+    ['m8_related', 'Related party contracts (section 188)'], ['m8_shares', 'Issue, buy-back or reduction of shares'], ['m8_dividend', 'Dividend'], ['m8_approvals', 'Approvals from authorities'],
+    ['m8_borrowings', 'Borrowings and charges'], ['m8_loans186', 'Loans and investments (section 186)'], ['m8_moa', 'Changes to MoA / AoA'], ['m8_csr', 'CSR (section 135)'],
+    ['m8_observation', 'Observation or qualification'], ['m8_udin', 'UDIN']]],
+];
+// boxes of the AOC-4 drafts that none of the uploaded papers answer
+const AOC_BOXES = [
+  ['E-form details', [['adt1_srn', 'SRN of Form ADT-1'], ['auditor_pan', 'PAN of auditor or firm'], ['auditor_city', 'Auditor’s city'], ['auditor_state', 'Auditor’s state'], ['server_address', 'Where the books’ server is']]],
+  ['Signing the e-forms', [['resolution_no', 'Board resolution no.'], ['resolution_date', 'Resolution dated']]],
+  ['Principal product or service', [['product_code', 'NPCS / ITC code (4 digit)'], ['product_desc', 'Description'], ['product_code8', 'NPCS / ITC code (8 digit)'], ['product_desc8', 'Description of that code']]],
+  ['Board’s report extract', [['web_address', 'Web address of annual return'], ['employees_female', 'Female employees'], ['employees_male', 'Male employees'], ['employees_transgender', 'Transgender employees']]],
+];
+const REPORT_PARTS = [['opinion', 'Opinion'], ['qualified_basis', 'Basis for qualified opinion'], ['basis', 'Basis of opinion'], ['uncertainty', 'Material uncertainty'], ['emphasis', 'Emphasis of matter'],
+  ['kam', 'Key audit matters'], ['other_info', 'Other information'], ['management', 'Management’s responsibility'], ['auditor_resp', 'Auditor’s responsibility'], ['rule11', 'Rule 11 matters'],
+  ['other_matter', 'Other matters'], ['legal', 'Legal and regulatory requirements'], ['ifc', 'Internal financial controls']];
+
 const NO_INTEREST = { cin: '', name: '', nature: 'Director', shareholding: '', since: '' };
 
 /** The other companies and LLPs of the client directory in which a director's DIN appears. */
@@ -32,11 +73,13 @@ function Section({ title, note, open, onToggle, s, children }) {
   );
 }
 
-export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, onChecks, onAsk, isDark, companyType, certifier, onCertifier }) {
+export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, since, setSince, agmYear, firstYear, unasked, why, mgt8, onChecks, onAsk, isDark, companyType, certifier, onCertifier, forms }) {
   const s = styles(isDark);
-  const [opened, setOpened] = useState({ adt: 'appoint', aoc4: 'dates', mgt: 'dates', disclosures: 'interests' });
+  // each step remembers its own open section; on the Forms step the boxes of the form are open first
+  const [opened, setOpened] = useState({ adt: 'appoint', aoc4: 'dates', mgt: 'dates', disclosures: 'interests', adt_forms: 'boxes', aoc4_forms: 'boxes', mgt_forms: 'boxes' });
+  const at = forms ? `${tab}_forms` : tab;
   const section = (id, title, children, note) => (
-    <Section key={id} s={s} title={title} note={note} open={opened[tab] === id} onToggle={() => setOpened((o) => ({ ...o, [tab]: o[tab] === id ? '' : id }))}>{children}</Section>
+    <Section key={id} s={s} title={title} note={note} open={opened[at] === id} onToggle={() => setOpened((o) => ({ ...o, [at]: o[at] === id ? '' : id }))}>{children}</Section>
   );
 
   const set = (p) => setForm((f) => ({ ...f, ...p }));
@@ -88,6 +131,7 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
         <>
           {small_(p.name, 'Name', (v) => person(i, { name: v }))}
           {two(small_(p.din, 'DIN', (v) => person(i, { din: v })), small_(p.appointed, 'Begin date', (v) => person(i, { appointed: v })))}
+          {small_(p.designation, 'Designation', (v) => person(i, { designation: v }))}
         </>
       )))}
       {add('Add director', newPerson)}
@@ -186,12 +230,51 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
   const note = (t) => <div className="border px-2.5 py-1.5 text-[11.5px] border-emerald-300 bg-emerald-50 text-emerald-900">{t}</div>;
   const fyNow = form.fy_start === 2025;
 
+  const choice = (label, value, onChange, options) => (
+    <label className="block min-w-0">
+      <span className={`block text-[11px] font-semibold mb-0.5 ${s.muted}`}>{label}</span>
+      <select className={s.input} value={value || ''} onChange={(e) => onChange(e.target.value)}>
+        <option value="">As worked out by the app</option>
+        {options.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    </label>
+  );
+  const boxes = (groups, extra) => section('boxes', 'Boxes of this form', (
+    <>
+      <p className={`text-[11px] ${s.muted}`}>Red on the page is worked out or assumed; a red line is still blank. What you type here shows in black.</p>
+      {extra}
+      {groups.map(([title, rows]) => (
+        <div key={title} className="space-y-1">
+          <p className={`text-[11px] font-semibold ${s.text}`}>{title}</p>
+          {rows.map(([k, label, options]) => {
+            const put = (v) => set({ aoc: { ...form.aoc, [k]: v } });
+            return <React.Fragment key={k}>{options ? choice(label, form.aoc?.[k], put, options) : field(label, form.aoc?.[k], put, k.endsWith('_date') ? { type: 'date' } : {})}</React.Fragment>;
+          })}
+        </div>
+      ))}
+    </>
+  ));
+
   if (tab === 'adt') {
     return (
       <>
+        {firstYear ? <p className={`text-[11px] ${s.muted}`}>The company’s first AGM: the auditor is appointed now, so ADT-1 is due.</p> : (
+          <label className="block min-w-0">
+            <span className={`block text-[11px] font-semibold mb-0.5 ${s.muted}`}>Present auditor was appointed at the AGM of</span>
+            <select className={s.input} value={since || ''} onChange={(e) => setSince(e.target.value)}>
+              <option value="">Choose the year</option>
+              <option value={agmYear}>{agmYear}: this AGM (new auditor)</option>
+              {[1, 2, 3, 4].map((k) => <option key={k} value={agmYear - k}>{agmYear - k}: 5 years not over</option>)}
+              <option value={agmYear - 5}>{agmYear - 5} or earlier: 5 years over</option>
+              {since && since < agmYear - 5 ? <option value={since}>{since}: 5 years over</option> : null}
+            </select>
+          </label>
+        )}
+        {unasked && note('Year not chosen: ADT-1 is taken as due. Choose the year to be sure.')}
         {toggle([[true, 'Appointed this AGM'], [false, 'Not this year']], appointing, setAppointing, 'Auditor appointment')}
         {!appointing ? note('No ADT-1 and no appointment papers this year.') : (
           <>
+            {forms && boxes(ADT_BOXES)}
             {section('appoint', 'Auditor and appointment', (
               <>
                 <p className={`text-[11px] ${s.muted}`}>ADT-1 is due within 15 days of the AGM.</p>
@@ -228,6 +311,25 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
             {two(detail('authorized_capital', 'Authorised capital'), detail('paid_up_capital', 'Paid-up capital'))}
           </>
         ))}
+        {section('report', 'Auditor’s report, as read', (
+          <>
+            {!form.report?.opinion && !form.report?.legal && <p className={`text-[11px] ${s.muted}`}>Not read yet. Upload the signed audit report in step 1, or type the sections here.</p>}
+            {REPORT_PARTS.filter(([k]) => form.report?.[k] !== undefined || ['opinion', 'basis', 'management', 'auditor_resp', 'rule11', 'legal', 'ifc'].includes(k)).map(([k, label]) => (
+              <label key={k} className="block min-w-0">
+                <span className={`block text-[11px] font-semibold mb-0.5 ${s.muted}`}>{label}{form.report_unsure?.[k]?.length ? <span className="text-red-600"> · check the red words</span> : null}</span>
+                <textarea rows={3} className={`${s.input} !h-auto resize-y`} value={form.report?.[k] || ''} onChange={(e) => set({ report: { ...form.report, [k]: e.target.value } })} />
+              </label>
+            ))}
+          </>
+        ), form.report?.opinion || form.report?.legal ? 'read' : 'to fill')}
+        {forms && section('boxes', 'Other boxes of the e-forms', (
+          AOC_BOXES.map(([title, boxes]) => (
+            <div key={title} className="space-y-1">
+              <p className={`text-[11px] font-semibold ${s.text}`}>{title}</p>
+              {boxes.map(([k, label]) => <React.Fragment key={k}>{field(label, form.aoc?.[k], (v) => set({ aoc: { ...form.aoc, [k]: v } }))}</React.Fragment>)}
+            </div>
+          ))
+        ))}
         {section('figures', 'Figures, in rupees', (
           <div className="space-y-1.5">
             {FIGURE_LABELS.map(([k, label]) => (
@@ -263,6 +365,7 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
                       {two(cell('party', 'Related party'), cell('relation', 'Relationship'))}
                       {two(cell('nature', 'Transaction'), cell('amount', 'Amount (Rs.)', { inputMode: 'decimal' }))}
                       {two(cell('duration', 'Duration'), cell('advance', 'Advance, if any'))}
+                      {cell('cin', 'CIN / LLPIN / PAN of the party')}
                       <label className={`flex items-center gap-1.5 text-[11.5px] ${s.text}`}>
                         <input type="checkbox" checked={r.arms_length === false} onChange={(e) => put({ arms_length: !e.target.checked })} />Not at arm’s length
                       </label>
@@ -312,11 +415,14 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
         {companyType === 'private' ? (
           <>
             {toggle([['MGT-7', 'MGT-7'], ['MGT-7A', 'MGT-7A']], annual, setKind, 'Annual return form')}
-            <p className={`text-[11px] ${s.muted}`}>{small ? 'A small company (capital up to ₹10 crore and turnover up to ₹100 crore) files MGT-7A.' : 'Above the small company limits, so MGT-7.'} A holding or subsidiary company is never small.</p>
+            <p className={`text-[11px] ${s.muted}`}>{why}{small ? ' If it has a subsidiary (a holding company), choose MGT-7.' : ''}</p>
           </>
-        ) : <p className={`text-[11px] ${s.muted}`}>{companyType === 'section_8' ? 'A Section 8 company' : 'A public company'} is never a small company, so it files MGT-7.</p>}
+        ) : <p className={`text-[11px] ${s.muted}`}>{why}</p>}
         {fyNow && note('FY 2025-26: no additional fee up to 31 Jan 2027.')}
-        {companyType === 'section_8' && section('certifier', 'Declaration signed by', (
+        {forms && boxes([...MGT_BOXES, ...(annual === 'MGT-7' ? MGT7_BOXES : []), ...(mgt8 ? MGT8_BOXES : [])], two(detail('pan', 'Company PAN'), detail('date_of_incorporation', 'Incorporated on')))}
+        {mgt8 && <p className={`text-[11px] ${s.muted}`}>MGT-8 applies: a practising company secretary certifies the annual return (capital ₹10 crore or turnover ₹50 crore and above).</p>}
+        <p className={`text-[11px] ${s.muted}`}>The annual return is due within 60 days of the AGM.{annual === 'MGT-7' ? ' A company secretary signs it with a director: one in practice where the company has none.' : ''}</p>
+        {(companyType === 'section_8' || annual === 'MGT-7' || mgt8) && section('certifier', companyType === 'section_8' ? 'Declaration signed by' : 'Company secretary who signs', (
           <>
             {signedBy('name', 'Professional’s name')}
             {two(signedBy('cp_no', 'CP no.'), signedBy('mem_no', 'Membership no.'))}

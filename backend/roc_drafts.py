@@ -6,7 +6,9 @@ Plain JSON over /api/roc-sphere/drafts.
 """
 from __future__ import annotations
 
+import base64
 import json
+import zlib
 from datetime import datetime
 from typing import Dict
 from zoneinfo import ZoneInfo
@@ -62,8 +64,24 @@ async def mark_done(body: DoneIn, company_id: str, entity: str = ENTITY, fy: int
     return {"done_at": mark["done_at"], "done_by": mark["done_by"]}
 
 
+# The auditor's report and hand-edited e-form pages are long, repetitive text: packed, they are a tenth the size,
+# which matters on a database of 512 MB.
+def _pack(value) -> str:
+    return base64.b64encode(zlib.compress(json.dumps(value).encode(), 9)).decode()
+
+
+def _unpack(text: str):
+    return json.loads(zlib.decompress(base64.b64decode(text)))
+
+
 def _public(row: dict) -> dict:
-    return {k: row.get(k) for k in ("form", "edited", "saved_at", "saved_by")}
+    out = {k: row.get(k) for k in ("form", "edited", "saved_at", "saved_by")}
+    if out["form"] and out["form"].get("report_z"):
+        out["form"] = {**out["form"], "report": _unpack(out["form"]["report_z"])}
+        del out["form"]["report_z"]
+    if row.get("edited_z"):
+        out["edited"] = _unpack(row["edited_z"])
+    return out
 
 
 @router.get("/{company_id}/{entity}/{fy}")
@@ -78,13 +96,16 @@ async def save(body: DraftIn, company_id: str, entity: str = ENTITY, fy: int = F
     old = await db.roc_drafts.find_one(key, {"_id": 0, "saved_at": 1, "saved_by": 1})
     if old and old.get("saved_at") and old["saved_at"] != body.base:     # a row may hold only the "done" mark
         raise HTTPException(409, f"{old.get('saved_by') or 'Someone'} saved newer details for this company.")
-    form, edited, left_out = body.form.model_dump(), body.edited, False
+    form, left_out = body.form.model_dump(), False
+    if form.get("report"):
+        form["report_z"], form["report"] = _pack(form["report"]), {}
+    edited = _pack(body.edited) if body.edited else ""
     if len(json.dumps([form, edited])) > MAX_BYTES:
-        edited, left_out = {}, True                           # the details matter more than the hand edits
+        edited, left_out = "", True                           # the details matter more than the hand edits
     if len(json.dumps(form)) > MAX_BYTES:
         raise HTTPException(422, "These details are too large to save.")
     saved_at = datetime.now(IST).isoformat(timespec="microseconds")
-    await db.roc_drafts.update_one(key, {"$set": {**key, "form": form, "edited": edited, "saved_at": saved_at,
+    await db.roc_drafts.update_one(key, {"$set": {**key, "form": form, "edited": {}, "edited_z": edited, "saved_at": saved_at,
                                                   "saved_by": " ".join(str(user.full_name or "").split())[:80]}}, upsert=True)
     if not old and await db.roc_drafts.count_documents({}) > KEEP:
         oldest = await db.roc_drafts.find({}, {"_id": 0}).sort("saved_at", 1).limit(20).to_list(20)
