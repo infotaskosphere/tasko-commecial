@@ -205,7 +205,6 @@ export default function ROCSpherePage() {
   const [tab, setTab] = useState('master');
   const [showNewCompany, setShowNewCompany] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [filingPrep, setFilingPrep] = useState(null);
   const [generatedDocs, setGeneratedDocs] = useState([]);
   const [filingLoading, setFilingLoading] = useState(false);
   const [csPlan, setCsPlan] = useState(null);
@@ -233,12 +232,8 @@ export default function ROCSpherePage() {
     if (!companyId) return;
     setFilingLoading(true);
     try {
-      const [prepRes, docsRes] = await Promise.all([
-        api.get(`/roc-sphere/companies/${companyId}/filing-preparation`),
-        api.get(`/roc-sphere/companies/${companyId}/documents`),
-      ]);
-      setFilingPrep(prepRes.data || null);
-      setGeneratedDocs(docsRes.data || []);
+      const { data } = await api.get(`/roc-sphere/companies/${companyId}/documents`);
+      setGeneratedDocs(data || []);
     } catch (e) {
       console.error('Filing desk load failed', e);
       toast.error('Unable to load ROC filing desk');
@@ -286,7 +281,7 @@ export default function ROCSpherePage() {
   }, [loadCompanies, loadEligibleClients]);
 
   const loadOne = useCallback(async (id) => {
-    if (!id) { setCompany(null); setFilingPrep(null); setGeneratedDocs([]); setCsPlan(null); setCsTasks(null); return; }
+    if (!id) { setCompany(null); setGeneratedDocs([]); setCsPlan(null); setCsTasks(null); return; }
     try {
       const { data } = await api.get(`/roc-sphere/companies/${id}`);
       setCompany(data);
@@ -415,7 +410,7 @@ export default function ROCSpherePage() {
               {tab === 'statutory' && <StatutoryRecordsTab company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
               {tab === 'history' && <RecordHistoryTab company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
               {tab === 'checklist' && <ComplianceSection company={company} isDark={isDark} text={text} muted={muted} />}
-              {tab === 'filing' && <FilingDeskTab company={company} prep={filingPrep} docs={generatedDocs} loading={filingLoading} isDark={isDark} text={text} muted={muted} onRefresh={() => loadFilingDesk(company.id)} />}
+              {tab === 'filing' && <FilingDeskTab company={company} docs={generatedDocs} loading={filingLoading} isDark={isDark} text={text} muted={muted} onRefresh={() => loadFilingDesk(company.id)} />}
               {tab === 'cspractice' && <CSPracticeAutomationTab company={company} plan={csPlan} tasks={csTasks} users={csUsers} loading={csLoading} isDark={isDark} input={input} text={text} muted={muted} onRefresh={(fy) => loadCSPractice(company.id, fy)} />}
               {tab === 'upload' && <UploadSection key={company.id} company={company} isDark={isDark} input={input} text={text} muted={muted} onApplied={() => loadOne(company.id)} />}
             </div>
@@ -653,8 +648,7 @@ function RecordHistoryTab({ company, isDark, input, text, muted, onApplied }) {
   </div>;
 }
 
-function FilingDeskTab({ company, prep, docs, loading, isDark, text, muted, onRefresh }) {
-  const missing = prep?.missing_working_fields || [];
+function FilingDeskTab({ company, docs, loading, isDark, text, muted, onRefresh }) {
   const [docBusy, setDocBusy] = useState({});
   const downloadGenerated = async (doc) => {
     if (!doc?.id) return;
@@ -683,83 +677,19 @@ function FilingDeskTab({ company, prep, docs, loading, isDark, text, muted, onRe
       setDocBusy((p) => ({ ...p, [doc.id]: null }));
     }
   };
-  const ready = prep && missing.length === 0;
-  const labelMap = {
-    company_name: 'Company name', cin: 'CIN', registered_office_address: 'Registered office',
-    period_to: 'Financial year end', turnover: 'Turnover', net_worth: 'Net worth',
-    auditor: 'Auditor', directors: 'Directors', shareholders: 'Shareholders',
-  };
   return (
     <div className="space-y-4">
-      {prep?.first_roc_annual_filing && (
-        <div className={`rounded-xl border p-4 ${isDark ? 'bg-blue-950/20 border-blue-800' : 'bg-blue-50 border-blue-200'}`}>
-          <div className={`flex items-start gap-2 text-xs ${text}`}>
-            <Info size={15} className="mt-0.5 shrink-0 text-blue-600" />
-            <div>
-              <p className="font-semibold">First ROC annual filing</p>
-              <p className={`mt-1 ${muted}`}>Previous-year AOC-4 / MGT-7 / MGT-7A documents are not required in this workflow. The current-year Audit Report is the starting source.</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className={`rounded-xl border p-4 ${isDark ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h3 className={`font-semibold ${text}`}>ROC Filing Readiness</h3>
-            <p className={`text-xs mt-1 ${muted}`}>Prepare the source data for AOC-4 / MGT-7 / MGT-7A before final MCA filing.</p>
-          </div>
-          <button onClick={onRefresh} className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border ${isDark ? 'border-slate-700 text-slate-200' : 'border-slate-300 text-slate-700'}`}>
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''}/> Refresh
-          </button>
-        </div>
-        {loading ? (
-          <div className={`py-8 text-center text-sm ${muted}`}>Loading filing data…</div>
-        ) : (
-          <>
-            <div className={`mt-4 rounded-lg p-3 border ${ready ? 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/20' : 'border-amber-300 bg-amber-50 dark:bg-amber-950/20'}`}>
-              <div className={`font-semibold text-sm ${ready ? 'text-emerald-700' : 'text-amber-700'}`}>
-                {ready ? '✓ Filing data appears complete' : `⚠ ${missing.length} field${missing.length === 1 ? '' : 's'} need attention`}
-              </div>
-              {!ready && <div className="mt-2 flex flex-wrap gap-1.5">{missing.map(k => <span key={k} className="px-2 py-1 rounded-full text-[10px] font-semibold bg-white/70 border border-amber-200 text-amber-800">{labelMap[k] || k}</span>)}</div>}
-            </div>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-3">
-              {[
-                ['AOC-4', prep?.aoc4 && Object.keys(prep.aoc4).length ? 'Source loaded' : 'Awaiting source'],
-                ['MGT-7 / 7A', prep?.mgt7a && Object.keys(prep.mgt7a).length ? 'Source loaded' : 'Awaiting source'],
-                ['Audit Report', prep?.audit_report && Object.keys(prep.audit_report).length ? 'Loaded' : 'Missing'],
-                ['Board Report', prep?.board_report && Object.keys(prep.board_report).length ? 'Loaded' : 'Missing'],
-              ].map(([name, state]) => (
-                <div key={name} className={`rounded-lg border p-3 ${isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white'}`}>
-                  <div className={`text-[10px] uppercase tracking-wider font-bold ${muted}`}>{name}</div>
-                  <div className={`text-xs font-semibold mt-1 ${text}`}>{state}</div>
-                </div>
-              ))}
-            </div>
-            <div className={`mt-3 rounded-lg border p-3 ${isDark ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-white'}`}>
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className={`text-xs font-semibold ${text}`}>Record History → MGT-7 / MGT-7A</div>
-                  <div className={`text-[10px] mt-0.5 ${muted}`}>Meeting records stored in ROC Sphere are available to the filing-preparation layer.</div>
-                </div>
-                <div className="flex items-center gap-2 text-[10px] font-semibold">
-                  <span className="px-2 py-1 rounded-full bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-300">{prep?.record_history_summary?.total || 0} records</span>
-                  <span className="px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">{prep?.record_history_summary?.agms || 0} AGM</span>
-                </div>
-              </div>
-              {prep?.record_history_summary?.latest_agm && (
-                <div className={`mt-2 text-[10px] ${muted}`}>Latest AGM: <strong className={text}>{prep.record_history_summary.latest_agm.meeting_date}</strong> · Attendance {prep.record_history_summary.latest_agm.attendance?.filter(a => a.status === 'Present').length || 0}</div>
-              )}
-            </div>
-          </>
-        )}
-      </div>
       <div className={`rounded-xl border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
         <div className={`px-4 py-3 border-b flex items-center justify-between ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
           <div><h3 className={`font-semibold text-sm ${text}`}>Generated Documents</h3><p className={`text-[11px] ${muted}`}>Audit trail of documents generated from ROC Sphere.</p></div>
-          <span className={`text-xs font-semibold ${muted}`}>{docs.length} document{docs.length === 1 ? '' : 's'}</span>
+          <div className="flex items-center gap-3">
+            <span className={`text-xs font-semibold ${muted}`}>{docs.length} document{docs.length === 1 ? '' : 's'}</span>
+            <button type="button" onClick={onRefresh} className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border ${isDark ? 'border-slate-700 text-slate-200' : 'border-slate-300 text-slate-700'}`}>
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''}/> Refresh
+            </button>
+          </div>
         </div>
-        {docs.length === 0 ? <div className={`p-6 text-center text-sm ${muted}`}>No generated documents yet. Use Board Resolution, Notice, Minutes or Checklist to create working documents.</div> :
+        {loading && !docs.length ? <div className={`p-6 text-center text-sm ${muted}`}>Loading documents…</div> : docs.length === 0 ? <div className={`p-6 text-center text-sm ${muted}`}>No generated documents yet. Use Board Resolution, Notice, Minutes or Checklist to create working documents.</div> :
           <div className="divide-y divide-slate-200 dark:divide-slate-700">
             {docs.slice(0, 20).map((d, i) => (
               <div key={d.id || i} className={`px-4 py-3 flex items-center gap-3 ${isDark ? 'bg-slate-900/20' : 'bg-white'}`}>
@@ -783,7 +713,6 @@ function FilingDeskTab({ company, prep, docs, loading, isDark, text, muted, onRe
             ))}
           </div>}
       </div>
-      <p className={`text-[10px] ${muted}`}>This desk is a preparation and documentation layer; final MCA submission, signing, DSC use and statutory verification remain subject to the applicable filing requirements.</p>
     </div>
   );
 }

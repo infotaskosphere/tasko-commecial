@@ -10,8 +10,6 @@ const ANY = [['board', 'Board Meeting'], ...GENERAL];
 
 /** `meeting`: the kinds of meeting it is for (none: not about a meeting); `llp`: fits an LLP too. */
 export const FORMATS = [
-  { group: 'Papers for the meeting', key: 'attendance-sheet', label: 'Attendance sheet', meeting: ANY, llp: true },
-  { group: 'Papers for the meeting', key: 'shorter-notice', label: 'Consent to shorter notice', meeting: ANY },
   { group: 'Papers for the meeting', key: 'leave-of-absence', label: 'Leave of absence', meeting: [['board', 'Board Meeting']], director: true, llp: true },
   { group: 'General meeting', key: 'explanatory-statement', label: 'Explanatory statement', meeting: GENERAL, items: true },
   { group: 'General meeting', key: 'proxy-form', label: 'Proxy form (MGT-11)', meeting: GENERAL, items: true },
@@ -63,7 +61,6 @@ export default function FormatForm({ spec, company, seed, report, isDark }) {
           {field('Meeting date', <input type="date" className={s.input} value={v.meeting_date} onChange={set('meeting_date')} />)}
           {field('Time', <input className={s.input} value={v.meeting_time} onChange={set('meeting_time')} />)}
           {field('Venue', <input className={s.input} value={v.venue} onChange={set('venue')} />)}
-          {spec.key === 'attendance-sheet' && field('Meeting No.', <input className={s.input} value={v.meeting_number} onChange={set('meeting_number')} />)}
         </>
       )}
       {spec.director && field('Director', (
