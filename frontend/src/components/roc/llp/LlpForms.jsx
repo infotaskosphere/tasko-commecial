@@ -18,7 +18,7 @@ export const INCOME = [
     ['admin', 'Administrative'], ['auditors', 'Payment to auditors'], ['selling', 'Selling'], ['insurance', 'Insurance'], ['depreciation_exp', 'Depreciation'], ['interest', 'Interest'], ['other_expenses', 'Other expenses'],
     ['tax_provision', 'Provision for tax'], ['to_partners', 'Transferred to partners (blank: the rest)'], ['to_reserves', 'Transferred to reserves']]],
 ];
-const BOXES = [
+export const BOXES = [
   ['LLP details', [['police_station', 'Police station of the registered office'], ['other_address', 'Other address for notices, if any'], ['other_police_station', 'Its police station'],
     ['classification', 'Business classification (Business, Profession, Service…)'], ['activity_code', 'Business activity code'], ['contribution_received', 'Total contribution received (Rs.)']]],
   ['Statement of account', [['charges_filed', 'Charges filed till this year'], ['contingent_desc', 'Contingent liability, if any'], ['contingent_amount', 'Its amount'],

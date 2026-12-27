@@ -12,7 +12,7 @@ import DoubtPopup from './DoubtPopup';
 import DocumentsStep from './DocumentsStep';
 import { NO_DATES } from './DateFields';
 import { interestsFrom } from './SidePanel';
-import { backFromDocuments, keepTyped, withCards, withSavedCards } from './keep';
+import { backFromDocuments, keepTyped, withCards, withFiled, withSavedCards } from './keep';
 import { withMeetings } from './link';
 import useRocDraft, { DraftNote } from '../useRocDraft';
 import { agmYear, auditorDue, firstYear } from './applies';
@@ -169,12 +169,26 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     ...extra,
   });
 
+  // is the auditor appointed at this AGM? then last year's ADT-1 number must not be carried over
+  const freshAuditor = (form) => (since, adtYear) => {
+    const year = agmYear(form.agm_date, form.fy_start);
+    const from = since || Number(company.auditor_since || 0);
+    if (adtYear === year || form.appointing === false) return false;      // the ADT-1 filed for this AGM, or none due
+    return form.appointing === true || (!!from && auditorDue({ since: from, year, first: false }));
+  };
+  const tell = (filed) => (filed?.notes || []).forEach((n) => toast(n, { duration: 12000 }));
+
   const read = async () => {
     const data = new FormData();
     Object.entries(state.files).forEach(([k, f]) => [].concat(f || []).forEach((one) => data.append(k, one)));
-    // only KYC cards added to details already on file: they are read on their own and filled in
-    const cardsOnly = ![].concat(state.files.master || [], state.files.audit || []).length;
-    if (cardsOnly) data.append('names', JSON.stringify([...(state.form?.people || []), ...(state.form?.members || [])].map((p) => p.name).filter(Boolean)));
+    // only KYC cards or other documents: they are read on their own and filled into the details already on file
+    const sideOnly = ![].concat(state.files.master || [], state.files.audit || []).length;
+    if (sideOnly) {
+      data.append('names', JSON.stringify([...(state.form?.people || []), ...(state.form?.members || [])].map((p) => p.name).filter(Boolean)));
+      data.append('fy_start', fy);
+      data.append('mem_no', state.form?.auditor?.mem_no || '');
+      data.append('frn', state.form?.details?.frn || '');
+    }
     const n = ++poll.current;
     setReading(true); setError(''); setProgress('Sending the files…');
     try {
@@ -208,14 +222,17 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         }
         if (n !== poll.current) return;
         if (now.status === 'failed') throw Object.assign(new Error(), { response: { data: { detail: now.error } } });
-        if (now.status === 'done' && cardsOnly) {
-          const { form, filled } = withSavedCards(state.form, now.result.matched);
+        if (now.status === 'done' && sideOnly) {
+          const known = state.form || baseForm();
+          const { form, filled } = withSavedCards(known, now.result.matched);
           const unread = now.result.kyc?.unmatched || [];
+          const hadCards = data.has('kyc');
           draft.touch();
-          setState((x) => ({ ...x, step: 3, form, files: { ...x.files, kyc: [] } }));
+          setState((x) => ({ ...x, step: 3, form: withFiled(form, now.result.filed, freshAuditor(form)), files: { ...x.files, kyc: [], other: [] } }));
           if (filled.length) toast.success(`Filled from the cards: ${filled.join(', ')}. Please compare with the cards.`);
-          else toast.error('Nothing could be filled from these cards. Please type the details.');
+          else if (hadCards) toast.error('Nothing could be filled from these cards. Please type the details.');
           if (unread.length) toast.error(`Not matched to any director or shareholder: ${unread.join(', ')}`);
+          tell(now.result.filed);
           break;
         }
         if (now.status === 'done') {
@@ -262,7 +279,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
   const approve = async (update) => {
     setBusy(true);
     try {
-      const { data } = await api.post(`${READER}/jobs/${state.jobId}/approve`, approval({ update_client: update }), { _silent: true });
+      const { data } = await api.post(`${READER}/jobs/${state.jobId}/approve`, approval({ update_client: update, fy_start: fy }), { _silent: true });
       const p = data.prefill;
       draft.touch();
       const people = (p.people.length ? p.people : fromCompany('pvt', company).people)
@@ -274,7 +291,9 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
           related: (data.prefill.related || []).map((r) => ({ ...r, read: r.amount, answered: false, include: true, arms_length: true, cin: '', terms: '', duration: '', approval_date: '', advance: '', justification: '', special_resolution: '' })),
       });
       fresh.read_figures = fresh.figures; fresh.read_previous = fresh.previous; fresh.read_fy = fy;
-      setState((x) => ({ ...x, step: 3, form: keepTyped(x.form, fresh) }));
+      // blanks only, so what was typed for this company stays over what last year's forms say
+      setState((x) => { const next = keepTyped(x.form, fresh); return { ...x, step: 3, form: withFiled(next, data.filed, freshAuditor(next)) }; });
+      tell(data.filed);
       onReload();                  // the card above shows the CIN, capital and shareholders just saved
       toast.success(data.client_updated.length ? 'Saved. The client directory is updated.' : 'Saved.');
     } catch (e) { toast.error(errMsg(e, 'Could not save the details. Please try again.')); }
@@ -361,7 +380,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       {company && state.step >= 3 && state.form && (
         <DocumentsStep what={state.step === 4 ? 'forms' : 'documents'} section={section} company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
           catalog={config?.documents || []} savedCertifier={config?.certifier} onCertifier={(c) => setConfig((x) => ({ ...x, certifier: c }))} edited={edited} onTouch={draft.touch} isDark={isDark}
-          done={!!done[companyId]} onDone={finish} />
+          done={!!done[companyId]} onDone={finish} onNext={() => go(4)} />
       )}
 
       {asking !== null && review && (

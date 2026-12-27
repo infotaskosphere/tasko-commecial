@@ -274,7 +274,8 @@ def aoc4_form(d: Dict[str, Any]) -> str:
               ("11 Whether consolidated financial statements required", ans("No")),
               ("12 (a) Whether books of account and other relevant books and papers are maintained in electronic form", _typed(d, "books_electronic", "Yes")),
               ("(b) Complete postal address of the place of maintenance of computer servers", _typed(d, "server_address")),
-              ("(c) Name of the service provider, if any", _typed(d, "service_provider", "NA")),
+              ("(c) Particulars of the service provider, if any", ""), ("(i) Name of the service provider", _typed(d, "service_provider", "NA")),
+              ("(ii) Internet protocol address of the service provider", "NA"), ("(iii) Location of the service provider", "NA"),
               ("(iv) Whether books are maintained on cloud", _typed(d, "cloud", "No")), ("(v) Address as provided by the service provider", "NA")]),
     ]
 
@@ -318,32 +319,34 @@ def aoc4_form(d: Dict[str, Any]) -> str:
             cells.append(ans(_fig(value), value == 0 and sure_if_nil and acc.tallies[y]))
         return cells
 
+    def under(label: str) -> Optional[List[str]]:
+        return [label[:-1], "", ""] if label.endswith("~") else None
+
     def breakup(title: str, key: str, lines: List[str], into: int, totals: List[str], after: List[str]) -> List[Any]:
-        rows = [[label] + (pair(key) if i == into else pair(None)) for i, label in enumerate(lines)]
+        rows = [under(label) or [label] + (pair(key) if i == into else pair(None)) for i, label in enumerate(lines)]
         rows += [[b(t)] + pair(key) for t in totals]
-        rows += [[label] + pair(key) if value == "=" else [label] + pair(None) for label, value in
-                 [(a.rstrip("="), "=" if a.endswith("=") else "") for a in after]]
+        rows += [under(a) or ([a[:-1]] + pair(key) if a.endswith("=") else [a] + pair(None)) for a in after]
         return [_part(title), _years(d, rows)]
 
     loans = ["1 Capital advances", "2 Loans and advances to other related parties", "3 Other loans and advances"]
     out += [_part("II Break-up of figures in Balance sheet (Amount in Rupees)")]
     out += breakup("A Details of long term borrowings (unsecured)", "long_term_borrowings",
-                   ["1 Bonds/ debentures", "2 a Term loans from banks", "2 b Term loans from other parties", "3 Deferred payment liabilities",
+                   ["1 Bonds/ debentures", "2 Term loans~", "a From banks", "b From other parties", "3 Deferred payment liabilities",
                     "4 Deposits", "5 Loans and advances from related parties", "6 Long term maturities of finance lease obligations",
-                    "7 Other loans and advances"], 7, ["Total long-term borrowings (unsecured)"],
+                    "7 Other loans and advances"], 8, ["Total long-term borrowings (unsecured)"],
                    ["8 Out of above total, aggregate amount guaranteed by directors"])
     out += breakup("B Details of short-term borrowings (unsecured)", "short_term_borrowings",
-                   ["1 a Loans repayable on demand from banks", "1 b Loans repayable on demand from other parties",
-                    "2 Loans and advances from related parties", "3 Deposits", "4 Other loans and advances"], 4,
+                   ["1 Loans repayable on demand~", "a From banks", "b From other parties",
+                    "2 Loans and advances from related parties", "3 Deposits", "4 Other loans and advances"], 5,
                    ["Total short-term borrowings (unsecured)"], ["5 Out of above total, aggregate amount guaranteed by directors"])
     out += breakup("C Details of long-term loans and advances (unsecured, considered good)", "long_term_loans", loans, 2,
                    ["Total long term loans and advances"],
-                   ["4 a Less: provision for bad and doubtful loans, from related parties", "4 b Less: provision, from others",
+                   ["4 Less: provision/ allowance for bad and doubtful loans and advances~", "a From related parties", "b From others",
                     "5 Net long term loans and advances (unsecured, considered good)=", "6 Loans and advances due by directors/ other officers"])
     out += [_part("D Details of long-term loans and advances (doubtful)"),
-            _years(d, [[label] + pair(None) for label in
-                       loans + ["Total long term loans and advances", "4 a Less: provision, from related parties",
-                                "4 b Less: provision, from others", "5 Net long term loans and advances (doubtful)",
+            _years(d, [under(label) or [label] + pair(None) for label in
+                       loans + ["Total long term loans and advances", "4 Less: provision/ allowance for bad and doubtful loans and advances~",
+                                "a From related parties", "b From others", "5 Net long term loans and advances (doubtful)",
                                 "6 Loans and advances due by directors/ other officers"]])]
     out += breakup("E Details of trade receivables", "trade_receivables",
                    ["1 Secured, considered good", "2 Unsecured, considered good", "3 Doubtful"], 1, ["Total trade receivables"],
@@ -414,7 +417,9 @@ def aoc4_form(d: Dict[str, Any]) -> str:
     rows += [nil4(x) for x in ("i Buy-back of shares", "ii Shares forfeited", "iii Reduction of share capital")]
     rows += [other("iv Others, specify", down), capital_row("(c) At the end of the year", end_shares, capital[0], agrees),
              [b("(ii) Preference shares"), "", "", "", ""]]
-    rows += [nil4(x) for x in ("At the beginning of the year", "(a) Increase during the year", "(b) Decrease during the year",
+    rows += [nil4(x) for x in ("At the beginning of the year", "(a) Increase during the year", "i Issues of shares",
+                               "ii Re-issue of forfeited shares", "iii Others, specify", "(b) Decrease during the year",
+                               "i Redemption of shares", "ii Shares forfeited", "iii Reduction of share capital", "iv Others, specify",
                                "(c) At the end of the year")]
     out += [_part("IV Share capital raised during the reporting period (Amount in Rupees)"),
             table(rows, [40, 15, 15, 15, 15], aligns=["left"] + ["right"] * 4),
@@ -449,7 +454,11 @@ def aoc4_form(d: Dict[str, Any]) -> str:
         _ask([("1 Whether the Secretarial Audit is applicable", ans("Yes" if secretarial else "No", not secretarial)),
               ("2 Whether the secretarial audit report has been qualified or has any observation", ans("No", not secretarial)),
               ("3 Number of observations made", ans("0", not secretarial)),
-              ("5 (a) to (h) Details of signatories of the secretarial audit report", BLANK if secretarial else "NA")]),
+              ("5 Details of signatories of the secretarial audit report", "")]
+             + [(x, BLANK if secretarial else "NA") for x in (
+                 "(a) Category of secretarial auditor", "(b) Name of secretarial audit firm", "(c) Firm's registration number",
+                 "(d) Membership number", "(e) Certificate of practice number", "(f) Address of secretarial auditor",
+                 "(g) PAN of secretarial auditor or firm", "(h) Date of signing the secretarial audit report")]),
         _part("Attachments"),
         _ask([("(a) Copy of financial statements duly authenticated as per section 134 (including auditors' report and other documents)", "To attach"),
               ("(b) Supplementary or test audit report under section 143", "NA"), ("(c) Details of comments of C&amp;AG of India", "NA"),
@@ -569,7 +578,7 @@ def _profit_and_loss(d: Dict[str, Any], acc: _Accounts, now: Dict[str, Any], was
                [total_row("3 Total expenditure in foreign exchange")], heads=heads),
         _part("III Financial parameters - Profit and loss account items (Amount in Rupees) during the reporting period"),
         _years(d, [["1 Proposed Dividend"] + zero(), head("2 Earnings per share (in Rupees)"), ["(a) Basic"] + eps["eps_basic"],
-                   ["(b) Diluted"] + eps["eps_diluted"], total_row("3 Income in foreign currency"), total_row("4 Expenditure in foreign currency"),
+                   ["(b) Diluted"] + eps["eps_diluted"], ["3 Income in foreign currency"] + zero(), ["4 Expenditure in foreign currency"] + zero(),
                    ["5 Revenue subsidies or grants received from government authorities"] + zero(), ["6 Rent paid"] + account("rent", False),
                    ["7 Consumption of stores and spare parts"] + account("stores", True),
                    # the note read gives this year's transactions only
@@ -744,12 +753,12 @@ def board_extract(d: Dict[str, Any]) -> str:
         _head(d, "Extract of Board's Report", "Extract of Board's Report",
               "[Pursuant to Section 134 of the Companies Act, 2013 and Rules 8, 8A and 12 of the Companies (Accounts) Rules, 2014]"),
         _ask([("Name of the Company", ans(d["name"])),
-              ("1 Web address, if any, where the annual return under section 92(3) has been placed", _typed(d, "web_address", "NA")),
-              ("2 (a) Whether the Company is an OPC or Small Company as at the FY end date", ans("Yes" if small else "No", known))]),
+              ("1 Web address, if any, where the annual return under section 92(3) has been placed", _typed(d, "web_address", "NA"))]),
         _part("2 Disclosure with regard to Meetings of the Board"),
-        _ask([("(b) Board meetings: number of meetings held", ans(d["meeting_count"]))]),
+        _ask([("(a) Whether the Company is an OPC or Small Company as at the FY end date", ans("Yes" if small else "No", known))]),
+        _ask([("(b) Board meetings: (i) Number of meetings held", ans(d["meeting_count"]))]),
         table(meetings, [10, 26, 26, 20, 18], aligns=["left", "left", "center", "center", "center"]),
-        _ask([("(c) Committee meetings: number of meetings held", ans("0"))]),
+        _ask([("(c) Committee meetings: (i) Number of meetings held", ans("0"))]),
         _part("Important disclosures"),
         p(b("3 Directors' Responsibility Statement"), "left", 3, keep=True),
         p("In accordance with the provisions of Section 134(5) of the Companies Act 2013, your directors confirm that:", keep=True),
@@ -764,33 +773,41 @@ def board_extract(d: Dict[str, Any]) -> str:
         p(b("8 Secretarial auditor's remarks"), "left", 3, keep=True),
         table([["S. No.", "Qualification, reservation or adverse remark in the secretarial auditor's report", "Directors' comments"], ["1", "NA", "NA"]], [8, 46, 46]),
         _part("Section 186 details"),
-        _ask([say("9 (a) Whether any loan or guarantee is given by the company or securities of any other body corporate purchased?", "No", not held),
+        _ask([("9 Details of loan, guarantee, investment or security given by the company as per section 186", ""),
+              say("(a) Whether any loan or guarantee is given by the company or securities of any other body corporate purchased?", "No", not held),
               ("(b) Whether the Company falls in the category provided under section 186(11)?", "No"),
               say("(c) Are there any reportable transactions on which section 186 applies?", "No", not held),
               ("(d) Brief details as to why transaction is not reportable", "NA"),
-              say("10 Number of transactions", "0", not held)], (60, 40)),
+              ("10 Table for enquiring the details", ""), say("Number of transactions", "0", not held)], (60, 40)),
         _ask([("11 Description of state of company's affairs", w["state"] if revenue is not None else BLANK),
-              ("12 (a) Amounts proposed to be carried to any reserves: brief description", w["reserves"] if pat is not None else BLANK),
-              ("(b) Amount (in INR)", ans(_fig(pat), False)),
-              ("13 (a) Dividend: brief description", w["dividend"]), ("(b) Amount (in INR)", "0"),
+              ("12 Disclosure relating to amounts, if any, proposed to be carried to any reserves", ""),
+              ("(a) Brief description", w["reserves"] if pat is not None else BLANK), ("(b) Amount (in INR)", ans(_fig(pat), False)),
+              ("13 Disclosures relating to amount recommended to be paid as dividend", ""),
+              ("(a) Brief description", w["dividend"]), ("(b) Amount (in INR)", "0"),
               ("14 Material changes and commitments between the end of the FY and the date of report", by("Material changes")),
               ("15 Development and implementation of risk management policy", by("Risk Management"))], (34, 66)),
         _part("CSR details"),
-        _ask([("16 (a)(i) Whether CSR is applicable as per section 135", ans("Yes" if applies else "No", csr_known and not applies)),
+        _ask([("16 Details on the policy on corporate social responsibility developed and implemented during the year", ""),
+              ("(a)(i) Whether CSR is applicable as per section 135", ans("Yes" if applies else "No", csr_known and not applies)),
               ("(ii) Turnover (in Rs.)", ans(_fig(revenue), False) if applies else "NA"),
               ("(iii) Net worth (in Rs.)", ans(_fig(_net_worth(acc, 0)), False) if applies else "NA"),
-              ("(b) Net profits for last three financial years", BLANK if applies else "NA"),
+              ("(b) Net profits for last three financial years", ""),
+              ("(i) Financial year ended", BLANK if applies else "NA"), ("(ii) Profit before tax (in Rs.)", BLANK if applies else "NA"),
+              ("(iii) Net profit computed u/s 198 (in Rs.)", BLANK if applies else "NA"),
               ("17 Average net profit of the last three financial years (Rs.)", BLANK if applies else "NA"),
               ("18 Prescribed CSR expenditure (Rs.)", BLANK if applies else "NA"),
-              ("19 Amount spent on CSR for the financial year, and the manner", BLANK if applies else "NA"),
+              ("19 (a) Total amount spent on CSR for the financial year (Rs.)", BLANK if applies else "NA"),
+              ("(b) Amount spent in local area (Rs.)", BLANK if applies else "NA"),
+              ("(c) Manner in which the amount was spent", BLANK if applies else "NA"),
               ("20 Details of implementing agencies", BLANK if applies else "NA"),
-              ("21 Explanation for not spending", BLANK if applies else "NA"),
+              ("21 (a) Explanation for not spending", BLANK if applies else "NA"), ("(b) If others, specify", BLANK if applies else "NA"),
               ("22 Whether a responsibility statement of the CSR Committee is enclosed to the Board's Report", ans("No", not applies))]),
         _part("23 Disclosures under Rule 8/8A of the Companies (Accounts) Rules, 2014"),
         _ask([("(a) Technology absorption", by("Conservation of Energy")), ("(b) Energy conservation", by("Conservation of Energy")),
               say("(c) Foreign exchange earnings and outgo", "There were no Foreign Exchange Earnings and Outgo during the year.", False),
               ("(d) Performance of subsidiaries, associates and joint venture companies", by("Details of Subsidiary")),
-              ("(e)(i) Companies which have become or ceased to be subsidiaries, joint ventures or associates during the year", "NA"),
+              ("(e) Disclosure as per rule 8(5) of the Companies (Accounts) Rules, 2014", ""),
+              ("(i) Companies which have become or ceased to be subsidiaries, joint ventures or associates during the year", "NA"),
               ("(ii) Opinion of the Board on the independent directors appointed during the year", "NA"),
               ("(iii) Adequacy of internal financial controls with reference to the Financial Statements", w["ifc"]),
               ("(iv) Maintenance of cost records under section 148(1)", w["cost"]),
@@ -807,7 +824,8 @@ def board_extract(d: Dict[str, Any]) -> str:
                                  "(ix) Deposits not in compliance with Chapter V of the Act")], (74, 26)),
         _ask([("(g) Significant and material orders passed by regulators, courts or tribunals", by("Details of significant")),
               ("(h) Manner of formal annual evaluation of the Board, its committees and directors", "NA"),
-              ("(i)(a) Compliance with provisions on the Internal Complaints Committee under the Sexual Harassment Act, 2013", w["posh"]),
+              ("(i) Disclosure for compliance with other statutory laws", ""),
+              ("(a) Compliance with provisions on the Internal Complaints Committee under the Sexual Harassment Act, 2013", w["posh"]),
               ("(i) Number of Sexual Harassment Complaints received", ans(d["posh"][0])),
               ("(ii) Number of Sexual Harassment Complaints disposed of", ans(d["posh"][1])),
               say("(iii) Number of Sexual Harassment Complaints beyond 90 days", v(d["posh"][2]), not complaints),

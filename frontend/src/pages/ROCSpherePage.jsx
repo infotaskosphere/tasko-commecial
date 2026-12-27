@@ -17,7 +17,7 @@ import api from '@/lib/api';
 import ROCMcaButton from '@/components/roc/ROCMcaButton';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner, StatCard, HUB_COLORS } from '@/components/SectionHub.jsx';
-import AnnualDocsTab from '@/components/roc/AnnualDocsTab';
+import LlpAnnualTab from '@/components/roc/llp/LlpAnnualTab';
 import HistoryTab from '@/components/roc/HistoryTab';
 import PvtAnnualTab from '@/components/roc/pvt/PvtAnnualTab';
 import { SHADES } from '@/components/roc/shades';
@@ -377,7 +377,7 @@ export default function ROCSpherePage() {
       </div>
 
       {(part === 'pvt' || part === 's8') && <PvtAnnualTab key={part} section={part} companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
-      {part === 'llp' && <AnnualDocsTab key={part} entity={part} companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
+      {part === 'llp' && <LlpAnnualTab companies={companies} onReload={loadCompanies} onSync={syncFromClients} syncing={syncing} isDark={isDark} />}
       {part === 'history' && <HistoryTab isDark={isDark} />}
 
       <div className={part === 'yearly' ? '' : 'hidden'}>

@@ -39,17 +39,29 @@ def main(folder: str) -> None:
     with open(os.path.join(folder, "in.pkl"), "rb") as fh:
         job = pickle.load(fh)
     say = lambda text: print("PROGRESS " + text, flush=True)
+
+    def filed_forms():                     # last year's filed forms, from the "Other documents" card
+        from backend import roc_filed_forms
+        out = []
+        for n, (name, raw) in enumerate(job.get("other") or [], 1):
+            say(f"Reading the other documents: {n} of {len(job['other'])}")
+            out.append(roc_filed_forms.read(name, raw))
+        return out
+
     if job.get("llp"):
         from backend import roc_llp_read
         with open(os.path.join(folder, "out.pkl"), "wb") as fh:
             pickle.dump(roc_llp_read.read(job["llp"], say), fh)
         return
-    if job.get("cards_for"):               # KYC cards added after the papers were already read
-        say("Reading the KYC cards")
-        result = {"shareholders": [{"name": name} for name in job["cards_for"]]}
-        cards = kyc.read_cards(job["kyc"], review_of.card_names(job["cards_for"], []))
-        review_of.add_cards(result, cards, job.get("learned"))
-        result["matched"] = {name: card for name in job["cards_for"] if (card := review_of.card_of(name, cards["people"]))}
+    if "cards_for" in job:                 # KYC cards or other documents added after the papers were already read
+        result = {"shareholders": [{"name": name} for name in job["cards_for"]], "matched": {}}
+        if job.get("kyc"):
+            say("Reading the KYC cards")
+            cards = kyc.read_cards(job["kyc"], review_of.card_names(job["cards_for"], []))
+            review_of.add_cards(result, cards, job.get("learned"))
+            result["matched"] = {name: card for name in job["cards_for"] if (card := review_of.card_of(name, cards["people"]))}
+        if job.get("other"):
+            result["filed"] = filed_forms()
         with open(os.path.join(folder, "out.pkl"), "wb") as fh:
             pickle.dump(result, fh)
         return
@@ -74,6 +86,8 @@ def main(folder: str) -> None:
         say("Reading the KYC cards")
         names = review_of.card_names([d.get("name", "") for d in result["directors"]], [h["name"] for h in result["shareholders"]])
         review_of.add_cards(result, kyc.read_cards(job["kyc"], names), job.get("learned"))
+    if job.get("other"):
+        result["filed"] = filed_forms()
     result["files"] = {kind: {"pages": len(f["pages"]), "scanned": sum(p.scanned for p in f["pages"]),
                               "turned": sum(bool(p.turned) for p in f["pages"]),
                               **({"parts": parts[kind]} if kind in parts else {})} for kind, f in files.items()}

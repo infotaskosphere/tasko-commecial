@@ -19,7 +19,7 @@ const ADT_BOXES = [
 // boxes of the MGT-7A draft that none of the uploaded papers answer
 const MGT_BOXES = [
   ['Office and contact', [['latitude', 'Latitude of registered office'], ['longitude', 'Longitude'], ['telephone', 'Telephone with STD code'], ['website', 'Website']]],
-  ['Business activity', [['activity_group', 'Main activity group code'], ['activity_group_desc', 'Description of that group'], ['activity_code', 'Business activity code'], ['activity_desc', 'Description of the business'], ['activity_turnover', '% of turnover']]],
+  ['Business activity', [['activity_group', 'Main activity group code'], ['activity_group_desc', 'Description of that group'], ['activity_code', 'Business activity code'], ['activity_desc', 'Description of the business'], ['activity_turnover', '% of turnover'], ['company_category', 'Category of the company'], ['company_subcategory', 'Sub-category'], ['rta', 'Number of registrar and transfer agents']]],
   ['Company secretary’s certificate', [['certify_mgt7', 'Certified by a company secretary (MGT-8)', ['Yes']]]],
   ['Members and capital', [['public_holders', 'Shareholders who are not promoters (names, with commas)'], ['female_members', 'Shareholders who are women'], ['associates', 'Associate companies and joint ventures'], ['transfers', 'Share transfers in the year', ['Nil', 'Attached']], ['debentures_nc', 'Classes of debentures'], ['previous_agm_date', 'Last year’s AGM date']]],
   ['Other answers', [['filing_type', 'Type of filing', ['Original', 'Revised']], ['remuneration', 'Remuneration of directors'], ['compliances', 'All compliances made', ['Yes', 'No']], ['penalties', 'Penalties'], ['compounding', 'Compounding of offences']]],
@@ -27,7 +27,7 @@ const MGT_BOXES = [
 ];
 // and those only MGT-7 asks
 const MGT7_BOXES = [
-  ['MGT-7 only', [['demat_shares', 'Shares held in demat form'], ['isin', 'ISIN of the equity shares'], ['rta', 'Number of registrar and transfer agents'], ['committee_meetings', 'Committee meetings held'],
+  ['MGT-7 only', [['demat_shares', 'Shares held in demat form'], ['isin', 'ISIN of the equity shares'], ['committee_meetings', 'Committee meetings held'],
     ['holding_cin', 'CIN of the holding company']]],
 ];
 // MGT-8: what is typed replaces the sentence the app worked out for that point
@@ -42,6 +42,7 @@ const MGT8_BOXES = [
 const AOC_BOXES = [
   ['E-form details', [['adt1_srn', 'SRN of Form ADT-1'], ['auditor_pan', 'PAN of auditor or firm'], ['auditor_city', 'Auditor’s city'], ['auditor_state', 'Auditor’s state'], ['server_address', 'Where the books’ server is']]],
   ['Signing the e-forms', [['resolution_no', 'Board resolution no.'], ['resolution_date', 'Resolution dated']]],
+  ['Books and cost records', [['books_electronic', 'Books kept in electronic form (Yes / No)'], ['service_provider', 'Service provider of the books'], ['cloud', 'Books on cloud (Yes / No)'], ['cost_records', 'Cost records mandated (Yes / No)'], ['cost_audit', 'Cost audit mandated (Yes / No)']]],
   ['Principal product or service', [['product_code', 'NPCS / ITC code (4 digit)'], ['product_desc', 'Description'], ['product_code8', 'NPCS / ITC code (8 digit)'], ['product_desc8', 'Description of that code']]],
   ['Board’s report extract', [['web_address', 'Web address of annual return'], ['employees_female', 'Female employees'], ['employees_male', 'Male employees'], ['employees_transgender', 'Transgender employees']]],
 ];

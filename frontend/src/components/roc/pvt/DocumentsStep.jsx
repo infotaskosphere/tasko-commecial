@@ -1,7 +1,7 @@
 // Steps 3 and 4: the papers of each form on its own tab. “Documents” are signed and kept or attached; “Forms” are the
 // drafts of what is filled in on the MCA portal. Top: the papers. Below: the page and what is still to fill; then the buttons.
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, CheckCircle2, ChevronLeft, FileArchive, FileText, Loader2, Pencil, Printer } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, ChevronLeft, FileArchive, FileText, Loader2, Pencil, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
@@ -31,7 +31,7 @@ const TABS = [
 const DRAFTS = { adt1_form: 'ADT-1', mgt7a_form: 'MGT-7A', mgt7_form: 'MGT-7', mgt8_form: 'MGT-8', aoc4_form: 'AOC-4', aoc2_form: 'AOC-2', audit_extract: 'Auditor’s report extract', board_extract: 'Board’s report extract' };
 const isForm = (key) => key in DRAFTS;
 
-export default function DocumentsStep({ what = 'documents', section, company, companies, form, setForm, catalog, edited, onTouch, isDark, savedCertifier, onCertifier, done, onDone }) {
+export default function DocumentsStep({ what = 'documents', section, company, companies, form, setForm, catalog, edited, onTouch, isDark, savedCertifier, onCertifier, done, onDone, onNext }) {
   const s = styles(isDark);
   const { user } = useAuth();
   const canPrint = mayRoc(user, section, 'print');
@@ -275,10 +275,15 @@ export default function DocumentsStep({ what = 'documents', section, company, co
             appointing={appointing} setAppointing={setAppointing} since={since} setSince={setSince} agmYear={year} firstYear={first} unasked={unasked} why={why} mgt8={mgt8} onChecks={() => setChecks(true)} onAsk={setAsking} isDark={isDark} />
         </div>
       </div>
-      <div className={`grid gap-2 border p-2 ${done ? '' : 'sm:grid-cols-2'} ${s.card}`}>
+      <div className={`grid gap-2 border p-2 sm:grid-flow-col sm:auto-cols-fr ${s.card}`}>
         <button type="button" className={`${s.primary} !h-9`} style={{ background: NAVY }} disabled={!!busy || !!all} onClick={openAll}>
           <FileArchive className="w-3.5 h-3.5" />{what === 'forms' ? 'Download Forms' : 'Download Documents'}
         </button>
+        {what !== 'forms' && (
+          <button type="button" className={`${s.btn} !h-9 justify-center`} style={{ borderColor: NAVY }} disabled={!!busy || !!all} onClick={onNext}>
+            Next: Forms<ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        )}
         {!done && (
           <button type="button" className={`${s.primary} !h-9`} style={{ background: '#15803d' }} disabled={!!busy} onClick={() => onDone(missing)} title="Mark this company as done and close it">
             <CheckCircle2 className="w-3.5 h-3.5" />Close

@@ -26,6 +26,23 @@ export const withSavedCards = (form, matched = {}) => {
   };
 };
 
+/**
+ * What last year's filed forms gave, put into the blanks of the form. Nothing typed or read is replaced. An ADT-1 reference
+ * number is left out when the auditor is appointed afresh this year (`freshAuditor`), as the old one no longer applies.
+ * `freshAuditor(since, adtYear)`: `adtYear` is the AGM of an uploaded ADT-1, which may be the one filed for this year.
+ */
+export const withFiled = (form, filed, freshAuditor = () => false) => {
+  if (!filed || !form) return form;
+  const since = form.auditor_since || filed.since || '';
+  const boxes = { ...filed.boxes };
+  if (freshAuditor(Number(since || 0), Number(filed.since || 0))) delete boxes.adt1_srn;
+  const details = { ...form.details };
+  if (!details.date_of_incorporation && filed.incorporated) details.date_of_incorporation = filed.incorporated;
+  const auditor = { ...form.auditor };
+  if (!auditor.address && filed.auditor_address) auditor.address = filed.auditor_address;
+  return { ...form, aoc: { ...boxes, ...filled(form.aoc) }, details, auditor, auditor_since: since };
+};
+
 // typed only beside the documents, so the files never overwrite them
 const TYPED = ['related_approval', 'request_date', 'consent_date', 'agm_time', 'meeting_time', 'meeting_count', 'disclosure_date',
   'disclosure_place', 'posh_received', 'posh_disposed', 'posh_pending', 'maternity', 'signer1', 'signer2', 'place', 'auditor_since', 'appointing'];
@@ -74,7 +91,7 @@ export function keepTyped(old, fresh) {
   out.previous = figures(old.previous, old.read_previous, fresh.previous);
   out.related = related(old.related, fresh.related);
   // the boxes of the AOC-4 drafts typed by hand stay; a reading with no audit report leaves the one already read
-  out.aoc = old.aoc || {};
+  out.aoc = { ...fresh.aoc, ...filled(old.aoc) };          // what was typed wins; last year's forms fill the blanks
   if (!Object.keys(fresh.report || {}).length) { out.report = old.report || {}; out.report_unsure = old.report_unsure || {}; }
   if (!Object.keys(fresh.accounts || {}).length) out.accounts = old.accounts || {};
   return out;

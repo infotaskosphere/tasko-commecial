@@ -21,11 +21,12 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from backend import roc_filed_forms
 from backend import roc_reader_learn as learn
 from backend import roc_reader_review as review_of
 from backend import roc_sphere
@@ -169,10 +170,16 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
         if "master" in uploads:
             master = roc_sphere.extract_mca_master_data(*uploads["master"])
         return _in_own_process(job, {"llp": {"master": master, "kyc": list(cards), "names": uploads["names"],
+                                             "other": uploads.get("other", []), "facts": uploads.get("facts"),
                                              "certificate": uploads.get("certificate"), "deed": uploads.get("deed"),
                                              "accounts": uploads.get("accounts")}})
-    if "cards_for" in uploads:                   # KYC cards on their own
-        return _in_own_process(job, {"cards_for": uploads["cards_for"], "kyc": list(cards), "learned": learned or {}})
+    if "cards_for" in uploads:                   # KYC cards or other documents on their own
+        result = _in_own_process(job, {"cards_for": uploads["cards_for"], "kyc": list(cards), "learned": learned or {},
+                                       "other": uploads.get("other", [])})
+        if "facts" in uploads:
+            facts = uploads["facts"]
+            result["filed"] = roc_filed_forms.combine(result.get("filed", []), facts, facts["fy_end"])
+        return result
     if "master" in uploads:
         master = _merged_master(uploads["master"])
     if "shareholders" in uploads:
@@ -183,7 +190,7 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
             if all(raw != other for _, other in pdfs):          # the same file added twice is read once
                 pdfs.append((kind, raw))
     return _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders, "kyc": list(cards),
-                                 "learned": learned or {}})
+                                 "learned": learned or {}, "other": uploads.get("other", [])})
 
 
 def _in_own_process(job: Dict[str, Any], work: Dict[str, Any]) -> Dict[str, Any]:
@@ -233,16 +240,19 @@ async def start(company_id: str,
                 master: Optional[List[UploadFile]] = File(None), certificate: Optional[List[UploadFile]] = File(None),
                 audit: Optional[List[UploadFile]] = File(None), financials: Optional[List[UploadFile]] = File(None),
                 shareholders: Optional[List[UploadFile]] = File(None), kyc: Optional[List[UploadFile]] = File(None),
-                names: str = Form("[]"), user: User = Depends(EDIT)):
+                names: str = Form("[]"), user: User = Depends(EDIT),
+                other: Annotated[Optional[List[UploadFile]], File()] = None,
+                fy_start: Annotated[int, Form()] = 0, mem_no: Annotated[str, Form()] = "", frn: Annotated[str, Form()] = ""):
+    """The year's papers. `other` takes last year's filed forms; the last three fields say what is already known."""
     company = await roc_sphere.COMPANIES.find_one({"id": company_id})
     if not company:
         raise HTTPException(404, "Company not found")
     need_part(user, part_of(company.get("category")), "edit")
     allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "audit": (".pdf",),
-               "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm")}
+               "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm"), "other": (".pdf",)}
     uploads: Dict[str, Any] = {}
     for kind, added in (("master", master), ("certificate", certificate), ("audit", audit),
-                        ("financials", financials), ("shareholders", shareholders)):
+                        ("financials", financials), ("shareholders", shareholders), ("other", other)):
         if not added:
             continue
         if len(added) > MAX_IN_SLOT:
@@ -262,10 +272,14 @@ async def start(company_id: str,
         uploads[kind] = files
     cards = await _cards(kyc)
     if "master" not in uploads and "audit" not in uploads:
-        people = _names(names)
-        if uploads or not cards or not people:
+        people, extra = _names(names), uploads.pop("other", [])
+        if uploads or not (cards or extra) or (cards and not people):
             raise HTTPException(400, "Choose at least the master data or the audit report.")
-        return _begin(user, company_id, {"cards_for": people}, cards)       # cards added to details already saved
+        alone: Dict[str, Any] = {"cards_for": people}                  # added to details already saved
+        if extra:
+            alone.update(other=extra, facts={"cin": company.get("cin") or "", "name": company.get("company_name") or "",
+                                             "mem_no": mem_no[:20], "frn": frn[:20], "fy_end": fy_start + 1 if fy_start else 0})
+        return _begin(user, company_id, alone, cards)
     return _begin(user, company_id, uploads, cards)
 
 
@@ -297,10 +311,13 @@ async def _cards(kyc: Optional[List[UploadFile]]) -> List[tuple]:
 async def start_llp(company_id: str,
                     master: Optional[UploadFile] = File(None), certificate: Optional[UploadFile] = File(None),
                     deed: Optional[UploadFile] = File(None), kyc: Optional[List[UploadFile]] = File(None),
-                    accounts: Optional[UploadFile] = File(None), names: str = Form("[]"), user: User = Depends(EDIT)):
-    """LLP papers: master data, certificate, the agreement in force, the year's accounts and the partners' KYC."""
+                    accounts: Optional[UploadFile] = File(None), names: str = Form("[]"), user: User = Depends(EDIT),
+                    other: Annotated[Optional[List[UploadFile]], File()] = None, fy_start: Annotated[int, Form()] = 0):
+    """LLP papers: master data, certificate, the agreement in force, the year's accounts, the partners' KYC and, as
+    `other`, last year's filed Form 8 and Form 11."""
     need_part(user, "llp", "edit")
-    if not await roc_sphere.COMPANIES.find_one({"id": company_id}):
+    company = await roc_sphere.COMPANIES.find_one({"id": company_id})
+    if not company:
         raise HTTPException(404, "LLP not found")
     allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "deed": (".pdf", ".docx"),
                "accounts": (".pdf", ".doc", ".docx", ".xlsx", ".xlsm")}
@@ -316,6 +333,23 @@ async def start_llp(company_id: str,
             raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
         uploads[kind] = (name, raw)
     cards = await _cards(kyc)
+    if other:
+        if len(other) > MAX_IN_SLOT:
+            raise HTTPException(400, f"Add at most {MAX_IN_SLOT} files to one card.")
+        files = []
+        for upload in other:
+            name = upload.filename or "other"
+            if not name.lower().endswith(".pdf"):
+                raise HTTPException(400, f"{name}: use PDF here.")
+            raw = await upload.read(MAX_FILE + 1)
+            if not raw or len(raw) > MAX_FILE:
+                raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
+            files.append((name, raw))
+        if sum(len(x) for _, x in files) > MAX_ALL_CARDS:
+            raise HTTPException(400, "The files on one card come to more than 40 MB together.")
+        uploads["other"] = files
+        uploads["facts"] = {"llp": True, "cin": company.get("llpin") or company.get("cin") or "",
+                            "name": company.get("company_name") or "", "fy_end": fy_start + 1 if fy_start else 0}
     if not uploads and not cards:
         raise HTTPException(400, "Choose at least one document.")
     try:
@@ -380,6 +414,7 @@ class Approved(BaseModel):
     shareholders: List[Holder] = Field(default_factory=list, max_length=200)
     ticked: List[str] = Field(default_factory=list, max_length=20)
     update_client: bool = True                    # "Skip" on the client directory screen sends False
+    fy_start: int = 0                             # the year the new papers are for
 
 
 async def _company_and_client(company_id: str):
@@ -531,7 +566,10 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         words["scanned"] = "yes" if report.get("scanned") else ""
     return {"client_updated": saved, "prefill": prefill, "statements": statements, "details": details,
             "report": words, "report_unsure": report.get("unsure") or {}, "accounts": review_of.account_inputs(result),
-            "checks": result["checks"]}
+            "checks": result["checks"],
+            "filed": roc_filed_forms.combine(result.get("filed") or [], {
+                "cin": prefill["cin"], "name": prefill["name"], "mem_no": details["membership_no"], "frn": details["frn"]},
+                body.fy_start + 1 if body.fy_start else 0)}
 
 
 def _cell(value: Any) -> str:

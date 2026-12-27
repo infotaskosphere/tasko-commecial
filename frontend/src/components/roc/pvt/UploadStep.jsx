@@ -12,6 +12,7 @@ export const SLOTS = [
   { key: 'financials', title: 'Financial statements', tag: 'Only if a separate file', accept: '.pdf', hint: 'PDF' },
   { key: 'shareholders', title: 'List of shareholders', tag: 'Optional', accept: '.docx,.xlsx,.xlsm', hint: 'Word or Excel' },
   { key: 'kyc', title: 'Director and shareholder KYC', tag: 'For MBP-1 and addresses', accept: '.pdf,.jpg,.jpeg,.png', hint: 'PAN and Aadhaar of each' },
+  { key: 'other', title: 'Other documents', tag: 'Optional', accept: '.pdf', hint: 'Last year’s filed forms (PDF)' },
 ];
 
 const PICKED = [
@@ -20,18 +21,21 @@ const PICKED = [
   ['Auditor', 'Name, firm, FRN, membership number, UDIN, signing date, opinion', 'Audit report'],
   ['Director and shareholder KYC', 'Parent or spouse name and home address. Card numbers are not kept', 'PAN and Aadhaar cards'],
   ['Figures', 'Balance sheet and profit and loss, this year and last', 'Financial statements'],
+  ['Boxes of the forms', 'Location, website, business activity, product codes, auditor’s PAN and city, ADT-1 SRN, last AGM date', 'Last year’s AOC-4, MGT-7, ADT-1'],
 ];
 
 const listed = (f) => [].concat(f || []);
 const same = (a) => (b) => a.name === b.name && a.size === b.size;
 
-/** `saved`: details for this company are already on file, so KYC cards can be read without the other papers. */
+/** `saved`: details for this company are already on file, so KYC cards can be read without the other papers.
+ *  Other documents can always be read on their own. */
 export default function UploadStep({ files, onFile, onRead, onByHand, reading, progress, error, disabled, saved, isDark }) {
   const s = styles(isDark);
   const main = listed(files.master).length || listed(files.audit).length;
-  const cardsOnly = !main && saved && listed(files.kyc).length > 0
+  const kyc = listed(files.kyc).length > 0;
+  const sideOnly = !main && (kyc || listed(files.other).length > 0) && (!kyc || saved)
     && ['certificate', 'financials', 'shareholders'].every((k) => !listed(files[k]).length);
-  const ready = main || cardsOnly;
+  const ready = main || sideOnly;
   // files can be added again and again; the same file twice is taken once
   const add = (key, more) => {
     const had = listed(files[key]);
@@ -39,7 +43,7 @@ export default function UploadStep({ files, onFile, onRead, onByHand, reading, p
   };
   return (
     <div className={`border ${s.card} p-3 space-y-3`}>
-      <div className="grid gap-2 sm:grid-cols-3 2xl:grid-cols-6">
+      <div className="grid gap-2 sm:grid-cols-4 2xl:grid-cols-7">
         {SLOTS.map((slot) => {
           const chosen = listed(files[slot.key]);
           const picker = (label, Icon, look) => (
@@ -59,7 +63,7 @@ export default function UploadStep({ files, onFile, onRead, onByHand, reading, p
                   <ul className="max-h-[66px] overflow-auto space-y-0.5">
                     {chosen.map((f, i) => (
                       <li key={`${f.name}-${f.size}`} className="flex items-center gap-1.5 min-w-0">
-                        <span className={`text-[11.5px] truncate ${s.text}`} title={f.name}>{f.name}</span>
+                        <span className={`min-w-0 text-[11.5px] [overflow-wrap:anywhere] ${s.text}`} title={f.name}>{f.name}</span>
                         <button type="button" className="ml-auto shrink-0" disabled={reading} onClick={() => onFile(slot.key, chosen.filter((_, k) => k !== i))} aria-label={`Remove ${f.name}`}><X className={`w-3.5 h-3.5 ${s.muted}`} /></button>
                       </li>
                     ))}

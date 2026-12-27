@@ -11,6 +11,7 @@ import io
 import re
 from typing import Any, Dict, List
 
+from backend import roc_filed_forms
 from backend import roc_llp_accounts as accounts_of
 from backend import roc_reader_kyc as kyc
 from backend import roc_reader_parse as parse
@@ -182,6 +183,16 @@ def read(job: Dict[str, Any], say) -> Dict[str, Any]:
         except Exception as e:                        # a damaged file must not lose what the other papers gave
             notes.append(f"The accounts could not be read: {str(e)[:160]}")
 
-    return {"llp": True, "found": found, "partners": partners, "original_date": agreement["date"],
+    filed = None
+    if job.get("other"):                          # last year's Form 8 and Form 11
+        read = []
+        for n, (name, raw) in enumerate(job["other"], 1):
+            say(f"Reading the other documents: {n} of {len(job['other'])}")
+            read.append(roc_filed_forms.read(name, raw))
+        facts = job.get("facts") or {"llp": True}
+        filed = roc_filed_forms.combine(read, facts, facts.get("fy_end") or 0)
+        notes += filed.pop("notes")
+
+    return {"llp": True, "filed": filed, "found": found, "partners": partners, "original_date": agreement["date"],
             "business": agreement["business"], "place": agreement["place"], "notes": notes,
             "accounts": accounts["accounts"], "accounts_year": accounts["year"], "accounts_llp": accounts["llp"]}

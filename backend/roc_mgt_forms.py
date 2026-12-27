@@ -164,7 +164,8 @@ def _capital(d: Dict[str, Any], acc: _Accounts) -> Dict[str, Any]:
             "before_shares": before / face if before is not None and face else None}
 
 
-def _break_up(c: Dict[str, Any]) -> str:
+def _break_up(c: Dict[str, Any], full: bool = False) -> str:
+    """`full` is Form MGT-7, which also asks about public issues and GDRs; MGT-7A does not, so it numbers differently."""
     rise = c["paid"] - c["before"] if c["paid"] is not None and c["before"] is not None else None
     same = rise is not None and abs(rise) < 0.5
     face = c["face"]
@@ -176,14 +177,21 @@ def _break_up(c: Dict[str, Any]) -> str:
     rows = [["<b>(i) Equity shares</b>", "", "", "", ""],
             line("<b>At the beginning of the year</b>", c["before"], True),
             line("<b>Increase during the year</b>", max(rise, 0) if rise is not None else None, same)]
-    rows += [line(x, 0.0 if same else None, True) for x in
-             ("i Rights issue", "ii Bonus issue", "iii Private placement / preferential allotment", "iv ESOPs",
-              "v Sweat equity shares allotted", "vi Conversion of preference shares", "vii Conversion of debentures", "viii Others")]
+    ways = ["Rights issue", "Bonus issue", "Private placement / preferential allotment", "ESOPs", "Sweat equity shares allotted",
+            "Conversion of preference shares", "Conversion of debentures", "Others"]
+    if full:
+        ways = ["Public issues"] + ways[:-1] + ["GDRs/ADRs", "Others"]
+    numbers = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x")
+    rows += [line(f"{numbers[n]} {x}", 0.0 if same else None, True) for n, x in enumerate(ways)]
     rows.append(line("<b>Decrease during the year</b>", max(-rise, 0) if rise is not None else None, same))
     rows += [line(x, 0.0 if same else None, True) for x in
              ("i Buy-back of shares", "ii Shares forfeited", "iii Reduction of share capital", "iv Others")]
     rows.append(line("<b>At the end of the year</b>", c["paid"], c["agrees"]))
-    rows.append(["<b>(ii) Preference shares</b>: beginning, increase, decrease and end of the year", red("0"), red("0"), red("0"), red("0")])
+    rows.append(["<b>(ii) Preference shares</b>", "", "", "", ""])
+    rows += [[x, red("0"), red("0"), red("0"), red("0")] for x in (
+        "At the beginning of the year", "Increase during the year", "i Issues of shares", "ii Re-issue of forfeited shares", "iii Others",
+        "Decrease during the year", "i Redemption of shares", "ii Shares forfeited", "iii Reduction of share capital", "iv Others",
+        "At the end of the year")]
     return _grid(["Particulars", "Number of shares", "Total nominal amount", "Total paid-up amount", "Total premium"], rows,
                  [39, 16, 15, 15, 15])
 
@@ -547,7 +555,7 @@ def mgt7_form(d: Dict[str, Any]) -> str:
         shares_table("preference", [red("0")] * 4, [red("0.00")] * 4),
         _ask([("Number of classes", red("0")), ("(c) Unclassified share capital: total amount of unclassified shares", red("0"))]),
         _caption("(d) Break-up of paid-up share capital"),
-        _break_up(c),
+        _break_up(c, full=True),
         _ask([("Shares held in dematerialised form (the rest are physical)", _typed(d, "demat_shares", "0")),
               ("ISIN of the equity shares of the company", _typed(d, "isin", "-", True)),
               ("ii Details of stock split / consolidation during the year (for each class of shares)", _typed(d, "stock_split", "0")),
