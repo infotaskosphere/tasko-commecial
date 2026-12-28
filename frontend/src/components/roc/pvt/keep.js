@@ -38,9 +38,13 @@ export const withFiled = (form, filed, freshAuditor = () => false) => {
   if (freshAuditor(Number(since || 0), Number(filed.since || 0))) delete boxes.adt1_srn;
   const details = { ...form.details };
   if (!details.date_of_incorporation && filed.incorporated) details.date_of_incorporation = filed.incorporated;
+  // from the other papers (certificates, a company PAN card, a return): blanks only
+  Object.entries(filed.details || {}).forEach(([k, v]) => { if (!details[k]) details[k] = v; });
+  const identity = {};
+  ['office', 'email'].forEach((k) => { if (!form[k] && filed[k]) identity[k] = filed[k]; });
   const auditor = { ...form.auditor };
   if (!auditor.address && filed.auditor_address) auditor.address = filed.auditor_address;
-  return { ...form, aoc: { ...boxes, ...filled(form.aoc) }, details, auditor, auditor_since: since };
+  return { ...form, ...identity, aoc: { ...boxes, ...filled(form.aoc) }, details, auditor, auditor_since: since };
 };
 
 // typed only beside the documents, so the files never overwrite them

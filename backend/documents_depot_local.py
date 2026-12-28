@@ -17,6 +17,7 @@ office computer. The check is made on every agent check-in (every 15 seconds), s
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -160,6 +161,31 @@ async def local_meta(link: dict, file_id: str) -> Optional[dict]:
     return _shape(f, folder)
 
 
+# ── reading a file without sending it (Trademark Document) ────────────────
+
+_READS: Dict[str, "asyncio.Future"] = {}           # fetch id → the reader waiting for the file; never stored
+
+
+def expect_read(fetch_id: str) -> "asyncio.Future":
+    _READS[fetch_id] = asyncio.get_running_loop().create_future()
+    return _READS[fetch_id]
+
+
+def forget_read(fetch_id: str) -> None:
+    _READS.pop(fetch_id, None)
+
+
+def _answer_read(fetch_id: str, data: Optional[bytes] = None, error: str = "") -> bool:
+    waiting = _READS.get(fetch_id)
+    if not waiting or waiting.done():
+        return False
+    if data is None:
+        waiting.set_exception(RuntimeError(error or "The office computer could not send the file."))
+    else:
+        waiting.set_result(data)
+    return True
+
+
 # ── sending: queue a fetch, the agent uploads, then WhatsApp ───────────────
 
 async def queue_fetch(req: dict, meta: dict, user, tier: str, session_id: str, max_bytes: int) -> dict:
@@ -182,6 +208,10 @@ async def queue_fetch(req: dict, meta: dict, user, tier: str, session_id: str, m
 
 
 async def _give_back(fetch: dict, note: str, error: str) -> None:
+    if fetch.get("kind") == "read":                    # nobody is waiting any more: nothing to hand back to staff
+        _answer_read(fetch["id"], error=error)
+        await db.depot_local_fetches.delete_one({"id": fetch["id"]})
+        return
     await db.depot_local_fetches.update_one({"id": fetch["id"]}, {"$set": {"status": "failed", "error": error[:300], "finished_at": depot.now_iso()}})
     await db.depot_requests.update_one({"id": fetch["request_id"], "fetching.fetch_id": fetch["id"]},
                                        {"$set": {"fetching": None, "note": note, "local_error": error[:200]}})
@@ -661,6 +691,10 @@ async def agent_upload(request: Request, fetch_id: str, body: UploadIn, current_
                                                       {"$set": {"status": "sending"}})
     if not getattr(claimed, "modified_count", 0):
         return {"success": False, "message": "This file is no longer wanted."}
+    if fetch.get("kind") == "read":
+        wanted = _answer_read(fetch_id, data)
+        await db.depot_local_fetches.delete_one({"id": fetch_id})
+        return {"success": True} if wanted else {"success": False, "message": "This file is no longer wanted."}
     req = await db.depot_requests.find_one({"id": fetch["request_id"]}, {"_id": 0})
     if not req or req.get("status") != "pending" or (req.get("fetching") or {}).get("fetch_id") != fetch_id:
         await db.depot_local_fetches.update_one({"id": fetch_id}, {"$set": {"status": "cancelled", "finished_at": depot.now_iso()}})

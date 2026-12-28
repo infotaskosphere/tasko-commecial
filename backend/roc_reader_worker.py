@@ -40,13 +40,9 @@ def main(folder: str) -> None:
         job = pickle.load(fh)
     say = lambda text: print("PROGRESS " + text, flush=True)
 
-    def filed_forms():                     # last year's filed forms, from the "Other documents" card
-        from backend import roc_filed_forms
-        out = []
-        for n, (name, raw) in enumerate(job.get("other") or [], 1):
-            say(f"Reading the other documents: {n} of {len(job['other'])}")
-            out.append(roc_filed_forms.read(name, raw))
-        return out
+    def other_documents():                 # the "Other documents" card: filed forms, KYC cards or any other paper
+        from backend import roc_other_papers
+        return roc_other_papers.sort(job.get("other") or [], say)
 
     if job.get("llp"):
         from backend import roc_llp_read
@@ -55,13 +51,15 @@ def main(folder: str) -> None:
         return
     if "cards_for" in job:                 # KYC cards or other documents added after the papers were already read
         result = {"shareholders": [{"name": name} for name in job["cards_for"]], "matched": {}}
-        if job.get("kyc"):
+        forms, more_cards, papers = other_documents() if job.get("other") else ([], [], [])
+        card_files = list(job.get("kyc") or []) + more_cards
+        if card_files:
             say("Reading the KYC cards")
-            cards = kyc.read_cards(job["kyc"], review_of.card_names(job["cards_for"], []))
+            cards = kyc.read_cards(card_files, review_of.card_names(job["cards_for"], []))
             review_of.add_cards(result, cards, job.get("learned"))
             result["matched"] = {name: card for name in job["cards_for"] if (card := review_of.card_of(name, cards["people"]))}
         if job.get("other"):
-            result["filed"] = filed_forms()
+            result["filed"], result["papers"], result["cards_added"] = forms, papers, len(more_cards)
         with open(os.path.join(folder, "out.pkl"), "wb") as fh:
             pickle.dump(result, fh)
         return
@@ -80,14 +78,16 @@ def main(folder: str) -> None:
         pages = parse.read_pdf(raw, lambda n, total: say(f"Reading the {label}: page {n} of {total}"),
                                lambda n: say(f"Reading the {label}: checking page {n} again"), statements=kind == accounts)
         files[kind] = {"raw": raw, "pages": pages}
+    forms, more_cards, papers = other_documents() if job.get("other") else ([], [], [])
+    card_files = list(job.get("kyc") or []) + more_cards
     say("Checking the figures")
     result = review_of.build_review(files, job["master"], job["holders"], job.get("learned"))
-    if job.get("kyc"):
+    if card_files:
         say("Reading the KYC cards")
         names = review_of.card_names([d.get("name", "") for d in result["directors"]], [h["name"] for h in result["shareholders"]])
-        review_of.add_cards(result, kyc.read_cards(job["kyc"], names), job.get("learned"))
+        review_of.add_cards(result, kyc.read_cards(card_files, names), job.get("learned"))
     if job.get("other"):
-        result["filed"] = filed_forms()
+        result["filed"], result["papers"] = forms, papers
     result["files"] = {kind: {"pages": len(f["pages"]), "scanned": sum(p.scanned for p in f["pages"]),
                               "turned": sum(bool(p.turned) for p in f["pages"]),
                               **({"parts": parts[kind]} if kind in parts else {})} for kind, f in files.items()}

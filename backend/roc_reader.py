@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from backend import roc_filed_forms
+from backend import roc_other_papers
 from backend import roc_reader_learn as learn
 from backend import roc_reader_review as review_of
 from backend import roc_sphere
@@ -179,6 +180,7 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
         if "facts" in uploads:
             facts = uploads["facts"]
             result["filed"] = roc_filed_forms.combine(result.get("filed", []), facts, facts["fy_end"])
+            roc_other_papers.add_to(result["filed"], result.pop("papers", []), facts)
         return result
     if "master" in uploads:
         master = _merged_master(uploads["master"])
@@ -243,13 +245,13 @@ async def start(company_id: str,
                 names: str = Form("[]"), user: User = Depends(EDIT),
                 other: Annotated[Optional[List[UploadFile]], File()] = None,
                 fy_start: Annotated[int, Form()] = 0, mem_no: Annotated[str, Form()] = "", frn: Annotated[str, Form()] = ""):
-    """The year's papers. `other` takes last year's filed forms; the last three fields say what is already known."""
+    """The year's papers. `other` takes any other paper (last year's filed forms, KYC, certificates); the last three fields say what is already known."""
     company = await roc_sphere.COMPANIES.find_one({"id": company_id})
     if not company:
         raise HTTPException(404, "Company not found")
     need_part(user, part_of(company.get("category")), "edit")
     allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "audit": (".pdf",),
-               "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm"), "other": (".pdf",)}
+               "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm"), "other": (".pdf", ".jpg", ".jpeg", ".png")}
     uploads: Dict[str, Any] = {}
     for kind, added in (("master", master), ("certificate", certificate), ("audit", audit),
                         ("financials", financials), ("shareholders", shareholders), ("other", other)):
@@ -339,8 +341,8 @@ async def start_llp(company_id: str,
         files = []
         for upload in other:
             name = upload.filename or "other"
-            if not name.lower().endswith(".pdf"):
-                raise HTTPException(400, f"{name}: use PDF here.")
+            if not name.lower().endswith((".pdf", ".jpg", ".jpeg", ".png")):
+                raise HTTPException(400, f"{name}: use PDF, JPG or PNG here.")
             raw = await upload.read(MAX_FILE + 1)
             if not raw or len(raw) > MAX_FILE:
                 raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
@@ -564,12 +566,13 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         caro = result.get("caro_applies")
         words["caro_applies"] = "" if caro is None else ("yes" if caro else "no")
         words["scanned"] = "yes" if report.get("scanned") else ""
+    filed = roc_filed_forms.combine(result.get("filed") or [], {
+        "cin": prefill["cin"], "name": prefill["name"], "mem_no": details["membership_no"], "frn": details["frn"]},
+        body.fy_start + 1 if body.fy_start else 0)
+    roc_other_papers.add_to(filed, result.get("papers") or [], prefill)
     return {"client_updated": saved, "prefill": prefill, "statements": statements, "details": details,
             "report": words, "report_unsure": report.get("unsure") or {}, "accounts": review_of.account_inputs(result),
-            "checks": result["checks"],
-            "filed": roc_filed_forms.combine(result.get("filed") or [], {
-                "cin": prefill["cin"], "name": prefill["name"], "mem_no": details["membership_no"], "frn": details["frn"]},
-                body.fy_start + 1 if body.fy_start else 0)}
+            "checks": result["checks"], "filed": filed}
 
 
 def _cell(value: Any) -> str:

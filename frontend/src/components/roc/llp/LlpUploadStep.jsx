@@ -14,7 +14,7 @@ export const SLOTS = [
   { key: 'deed', title: 'LLP agreement in force', tag: 'For the partners’ shares', hint: 'PDF or Word', accept: '.pdf,.docx' },
   { key: 'accounts', title: 'Balance sheet and P&L', tag: 'For Form 8', hint: 'PDF, Word or Excel', accept: '.pdf,.doc,.docx,.xlsx,.xlsm' },
   { key: 'kyc', title: 'Partners’ KYC', tag: 'For addresses', hint: 'PAN and Aadhaar of each', accept: '.pdf,.jpg,.jpeg,.png', many: true },
-  { key: 'other', title: 'Other documents', tag: 'Optional', hint: 'Last year’s Form 8 and Form 11 (PDF)', accept: '.pdf', many: true },
+  { key: 'other', title: 'Other documents', tag: 'Optional', hint: 'Old forms, KYC, certificates · PDF or photo', accept: '.pdf,.jpg,.jpeg,.png', many: true },
 ];
 const PICKED = [
   ['LLP', 'Name, LLPIN, registered office, email, incorporation date', 'Master data, certificate'],

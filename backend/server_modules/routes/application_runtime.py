@@ -90,6 +90,7 @@ from backend.trademarx_router import router as trademarx_router
 from backend.trademark_portfolio import router as trademark_portfolio_router
 from backend.tm_drafting import router as tm_drafting_router
 from backend.tm_documents import router as tm_documents_router
+from backend.trademark_papers_api import router as trademark_papers_router
 from backend.tm_board import router as tm_board_router
 from backend.tm_clients import router as tm_clients_router
 from backend.tm_share import router as tm_share_router
@@ -801,6 +802,7 @@ app.include_router(document_checklists_router)  # LeadSense Document Checklist: 
 app.include_router(tm_board_router)  # task boards (Kanban) with SLA tracking
 app.include_router(tm_drafting_router)  # AI drafting: objection replies, oppositions, counter-statements
 app.include_router(tm_documents_router)  # Trademark Document: Affidavit per class + Power of Attorney, Word and PDF
+app.include_router(trademark_papers_router)  # Trademark Document: fill the details from uploaded papers
 app.include_router(salary_slip_router)        # already has /api/compliance/salary-slips prefix
 api_router.include_router(compliance_router)
 api_router.include_router(roc_annual_router)  # ROC Sphere annual filing assistant

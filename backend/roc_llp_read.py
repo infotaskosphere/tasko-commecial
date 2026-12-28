@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 
 from backend import roc_filed_forms
 from backend import roc_llp_accounts as accounts_of
+from backend import roc_other_papers
 from backend import roc_reader_kyc as kyc
 from backend import roc_reader_parse as parse
 
@@ -162,10 +163,12 @@ def read(job: Dict[str, Any], say) -> Dict[str, Any]:
             else:
                 mine.update(numbers)
 
-    if job.get("kyc"):
+    forms, more_cards, papers = roc_other_papers.sort(job["other"], say) if job.get("other") else ([], [], [])
+    card_files = list(job.get("kyc") or []) + more_cards
+    if card_files:
         say("Reading the partners' KYC")
         names = [p["name"] for p in partners] or [n for n in job.get("names") or [] if n]
-        cards = kyc.read_cards(job["kyc"], names)
+        cards = kyc.read_cards(card_files, names)
         for card in cards.get("people", []):
             mine = next((p for p in partners if _key(p["name"]) == _key(card["director"])), None)
             if mine is None:
@@ -184,14 +187,15 @@ def read(job: Dict[str, Any], say) -> Dict[str, Any]:
             notes.append(f"The accounts could not be read: {str(e)[:160]}")
 
     filed = None
-    if job.get("other"):                          # last year's Form 8 and Form 11
-        read = []
-        for n, (name, raw) in enumerate(job["other"], 1):
-            say(f"Reading the other documents: {n} of {len(job['other'])}")
-            read.append(roc_filed_forms.read(name, raw))
+    if job.get("other"):                          # last year's Form 8 and Form 11, and any other paper
         facts = job.get("facts") or {"llp": True}
-        filed = roc_filed_forms.combine(read, facts, facts.get("fy_end") or 0)
+        filed = roc_filed_forms.combine(forms, facts, facts.get("fy_end") or 0)
+        roc_other_papers.add_to(filed, papers, {"name": found.get("name") or facts.get("name"), "cin": found.get("cin") or facts.get("cin")})
         notes += filed.pop("notes")
+        for key, value in (("office", filed.get("office")), ("email", filed.get("email")),
+                           ("date_of_incorporation", filed["details"].get("date_of_incorporation"))):
+            if value and not found.get(key):
+                found[key] = value
 
     return {"llp": True, "filed": filed, "found": found, "partners": partners, "original_date": agreement["date"],
             "business": agreement["business"], "place": agreement["place"], "notes": notes,

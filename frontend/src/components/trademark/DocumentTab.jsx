@@ -7,6 +7,7 @@ import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
 import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
+import UploadCard from './UploadCard';
 import WordEditor, { DEFAULT_FONT } from './wordEditor/WordEditor';
 import { firstFamily } from './wordEditor/fonts';
 
@@ -24,7 +25,7 @@ const EMPTY_FORM = {
 const EMPTY_OPTIONS = { paper: 'A4', landscape: false, margins: 'normal', page_numbers: false, base_font: DEFAULT_FONT, base_size: 11 };
 
 // The draft lives here, outside the component, so moving to another section and back loses nothing.
-const DRAFT = { form: null, options: null, edited: {}, docs: [], missing: [], config: null };
+const DRAFT = { form: null, options: null, edited: {}, docs: [], missing: [], config: null, client: null };
 
 const remember = (k, v) => { try { window.localStorage.setItem(`tmdoc.${k}`, v); } catch { /* storage can be blocked */ } };
 const recall = (k) => { try { return window.localStorage.getItem(`tmdoc.${k}`) || ''; } catch { return ''; } };
@@ -113,7 +114,7 @@ function Section({ title, note, children, look }) {
 }
 
 /** Pick one of the firm's clients: fills the applicant's name and address. */
-function ClientPicker({ look, onPick }) {
+function ClientPicker({ look, onPick, placeholder = 'Pick one of your clients to fill the name and address (optional)' }) {
   const [q, setQ] = useState('');
   const [rows, setRows] = useState(null);
   const [open, setOpen] = useState(false);
@@ -148,7 +149,7 @@ function ClientPicker({ look, onPick }) {
     <div ref={ref} className="relative">
       <div className="relative">
         <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input value={q} onFocus={() => setOpen(true)} onChange={(e) => { setQ(e.target.value); setOpen(true); }} placeholder="Pick one of your clients to fill the name and address (optional)"
+        <input value={q} onFocus={() => setOpen(true)} onChange={(e) => { setQ(e.target.value); setOpen(true); }} placeholder={placeholder}
           aria-label="Search your clients" className={`${look.input} pl-8`} />
         {busy && <Loader2 className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 animate-spin text-slate-400" />}
       </div>
@@ -190,6 +191,7 @@ export default function DocumentTab() {
   const [editAgent, setEditAgent] = useState(false);
   const [agentDraft, setAgentDraft] = useState({ name: '', residence: '', office: '' });
   const [otherCode, setOtherCode] = useState(false);
+  const [client, setClient] = useState(DRAFT.client);      // the client picked from the list, for its folder
   const seq = useRef(0);
 
   useEffect(() => { DRAFT.form = form; }, [form]);
@@ -240,7 +242,8 @@ export default function DocumentTab() {
     return () => clearTimeout(id);
   }, [form]);
 
-  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+  const set = useCallback((patch) => setForm((f) => ({ ...f, ...patch })), []);
+  const rememberClient = (c) => { DRAFT.client = { id: c.id, name: c.company_name || '' }; setClient(DRAFT.client); };
   const setClass = (i, patch) => setForm((f) => ({ ...f, classes: f.classes.map((c, k) => (k === i ? { ...c, ...patch } : c)) }));
   const addClass = () => setForm((f) => ({ ...f, classes: [...f.classes, { class: '', use: f.classes.at(-1)?.use || 'used', since: f.classes.at(-1)?.since || '' }] }));
   const removeClass = (i) => setForm((f) => ({ ...f, classes: f.classes.length > 1 ? f.classes.filter((_, k) => k !== i) : f.classes }));
@@ -256,6 +259,7 @@ export default function DocumentTab() {
   }[type] || ['Name', 'Address'];
 
   const pickClient = (c) => {
+    rememberClient(c);
     const guess = guessType(c.client_type);
     const patch = { applicant_name: c.company_name || '' };
     const addr = joinAddress(c);
@@ -333,6 +337,8 @@ export default function DocumentTab() {
       <div className={`border px-3 py-2 text-[12.5px] ${look.card} ${look.muted}`}>
         Fill in the details. The Affidavit (one for each class) and the Power of Attorney appear below in the firm's wording. You can still change anything on the pages like in Word, then download Word or PDF.
       </div>
+
+      <UploadCard look={look} form={form} onFill={set} client={client} onClient={rememberClient} ClientSearch={ClientPicker} />
 
       <div className="grid gap-3 lg:grid-cols-2">
         <Section look={look} title="1 · Applicant" note="The owner of the trademark.">

@@ -12,7 +12,7 @@ export const SLOTS = [
   { key: 'financials', title: 'Financial statements', tag: 'Only if a separate file', accept: '.pdf', hint: 'PDF' },
   { key: 'shareholders', title: 'List of shareholders', tag: 'Optional', accept: '.docx,.xlsx,.xlsm', hint: 'Word or Excel' },
   { key: 'kyc', title: 'Director and shareholder KYC', tag: 'For MBP-1 and addresses', accept: '.pdf,.jpg,.jpeg,.png', hint: 'PAN and Aadhaar of each' },
-  { key: 'other', title: 'Other documents', tag: 'Optional', accept: '.pdf', hint: 'Last year’s filed forms (PDF)' },
+  { key: 'other', title: 'Other documents', tag: 'Optional', accept: '.pdf,.jpg,.jpeg,.png', hint: 'Old forms, KYC, certificates · PDF or photo' },
 ];
 
 const PICKED = [
