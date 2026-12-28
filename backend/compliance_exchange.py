@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from backend.compliance import STATUSES, _now, db, get_allowed_categories, router
 from backend.dependencies import check_module_permission
 from backend.models import User
+from backend.request_speed import aside
 
 PARTY = ("referred_by", "auditor")
 STATUS_LABEL = {"not_started": "Not Started", "in_progress": "In Progress", "completed": "Completed",
@@ -185,7 +186,7 @@ async def export_full(
         current_user.permissions.model_dump() if current_user.permissions else {})
     if current_user.role != "admin" and not perms.get("can_view_compliance", False):
         raise HTTPException(403, "You do not have permission to export the Compliance Tracker")
-    content = build_workbook(await collect(compliance_id, get_allowed_categories(current_user)))
+    content = (await aside(build_workbook, await collect(compliance_id, get_allowed_categories(current_user))))
     name = f"compliance-tracker-{date.today().isoformat()}.xlsx"
     return StreamingResponse(
         io.BytesIO(content),
@@ -386,4 +387,4 @@ async def import_full(
     content = await file.read(MAX_BYTES + 1)
     if len(content) > MAX_BYTES:
         raise HTTPException(413, "The file is larger than 15 MB")
-    return await load(read_workbook(content), current_user.id, get_allowed_categories(current_user))
+    return await load((await aside(read_workbook, content)), current_user.id, get_allowed_categories(current_user))

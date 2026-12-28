@@ -31,6 +31,7 @@ from backend.tenant_runtime import enforce_company_value, office_company_ids
 from backend.platform_owner import is_platform_owner
 from backend.commercial_user_company_scope import _scope_user_query
 from pydantic import BaseModel, Field, ConfigDict
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 
@@ -284,7 +285,7 @@ async def agent_heartbeat(
     db=Depends(get_db),
 ):
     """
-    Desktop agent sends heartbeat every 30 seconds.
+    Desktop agent sends a heartbeat every minute (older versions: every 30 seconds).
     Updates agent status, CPU, memory, internet connectivity.
     """
     company_id = enforce_company_value(current_user, None)
@@ -1152,7 +1153,7 @@ async def export_reports(
         doc.pop("_id", None)
 
     if fmt in ("xlsx", "csv"):
-        return _report_file(report_type, docs, fmt)
+        return (await aside(_report_file, report_type, docs, fmt))
 
     return {
         "success": True,
@@ -1241,6 +1242,8 @@ from backend import desktop_doc_history as _desktop_doc_history  # noqa: E402,F4
 from backend import desktop_docmatic as _desktop_docmatic  # noqa: E402,F401  (DocMatic files on the super admin's computer)
 # Nightly backup saved on the super admin's computer.
 from backend import desktop_backup as _desktop_backup  # noqa: E402,F401
+# One check for everything an office computer waits for (it reuses the routes above).
+from backend import desktop_inbox as _desktop_inbox  # noqa: E402,F401
 
 # Pop-up alerts for the desktop software (new tasks, reminders due).
 from backend import desktop_alerts as _desktop_alerts  # noqa: E402,F401

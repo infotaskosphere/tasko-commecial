@@ -11,6 +11,7 @@ from typing import Optional, Tuple
 
 from fastapi import Depends, HTTPException, Request
 
+from backend import auth_cache as _auth_cache
 from backend import dependencies as _dependencies
 from backend.models import User
 from backend.platform_owner import is_platform_owner
@@ -1125,364 +1126,365 @@ async def get_current_user_with_commercial_guard(
     request: Request,
     credentials=Depends(_dependencies.security),
 ) -> User:
-    user = await _BASE_GET_CURRENT_USER(credentials)
+    with _auth_cache.signing_in():
+        user = await _BASE_GET_CURRENT_USER(credentials)
 
-    if is_platform_owner(user):
-        return user
+        if is_platform_owner(user):
+            return user
 
-    try:
-        commercial = await _commercial_license(
+        try:
+            commercial = await _commercial_license(
+                user,
+                request.url.path,
+                request.method,
+            )
+        except TypeError as exc:
+            # Some compatibility layers may replace _commercial_license with the
+            # legacy one-argument resolver. Preserve the request-aware resolver
+            # when available, but remain compatible with that installed signature.
+            if "takes 1 positional argument" not in str(exc):
+                raise
+            commercial = await _commercial_license(user)
+
+        if not commercial:
+            # Fail closed for commercial accounts. An expired, suspended, revoked or
+            # missing license used to return the user unrestricted here. Auth
+            # endpoints stay reachable so the client can show the licence message
+            # and sign the user out instead of looping.
+            if _has_commercial_markers(user):
+                blocked_path = str(request.url.path or "").split("?", 1)[0]
+                if blocked_path.startswith("/api"):
+                    blocked_path = blocked_path[4:] or "/"
+                if not (blocked_path == "/auth" or blocked_path.startswith("/auth/")):
+                    raise _deny(
+                        request,
+                        user,
+                        "Your company's commercial license is inactive, suspended, revoked or expired.",
+                    )
+            return user
+
+        # Rebuild tenant-admin AIWeave flags from the active Commercial Console
+        # selection during authentication. Stored false flags must not cancel a
+        # page explicitly enabled on the current license.
+        user = _hydrate_admin(
             user,
+            commercial,
+        )
+
+        if _is_admin_role(user) and "aiweave" in resolve_license_modules(commercial):
+            permissions = getattr(user, "permissions", None)
+            if permissions is not None:
+                selected_ai = _selected_license_features(commercial, "aiweave")
+                allowed_ai_view = "can_view_aiweave" in selected_ai
+                allowed_ai_access = allowed_ai_view
+                if isinstance(permissions, dict):
+                    permissions["can_access_aiweave"] = allowed_ai_access
+                    permissions["can_view_aiweave"] = allowed_ai_view
+                else:
+                    object.__setattr__(permissions, "can_access_aiweave", allowed_ai_access)
+                    object.__setattr__(permissions, "can_view_aiweave", allowed_ai_view)
+
+        # Commercial tenant users inherit the licensed tenant administrator's
+        # effective module/page access. This also repairs legacy users created
+        # before inheritance was introduced; explicit Permission Matrix edits can
+        # opt a user out by marking the account as independently governed.
+        if not _is_admin_role(user):
+            try:
+                from backend.commercial_licensee_admin import sync_user_to_licensee_admin
+                user = await sync_user_to_licensee_admin(user, commercial)
+            except Exception as exc:
+                logger.warning("Tenant user permission inheritance skipped: %s", exc)
+
+        # Licensee Admin control-plane/shared-master-data APIs must remain available
+        # even when the customer purchased only one operational module. These routes
+        # back Admin Dashboard, User Administration and tenant-wide reporting.
+        # They remain tenant-scoped by the authenticated company and are still denied
+        # to non-admin users through the normal module/page checks below.
+        normalized_request_path = str(request.url.path or "").split("?", 1)[0]
+        if normalized_request_path.startswith("/api"):
+            normalized_request_path = normalized_request_path[4:] or "/"
+
+        # Activity telemetry is shared infrastructure for every licensed workspace,
+        # not a billable Taskosphere-only page. The frontend activity tracker runs
+        # across modules (including Finix-only and Compliance-only licenses), so
+        # permit an authenticated user to submit their own interval whenever the
+        # tenant has at least one licensed module with an explicitly selected page.
+        # This grants ingestion only; staff-activity/report reads remain separately
+        # permission-gated below. Platform Owners have already returned above.
+        if (
+            str(request.method or "GET").upper() == "POST"
+            and normalized_request_path in ("/activity/log", "/activity/report")
+        ):
+            has_enabled_workspace = any(
+                _licensed_module(module_id, commercial)
+                and bool(_selected_license_features(commercial, module_id))
+                for module_id in MODULE_HIERARCHY
+                if module_id != "admin"
+            )
+            if has_enabled_workspace:
+                return user
+            raise _deny(
+                request,
+                user,
+                "Activity tracking is unavailable because this license has no enabled workspace pages.",
+                commercial,
+            )
+
+        # Shared master data (Company / Clients / Users) is NOT part of the Records
+        # module. It is created in Admin > Master Data and consumed by every module,
+        # so it stays usable whenever the user can use at least one explicitly
+        # selected licensed page - even if Records was never purchased.
+        #   * any such user : read shared data, quick-add a client, use the document
+        #                     auto-fill parsers (new clients stay "pending" for
+        #                     non-approvers - enforced by the client handler).
+        #   * tenant admin  : also full client management for Admin > Master Data
+        #                     (update, delete, bulk import, approve / reject).
+        # Records-only features (Documents, DSC, Passwords, Client Approvals page,
+        # merge, Drive link, birthday wishes, activity timeline...) are not listed in
+        # backend/commercial_shared_master_data.py and therefore stay Records-gated.
+        request_method = str(request.method or "GET").upper()
+        shared_kind = (
+            admin_master_data_kind(request_method, normalized_request_path)
+            if _is_admin_role(user)
+            else shared_master_data_kind(request_method, normalized_request_path)
+        )
+        if shared_kind and _shared_master_data_allowed(user, commercial):
+            return user
+        if shared_kind == "clients" and request_method == "GET":
+            raise _deny(
+                request,
+                user,
+                "Client data is available only through an explicitly permitted licensed page.",
+                commercial,
+            )
+        # Anything else falls through to the normal module / page checks below, so
+        # an explicit Records grant keeps working exactly as before.
+
+        COMMERCIAL_ADMIN_SHARED_DATA_PREFIXES = (
+            "/users",
+            "/companies",
+            "/master",
+            "/settings",
+            "/activity",
+            "/staff-activity",
+            "/task-audit",
+            "/audit-logs",
+            "/reports/efficiency",
+            "/reports/performance-rankings",
+            "/reports/export",
+        )
+        if _is_admin_role(user) and any(
+            normalized_request_path == prefix
+            or normalized_request_path.startswith(prefix + "/")
+            for prefix in COMMERCIAL_ADMIN_SHARED_DATA_PREFIXES
+        ):
+            return user
+
+        normalized_request_path = request.url.path.split("?", 1)[0]
+        normalized_without_api = normalized_request_path.removeprefix("/api") or "/"
+
+        # Resolve explicit ownership first. A route that already belongs to a
+        # billable module must never be shadowed by a broad legacy blocked prefix.
+        module = module_for_path(
             request.url.path,
             request.method,
         )
-    except TypeError as exc:
-        # Some compatibility layers may replace _commercial_license with the
-        # legacy one-argument resolver. Preserve the request-aware resolver
-        # when available, but remain compatible with that installed signature.
-        if "takes 1 positional argument" not in str(exc):
-            raise
-        commercial = await _commercial_license(user)
 
-    if not commercial:
-        # Fail closed for commercial accounts. An expired, suspended, revoked or
-        # missing license used to return the user unrestricted here. Auth
-        # endpoints stay reachable so the client can show the licence message
-        # and sign the user out instead of looping.
-        if _has_commercial_markers(user):
-            blocked_path = str(request.url.path or "").split("?", 1)[0]
-            if blocked_path.startswith("/api"):
-                blocked_path = blocked_path[4:] or "/"
-            if not (blocked_path == "/auth" or blocked_path.startswith("/auth/")):
+        for blocked_prefix in COMMERCIAL_BLOCKED_PREFIXES:
+            if not module and _matches(normalized_without_api, (blocked_prefix,)):
                 raise _deny(
                     request,
                     user,
-                    "Your company's commercial license is inactive, suspended, revoked or expired.",
-                )
-        return user
-
-    # Rebuild tenant-admin AIWeave flags from the active Commercial Console
-    # selection during authentication. Stored false flags must not cancel a
-    # page explicitly enabled on the current license.
-    user = _hydrate_admin(
-        user,
-        commercial,
-    )
-
-    if _is_admin_role(user) and "aiweave" in resolve_license_modules(commercial):
-        permissions = getattr(user, "permissions", None)
-        if permissions is not None:
-            selected_ai = _selected_license_features(commercial, "aiweave")
-            allowed_ai_view = "can_view_aiweave" in selected_ai
-            allowed_ai_access = allowed_ai_view
-            if isinstance(permissions, dict):
-                permissions["can_access_aiweave"] = allowed_ai_access
-                permissions["can_view_aiweave"] = allowed_ai_view
-            else:
-                object.__setattr__(permissions, "can_access_aiweave", allowed_ai_access)
-                object.__setattr__(permissions, "can_view_aiweave", allowed_ai_view)
-
-    # Commercial tenant users inherit the licensed tenant administrator's
-    # effective module/page access. This also repairs legacy users created
-    # before inheritance was introduced; explicit Permission Matrix edits can
-    # opt a user out by marking the account as independently governed.
-    if not _is_admin_role(user):
-        try:
-            from backend.commercial_licensee_admin import sync_user_to_licensee_admin
-            user = await sync_user_to_licensee_admin(user, commercial)
-        except Exception as exc:
-            logger.warning("Tenant user permission inheritance skipped: %s", exc)
-
-    # Licensee Admin control-plane/shared-master-data APIs must remain available
-    # even when the customer purchased only one operational module. These routes
-    # back Admin Dashboard, User Administration and tenant-wide reporting.
-    # They remain tenant-scoped by the authenticated company and are still denied
-    # to non-admin users through the normal module/page checks below.
-    normalized_request_path = str(request.url.path or "").split("?", 1)[0]
-    if normalized_request_path.startswith("/api"):
-        normalized_request_path = normalized_request_path[4:] or "/"
-
-    # Activity telemetry is shared infrastructure for every licensed workspace,
-    # not a billable Taskosphere-only page. The frontend activity tracker runs
-    # across modules (including Finix-only and Compliance-only licenses), so
-    # permit an authenticated user to submit their own interval whenever the
-    # tenant has at least one licensed module with an explicitly selected page.
-    # This grants ingestion only; staff-activity/report reads remain separately
-    # permission-gated below. Platform Owners have already returned above.
-    if (
-        str(request.method or "GET").upper() == "POST"
-        and normalized_request_path in ("/activity/log", "/activity/report")
-    ):
-        has_enabled_workspace = any(
-            _licensed_module(module_id, commercial)
-            and bool(_selected_license_features(commercial, module_id))
-            for module_id in MODULE_HIERARCHY
-            if module_id != "admin"
-        )
-        if has_enabled_workspace:
-            return user
-        raise _deny(
-            request,
-            user,
-            "Activity tracking is unavailable because this license has no enabled workspace pages.",
-            commercial,
-        )
-
-    # Shared master data (Company / Clients / Users) is NOT part of the Records
-    # module. It is created in Admin > Master Data and consumed by every module,
-    # so it stays usable whenever the user can use at least one explicitly
-    # selected licensed page - even if Records was never purchased.
-    #   * any such user : read shared data, quick-add a client, use the document
-    #                     auto-fill parsers (new clients stay "pending" for
-    #                     non-approvers - enforced by the client handler).
-    #   * tenant admin  : also full client management for Admin > Master Data
-    #                     (update, delete, bulk import, approve / reject).
-    # Records-only features (Documents, DSC, Passwords, Client Approvals page,
-    # merge, Drive link, birthday wishes, activity timeline...) are not listed in
-    # backend/commercial_shared_master_data.py and therefore stay Records-gated.
-    request_method = str(request.method or "GET").upper()
-    shared_kind = (
-        admin_master_data_kind(request_method, normalized_request_path)
-        if _is_admin_role(user)
-        else shared_master_data_kind(request_method, normalized_request_path)
-    )
-    if shared_kind and _shared_master_data_allowed(user, commercial):
-        return user
-    if shared_kind == "clients" and request_method == "GET":
-        raise _deny(
-            request,
-            user,
-            "Client data is available only through an explicitly permitted licensed page.",
-            commercial,
-        )
-    # Anything else falls through to the normal module / page checks below, so
-    # an explicit Records grant keeps working exactly as before.
-
-    COMMERCIAL_ADMIN_SHARED_DATA_PREFIXES = (
-        "/users",
-        "/companies",
-        "/master",
-        "/settings",
-        "/activity",
-        "/staff-activity",
-        "/task-audit",
-        "/audit-logs",
-        "/reports/efficiency",
-        "/reports/performance-rankings",
-        "/reports/export",
-    )
-    if _is_admin_role(user) and any(
-        normalized_request_path == prefix
-        or normalized_request_path.startswith(prefix + "/")
-        for prefix in COMMERCIAL_ADMIN_SHARED_DATA_PREFIXES
-    ):
-        return user
-
-    normalized_request_path = request.url.path.split("?", 1)[0]
-    normalized_without_api = normalized_request_path.removeprefix("/api") or "/"
-
-    # Resolve explicit ownership first. A route that already belongs to a
-    # billable module must never be shadowed by a broad legacy blocked prefix.
-    module = module_for_path(
-        request.url.path,
-        request.method,
-    )
-
-    for blocked_prefix in COMMERCIAL_BLOCKED_PREFIXES:
-        if not module and _matches(normalized_without_api, (blocked_prefix,)):
-            raise _deny(
-                request,
-                user,
-                f"This API route is not commercially assigned and is disabled for customer tenants: {blocked_prefix}.",
-                commercial,
-            )
-
-    core_admin_shared = (
-        _is_admin_role(user)
-        and _matches(
-            normalized_without_api,
-            ("/users", "/companies", "/master", "/settings", "/activity", "/staff-activity", "/task-audit", "/audit-logs", *CORE_REPORT_PREFIXES),
-        )
-    )
-
-    if module and not core_admin_shared and not _licensed_module(
-        module,
-        commercial,
-    ):
-        raise _deny(
-            request,
-            user,
-            f"This company license does not include the {module} module.",
-            commercial,
-        )
-
-    feature = feature_for_path(
-        request.url.path,
-        request.method,
-    )
-
-    method = str(request.method or "GET").upper()
-
-    gate_prefix = _longest_prefix(normalized_without_api, PATH_GATES)
-    if gate_prefix and not feature:
-        gate_module, gate_pages = PATH_GATES[gate_prefix]
-        if not _licensed_module(gate_module, commercial):
-            raise _deny(
-                request, user,
-                f"This company license does not include the {gate_module} module.",
-                commercial,
-            )
-        if not any(
-            _permission_flag(user, page, commercial, gate_module)
-            and not _matrix_denied_action(user, gate_module, page, request.method, request.url.path)
-            for page in gate_pages
-        ):
-            raise _deny(
-                request, user,
-                f"This company license does not include any page that uses this {gate_module} data.",
-                commercial,
-            )
-
-    core_gate = _longest_prefix(normalized_without_api, CORE_READ_GATES)
-    if core_gate and not feature and method in _SAFE_METHODS and not _is_admin_role(user):
-        core_flag = CORE_READ_GATES[core_gate]
-        permissions = getattr(user, "permissions", None)
-        if hasattr(permissions, "model_dump"):
-            permissions = permissions.model_dump()
-        if not (
-            isinstance(permissions, dict)
-            and permissions.get(core_flag) is True
-            and not _matrix_denied_action(user, "core", core_flag, request.method, request.url.path)
-        ):
-            raise _deny(
-                request, user,
-                "You do not have access to staff activity data.",
-                commercial,
-            )
-
-    if feature:
-        feature_module, feature_flag = feature
-
-        if not core_admin_shared and not _licensed_module(
-            feature_module,
-            commercial,
-        ):
-            raise _deny(
-                request,
-                user,
-                f"This company license does not include the {feature_module} module.",
-                commercial,
-            )
-
-        any_of_pages = ANY_OF_FEATURES.get((feature_module, feature_flag))
-        if any_of_pages is None and method in _SAFE_METHODS:
-            lookup = _longest_prefix(normalized_without_api, READ_LOOKUPS)
-            if lookup and READ_LOOKUPS[lookup][0] == feature_module:
-                any_of_pages = (feature_flag, *READ_LOOKUPS[lookup][1])
-        if any_of_pages is not None and not core_admin_shared:
-            granted = any(
-                _permission_flag(user, page, commercial, feature_module)
-                and not _matrix_denied_action(
-                    user, feature_module, page, request.method, request.url.path
-                )
-                for page in any_of_pages
-            )
-            if not granted:
-                raise _deny(
-                    request,
-                    user,
-                    f"This company license does not include any page that uses this {feature_module} data.",
+                    f"This API route is not commercially assigned and is disabled for customer tenants: {blocked_prefix}.",
                     commercial,
                 )
-            return user
 
-        explicit_ai_feature_grant = None
-
-        if not core_admin_shared and not (
-            explicit_ai_feature_grant
-            if explicit_ai_feature_grant is not None
-            else _permission_flag(
-                user,
-                feature_flag,
-                commercial,
-                feature_module,
+        core_admin_shared = (
+            _is_admin_role(user)
+            and _matches(
+                normalized_without_api,
+                ("/users", "/companies", "/master", "/settings", "/activity", "/staff-activity", "/task-audit", "/audit-logs", *CORE_REPORT_PREFIXES),
             )
+        )
+
+        if module and not core_admin_shared and not _licensed_module(
+            module,
+            commercial,
         ):
-            license_pages = sorted(
-                _selected_license_features(commercial, feature_module)
-            )
-            # Say which side is missing: the licence, or only this user's
-            # own permission (the licence has the page but the admin hasn't
-            # granted it to this user).
-            reason = (
-                f"Your account does not have the {feature_flag} permission. "
-                "Ask your admin to grant it."
-                if feature_flag in license_pages
-                else f"This company license does not include the {feature_flag} feature."
-            )
             raise _deny(
                 request,
                 user,
-                reason,
+                f"This company license does not include the {module} module.",
                 commercial,
-                {
-                    "rules": GUARD_RULES_VERSION,
-                    "flag": feature_flag,
-                    "license_pages": license_pages,
-                    "user_has_flag": bool(
-                        (
-                            getattr(
-                                user,
-                                "permissions",
-                                None,
-                            ).model_dump()
-                            if hasattr(
+            )
+
+        feature = feature_for_path(
+            request.url.path,
+            request.method,
+        )
+
+        method = str(request.method or "GET").upper()
+
+        gate_prefix = _longest_prefix(normalized_without_api, PATH_GATES)
+        if gate_prefix and not feature:
+            gate_module, gate_pages = PATH_GATES[gate_prefix]
+            if not _licensed_module(gate_module, commercial):
+                raise _deny(
+                    request, user,
+                    f"This company license does not include the {gate_module} module.",
+                    commercial,
+                )
+            if not any(
+                _permission_flag(user, page, commercial, gate_module)
+                and not _matrix_denied_action(user, gate_module, page, request.method, request.url.path)
+                for page in gate_pages
+            ):
+                raise _deny(
+                    request, user,
+                    f"This company license does not include any page that uses this {gate_module} data.",
+                    commercial,
+                )
+
+        core_gate = _longest_prefix(normalized_without_api, CORE_READ_GATES)
+        if core_gate and not feature and method in _SAFE_METHODS and not _is_admin_role(user):
+            core_flag = CORE_READ_GATES[core_gate]
+            permissions = getattr(user, "permissions", None)
+            if hasattr(permissions, "model_dump"):
+                permissions = permissions.model_dump()
+            if not (
+                isinstance(permissions, dict)
+                and permissions.get(core_flag) is True
+                and not _matrix_denied_action(user, "core", core_flag, request.method, request.url.path)
+            ):
+                raise _deny(
+                    request, user,
+                    "You do not have access to staff activity data.",
+                    commercial,
+                )
+
+        if feature:
+            feature_module, feature_flag = feature
+
+            if not core_admin_shared and not _licensed_module(
+                feature_module,
+                commercial,
+            ):
+                raise _deny(
+                    request,
+                    user,
+                    f"This company license does not include the {feature_module} module.",
+                    commercial,
+                )
+
+            any_of_pages = ANY_OF_FEATURES.get((feature_module, feature_flag))
+            if any_of_pages is None and method in _SAFE_METHODS:
+                lookup = _longest_prefix(normalized_without_api, READ_LOOKUPS)
+                if lookup and READ_LOOKUPS[lookup][0] == feature_module:
+                    any_of_pages = (feature_flag, *READ_LOOKUPS[lookup][1])
+            if any_of_pages is not None and not core_admin_shared:
+                granted = any(
+                    _permission_flag(user, page, commercial, feature_module)
+                    and not _matrix_denied_action(
+                        user, feature_module, page, request.method, request.url.path
+                    )
+                    for page in any_of_pages
+                )
+                if not granted:
+                    raise _deny(
+                        request,
+                        user,
+                        f"This company license does not include any page that uses this {feature_module} data.",
+                        commercial,
+                    )
+                return user
+
+            explicit_ai_feature_grant = None
+
+            if not core_admin_shared and not (
+                explicit_ai_feature_grant
+                if explicit_ai_feature_grant is not None
+                else _permission_flag(
+                    user,
+                    feature_flag,
+                    commercial,
+                    feature_module,
+                )
+            ):
+                license_pages = sorted(
+                    _selected_license_features(commercial, feature_module)
+                )
+                # Say which side is missing: the licence, or only this user's
+                # own permission (the licence has the page but the admin hasn't
+                # granted it to this user).
+                reason = (
+                    f"Your account does not have the {feature_flag} permission. "
+                    "Ask your admin to grant it."
+                    if feature_flag in license_pages
+                    else f"This company license does not include the {feature_flag} feature."
+                )
+                raise _deny(
+                    request,
+                    user,
+                    reason,
+                    commercial,
+                    {
+                        "rules": GUARD_RULES_VERSION,
+                        "flag": feature_flag,
+                        "license_pages": license_pages,
+                        "user_has_flag": bool(
+                            (
                                 getattr(
                                     user,
                                     "permissions",
                                     None,
-                                ),
-                                "model_dump",
-                            )
-                            else (
-                                getattr(
-                                    user,
-                                    "permissions",
-                                    None,
+                                ).model_dump()
+                                if hasattr(
+                                    getattr(
+                                        user,
+                                        "permissions",
+                                        None,
+                                    ),
+                                    "model_dump",
                                 )
-                                or {}
-                            )
-                        ).get(feature_flag)
-                    ),
-                },
-            )
-
-        # Permission Matrix action check (view / create / edit / delete / ...).
-        if not core_admin_shared:
-            denied_action = _matrix_denied_action(
-                user,
-                feature_module,
-                feature_flag,
-                request.method,
-                request.url.path,
-            )
-            if denied_action:
-                raise _deny(
-                    request,
-                    user,
-                    f"Your permission matrix does not allow '{denied_action}' on {feature_flag}.",
-                    commercial,
+                                else (
+                                    getattr(
+                                        user,
+                                        "permissions",
+                                        None,
+                                    )
+                                    or {}
+                                )
+                            ).get(feature_flag)
+                        ),
+                    },
                 )
 
-    elif module:
-        raise _deny(
-            request,
-            user,
-            f"This company license does not include a selected page for {module}.",
-            commercial,
-        )
+            # Permission Matrix action check (view / create / edit / delete / ...).
+            if not core_admin_shared:
+                denied_action = _matrix_denied_action(
+                    user,
+                    feature_module,
+                    feature_flag,
+                    request.method,
+                    request.url.path,
+                )
+                if denied_action:
+                    raise _deny(
+                        request,
+                        user,
+                        f"Your permission matrix does not allow '{denied_action}' on {feature_flag}.",
+                        commercial,
+                    )
 
-    return user
+        elif module:
+            raise _deny(
+                request,
+                user,
+                f"This company license does not include a selected page for {module}.",
+                commercial,
+            )
+
+        return user
 
 
 GUARD_RULES_VERSION = "2026-10-10.action-matrix-fail-closed"

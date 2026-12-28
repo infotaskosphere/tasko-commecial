@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 
 from backend.dependencies import db, get_current_user
 from backend.governance_core import require_action
+from backend.request_speed import aside
 
 # Five routes below sit at the root of the API with a bare path parameter (/api/{tm_id}, /api/sync/{no}), so the
 # commercial guard cannot tell them apart by prefix and skipped its page check: they check the Trademark page here.
@@ -1219,15 +1220,15 @@ async def qc_bulk_export(
 
     try:
         if fmt == "docx":
-            content  = build_bulk_docx(items, branding, analytics)
+            content  = (await aside(build_bulk_docx, items, branding, analytics))
             media    = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             filename = f"{slug}_trademark_report_{today}.docx"
         elif fmt == "xlsx":
-            content  = build_bulk_xlsx(items, branding, analytics)
+            content  = (await aside(build_bulk_xlsx, items, branding, analytics))
             media    = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             filename = f"{slug}_trademark_report_{today}.xlsx"
         else:
-            content  = build_bulk_dossier_pdf(items, branding, analytics)
+            content  = (await aside(build_bulk_dossier_pdf, items, branding, analytics))
             media    = "application/pdf"
             filename = f"{slug}_trademark_report_{today}.pdf"
     except ImportError as exc:
@@ -1287,7 +1288,7 @@ async def qc_download_pdf_get(
         if tagline:   rep["tagline"]   = tagline
         if watermark: rep["watermark"] = watermark
         doc = {**doc, "report": rep}
-    pdf_bytes = build_report_pdf(doc)
+    pdf_bytes = (await aside(build_report_pdf, doc))
     rep_data  = doc.get("report") or {}
     name      = rep_data.get("query", "report")
     filename  = _pdf_filename(name, rep_data.get("class_filters"))
@@ -1317,7 +1318,7 @@ async def qc_download_pdf_post(
         if body.get(field) is not None:
             rep[field] = body[field]
     doc = {**doc, "report": rep}
-    pdf_bytes = build_report_pdf(doc)
+    pdf_bytes = (await aside(build_report_pdf, doc))
     name     = rep.get("query", "report")
     filename = _pdf_filename(name, rep.get("class_filters"))
     return Response(
@@ -1889,7 +1890,7 @@ async def generate_combined_pdf(
         "report_date":      body.report_date or "",
         "prepared_by":      body.prepared_by or "",
     }
-    pdf_bytes = build_combined_report_pdf(items_data, branding)
+    pdf_bytes = (await aside(build_combined_report_pdf, items_data, branding))
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

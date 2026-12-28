@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.trademark_portfolio import OWN, _iso, _need_view
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/trademark-sphere/tools", tags=["Trademark Tools"])
@@ -105,7 +106,7 @@ async def renewals(efiling: bool = True, user: User = Depends(get_current_user))
 @router.get("/renewals/export")
 async def renewals_export(efiling: bool = True, user: User = Depends(get_current_user)):
     _need_view(user)
-    return StreamingResponse(io.BytesIO(renewals_xlsx(await renewal_rows(efiling=efiling))),
+    return StreamingResponse(io.BytesIO((await aside(renewals_xlsx, await renewal_rows(efiling=efiling)))),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": 'attachment; filename="TM-R-preparation.xlsx"'})
 

@@ -16,6 +16,7 @@ from backend.ai.ocr_selector import select_best_ocr_engine, register_ocr_engine,
 from backend.ai.ocr_quality import evaluate_image_quality
 from backend.ai.language_detector import detect_language
 from backend.ai.ocr_storage import store_ocr_history, store_ocr_quality_report
+from backend.request_speed import aside
 
 logger = logging.getLogger("ocr_pipeline")
 
@@ -166,7 +167,7 @@ async def process_ocr_pipeline(
     if doc_format in ("Excel", "CSV", "Text"):
         logger.info(f"OCR Pipeline: Bypassing OCR for direct data format: {doc_format}")
         from backend.ai.ai_router import get_document_text_content
-        text_content = get_document_text_content(contents, filename)
+        text_content = (await aside(get_document_text_content, contents, filename))
         duration = time.time() - start_time
         meta = {
             "engine_used": "native_text_reader",
@@ -180,7 +181,7 @@ async def process_ocr_pipeline(
 
     # ── STEP 2: Detect Searchable PDF ──
     if doc_format == "PDF":
-        is_searchable, embedded_text = is_searchable_pdf(contents)
+        is_searchable, embedded_text = (await aside(is_searchable_pdf, contents))
         if is_searchable:
             logger.info("OCR Pipeline: Searchable PDF detected. Skipping heavy OCR and returning native text layer.")
             duration = time.time() - start_time

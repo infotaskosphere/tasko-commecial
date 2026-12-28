@@ -42,6 +42,7 @@ import uuid
 from backend.server import IST, api_router, logger  # created in backend/server.py before route modules load
 from backend.server_modules.routes.auth_routes import get_password_hash
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 @api_router.post("/todos", response_model=Todo)
 async def create_todo(
@@ -636,8 +637,8 @@ async def export_users(body: Optional[dict] = Body(default=None), current_user: 
     visible = [dict(u) for u in await get_users(None, current_user)]
     ids = (body or {}).get("ids")
     rows = filter_ids(visible, [str(i) for i in ids] if isinstance(ids, list) else None)
-    content = build_users_workbook(rows, visible, is_admin, company=getattr(current_user, "company_name", "") or "",
-                                   exported_by=current_user.full_name or current_user.email)
+    content = (await aside(build_users_workbook, rows, visible, is_admin, company=getattr(current_user, "company_name", "") or "",
+                                   exported_by=current_user.full_name or current_user.email))
     await create_audit_log(current_user, "EXPORT_USERS", "user", "export", None, {"count": len(rows)})
     stamp = datetime.now(IST).strftime("%Y-%m-%d")
     return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -740,7 +741,7 @@ async def users_import_template(current_user: User = Depends(get_current_user)):
     from backend.user_import import template_workbook
 
     _require_import_admin(current_user)
-    content = template_workbook(await _user_import_adapter(current_user))
+    content = (await aside(template_workbook, await _user_import_adapter(current_user)))
     return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="Users_import_template.xlsx"'})
 

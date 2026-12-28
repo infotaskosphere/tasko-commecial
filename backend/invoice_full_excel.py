@@ -41,6 +41,7 @@ from pydantic import BaseModel
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Invoicing"])
@@ -474,7 +475,7 @@ async def export_invoices_full(
         for d in await db.invoices.find({"id": {"$in": missing}}, {"_id": 0, "id": 1, "invoice_no": 1}).to_list(10_000):
             id_to_no[d["id"]] = d.get("invoice_no", "")
 
-    buf = _build_workbook(invoices, companies, clients, payments_by_inv, id_to_no)
+    buf = (await aside(_build_workbook, invoices, companies, clients, payments_by_inv, id_to_no))
     fname = f"Invoices_Full_Export_{date.today().strftime('%d-%b-%Y')}.xlsx"
     return StreamingResponse(
         buf,
@@ -640,7 +641,7 @@ async def preview_full_import(
         raise HTTPException(403, "Access denied")
     content = await read_upload(file, refuse=True)
     try:
-        return parse_full_workbook(content)
+        return (await aside(parse_full_workbook, content))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

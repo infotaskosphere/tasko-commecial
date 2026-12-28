@@ -127,7 +127,7 @@ function setOnUnauthorized(fn) { onUnauthorized = fn; }
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
-function start(agentId, machineName, agentVersion, getToken, getUserId, intervalMs = 30000) {
+function start(agentId, machineName, agentVersion, getToken, getUserId, intervalMs = 60000) {
   if (isRunning) return;
   isRunning = true;
   startTime = Date.now();

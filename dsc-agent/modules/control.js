@@ -25,8 +25,10 @@ function shouldTakeScreenshot({ now, lastAt, p, consentAccepted, idleSec, inHour
   return !lastAt || now - lastAt >= p.screenshot_interval_min * 60 * 1000;
 }
 
-function create({ apiClient, getToken, getUserId, agentId, notify, syncNow, openUrl, consentUrl, logger = console }) {
+function create({ apiClient, getToken, getUserId, agentId, notify, syncNow, openUrl, consentUrl, logger = console,
+  clock = { set: setInterval, clear: clearInterval } }) {
   let timers = [];
+  let asking = null;
   let lastShotAt = 0;
   let consentPromptedAt = 0;
   const own = { busy: false };
@@ -136,14 +138,19 @@ function create({ apiClient, getToken, getUserId, agentId, notify, syncNow, open
     stop();
     timers = [
       setInterval(refreshPolicy, POLICY_EVERY_MS),
-      setInterval(pollCommands, COMMANDS_EVERY_MS),
       setInterval(screenshotTick, SHOT_CHECK_EVERY_MS),
     ];
     timers.forEach((t) => t.unref && t.unref());
+    asking = clock.set(pollCommands, COMMANDS_EVERY_MS);
+    if (asking && asking.unref) asking.unref();
     refreshPolicy();
   }
 
-  function stop() { timers.forEach(clearInterval); timers = []; }
+  function stop() {
+    timers.forEach(clearInterval); timers = [];
+    if (asking) clock.clear(asking);
+    asking = null;
+  }
 
   return { start, stop, refreshPolicy, pollCommands, runCommand, takeScreenshot, acceptConsent, withdrawConsent };
 }

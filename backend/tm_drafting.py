@@ -24,6 +24,7 @@ from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.trademark_portfolio import _clean, _need_view
 from backend.groq_models import text_model, tuning
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/trademark-sphere/drafting", tags=["Trademark Drafting"])
@@ -286,6 +287,6 @@ def make_docx(title: str, body: str) -> bytes:
 async def export_docx(body: ExportIn, user: User = Depends(get_current_user)):
     _need_view(user)
     name = re.sub(r"[^A-Za-z0-9 ._-]+", "", body.title).strip() or "Draft"
-    return StreamingResponse(io.BytesIO(make_docx(body.title, body.body)),
+    return StreamingResponse(io.BytesIO((await aside(make_docx, body.title, body.body))),
                              media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                              headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})

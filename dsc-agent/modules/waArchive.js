@@ -84,11 +84,13 @@ function forget(dir, jid) {
   try { fs.unlinkSync(fileFor(dir, jid)); } catch { /* nothing kept */ }
 }
 
-function create({ apiClient, getToken, agentId, logger = console, dir = chatsFolder() }) {
+function create({ apiClient, getToken, agentId, logger = console, dir = chatsFolder(),
+  clock = { set: setInterval, clear: clearInterval } }) {
   let notOfficeUntil = 0;
   let asking = false;
   let moving = false;
   const timers = [];
+  let watching = null;
   const q = `agent_id=${encodeURIComponent(agentId)}`;
   const office = (res) => {
     if (res && res.success) return true;
@@ -142,12 +144,15 @@ function create({ apiClient, getToken, agentId, logger = console, dir = chatsFol
 
   function start() {
     if (timers.length) return api;               // already running (signing in again starts nothing twice)
-    timers.push(setInterval(answerAsks, ASK_EVERY_MS));
+    watching = clock.set(answerAsks, ASK_EVERY_MS);
     timers.push(setTimeout(moveOld, 2 * 60 * 1000));
     timers.push(setInterval(moveOld, MOVE_EVERY_MS));
     return api;
   }
-  function stop() { for (const t of timers) { clearInterval(t); clearTimeout(t); } }
+  function stop() {
+    for (const t of timers) { clearInterval(t); clearTimeout(t); }
+    if (watching) clock.clear(watching);
+  }
 
   const api = { start, stop, answerAsks, moveOld };
   return api;

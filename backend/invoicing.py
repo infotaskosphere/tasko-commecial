@@ -57,6 +57,7 @@ from backend.google_drive_service import (
 
 from backend.lazy_modules import fpdf as _fpdf  # loads fpdf2 (and numpy) on first PDF
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 try:
     import openpyxl
@@ -2017,7 +2018,7 @@ async def parse_backup_file(
         elif parser_type == "xml":
             result = _parse_tally_xml(tmp_path)
         elif parser_type == "excel":
-            result = _parse_excel_file(tmp_path, filename)
+            result = (await aside(_parse_excel_file, tmp_path, filename))
         elif parser_type == "json":
             result = _parse_json_file(tmp_path)
         else:
@@ -4136,7 +4137,7 @@ async def export_purchase_invoices(body: PurchaseExportRequest, current_user: Us
     base = _safe_filename(f"{only}_{span}")
     if body.format == "xlsx":
         meta = {"title": f"Purchase Register - {only.replace('_', ' ')}", "subtitle": f"Invoice dates {span.replace('_', ' ')}"}
-        data = _px.build_register_xlsx(docs, meta, options)
+        data = (await aside(_px.build_register_xlsx, docs, meta, options))
         media, fname = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", f"Purchase_Register_{base}.xlsx"
     elif body.format == "csv":
         data = _px.build_register_csv(docs)
@@ -4198,7 +4199,7 @@ async def upload_gstr2b_purchases(
     from backend.gst_reconciliation import _parse_portal, _itc_eligibility, _normalise_date as _gst_normalise_date
 
     try:
-        portal_df = _parse_portal(contents, filename)
+        portal_df = (await aside(_parse_portal, contents, filename))
     except HTTPException:
         raise
     except Exception as e:

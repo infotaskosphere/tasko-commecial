@@ -17,6 +17,7 @@ from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.tm_clients import client_of, stage_of
 from backend.trademark_portfolio import _calendar_events, _need_view
+from backend.request_speed import aside
 
 logger = logging.getLogger("tm_share")
 router = APIRouter(prefix="/api/trademark-sphere/share", tags=["Trademark Share"])
@@ -189,7 +190,7 @@ def _file_name(s: Dict[str, Any]) -> str:
 async def download(tm_id: str, user: User = Depends(get_current_user)):
     _need_view(user)
     s = await mark_status(tm_id)
-    data = status_pdf(s, await firm_profile(user))
+    data = (await aside(status_pdf, s, await firm_profile(user)))
     return StreamingResponse(io.BytesIO(data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{_file_name(s)}"'})
 
 
@@ -212,7 +213,7 @@ async def send_whatsapp(tm_id: str, body: WhatsAppShare, user: User = Depends(ge
     firm = await firm_profile(user)
     from backend.whatsapp_integration import WASendMediaRequest, send_media
     res = await send_media(WASendMediaRequest(
-        to=to, caption=body.message.strip() or default_message(s, firm["name"]), base64=base64.b64encode(status_pdf(s, firm)).decode(),
+        to=to, caption=body.message.strip() or default_message(s, firm["name"]), base64=base64.b64encode((await aside(status_pdf, s, firm))).decode(),
         mime_type="application/pdf", filename=_file_name(s), message_type="trademark", context_id=tm_id, session_id=state["session_id"]), user)
     await db.trademark_sphere.update_one({"id": tm_id}, {"$set": {"last_shared_at": datetime.now(IST).isoformat(), "last_shared_to": to}})
     return {"ok": True, "to": to, "filename": res.get("filename")}

@@ -23,6 +23,7 @@ import re
 from backend.server import MCA_API_KEY, api_router, logger  # created in backend/server.py before route modules load
 from backend.upload_limits import read_upload
 from backend.cert_readers import _parse_gst_reg06_pdf, _parse_udyam_pdf, _pdf_page_texts
+from backend.request_speed import aside
 
 
 @api_router.get("/clients/check-gstin")
@@ -363,7 +364,7 @@ async def parse_itr_computation_pdf(
         raise HTTPException(status_code=400, detail="PDF too large — max 20 MB.")
 
     try:
-        result = _parse_itr_computation_pdf(content)
+        result = (await aside(_parse_itr_computation_pdf, content))
     except Exception as e:
         logger.error(f"parse_itr_computation_pdf error: {e}", exc_info=True)
         raise HTTPException(
@@ -1685,7 +1686,7 @@ async def parse_multi_documents(
         if ext == "pdf":
             # Text of the first pages; a PDF of pictures (scanned / printed as an image) is read with OCR.
             try:
-                pdf_pages = _pdf_page_texts(raw_content)
+                pdf_pages = (await aside(_pdf_page_texts, raw_content))
             except Exception:
                 pdf_pages = []
             fp_text = pdf_pages[0] if pdf_pages else ""
@@ -1735,13 +1736,13 @@ async def parse_multi_documents(
                     logger.warning(f"Udyam parse failed: {e}")
             elif is_gst and not gst_data:
                 try:
-                    gst_data = _parse_gst_reg06_pdf(raw_content)
+                    gst_data = (await aside(_parse_gst_reg06_pdf, raw_content))
                     doc_types_found.append("GST Certificate")
                 except Exception as e:
                     logger.warning(f"GST parse failed: {e}")
             elif is_mca and not mca_data:
                 try:
-                    mca_data = _parse_mca_pdf(raw_content)
+                    mca_data = (await aside(_parse_mca_pdf, raw_content))
                     doc_types_found.append("MCA Master Data")
                 except Exception as e:
                     logger.warning(f"MCA PDF parse failed: {e}")

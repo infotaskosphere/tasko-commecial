@@ -95,7 +95,8 @@ function savedRows(dir) {
       name: path.basename(r.path), size: r.size || 0 }));
 }
 
-function create({ apiClient, getToken, agentId, logger = console, dir = docmaticFolder() }) {
+function create({ apiClient, getToken, agentId, logger = console, dir = docmaticFolder(),
+  clock = { set: setInterval, clear: clearInterval } }) {
   let notOursUntil = 0;
   let busy = false;
   let timer = null;
@@ -154,10 +155,10 @@ function create({ apiClient, getToken, agentId, logger = console, dir = docmatic
   }
 
   function start() {
-    if (!timer) timer = setInterval(round, EVERY_MS);
+    if (!timer) timer = clock.set(round, EVERY_MS);
     return api;
   }
-  function stop() { if (timer) clearInterval(timer); timer = null; }
+  function stop() { if (timer) clock.clear(timer); timer = null; }
 
   const api = { start, stop, round };
   return api;

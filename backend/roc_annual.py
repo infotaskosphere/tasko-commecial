@@ -20,6 +20,7 @@ from backend.live_collection import LiveCollection
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger("roc_annual")
 router = APIRouter(prefix="/roc-sphere", tags=["roc-sphere"])
@@ -214,9 +215,9 @@ async def analyze(company_id: str, financials: Optional[UploadFile] = File(None)
     if not (fin_raw or board_raw or aud_raw):
         raise HTTPException(400, "Upload at least one file: the financial statements (Excel), the board report or the auditor's report (Word).")
     try:
-        figures = read_financials(fin_raw) if fin_raw else {}
-        board_txt = read_docx_text(board_raw) if board_raw else ""
-        aud_txt = read_docx_text(aud_raw) if aud_raw else ""
+        figures = (await aside(read_financials, fin_raw)) if fin_raw else {}
+        board_txt = (await aside(read_docx_text, board_raw)) if board_raw else ""
+        aud_txt = (await aside(read_docx_text, aud_raw)) if aud_raw else ""
     except Exception:
         logger.warning("annual analysis read failed", exc_info=True)
         raise HTTPException(400, "One of the files could not be read. Save it again as .xlsx or .docx and retry.")
@@ -294,7 +295,7 @@ async def datasheet(company_id: str, current_user: User = Depends(VIEW)):
     company = await _company(company_id)
     if not company.get("annual_analysis"):
         raise HTTPException(400, "Run the analysis first.")
-    return StreamingResponse(io.BytesIO(datasheet_xlsx(company)), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    return StreamingResponse(io.BytesIO((await aside(datasheet_xlsx, company))), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": 'attachment; filename="AOC-4-MGT-7-data-sheet.xlsx"'})
 
 
@@ -396,6 +397,6 @@ def board_report_docx(company: Dict[str, Any], a: Dict[str, Any]) -> bytes:
 @router.get("/companies/{company_id}/annual/board-report")
 async def board_report_draft(company_id: str, current_user: User = Depends(VIEW)):
     company = await _company(company_id)
-    return StreamingResponse(io.BytesIO(board_report_docx(company, company.get("annual_analysis") or {})),
+    return StreamingResponse(io.BytesIO((await aside(board_report_docx, company, company.get("annual_analysis") or {}))),
                              media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                              headers={"Content-Disposition": 'attachment; filename="Board-Report-draft.docx"'})

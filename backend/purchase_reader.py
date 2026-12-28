@@ -43,6 +43,7 @@ from bisect import bisect_left, bisect_right
 from datetime import date, datetime
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 
@@ -1595,7 +1596,7 @@ async def read_purchase_invoice(contents: bytes, filename: str, known_parties: O
     text = ""
     full_text = ""
     if ext == "pdf":
-        text, pages_n = extract_pdf_text(contents)
+        text, pages_n = (await aside(extract_pdf_text, contents))
     elif ext in ("txt", "csv"):
         text = contents.decode("utf-8", errors="replace")
 

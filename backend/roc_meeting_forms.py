@@ -19,6 +19,7 @@ from backend import roc_sphere as rs
 from backend.dependencies import check_module_permission
 from backend.models import User
 from backend.roc_errors import ExplainedRoute
+from backend.request_speed import aside
 
 router = APIRouter(prefix="/roc-sphere/meeting-forms", tags=["ROC meeting forms"], route_class=ExplainedRoute)
 VIEW = check_module_permission("roc_sphere", "view")
@@ -310,7 +311,7 @@ async def make(company_id: str, kind: str, req: FormRequest, current_user: User 
         raise HTTPException(404, "Company not found")
     if rs._is_llp(company) and not FORMS[kind][2]:
         raise HTTPException(400, "That format is for a company, not an LLP")
-    content = build(kind, company, req)
+    content = (await aside(build, kind, company, req))
     if preview:
         return rs._preview(content)
     fname = f"{FORMS[kind][1]}_{rs._safe(company.get('company_name'))}.docx"

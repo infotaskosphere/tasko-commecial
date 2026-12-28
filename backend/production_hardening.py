@@ -20,6 +20,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from backend import auth_cache as _auth_cache
 from backend import dependencies as _dependencies
 from backend import commercial_module_guard as _guard
 from backend.platform_owner import is_platform_owner
@@ -172,6 +173,7 @@ def _user_is_active(document: dict[str, Any]) -> bool:
     return status_value not in {"inactive", "disabled", "offboarded", "suspended", "terminated"}
 
 
+@_auth_cache.sign_in_reads
 async def _active_user_base(credentials):
     user = await _ORIGINAL_BASE_GET_CURRENT_USER(credentials)
     if is_platform_owner(user):
@@ -212,70 +214,71 @@ async def get_current_user_hardened(
     credentials=Depends(_dependencies.security),
 ):
     """Resolve the existing commercial identity, then enforce request scope."""
-    # The commercial compatibility dependency accepts Request first and
-    # credentials second. Pass both explicitly; omitting Request causes the
-    # dependency wrapper to receive HTTPBearer credentials as a Request and
-    # fail every protected dashboard request with HTTP 500.
-    # Resolve through the already-installed compatibility chain. The chain
-    # accepts Request first and credentials second all the way down.
-    user = await _PRE_HARDENED_GET_CURRENT_USER(request, credentials)
-    if is_platform_owner(user):
-        request.state.platform_owner = True
-        request.state.company_id = None
+    with _auth_cache.signing_in():
+        # The commercial compatibility dependency accepts Request first and
+        # credentials second. Pass both explicitly; omitting Request causes the
+        # dependency wrapper to receive HTTPBearer credentials as a Request and
+        # fail every protected dashboard request with HTTP 500.
+        # Resolve through the already-installed compatibility chain. The chain
+        # accepts Request first and credentials second all the way down.
+        user = await _PRE_HARDENED_GET_CURRENT_USER(request, credentials)
+        if is_platform_owner(user):
+            request.state.platform_owner = True
+            request.state.company_id = None
+            request.state.commercial_customer_id = getattr(user, "commercial_customer_id", None)
+            return user
+
+        company_id = str(getattr(user, "company_id", "") or "").strip()
+        if not company_id:
+            raise HTTPException(status_code=403, detail="Authenticated user is not associated with a company")
+
+        request.state.platform_owner = False
+        request.state.company_id = company_id
         request.state.commercial_customer_id = getattr(user, "commercial_customer_id", None)
+
+        # A licensee may select any legal company verified as belonging to that
+        # same licensee. This is not an arbitrary company_id bypass: the allow-list
+        # is populated by authentication from Master Data, never from request data.
+        allowed_company_ids = _authorized_company_ids(company_id)
+        request.state.allowed_company_ids = tuple(sorted(allowed_company_ids))
+
+        for key, value in request.query_params.multi_items():
+            if key == "company_id" or key.endswith("_company_id"):
+                requested = str(value or "").strip()
+                if requested and not _is_authorized_company_id(requested, allowed_company_ids):
+                    _hardening_logger.warning(
+                        "403 cross-company %s %s | user=%s authenticated_company_id=%s requested_%s=%s allowed_count=%d",
+                        request.method, request.url.path, getattr(user, "email", None),
+                        company_id, key, requested, len(allowed_company_ids),
+                    )
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            "Cross-company access is not permitted: the selected company is not in your licensed workspace's "
+                            "authorized Master Data company list. Select one of your own "
+                            "companies from the company selector."
+                        ),
+                    )
+
+        # Apply the same allow-list to JSON bodies. Starlette caches request.json(),
+        # so the downstream FastAPI/Pydantic parser can still consume the body.
+        content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if content_type == "application/json":
+            try:
+                payload = await request.json()
+            except Exception:
+                payload = None
+            for requested in _find_company_ids(payload):
+                if requested and not _is_authorized_company_id(requested, allowed_company_ids):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            "Cross-company access is not permitted: the selected company is not in your licensed workspace's "
+                            "authorized Master Data company list."
+                        ),
+                    )
+
         return user
-
-    company_id = str(getattr(user, "company_id", "") or "").strip()
-    if not company_id:
-        raise HTTPException(status_code=403, detail="Authenticated user is not associated with a company")
-
-    request.state.platform_owner = False
-    request.state.company_id = company_id
-    request.state.commercial_customer_id = getattr(user, "commercial_customer_id", None)
-
-    # A licensee may select any legal company verified as belonging to that
-    # same licensee. This is not an arbitrary company_id bypass: the allow-list
-    # is populated by authentication from Master Data, never from request data.
-    allowed_company_ids = _authorized_company_ids(company_id)
-    request.state.allowed_company_ids = tuple(sorted(allowed_company_ids))
-
-    for key, value in request.query_params.multi_items():
-        if key == "company_id" or key.endswith("_company_id"):
-            requested = str(value or "").strip()
-            if requested and not _is_authorized_company_id(requested, allowed_company_ids):
-                _hardening_logger.warning(
-                    "403 cross-company %s %s | user=%s authenticated_company_id=%s requested_%s=%s allowed_count=%d",
-                    request.method, request.url.path, getattr(user, "email", None),
-                    company_id, key, requested, len(allowed_company_ids),
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "Cross-company access is not permitted: the selected company is not in your licensed workspace's "
-                        "authorized Master Data company list. Select one of your own "
-                        "companies from the company selector."
-                    ),
-                )
-
-    # Apply the same allow-list to JSON bodies. Starlette caches request.json(),
-    # so the downstream FastAPI/Pydantic parser can still consume the body.
-    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-    if content_type == "application/json":
-        try:
-            payload = await request.json()
-        except Exception:
-            payload = None
-        for requested in _find_company_ids(payload):
-            if requested and not _is_authorized_company_id(requested, allowed_company_ids):
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "Cross-company access is not permitted: the selected company is not in your licensed workspace's "
-                        "authorized Master Data company list."
-                    ),
-                )
-
-    return user
 
 
 def _find_company_ids(value: Any):

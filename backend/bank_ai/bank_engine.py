@@ -20,6 +20,7 @@ from backend.bank_ai.cashflow_engine import CashflowEngine
 from backend.bank_ai.fraud_detector import FraudDetector
 from backend.bank_ai.bank_statistics import BankStatistics
 from backend.bank_ai.bank_storage import BankStorage
+from backend.request_speed import aside
 
 logger = logging.getLogger("bank_engine")
 
@@ -57,7 +58,7 @@ class BankIntelligenceEngine:
         if ext == "csv":
             transactions = BankStatementParser.parse_csv(file_bytes, bank_account_id)
         elif ext in ("xlsx", "xls"):
-            transactions = BankStatementParser.parse_excel(file_bytes, bank_account_id)
+            transactions = (await aside(BankStatementParser.parse_excel, file_bytes, bank_account_id))
         elif ext == "pdf":
             transactions = BankStatementParser.parse_pdf(file_bytes, bank_account_id)
         elif ext in ("png", "jpg", "jpeg"):

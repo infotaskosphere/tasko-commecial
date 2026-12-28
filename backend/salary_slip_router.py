@@ -65,6 +65,7 @@ from reportlab.platypus import (
 from backend.dependencies import db, get_current_user, check_module_permission
 from backend.models import User
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger("salary_slip")
 router = APIRouter(prefix="/api/compliance/salary-slips", tags=["Salary Slips"])
@@ -632,7 +633,7 @@ async def download_employee_import_template(
 ):
     # Registered ahead of GET /employees/{employee_id} — otherwise FastAPI
     # would match "import-template" as an employee_id path param.
-    xlsx_bytes = _build_import_template_bytes()
+    xlsx_bytes = (await aside(_build_import_template_bytes))
     return StreamingResponse(
         BytesIO(xlsx_bytes),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -725,7 +726,7 @@ async def preview_employee_import(
     await _resolve_company(company_key)  # 404s early if the company_key is bad
 
     contents = await read_upload(file, refuse=True)
-    df = _read_employee_file(contents, file.filename or "upload.xlsx")
+    df = (await aside(_read_employee_file, contents, file.filename or "upload.xlsx"))
     if df.empty:
         raise HTTPException(400, "The file has no data rows")
 
@@ -796,7 +797,7 @@ async def import_employees(
     company = await _resolve_company(company_key)
 
     contents = await read_upload(file, refuse=True)
-    df = _read_employee_file(contents, file.filename or "upload.xlsx")
+    df = (await aside(_read_employee_file, contents, file.filename or "upload.xlsx"))
     if df.empty:
         raise HTTPException(400, "The file has no data rows")
 
@@ -1506,7 +1507,7 @@ async def download_slip_pdf(
     slip = await db.salary_slips.find_one({"id": slip_id}, {"_id": 0})
     if not slip:
         raise HTTPException(404, "Salary slip not found")
-    pdf_bytes = build_slip_pdf(slip)
+    pdf_bytes = (await aside(build_slip_pdf, slip))
     filename = _safe_filename(slip.get("employee_name", "payslip"), slip.get("period_label", "")) + ".pdf"
     await document_log.record(current_user, "Salary Slips", slip.get("company_name", ""),
                               [f"Salary slip {slip.get('employee_name', '')} {slip.get('period_label', '')}"], "PDF")
@@ -1535,7 +1536,7 @@ async def download_bulk_pdf(
     order = {sid: i for i, sid in enumerate(body.slip_ids)}
     slips.sort(key=lambda s: order.get(s["id"], 0))
 
-    pdf_bytes = build_combined_slip_pdf(slips)
+    pdf_bytes = (await aside(build_combined_slip_pdf, slips))
     label = slips[0].get("period_label", "payslips")
     await document_log.record(current_user, "Salary Slips", slips[0].get("company_name", ""),
                               [f"Salary slip {s.get('employee_name', '')} {s.get('period_label', '')}" for s in slips], "PDF")

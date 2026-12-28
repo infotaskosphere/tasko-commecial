@@ -29,6 +29,7 @@ from . import exports as X
 from . import parsers as P
 from . import tables as T
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gst-annual", tags=["GST Sphere — GSTR-9 / 9C"])
@@ -690,8 +691,8 @@ async def export(rid: str, what: str, force: bool = False, current_user: User = 
         return _download(json.dumps(payload, indent=1).encode(), f"{'GSTR9' if what == 'gstr9.json' else 'GSTR9C'}_{base}.json", "application/json")
     if what == "working-papers.xlsx":
         audit = await db.gst_annual_audit.find({"return_id": rid}, {"_id": 0}).sort("at", 1).to_list(5000)
-        data = X.working_papers({**ret, "aggregate_turnover": c["turnover"]}, c["g9"], c["g9c"], c["rec_out"], c["rec_in"], c["cls"],
-                                c["r37"], c["r4243"], c["hsn"], c["hsn_val"], c["risk"], ret.get("reasons") or {}, audit, c["validation"])
+        data = (await aside(X.working_papers, {**ret, "aggregate_turnover": c["turnover"]}, c["g9"], c["g9c"], c["rec_out"], c["rec_in"], c["cls"],
+                                c["r37"], c["r4243"], c["hsn"], c["hsn_val"], c["risk"], ret.get("reasons") or {}, audit, c["validation"]))
         await _audit(rid, current_user, "export", detail=what)
         return _download(data, f"GSTR9_9C_Working_Papers_{base}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     raise HTTPException(404, "Unknown export.")

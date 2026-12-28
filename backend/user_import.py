@@ -19,6 +19,7 @@ import secrets
 import string
 from datetime import date, datetime, time, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from backend.request_speed import aside
 
 MAX_ROWS = 1000
 MAX_BYTES = 5 * 1024 * 1024
@@ -512,7 +513,7 @@ async def run_import(filename: str, content: bytes, ad: Adapter, dry_run: bool =
         "unchanged": sum(1 for r in results if r["action"] == "unchanged"),
         "failed": sum(1 for r in results if r["result"] == "failed" or (r["action"] == "error")),
     }
-    out["result_file"] = base64.b64encode(results_workbook(results)).decode()
+    out["result_file"] = base64.b64encode((await aside(results_workbook, results))).decode()
     return out
 
 

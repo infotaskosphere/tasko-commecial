@@ -81,11 +81,13 @@ function byCompany(rows) {
   return [...companies.values()].slice(0, MAX_COMPANIES);
 }
 
-function create({ apiClient, getToken, agentId, logger = console, dir = historyFolder() }) {
+function create({ apiClient, getToken, agentId, logger = console, dir = historyFolder(),
+  clock = { set: setInterval, clear: clearInterval } }) {
   let notOursUntil = 0;
   let asking = false;
   let copying = null;
   const timers = [];
+  let watching = null;
   const q = `agent_id=${encodeURIComponent(agentId)}`;
   const ours = (res) => {
     if (res && res.success) return true;
@@ -137,12 +139,16 @@ function create({ apiClient, getToken, agentId, logger = console, dir = historyF
 
   function start() {
     if (timers.length) return api;                       // already running
-    timers.push(setInterval(answerAsks, ASK_EVERY_MS));
+    watching = clock.set(answerAsks, ASK_EVERY_MS);
     timers.push(setTimeout(copyNew, 60 * 1000));
     timers.push(setInterval(copyNew, COPY_EVERY_MS));
     return api;
   }
-  function stop() { for (const t of timers) { clearInterval(t); clearTimeout(t); } timers.length = 0; }
+  function stop() {
+    for (const t of timers) { clearInterval(t); clearTimeout(t); }
+    timers.length = 0;
+    if (watching) clock.clear(watching);
+  }
 
   const api = { start, stop, answerAsks, copyNew };
   return api;

@@ -298,6 +298,7 @@ async def security_headers(request: Request, call_next):
 app.add_middleware(
     GZipMiddleware,
     minimum_size=1000,
+    compresslevel=5,   # nearly the same size as the default 9, for much less work
 )
 
 
@@ -886,6 +887,9 @@ async def _startup_licensing_indexes():
 app.on_event("startup")(_startup_licensing_indexes)
 from backend import db_timing  # noqa: E402
 app.on_event("startup")(db_timing.watch_stalls)
+from backend import request_speed  # noqa: E402  (heavy work aside, quicker routing, shorter memory clean-ups)
+request_speed.install()
+app.on_event("startup")(request_speed.settle_later)
 app.add_middleware(db_timing.SlowRequestLog)
 
 # ═══════════════════════════════════════════════════════════════════════════════

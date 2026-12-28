@@ -32,6 +32,7 @@ from backend.account_classification import classify, classify_account
 from backend.modules.finix_ai.accounting.models_accounting import AccountCreate, JournalLine, JournalEntryCreate
 
 from backend.models import User
+from backend.request_speed import aside
 
 router = APIRouter(tags=["Accounting"])
 
@@ -2009,7 +2010,7 @@ async def export_party_ledger_xlsx(
         ws.column_dimensions[get_column_letter(i)].width = w
 
     buf = BytesIO()
-    wb.save(buf)
+    (await aside(wb.save, buf))
     buf.seek(0)
     fname = f"{_safe_filename_part(data['company_name'])}_Party_Ledger_{_safe_filename_part(party_name)}_{date_from or 'all'}_to_{date_to or 'all'}.xlsx"
     return StreamingResponse(

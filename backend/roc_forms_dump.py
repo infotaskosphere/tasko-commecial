@@ -36,6 +36,7 @@ from backend.docx_layout import a4
 from backend.live_collection import LiveCollection
 from backend.dependencies import db, check_module_permission, get_current_user
 from backend.models import User
+from backend.request_speed import aside
 
 logger = logging.getLogger("roc_forms_dump")
 
@@ -1518,7 +1519,7 @@ async def _rebuild(company_id, prepared_by):
             existing.append(transfer)
 
     summary = _summary_sections(company, filings, events)
-    summary_doc = _build_summary_doc(company, summary, prepared_by)
+    summary_doc = (await aside(_build_summary_doc, company, summary, prepared_by))
     now = _now()
 
     # Replace the generated Company Summary document, retaining other vault docs.
@@ -1598,7 +1599,7 @@ async def _process_one_roc_dump_file(
 
     lower_filename = str(filename or "").lower()
     if classification == "annual_return" and lower_filename.endswith((".xls", ".xlsx", ".xlsm")):
-        shareholders = _extract_shareholders_from_workbook(filename, raw)
+        shareholders = (await aside(_extract_shareholders_from_workbook, filename, raw))
         if shareholders:
             extracted["shareholders"] = shareholders
     if classification == "share_transfer":

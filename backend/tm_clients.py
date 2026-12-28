@@ -19,6 +19,7 @@ from pydantic import BaseModel, EmailStr, Field
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.trademark_portfolio import OWN, _calendar_events, _iso, _need_view
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/trademark-sphere/clients", tags=["Trademark Clients"])
@@ -138,7 +139,7 @@ async def report(client: str = Query(..., max_length=160), user: User = Depends(
     if not rows:
         raise HTTPException(404, "Client not found.")
     safe = re.sub(r"[^A-Za-z0-9 ._-]+", "", client).strip() or "Client"
-    return StreamingResponse(io.BytesIO(status_pdf(rows[0])), media_type="application/pdf",
+    return StreamingResponse(io.BytesIO((await aside(status_pdf, rows[0]))), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="Status-{safe}.pdf"'})
 
 

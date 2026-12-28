@@ -116,9 +116,12 @@ function notify(title, text) {
   if (process.platform !== 'win32') platform.notifyDesktop(title, text);
 }
 
+// The repeating checks below share one clock and one request (modules/inbox.js).
+const inbox = require('./modules/inbox').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
 // Admin rules, consent, screenshots and remote commands (lock / sync now).
 const control = controlModule.create({
-  apiClient,
+  apiClient: inbox.api,
+  clock: inbox.clock,
   getToken: () => authToken,
   getUserId: () => authUserId,
   agentId: AGENT_ID,
@@ -129,12 +132,12 @@ const control = controlModule.create({
 });
 
 // Documents Depot: send client files from a folder on this computer (chosen here, never by the server).
-const depotShare = depotShareModule.create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+const depotShare = depotShareModule.create({ apiClient: inbox.api, clock: inbox.clock, getToken: () => authToken, agentId: AGENT_ID });
 // WhatsApp chat history older than 30 days, kept on the office computer (Documents\OneNexa WhatsApp Chats).
-const waArchive = require('./modules/waArchive').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+const waArchive = require('./modules/waArchive').create({ apiClient: inbox.api, clock: inbox.clock, getToken: () => authToken, agentId: AGENT_ID });
 // History of ROC documents made, kept on the super admin's computer (Documents\OneNexa Document History).
-const docHistory = require('./modules/docHistory').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
-const docmatic = require('./modules/docmatic').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+const docHistory = require('./modules/docHistory').create({ apiClient: inbox.api, clock: inbox.clock, getToken: () => authToken, agentId: AGENT_ID });
+const docmatic = require('./modules/docmatic').create({ apiClient: inbox.api, clock: inbox.clock, getToken: () => authToken, agentId: AGENT_ID });
 // Nightly backup, saved on the super admin's computer (Documents\OneNexa Backups).
 const nightlyBackup = require('./modules/nightlyBackup').create({ apiClient, getToken: () => authToken, getUserId: () => authUserId, agentId: AGENT_ID });
 
@@ -231,7 +234,7 @@ function applyAuth(token, userId, source) {
   if (!monitoringStarted) {
     monitoringStarted = true;
     try {
-      healthMonitor.start(AGENT_ID, os.hostname(), AGENT_VERSION, getToken, () => authUserId, 30000);
+      healthMonitor.start(AGENT_ID, os.hostname(), AGENT_VERSION, getToken, () => authUserId, 60000);   // online = heard from in the last 2 minutes
     } catch (e) {
       console.warn('[agent] Health monitor could not start:', e.message);
     }

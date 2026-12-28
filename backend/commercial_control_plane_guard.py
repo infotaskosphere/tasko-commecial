@@ -8,6 +8,7 @@ URL/API access as well.
 
 from fastapi import Depends, HTTPException, Request
 
+from backend import auth_cache as _auth_cache
 from backend import dependencies as _dependencies
 from backend.platform_owner import is_platform_owner
 
@@ -42,24 +43,25 @@ async def get_current_user_with_control_plane_guard(
     login on another device replaces this one.
     (The session check used to be transplanted into this function's code
     object by security.session_manager.)"""
-    from backend.security.session_manager import (
-        SESSION_INVALIDATED_DETAIL, SESSION_REPLACED_DETAIL, _session_was_replaced, jwt_session_is_live,
-    )
+    with _auth_cache.signing_in():
+        from backend.security.session_manager import (
+            SESSION_INVALIDATED_DETAIL, SESSION_REPLACED_DETAIL, _session_was_replaced, jwt_session_is_live,
+        )
 
-    user = await _control_plane_checked_user(request, credentials)
-    if await _session_was_replaced(user, credentials.credentials):
-        raise HTTPException(
-            status_code=401,
-            detail=SESSION_REPLACED_DETAIL,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    if not await jwt_session_is_live(user, credentials.credentials):
-        raise HTTPException(
-            status_code=401,
-            detail=SESSION_INVALIDATED_DETAIL,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return user
+        user = await _control_plane_checked_user(request, credentials)
+        if await _session_was_replaced(user, credentials.credentials):
+            raise HTTPException(
+                status_code=401,
+                detail=SESSION_REPLACED_DETAIL,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not await jwt_session_is_live(user, credentials.credentials):
+            raise HTTPException(
+                status_code=401,
+                detail=SESSION_INVALIDATED_DETAIL,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return user
 
 
 async def _control_plane_checked_user(request: Request, credentials):

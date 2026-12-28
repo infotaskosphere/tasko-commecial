@@ -38,6 +38,7 @@ from backend.models import User
 from backend.platform_owner import is_platform_owner
 from backend.upload_limits import read_upload
 from backend.groq_models import TEXT_MODEL, tuning
+from backend.request_speed import aside
 
 logger   = logging.getLogger(__name__)
 router   = APIRouter(prefix="/gst-reconciliation", tags=["gst-reconciliation"])
@@ -483,7 +484,7 @@ async def extract_portal_metadata(
     """Extract period, taxpayer GSTIN, and trade name from a GSTR-2B Excel header.
     Used by the frontend to auto-populate the reconciliation form."""
     pb   = await read_upload(portal_file, refuse=True)
-    meta = _extract_portal_metadata(pb, portal_file.filename or "portal.xlsx")
+    meta = (await aside(_extract_portal_metadata, pb, portal_file.filename or "portal.xlsx"))
 
     # If we got a GSTIN but no name, try a live lookup
     if meta["taxpayer_gstin"] and not meta["trade_name"]:
@@ -934,11 +935,11 @@ async def reconcile_files(
         if len(data) > 20*1024*1024:
             raise HTTPException(400, f"File '{name}' exceeds 20 MB limit.")
     # Extract metadata from portal file header (period, taxpayer GSTIN, trade name)
-    portal_meta = _extract_portal_metadata(pb, portal_file.filename or "portal.xlsx")
+    portal_meta = (await aside(_extract_portal_metadata, pb, portal_file.filename or "portal.xlsx"))
     # Use auto-detected period if not supplied explicitly by caller
     effective_period = period or portal_meta.get("period") or ""
-    portal_df = _parse_portal(pb, portal_file.filename or "portal.xlsx")
-    books_df  = _parse_books( bb, books_file.filename  or "books.xls")
+    portal_df = (await aside(_parse_portal, pb, portal_file.filename or "portal.xlsx"))
+    books_df  = (await aside(_parse_books,  bb, books_file.filename  or "books.xls"))
     # Auto-fetch business names from GST portal for books rows missing trade_name
     try:
         books_df = await _enrich_books_with_names(books_df)

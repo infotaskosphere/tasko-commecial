@@ -50,6 +50,7 @@ from backend import dependencies as _deps
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Module data export"])
@@ -578,8 +579,8 @@ async def export_module(module_key: str, body: Optional[dict] = None, current_us
         for d in docs:
             if grouped.get(d.get("id")):
                 d[field] = grouped[d.get("id")]
-    content = build_workbook(module_key, docs, await _companies(), await _users(current_user),
-                             source=str(getattr(_deps, "DB_NAME", "") or ""))
+    content = (await aside(build_workbook, module_key, docs, await _companies(), await _users(current_user),
+                             source=str(getattr(_deps, "DB_NAME", "") or "")))
     name = f"{module['label'].replace(' & ', '_').replace(' ', '_')}_Full_Export_{datetime.now().strftime('%d-%b-%Y')}.xlsx"
     return StreamingResponse(io.BytesIO(content),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -827,7 +828,7 @@ def _refuse_export_only(key: str, module: dict) -> None:
 
 @router.post("/data-export/import/preview")
 async def preview_import(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
-    parsed = parse_workbook(await read_upload(file, refuse=True))
+    parsed = (await aside(parse_workbook, await read_upload(file, refuse=True)))
     module = _module(parsed["module"])
     _refuse_export_only(parsed["module"], module)
     _require(current_user, module, "create")
@@ -858,7 +859,7 @@ async def import_module(
     company_id: str = Form(""),
     current_user: User = Depends(get_current_user),
 ):
-    parsed = parse_workbook(await read_upload(file, refuse=True))
+    parsed = (await aside(parse_workbook, await read_upload(file, refuse=True)))
     module = _module(parsed["module"])
     _refuse_export_only(parsed["module"], module)
     _require(current_user, module, "create")

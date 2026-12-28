@@ -32,6 +32,7 @@ from backend.roc_parts import PARTS, need_part, part_of
 from backend.dependencies import check_module_permission, db
 from backend.models import User
 from backend.tm_doc_render import PageOptions, make_docx, make_pdf, parse_pages
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/roc-sphere/compliance", tags=["ROC annual compliance"], route_class=ExplainedRoute)
@@ -709,14 +710,14 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
                     folder = safe(p.folder, "").strip(". ")
                     stem = f"{folder + '/' if folder else ''}{i:02d} {safe(title, 'Document')}"
                     if files != "pdf":
-                        z.writestr(f"{stem}.docx", make_docx(parse_pages([p.html], MAX_DOCS), opt))
+                        z.writestr(f"{stem}.docx", (await aside(make_docx, parse_pages([p.html], MAX_DOCS), opt)))
                     if files != "word":
-                        z.writestr(f"{stem}.pdf", make_pdf(parse_pages([p.html], MAX_DOCS), opt, title or "Document"))
+                        z.writestr(f"{stem}.pdf", (await aside(make_pdf, parse_pages([p.html], MAX_DOCS), opt, title or "Document")))
             data = packed.getvalue()
         else:
             flow = parse_pages(pages, MAX_DOCS)
             title = f"{_clean(body.company or body.name)} - annual compliance"
-            data = make_pdf(flow, opt, title) if format == "pdf" else make_docx(flow, opt)
+            data = (await aside(make_pdf, flow, opt, title)) if format == "pdf" else (await aside(make_docx, flow, opt))
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:

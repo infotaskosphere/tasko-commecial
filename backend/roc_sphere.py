@@ -52,6 +52,7 @@ from backend.dependencies import db, get_current_user, check_module_permission
 from backend.docx_layout import a4, keep_rows_with_next, rows_whole, set_widths
 from backend.models import User
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 # Permission flags used here (see backend/models.py DEFAULT_ROLE_PERMISSIONS
 # and backend/dependencies.py MODULE_ACTION_MAP):
@@ -2613,7 +2614,7 @@ async def upload_master_data(
             errors.append(f"{filename}: skipped — empty file")
             continue
         try:
-            text = _extract_text_from_upload(filename, raw)
+            text = (await aside(_extract_text_from_upload, filename, raw))
         except Exception as e:  # a single corrupt/scanned PDF must not kill the batch
             logger.warning("roc_sphere upload-roc-form: failed to parse %s: %s", filename, e)
             errors.append(f"{filename}: could not be read — it may be scanned/image-only or password-protected")
@@ -5112,7 +5113,7 @@ async def generate_notice(company_id: str, req: MeetingNoticeRequest, current_us
     if not company:
         raise HTTPException(404, "Company not found")
     try:
-        content = build_notice_doc(company, req, _who(current_user))
+        content = (await aside(build_notice_doc, company, req, _who(current_user)))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     if preview:                     # shown on the screen only: nothing is saved or recorded
@@ -5147,7 +5148,7 @@ async def generate_minutes(company_id: str, req: MinutesRequest, current_user: U
                 raise HTTPException(404, "Selected meeting record not found")
             if source_record.get("meeting_type") != req.meeting_type:
                 raise HTTPException(400, "Selected meeting record type does not match the Minutes meeting type")
-        content = build_minutes_doc(company, req, _who(current_user), source_record=source_record)
+        content = (await aside(build_minutes_doc, company, req, _who(current_user), source_record=source_record))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     if preview:                     # shown on the screen only: nothing is saved or recorded
@@ -5165,7 +5166,7 @@ async def generate_shareholders(company_id: str, current_user: User = Depends(VI
     if not company:
         raise HTTPException(404, "Company not found")
     try:
-        content = build_shareholders_doc(company, _who(current_user))
+        content = (await aside(build_shareholders_doc, company, _who(current_user)))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     fname = f"Shareholders_{_safe(company.get('company_name'))}.docx"
@@ -5179,7 +5180,7 @@ async def generate_share_transfer_register(company_id: str, current_user: User =
     if not company:
         raise HTTPException(404, "Company not found")
     try:
-        content = build_share_transfer_register_doc(company, _who(current_user))
+        content = (await aside(build_share_transfer_register_doc, company, _who(current_user)))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     fname = f"Share_Transfer_Register_{_safe(company.get('company_name'))}.docx"
@@ -5193,7 +5194,7 @@ async def generate_sh4(company_id: str, req: ShareTransferRequest, current_user:
     if not company:
         raise HTTPException(404, "Company not found")
     try:
-        content = build_sh4_doc(company, req, _who(current_user))
+        content = (await aside(build_sh4_doc, company, req, _who(current_user)))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     fname = f"SH-4_{_safe(req.transferor_name)}_to_{_safe(req.transferee_name)}_{_safe(req.transfer_date or datetime.now().date().isoformat())}.docx"
@@ -5207,7 +5208,7 @@ async def generate_share_certificate(company_id: str, req: ShareCertificateReque
     if not company:
         raise HTTPException(404, "Company not found")
     try:
-        content = build_share_certificate_doc(company, req, _who(current_user))
+        content = (await aside(build_share_certificate_doc, company, req, _who(current_user)))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     fname = f"Share_Certificate_{_safe(req.certificate_no)}_{_safe(req.holder_name)}.docx"
@@ -5222,7 +5223,7 @@ async def generate_checklist_doc(company_id: str, current_user: User = Depends(V
         raise HTTPException(404, "Company not found")
     checklist = build_compliance_checklist(company)
     try:
-        content = build_checklist_doc(company, checklist, _who(current_user))
+        content = (await aside(build_checklist_doc, company, checklist, _who(current_user)))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     fname = f"Compliance_Checklist_{_safe(company.get('company_name'))}.docx"

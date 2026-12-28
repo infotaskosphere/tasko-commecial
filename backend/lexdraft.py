@@ -23,6 +23,7 @@ from backend.dependencies import get_current_user
 from backend.governance_core import get_user_permissions
 from backend.lexdraft_kit import BOX, PARTY_TYPES, Draft
 from backend.models import User
+from backend.request_speed import aside
 
 router = APIRouter(prefix="/lexdraft", tags=["LexDraft"])
 BLANK = "_" * 10
@@ -367,8 +368,8 @@ async def make_draft(key: str, req: DraftRequest, preview: bool = False,
     if not draft:
         raise HTTPException(404, "That draft is not in LexDraft.")
     if preview:                                             # shown on the screen only
-        return rs._preview(build(draft, req))
+        return rs._preview((await aside(build, draft, req)))
     await _allowed("export")(current_user)
     first = next((req.parties[k].name for k, _ in draft.parties if k in req.parties and req.parties[k].name.strip()), "")
     name = "_".join(x for x in (rs._safe(draft.title), rs._safe(first) if first else "") if x)
-    return rs._docx_response(build(draft, req), f"{name[:110]}.docx")
+    return rs._docx_response((await aside(build, draft, req)), f"{name[:110]}.docx")

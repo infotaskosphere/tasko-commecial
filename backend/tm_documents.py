@@ -30,6 +30,7 @@ from backend.models import User
 from backend.tm_doc_render import PageOptions, fonts_substituted, make_docx, make_pdf, parse_pages
 from backend.governance_core import has_action_access, has_page_access
 from backend.trademark_portfolio import _need_view
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/trademark-sphere/documents", tags=["Trademark Documents"])
@@ -519,7 +520,7 @@ async def generate(body: GenerateIn, format: str = Query("docx", pattern="^(docx
             data = await asyncio.to_thread(_each_as_a_file, kept, opt)
         else:
             flow = parse_pages(pages)
-            data = make_pdf(flow, opt) if format == "pdf" else make_docx(flow, opt)
+            data = (await aside(make_pdf, flow, opt)) if format == "pdf" else (await aside(make_docx, flow, opt))
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:

@@ -43,6 +43,7 @@ from pydantic import BaseModel
 from backend.dependencies import db, get_current_user, get_team_user_ids, get_user_permissions, require_admin
 from backend.models import User
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Attendance Excel"])
@@ -947,12 +948,12 @@ async def export_attendance_excel(req: ExportRequest, current_user: User = Depen
         {"date": {"$gte": start.isoformat(), "$lte": end.isoformat()}}, {"_id": 0}).to_list(2000)
     summaries = await _summaries(sorted(user_docs, key=lambda u: (u.get("full_name") or "").lower()), start, end) \
         if req.include_summary else []
-    content = build_workbook(records, people, holidays, summaries, {
+    content = (await aside(build_workbook, records, people, holidays, summaries, {
         "exported_on": datetime.now(IST).strftime("%d-%b-%Y %I:%M %p IST"),
         "exported_by": getattr(current_user, "full_name", "") or getattr(current_user, "email", ""),
         "period": f"{start.strftime('%d-%b-%Y')} to {end.strftime('%d-%b-%Y')}",
         "employees": ", ".join(sorted((u.get("full_name") or u.get("email") or "") for u in people.values()))[:900],
-    })
+    }))
     who = (next(iter(people.values())).get("full_name") or "Employee").replace(" ", "_") if len(people) == 1 else "All_Employees"
     safe = re.sub(r"[^A-Za-z0-9_.-]", "", who) or "Attendance"
     fname = f"Attendance_{safe}_{start.isoformat()}_to_{end.isoformat()}.xlsx"
@@ -965,7 +966,7 @@ async def export_attendance_excel(req: ExportRequest, current_user: User = Depen
 @router.get("/attendance/import-template")
 async def attendance_import_template(current_user: User = Depends(require_admin())):
     return StreamingResponse(
-        io.BytesIO(template_workbook()),
+        io.BytesIO((await aside(template_workbook))),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Attendance_Import_Template.xlsx"'})
 

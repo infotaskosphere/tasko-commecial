@@ -36,6 +36,7 @@ from backend.dependencies import build_client_query, get_current_user
 from backend.models import User
 from backend.tally_groups import GROUPS
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 router = APIRouter(prefix="/databridge", tags=["Databridge"])
 
@@ -682,7 +683,7 @@ async def excel_import(body: ExcelImport, current_user: User = Depends(get_curre
 @router.get("/masters/template")
 async def masters_template(current_user: User = Depends(get_current_user)):
     require_use(current_user)
-    return Response(dx.masters_template(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    return Response((await aside(dx.masters_template)), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="Databridge ledgers and items template.xlsx"'})
 
 
@@ -949,7 +950,7 @@ async def export_run(req: ExportRequest, current_user: User = Depends(get_curren
         entry_ids, created_accounts = await post_vouchers(req.finix_company_id, p["vouchers"], p["plan"], batch_id, current_user)
         if req.with_register:
             files.append({"name": _file_name(client_name, p["fy"], f"{label} register", "xlsx"), "kind": "register",
-                          "bytes": dt.build_register_xlsx(p["vouchers"], {"client": client_name, "fy": p["fy"], "title": "Databridge register"})})
+                          "bytes": (await aside(dt.build_register_xlsx, p["vouchers"], {"client": client_name, "fy": p["fy"], "title": "Databridge register"}))})
     else:
         if req.fmt == "xml":
             if req.create_masters and (p["masters"]["ledgers"] or p["masters"]["items"]):
@@ -970,7 +971,7 @@ async def export_run(req: ExportRequest, current_user: User = Depends(get_curren
                 files.append({"name": _file_name(client_name, p["fy"], f"{label} {tag}", "xml"), "kind": "vouchers", "bytes": vx["xml"].encode("utf-8"), "count": vx["count"]})
         if req.fmt == "register" or req.with_register:
             files.append({"name": _file_name(client_name, p["fy"], f"{label} register", "xlsx"), "kind": "register",
-                          "bytes": dt.build_register_xlsx(p["vouchers"], {"client": client_name, "fy": p["fy"], "title": "Databridge register"})})
+                          "bytes": (await aside(dt.build_register_xlsx, p["vouchers"], {"client": client_name, "fy": p["fy"], "title": "Databridge register"}))})
 
     batch = {
         "id": batch_id, "client_id": req.client_id, "client_name": client_name, "fy": p["fy"], "source": req.source,

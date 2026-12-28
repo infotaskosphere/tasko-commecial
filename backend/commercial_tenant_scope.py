@@ -22,6 +22,7 @@ from typing import Any
 from bson import ObjectId
 from fastapi import Depends, HTTPException, status
 
+from backend import auth_cache as _auth_cache
 from backend import dependencies as _dependencies
 from backend.platform_owner import is_platform_owner, platform_owner_emails
 from backend.tenant_runtime import (
@@ -818,6 +819,7 @@ async def _apply_live_license_permissions(user: Any, customer_id: str | None):
 _original_get_current_user = _dependencies.get_current_user
 
 
+@_auth_cache.sign_in_reads
 async def get_current_user_with_customer_scope(
     credentials=Depends(_dependencies.security),
 ):
@@ -842,6 +844,7 @@ async def get_current_user_with_customer_scope(
     return await _apply_live_license_permissions(user, customer_id)
 
 
+@_auth_cache.sign_in_reads
 async def get_current_user_with_license_context(
     credentials=Depends(_dependencies.security),
 ):

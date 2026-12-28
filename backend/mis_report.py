@@ -52,6 +52,7 @@ from backend.mis_doc_readers import read_document, ParsedDocument
 from backend.mis_gst_parser import parse_gst_tables, gst_summary
 from backend.mis_exports import build_pdf_report, build_word_report, build_excel_workbook
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 
 logger = logging.getLogger(__name__)
@@ -1362,9 +1363,9 @@ async def export_mis_report(
     base = f"MIS_Report_{_safe_name(meta['client_name'])}_{_safe_name(period)}"
     try:
         if format == "pdf":
-            return _file_response(build_pdf_report(meta, sections), f"{base}.pdf", "application/pdf")
+            return _file_response((await aside(build_pdf_report, meta, sections)), f"{base}.pdf", "application/pdf")
         return _file_response(
-            build_word_report(meta, sections), f"{base}.docx",
+            (await aside(build_word_report, meta, sections)), f"{base}.docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     except ImportError as e:
         raise HTTPException(status_code=500, detail=f"Report generator not installed on the server: {e}")
@@ -1413,7 +1414,7 @@ async def export_mis_excel(
         sheets.append({"name": "GST Data", "columns": [_humanize(c) for c in gst_cols],
                        "rows": rows_of(gst, gst_cols), "money_columns": [5, 6, 7, 8, 9, 10]})
 
-    content = build_excel_workbook(meta, sheets)
+    content = (await aside(build_excel_workbook, meta, sheets))
     name = f"MIS_Data_{_safe_name(meta['client_name'])}_{_safe_name(period)}.xlsx"
     return _file_response(content, name,
                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -1455,7 +1456,7 @@ async def export_gst_excel(
         {"name": "Line Items", "columns": [_humanize(c) for c in detail_cols],
          "rows": [[t.get(c) for c in detail_cols] for t in gst], "money_columns": [5, 6, 7, 8, 9, 10]},
     ]
-    content = build_excel_workbook(meta, sheets)
+    content = (await aside(build_excel_workbook, meta, sheets))
     name = f"GST_Report_{_safe_name(meta['client_name'])}_{_safe_name(period)}.xlsx"
     return _file_response(content, name,
                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

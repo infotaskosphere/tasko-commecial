@@ -12,6 +12,7 @@ from backend.dependencies import db, get_current_user
 from backend.platform_owner import is_platform_owner
 from backend.ai.fingerprint import generate_document_fingerprint
 from backend.ai.ai_memory import save_ai_memory, find_memory_by_fingerprint, update_ai_memory
+from backend.request_speed import aside
 
 logger = logging.getLogger("ai_router")
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -120,7 +121,7 @@ async def process_ocr(contents: bytes, filename: str, document_id: str = None) -
     except Exception as exc:
         logger.error(f"process_ocr pipeline failed: {exc}", exc_info=True)
         # Fallback to basic text content extraction if everything fails
-        return get_document_text_content(contents, filename)
+        return (await aside(get_document_text_content, contents, filename))
 
 
 async def _orchestrate_gst(result: dict, current_user: Any, document_id: str) -> dict:

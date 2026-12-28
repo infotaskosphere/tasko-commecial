@@ -127,8 +127,9 @@ function mediaFolder() {
 }
 function safeMediaName(n) { return /^[\w.\-]{1,200}$/.test(String(n || '')) && !String(n).startsWith('.') ? String(n) : null; }
 
-function create({ apiClient, getToken, agentId, logger = console }) {
+function create({ apiClient, getToken, agentId, logger = console, clock = { set: setInterval, clear: clearInterval } }) {
   let timers = [];
+  let asking = null;
   let lastHash = null;
   let lastSentAt = 0;
   let busy = false;
@@ -310,15 +311,20 @@ function create({ apiClient, getToken, agentId, logger = console }) {
   function start() {
     stop();
     timers = [
-      setInterval(poll, POLL_EVERY_MS),
       setInterval(() => pushIndex().catch((e) => logger.warn('[depot-share] Could not send the file list:', e.message)), INDEX_CHECK_EVERY_MS),
     ];
     timers.forEach((t) => t.unref && t.unref());
+    asking = clock.set(poll, POLL_EVERY_MS);
+    if (asking && asking.unref) asking.unref();
     pushIndex(true).catch(() => {});
     poll();
   }
 
-  function stop() { timers.forEach(clearInterval); timers = []; }
+  function stop() {
+    timers.forEach(clearInterval); timers = [];
+    if (asking) clock.clear(asking);
+    asking = null;
+  }
 
   return { start, stop, poll, pushIndex, serve, getFolder, setFolder, checkAllowed, isAllowed: () => allowed };
 }

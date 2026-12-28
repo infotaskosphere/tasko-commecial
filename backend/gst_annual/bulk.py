@@ -33,6 +33,7 @@ from . import parsers as P
 from .router import (MAX_UPLOAD, ReturnIn, _audit, _get, _now, compute_and_snapshot, draft_reasons, ingest,
                      open_or_create_return)
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gst-annual", tags=["GST Sphere — bulk preparation"])
@@ -331,7 +332,7 @@ async def export_board(bid: str, current_user: User = Depends(get_current_user))
             cell.number_format = "#,##0.00"
     ws.freeze_panes = "C3"
     buf = io.BytesIO()
-    wb.save(buf)
+    (await aside(wb.save, buf))
     name = re.sub(r"[^A-Za-z0-9]+", "_", b["name"]).strip("_") or "batch"
     return StreamingResponse(io.BytesIO(buf.getvalue()), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": f'attachment; filename="{name}_FY{b["fy"]}_board.xlsx"'})

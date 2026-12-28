@@ -9,6 +9,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import jwt
 from motor.motor_asyncio import AsyncIOMotorClient
 from bson import ObjectId
+from backend import auth_cache as _auth_cache
 from backend.models import User, AuditLog
 from backend.tenant_runtime import set_authenticated_company, set_platform_owner, set_platform_owner_company_ids, platform_owner_company_ids, set_platform_owner_company_aliases, platform_owner_company_aliases, TenantAwareDatabase
 from backend.platform_owner import is_platform_owner
@@ -237,6 +238,9 @@ async def _touch_saas_session_if_due(raw_db, session):
             isinstance(last_seen, datetime)
             and (now - last_seen).total_seconds() < 60
         ):
+            return
+        from backend import auth_cache
+        if not auth_cache.stamp_due(("session", str(session_id))):
             return
         await raw_db.sessions.update_one(
             {"_id": session_id},
@@ -864,6 +868,7 @@ def _auth_normalise_user(document: dict, user_id: str) -> User:
     return User(**_normalize_permissions(data))
 
 
+@_auth_cache.sign_in_reads
 async def get_current_user(credentials=Depends(security)) -> User:
     """Resolve the authenticated user from the raw (unscoped) database.
 

@@ -458,15 +458,12 @@ async def owner_aware_saas_session_user(token: str):
 
         company_id, company = await _ensure_owner_workspace(raw_db, user, session)
 
-        await raw_db.sessions.update_one(
-            {"_id": session.get("_id")},
-            {
-                "$set": {
-                    "company_id": company_id,
-                    "last_seen_at": datetime.now(timezone.utc),
-                }
-            },
-        )
+        if str(session.get("company_id") or "") != str(company_id):
+            await raw_db.sessions.update_one(
+                {"_id": session.get("_id")},
+                {"$set": {"company_id": company_id}},
+            )
+        await _dependencies._touch_saas_session_if_due(raw_db, session)
 
         user_data = {k: v for k, v in user.items() if k != "_id"}
         user_data["id"] = str(user.get("id") or user.get("_id"))

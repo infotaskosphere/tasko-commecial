@@ -105,13 +105,14 @@ async def device_user_id(token: str) -> Optional[str]:
     """User id for an active device credential, or None."""
     if not token or not token.startswith(DEVICE_TOKEN_PREFIX):
         return None
+    from backend import auth_cache
     db = _raw_db()
     device = await db[DEVICES].find_one({"token_hash": _hash(token), "status": "active"})
     if not device:
         return None
     now = _now()
     last_seen = _aware(device.get("last_seen_at"))
-    if not isinstance(last_seen, datetime) or (now - last_seen).total_seconds() > 60:
+    if (not isinstance(last_seen, datetime) or (now - last_seen).total_seconds() > 60) and auth_cache.stamp_due(("device", str(device.get("_id")))):
         try:
             await db[DEVICES].update_one({"_id": device["_id"]}, {"$set": {"last_seen_at": now}})
         except Exception:

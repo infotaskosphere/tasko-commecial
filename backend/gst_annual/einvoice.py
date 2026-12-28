@@ -34,6 +34,7 @@ from . import einvoice_core as C
 from . import gstin_sources as S
 from . import parsers as P
 from backend.upload_limits import read_upload
+from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gst-annual/einvoice", tags=["GST Sphere — E-Invoice"])
@@ -428,7 +429,7 @@ async def _ingest(docs: List[dict], seller: dict, user: User, source: str) -> Di
 
 @router.get("/template")
 async def template(current_user: User = Depends(get_current_user)):
-    return StreamingResponse(io.BytesIO(C.excel_template()),
+    return StreamingResponse(io.BytesIO((await aside(C.excel_template))),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": 'attachment; filename="e-invoice-template.xlsx"'})
 
@@ -440,7 +441,7 @@ async def import_excel(seller_kind: str = Form(...), seller_id: str = Form(...),
     content = await read_upload(file, MAX_FILE)
     if len(content) > MAX_FILE:
         raise HTTPException(413, "File is larger than 30 MB.")
-    docs, problems = C.parse_excel(file.filename or "upload.xlsx", content, default_unit=default_unit or "NOS")
+    docs, problems = (await aside(C.parse_excel, file.filename or "upload.xlsx", content, default_unit=default_unit or "NOS"))
     if not docs:
         raise HTTPException(400, problems[0] if problems else "No invoices found in the file.")
     file_gstin = docs[0].get("file_seller_gstin") or ""
@@ -848,7 +849,7 @@ async def party_template(current_user: User = Depends(get_current_user)):
     for col, w in zip("ABCDEFG", (20, 38, 48, 18, 10, 14, 26)):
         ws.column_dimensions[col].width = w
     bio = io.BytesIO()
-    wb.save(bio)
+    (await aside(wb.save, bio))
     return StreamingResponse(io.BytesIO(bio.getvalue()),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": 'attachment; filename="e-invoice-parties.xlsx"'})
@@ -862,7 +863,7 @@ async def import_parties(file: UploadFile = File(...), current_user: User = Depe
     try:
         rows = C._rows(file.filename or "parties.xlsx", content)
         if not any(P.gstin_ok(P.clean_gstin(c)) for r in rows[:60] for c in r):
-            for _n, srows in P._sheets(content, file.filename or "parties.xlsx"):
+            for _n, srows in (await aside(P._sheets, content, file.filename or "parties.xlsx")):
                 if any(P.gstin_ok(P.clean_gstin(c)) for r in srows[:60] for c in r):
                     rows = srows
                     break
@@ -1002,7 +1003,7 @@ async def export_excel(body: dict = Body(...), current_user: User = Depends(get_
     ws.freeze_panes = "D2"
     ws.auto_filter.ref = ws.dimensions
     out = io.BytesIO()
-    wb.save(out)
+    (await aside(wb.save, out))
     out.seek(0)
     seller = (docs[0].get("seller") or {}).get("gstin") if docs else "einvoice"
     fname = f"einvoices_{seller}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
