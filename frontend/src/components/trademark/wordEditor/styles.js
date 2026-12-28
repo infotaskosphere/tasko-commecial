@@ -48,4 +48,5 @@ export const MARGINS = {
   moderate: { x: 72, y: 96, label: 'Moderate — 1.91 cm sides' },
   narrow: { x: 48, y: 48, label: 'Narrow — 1.27 cm' },
   wide: { x: 192, y: 96, label: 'Wide — 5.08 cm sides' },
+  form: { x: 46, y: 28, label: 'MCA form' },
 };

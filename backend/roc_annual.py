@@ -12,12 +12,14 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.live_collection import LiveCollection
 from backend.dependencies import check_module_permission, db
+from backend.docx_preview import to_html
+from backend.page_export import PageIn, has_words, page_file
 from backend.models import User
 from backend.upload_limits import read_upload
 from backend.request_speed import aside
@@ -395,8 +397,21 @@ def board_report_docx(company: Dict[str, Any], a: Dict[str, Any]) -> bytes:
 
 
 @router.get("/companies/{company_id}/annual/board-report")
-async def board_report_draft(company_id: str, current_user: User = Depends(VIEW)):
+async def board_report_draft(company_id: str, preview: bool = False, current_user: User = Depends(VIEW)):
     company = await _company(company_id)
+    if preview:                                             # the page the Word editor opens
+        content = await aside(board_report_docx, company, company.get("annual_analysis") or {})
+        return HTMLResponse(to_html(content), headers={"Cache-Control": "no-store"})
     return StreamingResponse(io.BytesIO((await aside(board_report_docx, company, company.get("annual_analysis") or {}))),
                              media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                              headers={"Content-Disposition": 'attachment; filename="Board-Report-draft.docx"'})
+
+
+@router.post("/companies/{company_id}/annual/board-report")
+async def board_report_file(company_id: str, body: PageIn, format: str = Query("docx", pattern="^(docx|pdf)$"),
+                            current_user: User = Depends(VIEW)):
+    """The draft as it stands in the Word editor, as Word or PDF."""
+    company = await _company(company_id)
+    if not has_words(body.html):
+        raise HTTPException(422, "There is nothing on the page to download.")
+    return await aside(page_file, body.html, body.options, format, f"Board report draft - {company.get('company_name', '')}")

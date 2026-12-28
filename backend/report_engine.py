@@ -314,6 +314,8 @@ def build_report(
     failed_pages = scraped.get("failed_pages") or []
     failed_classes = scraped.get("classes_failed") or []
     search_incomplete = bool(failed_pages or failed_classes) or scraped.get("complete") is False
+    truncated = scraped.get("truncated") or []
+    searched = "QuickCompany and TradeMarx" if "trademarx.in" in (scraped.get("sources") or []) else "QuickCompany"
 
     # ── Overall verdict ────────────────────────────────────────────────────────
     if blocking_exact:
@@ -340,9 +342,9 @@ def build_report(
         overall  = "AVAILABLE"
         if effective_classes:
             classes_str = ", ".join(f"Class {c}" for c in effective_classes)
-            headline = f"No conflicting trademarks were found in {classes_str} on the QuickCompany index."
+            headline = f"No conflicting trademarks were found in {classes_str} on {searched}."
         else:
-            headline = "No conflicting trademarks were found in the QuickCompany index."
+            headline = f"No conflicting trademarks were found on {searched}."
 
     # ── A search that didn't finish can't clear a name ────────────────────────
     if search_incomplete and overall == "AVAILABLE":
@@ -351,6 +353,15 @@ def build_report(
                                   for f in failed_pages} | {f"Class {c}" for c in failed_classes})) or "some pages"
         headline = (f"Search incomplete — results for {where} could not be read, so this is not a clearance. "
                     "Run the search again before relying on it.")
+
+    # The site lists only the top matches of a very common word: what was not read cannot be called clear.
+    cut_short = "; ".join(
+        f"{'Class ' + str(t['class']) if t.get('class') else 'all classes'}: {t['read']} of {t['total']:,} matches"
+        for t in truncated)
+    if truncated and overall == "AVAILABLE":
+        overall = "CAUTION"
+        headline = (f"Not a full clearance — only the top matches could be checked ({cut_short}). "
+                    "Search class by class or check the IP India register.")
 
     # ── Risk score ────────────────────────────────────────────────────────────
     # The average of the top five alone let one identical live mark be diluted by four weak ones.
@@ -381,6 +392,8 @@ def build_report(
         recommendations.append("Proceed with filing — risk profile is low.")
         recommendations.append("Lock in the mark quickly: TM registration in India operates on a first-to-file basis.")
         recommendations.append("Consider filing across multiple relevant classes for stronger protection.")
+    if truncated:
+        recommendations.insert(0, f"Only the top matches were listed by the source ({cut_short}).")
     if search_incomplete:
         recommendations.insert(0, "Part of this search could not be read. Run it again before relying on the verdict.")
     recommendations.append("Always confirm results on the official IP India database before filing.")
@@ -396,6 +409,8 @@ def build_report(
         "overall_status":   overall,
         "search_incomplete": search_incomplete,
         "failed_pages":     len(failed_pages),
+        "truncated":        truncated,
+        "sources":          scraped.get("sources") or ["quickcompany.in"],
         "risk_score":       risk_score,
         "headline":         headline,
         "summary_counts": {

@@ -1724,7 +1724,7 @@ function BulkPanel({ onPickReport, branding, clientInfo, T }) {
                           </div>
                         </div>
                       ) : (
-                        <p style={{ fontSize: 12, color: T.dimmer, margin: 0 }}>No conflicting filings found in the QuickCompany index.</p>
+                        <p style={{ fontSize: 12, color: rpt.search_incomplete ? T.red : T.dimmer, margin: 0 }}>{rpt.search_incomplete ? "Some result pages could not be read, so this is not a clearance. Run the search again." : "No conflicting filings found."}</p>
                       )}
                     </div>
                   )}
@@ -2142,7 +2142,7 @@ export default function TrademarkSphere() {
                   <Card style={{ padding: "28px", borderColor: "rgba(239,68,68,0.3)", background: "rgba(239,68,68,0.05)" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
                       <AlertTriangle size={18} style={{ color: T.red }} />
-                      <span style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 700, color: T.red }}>Scraper Error</span>
+                      <span style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 700, color: T.red }}>Search Error</span>
                     </div>
                     <p style={{ margin: 0, color: "#fca5a5", fontSize: 14 }}>{error}</p>
                     <p style={{ margin: "8px 0 0", fontSize: 12, color: T.dimmer }}>QuickCompany source may be temporarily unreachable. Please retry.</p>
@@ -2204,7 +2204,7 @@ export default function TrademarkSphere() {
             </div>
 
           <div style={{ marginTop: 32, paddingTop: 20, borderTop: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", fontSize: 12, color: T.dimmer }}>
-            <span>Data source: quickcompany.in/trademarks</span>
+            <span>Data source: quickcompany.in/trademarks · <TradeMarxAttribution /></span>
             <span>For informational purposes only — not legal advice</span>
           </div>
           </>

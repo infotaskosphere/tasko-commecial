@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LIST_CSS, markerCss } from '@/components/trademark/wordEditor/lists';
 import { PAPERS, MARGINS } from '@/components/trademark/wordEditor/styles';
+import { buildSheets, sheetCss } from '@/components/trademark/wordEditor/formSheets';
 
 export default function PagePreview({ html, options }) {
   const host = useRef(null);
@@ -26,6 +27,15 @@ export default function PagePreview({ html, options }) {
     const zoom = width ? Math.min(1, width / w) : 0.6;
     // a detail still to be filled is marked red here; the printed and downloaded page is not touched
     const marked = String(html || '').replace(/(^|[^_])(_{10})(?!_)/g, '$1<span class="blank">$2</span>');
+    if (options.frame) {                               // a draft MCA form: laid out sheet by sheet, then scaled
+      root.innerHTML = `<style>.pages{all:initial;display:block;overflow-wrap:anywhere}${sheetCss}
+        .fsheet{margin:0 auto 16px;box-shadow:0 1px 6px rgba(15,23,42,.35)}
+        .blank{background:#fecaca;color:#b91c1c;outline:2px solid #dc2626}</style><div class="pages"></div>`;
+      const pages = root.querySelector('.pages');
+      buildSheets(pages, marked, options);
+      pages.style.zoom = zoom;
+      return;
+    }
     const sheets = marked.split(/<hr data-pb[^>]*>/).map((s) => `<div class="sheet">${s}</div>`).join('');
     root.innerHTML = `<style>
       .pages{all:initial;display:block;color:#000;font:${options.base_size}pt/1.15 "${options.base_font}",Caladea,Carlito,Georgia,serif;overflow-wrap:anywhere}

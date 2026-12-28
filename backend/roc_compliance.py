@@ -23,6 +23,12 @@ from backend import document_log
 from backend.roc_errors import ExplainedRoute
 from backend.roc_proofread import proofread
 from backend import roc_aoc4_forms as forms
+from backend import roc_eform as eform
+from backend import roc_eform_aoc2 as eform_aoc2
+from backend import roc_eform_aoc4 as eform_aoc4
+from backend import roc_eform_extracts as eform_extracts
+from backend import roc_eform_mgt7 as eform_mgt7
+from backend import roc_eform_mgt7a as eform_mgt7a
 from backend import roc_compliance_text as text
 from backend import roc_llp_deed as deeds
 from backend import roc_llp_forms as llp_forms
@@ -82,7 +88,14 @@ LLP_DOCS = [
 ]
 DEED_KEYS = {"llp_deed", "llp_supplementary"}
 # the drafts of the e-forms, each with the module that writes it
-E_FORMS = {key: module for module in (forms, mgt_forms, llp_forms) for key in module.FORMS}
+# a later module takes a form over from an earlier one: these lay it out as the MCA form itself is
+E_FORMS = {key: module for module in (forms, mgt_forms, llp_forms, eform_aoc4, eform_aoc2, eform_extracts, eform_mgt7a,
+                                   eform_mgt7)
+           for key in module.FORMS}
+# the forms set out as the MCA's own, with the page set-up they need
+REPLICAS = {"aoc4_form": "Form AOC-4", "audit_extract": "Extract of Auditor’s Report", "board_extract": "Extract of Board’s Report",
+            "mgt7a_form": "Form MGT-7A", "aoc2_form": "Form AOC-2", "mgt7_form": "Form MGT-7"}
+REPLICA_SETUP = {"aoc2_form": eform_aoc2.SETUP, "mgt7_form": eform_mgt7.SETUP, "mgt7a_form": eform_mgt7a.SETUP}               # where a form's page set-up differs
 
 
 class Interest(BaseModel):
@@ -471,6 +484,8 @@ def build_documents(body: ComplianceIn) -> List[Dict[str, str]]:
             seen = {**d, "people": [x for x in d["people"] if x["designated"]]} if llp and key != "llp_partners" else d
             seen = d if key in llp_forms.FORMS else seen       # the e-forms count every partner
             out.append({"key": key, "title": title, "html": getattr(E_FORMS.get(key, text), key)(seen)})
+            if key in REPLICAS:
+                out[-1]["options"] = {**eform.setup(REPLICAS[key], d["name"], d["fy"]), **REPLICA_SETUP.get(key, {})}
     return out
 
 
@@ -733,7 +748,9 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
             joined.write(out)
             data = out.getvalue()
         else:
-            flow = parse_pages(pages, MAX_DOCS)
+            flow = parse_pages(pages, MAX_DOCS, [setup(p) for p in chosen] if format == "docx" and any(p.options for p in chosen) else None)
+            if len(pages) == 1:
+                opt = setup(chosen[0])
             title = f"{_clean(body.company or body.name)} - " + (
                 "meeting document" if all(p.key.startswith("meeting_") for p in chosen) else "annual compliance")
             data = (await aside(make_pdf, flow, opt, title)) if format == "pdf" else (await aside(make_docx, flow, opt))

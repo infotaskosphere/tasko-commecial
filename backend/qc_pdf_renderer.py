@@ -507,8 +507,9 @@ def build_report_pdf(doc_record: dict) -> bytes:
     ], st=st))
     story.append(Spacer(1, 8))
     story.append(Paragraph("<b>Preliminary Opinion</b>", st["h3"]))
+    with_tmx = "trademarx.in" in (report.get("sources") or [])
     opinion_body = (
-        f"Based on the search conducted in the IP India / QuickCompany database, the proposed "
+        f"Based on the search of {'QuickCompany and TradeMarx' if with_tmx else 'QuickCompany'} records, the proposed "
         f"trademark <b>\"{query}\"</b> {(headline or 'has been analysed').lower()} "
         f"The detailed analysis is provided in this report."
     )
@@ -520,21 +521,16 @@ def build_report_pdf(doc_record: dict) -> bytes:
     story.append(Paragraph("The search was conducted using:", st["body"]))
     story.append(Spacer(1, 4))
     for i, m in enumerate([
-        "Exact Word Search",
-        "Phonetic Search",
-        "Prefix &amp; Suffix Search",
-        "Similar Mark Search",
-        "Cross-Class Search",
-        "Device Mark Search (where applicable)",
+        "Word search for the name in the sources listed below",
+        "Comparison of each result for an identical or a similar-sounding name",
+        "Comparison of each result for a similar spelling or a name containing the word",
+        "Class-wise analysis of the results",
     ], 1):
         story.append(Paragraph(f"<b>{i}.</b> &nbsp; {m}", st["numbered"]))
     story.append(Spacer(1, 6))
     story.append(Paragraph("<b>Database Source:</b>", st["body"]))
-    for src in [
-        "IP India Public Search",
-        "QuickCompany Trademark Registry Records",
-        "Additional Proprietary Search Tools",
-    ]:
+    for src in ["QuickCompany trademark records (quickcompany.in)"] + (
+            ["TradeMarx trademark data (trademarx.in)"] if with_tmx else []):
         story.append(Paragraph(f"• &nbsp; {src}", st["numbered"]))
     story.append(Spacer(1, 14))
 

@@ -1,9 +1,10 @@
 // ROC Sphere — Annual Filing assistant: upload financials (Excel) + board report / auditor's report (Word); see the figures, the
 // Schedule III / board report / audit report flags, prior-year differences with reasons, and download an AOC-4 / MGT-7 data sheet.
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, Loader2, Upload } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Loader2, Pencil, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
+import BoardReportEditor, { editedReport, reportFile, reportUrl } from './BoardReportEditor';
 
 const NAVY = '#0D3B66';
 const err = (e, f) => e?.response?.data?.detail || f;
@@ -15,6 +16,7 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState('');
   const [reasons, setReasons] = useState({});
+  const [draft, setDraft] = useState('');          // the draft board report, while it is open in the Word editor
   const line = isDark ? 'border-slate-700' : 'border-slate-200';
   const card = isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200';
   const head = `px-4 h-11 flex items-center justify-between border-b font-bold ${line} ${isDark ? 'bg-slate-800 text-slate-200' : 'bg-slate-50'}`;
@@ -48,6 +50,18 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
       const a = document.createElement('a'); a.href = URL.createObjectURL(res.data); a.download = name; a.click(); URL.revokeObjectURL(a.href);
     } catch (e) { toast.error(err(e, 'Could not build the file.')); }
   };
+  const editReport = async () => {
+    setBusy('edit');
+    try { const { data: html } = await api.get(reportUrl(company.id), { params: { preview: true }, responseType: 'text' }); setDraft(html); }
+    catch (e) { toast.error(err(e, 'Could not open the draft.')); } finally { setBusy(''); }
+  };
+  // a draft changed by hand is what gets downloaded
+  const boardReport = async () => {
+    const mine = editedReport(company.id);
+    if (!mine) return download('board-report', 'Board Report draft.docx');
+    try { await reportFile(company, mine, 'docx'); } catch { toast.error('Could not build the file.'); }
+    return null;
+  };
   const Pick = ({ k, label, accept }) => (
     <label className={`block border p-3 text-[12px] ${line}`}>
       <div className={`font-semibold mb-1 ${text}`}>{label}</div>
@@ -56,6 +70,7 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
   );
   const missingBoard = (data?.board || []).filter((b) => !b.found).length;
   const missingAudit = (data?.audit || []).filter((b) => !b.found).length;
+  if (draft) return <BoardReportEditor company={company} draft={draft} onClose={() => setDraft('')} line={line} text={text} />;
   return (
     <div className="space-y-3" data-testid="annual-tab">
       <div className={`border ${card}`}>
@@ -65,13 +80,17 @@ export default function ROCAnnualTab({ company, isDark, text, muted }) {
           <Pick k="board_report" label="Board report (Word)" accept=".docx" />
           <Pick k="auditor_report" label="Auditor's report (Word)" accept=".docx" />
         </div>
-        <div className="px-4 pb-4 flex items-center gap-3">
+        <div className="px-4 pb-4 flex flex-wrap items-center gap-3">
           <button type="button" onClick={analyze} disabled={busy === 'run' || !(files.financials || files.board_report || files.auditor_report)} data-testid="annual-run"
-            className="inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: NAVY }}>
+            className="whitespace-nowrap inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: NAVY }}>
             {busy === 'run' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}Read and check
           </button>
-          <button type="button" onClick={() => download('board-report', 'Board Report draft.docx')} data-testid="annual-board-draft"
-            className={`inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold border ${line} ${text}`}><Download className="w-4 h-4" />Draft board report (Word)</button>
+          <button type="button" onClick={boardReport} data-testid="annual-board-draft"
+            className={`whitespace-nowrap inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold border ${line} ${text}`}><Download className="w-4 h-4" />Draft board report (Word)</button>
+          <button type="button" onClick={editReport} disabled={busy === 'edit'} data-testid="annual-board-edit"
+            className={`whitespace-nowrap inline-flex items-center gap-1.5 h-9 px-3 text-[12px] font-semibold border disabled:opacity-50 ${line} ${text}`}>
+            {busy === 'edit' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Pencil className="w-4 h-4" />}Edit board report
+          </button>
           <span className={`text-[11px] ${muted}`}>Upload any of the three. Files are read on the server and not shared.</span>
         </div>
       </div>

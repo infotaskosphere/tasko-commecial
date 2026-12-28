@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import WordRibbon from './WordRibbon';
 import { COMMON_FONTS, SIZES, loadLocalFonts } from './fonts';
 import { MARGINS, PAPERS } from './styles';
+import { buildSheets, FORM_FONT, sheetCss } from './formSheets';
 import * as C from './commands';
 import { LIST_CSS, markerCss } from './lists';
 
@@ -25,6 +26,11 @@ ${markerCss('.tm-page')}${LIST_CSS}
 /* on screen only: the edges of a table that prints without borders, as Word shows them */
 .tm-page td:not([style*="solid"]),.tm-page th:not([style*="solid"]){outline:1px dashed #cbd5e1;outline-offset:-1px}
 .tm-page hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}
+/* a draft MCA form draws its own lines: no dashed guides, and set as close as the form is */
+.tm-page.tm-form td:not([style*="solid"]),.tm-page.tm-form th:not([style*="solid"]){outline:none}
+.tm-page.tm-form p{line-height:1.2}.tm-page.tm-form td{box-sizing:border-box}
+#root main .tm-page.tm-form table,.tm-page.tm-form table{border:0;background:transparent;overflow:visible}
+#root main .tm-page.tm-form tbody td{border-bottom:0 solid #000}
 .tm-page hr[data-pb]{border-top:2px dashed #94a3b8;margin:14px 0;position:relative;overflow:visible}
 .tm-page hr[data-pb]::after{content:'Page break';position:absolute;left:50%;top:-9px;transform:translateX(-50%);background:#fff;color:#64748b;font:11px Arial,sans-serif;padding:0 8px}
 .tm-page ::selection{background:#b3d4fc}
@@ -42,6 +48,15 @@ const makeStyle = (options, zoomPx) => {
   const m = MARGINS[options.margins] || MARGINS.normal;
   const w = options.landscape ? paper.h : paper.w;
   const h = options.landscape ? paper.w : paper.h;
+  if (options.frame) {                  // the form's frame at the sides, and where each sheet would end
+    const side = 'linear-gradient(#000,#000)';
+    return {
+      width: w, minHeight: h, padding: `${m.y}px ${m.x}px`, fontSize: `${options.base_size}pt`, fontFamily: FORM_FONT, lineHeight: 1.2,
+      backgroundImage: `${side}, ${side}, linear-gradient(to bottom, transparent ${h - 2}px, #cbd5e1 ${h - 2}px, #cbd5e1 ${h}px)`,
+      backgroundSize: `1px 100%, 1px 100%, 100% ${h}px`, backgroundPosition: '24px 0, calc(100% - 24px) 0, 0 0',
+      backgroundRepeat: 'no-repeat, no-repeat, repeat', boxShadow: '0 1px 6px rgba(15,23,42,.35)', _w: w, _zoom: zoomPx,
+    };
+  }
   return {
     width: w, minHeight: h, padding: `${m.y}px ${m.x}px`, fontSize: `${options.base_size}pt`,
     fontFamily: `"${options.base_font}", Caladea, Carlito, Georgia, serif`,
@@ -54,13 +69,16 @@ const makeStyle = (options, zoomPx) => {
 // the app squares every button's corners; Word's plus is round
 const round = (el) => el?.style.setProperty('border-radius', '50%', 'important');
 
+// what the yellow bar says over a page changed by hand, and the way back
+const FORM_NOTE = { text: 'You edited this page by hand, so changes in the form no longer update it.', action: 'Re-fill from the form' };
+
 const stripEditorBits = (el) => {
   const c = el.cloneNode(true);
   c.querySelectorAll('[contenteditable]').forEach((n) => n.removeAttribute('contenteditable'));
   return c.innerHTML.replace(/\u200b/g, '');
 };
 
-const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEditedChange, options, onOptions, actions, initialActive, onActive }, ref) {
+const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEditedChange, options, onOptions, actions, initialActive, onActive, note = FORM_NOTE }, ref) {
   const [active, setActive] = useState(initialActive || docs[0]?.key);
   const [fmt, setFmt] = useState(null);
   const [marks, setMarks] = useState(false);
@@ -337,7 +355,10 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
   // ── outside API ────────────────────────────────────────────────────────────
   useImperativeHandle(ref, () => ({
     getPages: () => docs.map((d) => ({ key: d.key, html: roots.current[d.key] ? stripEditorBits(roots.current[d.key]) : d.html })),
-    print: (title) => printPages(docs.map((d) => (roots.current[d.key] ? stripEditorBits(roots.current[d.key]) : d.html)), options, title),
+    print: (title) => printPages(docs.map((d) => {
+      const html = roots.current[d.key] ? stripEditorBits(roots.current[d.key]) : d.html;
+      return d.options ? { html, options: d.options } : html;
+    }), options, title),
     isEdited: (key) => edited.has(key),
   }), [docs, edited, options]);
 
@@ -355,10 +376,13 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
     refreshStats();
   };
 
-  const paper = PAPERS[options.paper] || PAPERS.A4;
-  const pageW = options.landscape ? paper.h : paper.w;
+  // a document that brings its own page set-up (a draft MCA form) keeps it; the others follow Page setup
+  const own = docs.find((d) => d.key === active)?.options;
+  const shown = own || options;
+  const paper = PAPERS[shown.paper] || PAPERS.A4;
+  const pageW = shown.landscape ? paper.h : paper.w;
   const z = zoom === 'fit' ? Math.max(0.4, Math.min(1, (boxW - 24) / pageW)) : zoom;
-  const style = useMemo(() => makeStyle(options, z), [options, z]);
+  const style = useMemo(() => makeStyle(shown, z), [shown, z]);
   const { _w, _zoom, ...pageStyle } = style; // eslint-disable-line no-unused-vars
   const fontsProp = { extra: extraFonts, recent, loading: loadingFonts, canLoadAll: typeof window !== 'undefined' && typeof window.queryLocalFonts === 'function', loadAll: loadAllFonts };
   const set = (patch) => onOptions({ ...options, ...patch });
@@ -366,7 +390,7 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
   return (
     <div className="flex flex-col min-w-0">
       <style>{PAGE_CSS}</style>
-      <WordRibbon fmt={fmt || { family: options.base_font, size: options.base_size }} act={act} painter={painter} marks={marks} fonts={fontsProp} />
+      <WordRibbon fmt={fmt || { family: shown.base_font, size: shown.base_size }} act={act} painter={painter} marks={marks} fonts={fontsProp} />
 
       {find.open && (
         <div role="search" className="flex flex-wrap items-center gap-2 px-2 py-1.5 border border-t-0 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[12px]">
@@ -394,7 +418,7 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
           ))}
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <PageSetup options={options} set={set} />
+          {own ? <span className="text-[11.5px] text-slate-500 dark:text-slate-400">MCA form layout (Letter)</span> : <PageSetup options={options} set={set} />}
           <select aria-label="Zoom" value={String(zoom)} onChange={(e) => setZoom(e.target.value === 'fit' ? 'fit' : Number(e.target.value))}
             className="h-8 px-2 text-[12px] border border-slate-300 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
             <option value="fit">Fit width</option>
@@ -435,11 +459,11 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
           <div key={d.key} hidden={d.key !== active} style={{ zoom: z, width: 'max-content', margin: '0 auto' }}>
             {edited.has(d.key) && (
               <div className="flex items-center gap-2 mb-2 px-3 py-1.5 text-[12px] bg-amber-50 border border-amber-300 text-amber-900" style={{ width: pageStyle.width }}>
-                <span>You edited this page by hand, so changes in the form no longer update it.</span>
-                <button type="button" onClick={() => resetPage(d.key)} className="ml-auto inline-flex items-center gap-1 font-semibold underline"><RotateCcw className="w-3 h-3" />Re-fill from the form</button>
+                <span>{note.text}</span>
+                <button type="button" onClick={() => resetPage(d.key)} className="ml-auto inline-flex items-center gap-1 font-semibold underline"><RotateCcw className="w-3 h-3" />{note.action}</button>
               </div>
             )}
-            <div ref={(el) => { if (el) roots.current[d.key] = el; else delete roots.current[d.key]; }} className={`tm-page ${marks ? 'tm-marks' : ''}`}
+            <div ref={(el) => { if (el) roots.current[d.key] = el; else delete roots.current[d.key]; }} className={`tm-page ${d.options?.frame ? 'tm-form' : ''} ${marks ? 'tm-marks' : ''}`}
               contentEditable suppressContentEditableWarning spellCheck={spell} role="textbox" aria-multiline="true" aria-label={d.title} data-testid={`tm-page-${d.key}`}
               style={pageStyle} onInput={onInput(d.key)} onKeyDown={onKeyDown} onPaste={onPaste} onMouseUp={onMouseUp} />
           </div>
@@ -526,7 +550,9 @@ function withSignedRows(html) {
   return box.innerHTML;
 }
 
-function printPages(htmls, options, title) {
+// `items`: each a page's HTML, or { html, options } when it has a page set-up of its own (a draft MCA form)
+function printPages(items, options, title) {
+  const list = items.map((x) => (typeof x === 'string' ? { html: x, options } : x));
   const paper = options.paper === 'A4' ? 'A4' : options.paper === 'Letter' ? 'Letter' : 'Legal';
   const m = { normal: '2.54cm', moderate: '2.54cm 1.91cm', narrow: '1.27cm', wide: '2.54cm 5.08cm' }[options.margins] || '2.54cm';
   const win = window.open('', '_blank');
@@ -538,9 +564,11 @@ function printPages(htmls, options, title) {
     .pg{page-break-after:always}.pg:last-child{page-break-after:auto}
     p,div,h1,h2,h3,h4,h5,h6{margin:0}ul,ol{margin:0 0 10pt;padding-left:36pt}${markerCss()}${LIST_CSS}blockquote{margin:0 0 0 30pt;padding:0;border:0}
     table{border-collapse:collapse}td{vertical-align:top}hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}hr[data-pb]{border:0;margin:0;page-break-after:always}
+    ${sheetCss}@page mca{size:Letter;margin:0}.fdoc{page:mca;page-break-after:always}.fdoc:last-child{page-break-after:auto}.fsheet{break-after:page;height:1054px}.fsheet:last-child{break-after:auto}
     p{orphans:2;widows:2}tr{page-break-inside:avoid}table.run{width:100%}table.run>thead>tr>td,table.run>tbody>tr>td{padding:0;border:0}table.run>tbody>tr{page-break-inside:auto}
-  </style></head><body>${htmls.map((h) => `<div class="pg">${withRunningHead(withSignedRows(h))}</div>`).join('')}</body></html>`);
+  </style></head><body>${list.map((x) => (x.options.frame ? '<div class="fdoc"></div>' : `<div class="pg">${withRunningHead(withSignedRows(x.html))}</div>`)).join('')}</body></html>`);
   win.document.close();
+  [...win.document.body.children].forEach((el, i) => { if (list[i].options.frame) buildSheets(el, list[i].html, list[i].options); });
   setTimeout(() => { try { win.focus(); win.print(); } catch { /* the window was closed */ } }, 300);
 }
 

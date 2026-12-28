@@ -14,18 +14,22 @@ from typing import Any, Dict, List
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Pt
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from backend import roc_sphere as rs
 from backend import lexdraft_business, lexdraft_family, lexdraft_finance_work, lexdraft_ip_tech, lexdraft_property
 from backend.dependencies import get_current_user
+from backend.docx_preview import to_html
 from backend.governance_core import get_user_permissions
 from backend.lexdraft_kit import BOX, PARTY_TYPES, Draft
 from backend.models import User
 from backend.request_speed import aside
+from backend.tm_doc_render import PageOptions, make_pdf, parse_pages
 
 router = APIRouter(prefix="/lexdraft", tags=["LexDraft"])
+PAGE_SETUP = {"paper": "A4", "base_font": "Times New Roman", "base_size": 12, "margins": "normal"}
 BLANK = "_" * 10
 MAX_VALUE = 6000
 
@@ -55,7 +59,7 @@ class Party(BaseModel):
     representative: str = ""     # who signs for a firm, company, trust…
 
 
-class DraftRequest(BaseModel):
+class DraftRequest(rs.EditedPage):      # edited_html: the page as changed by hand in the Word editor
     values: Dict[str, str] = Field(default_factory=dict)
     parties: Dict[str, Party] = Field(default_factory=dict)
 
@@ -363,6 +367,7 @@ async def list_drafts(current_user: User = Depends(_allowed("view"))):
 
 @router.post("/drafts/{key}")
 async def make_draft(key: str, req: DraftRequest, preview: bool = False,
+                     format: str = Query("docx", pattern="^(docx|pdf)$"),
                      current_user: User = Depends(_allowed("view"))):
     draft = BY_KEY.get(key)
     if not draft:
@@ -371,5 +376,19 @@ async def make_draft(key: str, req: DraftRequest, preview: bool = False,
         return rs._preview((await aside(build, draft, req)))
     await _allowed("export")(current_user)
     first = next((req.parties[k].name for k, _ in draft.parties if k in req.parties and req.parties[k].name.strip()), "")
-    name = "_".join(x for x in (rs._safe(draft.title), rs._safe(first) if first else "") if x)
-    return rs._docx_response((await aside(build, draft, req)), f"{name[:110]}.docx")
+    name = "_".join(x for x in (rs._safe(draft.title), rs._safe(first) if first else "") if x)[:110]
+    if format == "pdf":
+        return Response(content=(await aside(_pdf, draft, req)), media_type="application/pdf",
+                           headers={"Content-Disposition": f'attachment; filename="{name}.pdf"',
+                                    "Access-Control-Expose-Headers": "Content-Disposition"})
+    content = (await aside(rs.edited_doc, req)) or (await aside(build, draft, req))
+    return rs._docx_response(content, f"{name}.docx")
+
+
+def _pdf(draft: Draft, req: DraftRequest) -> bytes:
+    """The edited page where there is one, else the page as it is shown."""
+    html = req.edited_html if re.sub(r"<[^>]*>|&nbsp;|\s", "", req.edited_html or "") else to_html(build(draft, req))
+    try:
+        return make_pdf(parse_pages([html]), PageOptions.read(req.edited_options or PAGE_SETUP), draft.title)
+    except ValueError as e:
+        raise HTTPException(422, str(e))

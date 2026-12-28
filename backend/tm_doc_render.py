@@ -15,20 +15,24 @@ from __future__ import annotations
 import io
 import re
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import replace, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as _xml_escape
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-MAX_PAGE_HTML = 400_000
+from backend import form_table
+from backend.form_table import FormTable
+
+MAX_PAGE_HTML = 700_000             # an 18-page government form, box by box
 MAX_PAGES = 12
 BASE_FONT = "Cambria"
 BASE_SIZE = 11.0
 DEFAULT_LINE = 1.15
 
 PAPERS = {"A4": (21.0, 29.7), "Letter": (21.59, 27.94), "Legal": (21.59, 35.56)}              # cm, portrait
-MARGINS = {"normal": (2.54, 2.54), "moderate": (1.91, 2.54), "narrow": (1.27, 1.27), "wide": (5.08, 2.54)}   # (left/right, top/bottom) cm
+MARGINS = {"normal": (2.54, 2.54), "moderate": (1.91, 2.54), "narrow": (1.27, 1.27), "wide": (5.08, 2.54),   # (left/right, top/bottom) cm
+           "form": (1.217, 0.741), "eform": (0.7056, 0.741)}                                 # the MCA forms (eform: 20 pt)
 
 # ── structure ──────────────────────────────────────────────────────────────────
 
@@ -100,6 +104,12 @@ class Table:
 class RunningHead:
     """A letterhead printed at the top of every page of its document. It also starts that document's first page."""
     blocks: List[Any] = field(default_factory=list)
+
+
+@dataclass
+class NewSetup:
+    """In one file of several papers: the next one has a page setup of its own (size, margins, frame, numbering)."""
+    opt: Any = None
 
 
 SHORT_TABLE = 9                # rows; a table this short is not split over two pages
@@ -243,7 +253,7 @@ def _apply_inline(st: RunStyle, tag: Tag) -> RunStyle:
 
 
 def _clean_text(s: str) -> str:
-    return re.sub(r"[ \t\r\n\f]+", " ", s).replace("\xa0", " ")
+    return re.sub(r"[ \t\r\n\f]+", " ", s)      # a non-breaking space stays as it is until _trim
 
 
 def _inline_runs(parent: Tag, st: RunStyle, out: List[Run]) -> None:
@@ -277,7 +287,8 @@ def _trim(runs: List[Run]) -> List[Run]:
         runs[0] = Run(runs[0].text.lstrip(" "), runs[0].st)
     if runs and not runs[-1].br:
         runs[-1] = Run(runs[-1].text.rstrip(" "), runs[-1].st)
-    return runs
+    # spaces written as &nbsp; are an indent someone typed, so they outlive the trimming above
+    return [r if r.br else Run(r.text.replace("\xa0", " "), r.st) for r in runs]
 
 
 def _has_block_child(tag: Tag) -> bool:
@@ -475,6 +486,13 @@ def _list(tag: Tag, ctx: Ctx, out: List[Any], depth: int) -> None:
 
 
 def _table(tag: Tag, ctx: Ctx, depth: int) -> Table:
+    if tag.get("data-form"):
+        def cell_blocks(td: Tag) -> List[Any]:
+            inner = Ctx(align=parse_style(td.get("style")).get("text-align", "").lower(), st=_apply_inline(RunStyle(), td))
+            out: List[Any] = []
+            _blocks(td, inner, out, depth + 1)
+            return out
+        return form_table.parse(tag, parse_style, read_length, read_box, cell_blocks)
     css = parse_style(tag.get("style"))
     border = bool(str(tag.get("border", "")).strip() not in ("", "0")) or css.get("border", "").strip().lower() not in ("", "none", "0")
     if not border:
@@ -549,13 +567,20 @@ def _place_head(items: List[Any]) -> List[Any]:
     return [RunningHead(head)] + flat[start:]
 
 
-def parse_pages(pages: List[str], limit: int = 0) -> List[Any]:
-    """Several pages in one flow, a page break between them."""
+def parse_pages(pages: List[str], limit: int = 0, setups: Optional[List[Any]] = None) -> List[Any]:
+    """Several pages in one flow, a page break between them. With `setups` (one PageOptions per page) each page
+    keeps its own page setup in Word."""
     limit = limit or MAX_PAGES
     if len(pages) > limit:
         raise ValueError(f"At most {limit} documents can be exported at once.")
     flow: List[Any] = []
     parsed = [parse_html(html) for html in pages]
+    if setups and len(parsed) > 1 and any(o.frame for o in setups):
+        flow = []
+        for items, setup in zip(parsed, setups):
+            flow.append(NewSetup(setup))
+            flow.extend(items)
+        return flow
     headed = any(items and isinstance(items[0], RunningHead) for items in parsed)
     for i, items in enumerate(parsed):
         if headed:                      # each document starts with its own letterhead, or with none
@@ -571,6 +596,13 @@ def parse_pages(pages: List[str], limit: int = 0) -> List[Any]:
 
 # ── page options ───────────────────────────────────────────────────────────────
 
+def _point(value: Any, default: Tuple[float, float]) -> Tuple[float, float]:
+    try:
+        x, y = (float(v) for v in value)
+    except (TypeError, ValueError):
+        return default
+    return (min(max(x, 0.0), 1000.0), min(max(y, 0.0), 1400.0))
+
 @dataclass
 class PageOptions:
     paper: str = "A4"
@@ -579,6 +611,9 @@ class PageOptions:
     page_numbers: bool = False
     base_font: str = BASE_FONT
     base_size: float = BASE_SIZE
+    frame: bool = False        # a box round every page and "Page N of M" under it (the MCA forms)
+    stamp: str = ""            # a line in the top margin of every page, such as that this is a draft
+    page_no: Tuple[float, float] = (531.0, 774.8)    # where "Page N of M" starts on a framed form, from the top left
 
     @classmethod
     def read(cls, raw: Optional[Dict[str, Any]]) -> "PageOptions":
@@ -590,7 +625,9 @@ class PageOptions:
         except (TypeError, ValueError):
             size = BASE_SIZE
         return cls(paper=paper, landscape=bool(raw.get("landscape")), margins=margins, page_numbers=bool(raw.get("page_numbers")),
-                   base_font=first_family(str(raw.get("base_font") or "")) or BASE_FONT, base_size=max(8.0, min(size, 24.0)))
+                   base_font=first_family(str(raw.get("base_font") or "")) or BASE_FONT, base_size=max(8.0, min(size, 24.0)),
+                   frame=bool(raw.get("frame")), stamp=" ".join(str(raw.get("stamp") or "").split())[:200],
+                   page_no=_point(raw.get("page_no"), (531.0, 774.8)))
 
     def size_cm(self) -> Tuple[float, float]:
         w, h = PAPERS[self.paper]
@@ -604,7 +641,7 @@ class PageOptions:
 
 def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
     from docx import Document
-    from docx.enum.section import WD_SECTION
+    from docx.enum.section import WD_ORIENT, WD_SECTION
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
     from docx.oxml import OxmlElement
@@ -613,14 +650,24 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
 
     from backend.docx_layout import keep_rows_with_next, rows_whole, set_widths
 
+    setups = [item.opt for item in flow if isinstance(item, NewSetup)]
+    if setups:
+        opt = setups[0]
     doc = Document()
+
+    def shape(section, o):
+        w, h = o.size_cm()
+        mlr, mtb = o.margin_cm()
+        if o.landscape != (section.page_width > section.page_height):
+            section.orientation = WD_ORIENT.LANDSCAPE if o.landscape else WD_ORIENT.PORTRAIT
+        section.page_width, section.page_height = Cm(w), Cm(h)
+        section.left_margin = section.right_margin = Cm(mlr)
+        section.top_margin = section.bottom_margin = Cm(mtb)
+        return w - 2 * mlr
+
     sec = doc.sections[0]
-    w, h = opt.size_cm()
-    mlr, mtb = opt.margin_cm()
-    sec.page_width, sec.page_height = Cm(w), Cm(h)
-    sec.left_margin = sec.right_margin = Cm(mlr)
-    sec.top_margin = sec.bottom_margin = Cm(mtb)
-    text_width_cm = w - 2 * mlr
+    mtb = opt.margin_cm()[1]
+    text_width_cm = shape(sec, opt)
     st = doc.styles["Normal"]
     st.font.name, st.font.size = opt.base_font, Pt(opt.base_size)
     st.element.rPr.rFonts.set(qn("w:eastAsia"), opt.base_font)
@@ -629,7 +676,9 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
     st.paragraph_format.widow_control = True
     ALIGN = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT, "justify": WD_ALIGN_PARAGRAPH.JUSTIFY}
 
-    if opt.page_numbers:
+    if opt.frame and not setups:
+        _docx_frame(sec, opt)
+    if opt.page_numbers and not opt.frame:
         fp = sec.footer.paragraphs[0]
         fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
         run = fp.add_run()
@@ -650,12 +699,29 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
         shd.set(qn("w:fill"), fill)
         el_pr.append(shd)
 
-    def write_runs(par, runs, marker=""):
+    def write_runs(par, runs, marker="", alone=False):
         if marker:
             r = par.add_run(marker + "\t")
+        if in_cell[0]:                            # give each option button a run of its own
+            runs = [replace(rn, text=piece) for rn in runs for piece in (re.split("([◉○✓☑☐])", rn.text) if rn.text else [""])
+                    if piece or rn.br]
         for rn in runs:
             if rn.br:
                 par.add_run().add_break()
+                continue
+            path = (form_table.radio_image(form_table.RADIOS[rn.text], (rn.st.color or "").lower() == "c00000")
+                    if in_cell[0] and rn.text in form_table.RADIOS else "")
+            if path:                              # the form's option button goes in as a picture
+                button = par.add_run()
+                across = Pt(round((rn.st.size or 10) * form_table.RADIO_PT / 10, 2))
+                button.add_picture(path, width=across, height=across)
+                for placed in button._r.iter(qn("wp:inline")):       # no gap beside it, or some readers push it aside
+                    for side in ("distT", "distB", "distL", "distR"):
+                        placed.set(side, "0")
+                if not alone:
+                    lowered = OxmlElement("w:position")
+                    lowered.set(qn("w:val"), "-5")      # half points: centred on the words
+                    button._r.get_or_add_rPr().append(lowered)
                 continue
             r = par.add_run(rn.text)
             s = rn.st
@@ -677,6 +743,8 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
             if s.bg:
                 shade(r._r.get_or_add_rPr(), s.bg)
 
+    in_cell = [False]          # inside a form table
+
     def add_para(container, p: Para, break_before: bool):
         par = container.add_paragraph()
         pf = par.paragraph_format
@@ -686,7 +754,16 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
         if p.first:
             pf.first_line_indent = Pt(p.first)
         pf.line_spacing_rule = WD_LINE_SPACING.MULTIPLE
-        pf.line_spacing = p.line
+        pf.line_spacing = p.line / DEFAULT_LINE if in_cell[0] else p.line      # a form is set single, as it is printed
+        words = "".join(r.text for r in p.runs).strip()
+        alone = bool(in_cell[0] and words and set(words) <= set(form_table.SYMBOLS))
+        if alone:
+            pf.line_spacing = 1.0               # Word cuts off an option button or tick set closer than single
+            mark = OxmlElement("w:rPr")         # and the line's own mark must not make it taller than the button
+            small = OxmlElement("w:sz")
+            small.set(qn("w:val"), str(int(min((r.st.size or 10) for r in p.runs if r.text.strip()) * 2)))
+            mark.append(small)
+            par._p.get_or_add_pPr().append(mark)
         if break_before:
             pf.page_break_before = True
         if p.keep_next:
@@ -704,7 +781,7 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
             pPr.append(bd)
         if p.bg:
             shade(pPr, p.bg)
-        write_runs(par, p.runs, p.marker)
+        write_runs(par, p.runs, p.marker, alone)
         if not p.runs and p.size:
             par.add_run().font.size = Pt(p.size)
         return par
@@ -734,6 +811,10 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
                 add_para(container, it, pending)
             elif isinstance(it, Rule):
                 add_rule(container, pending, it.keep_next)
+            elif isinstance(it, FormTable):
+                was, in_cell[0] = in_cell[0], True
+                form_table.write_docx(container, it, width_cm, write_flow, pending)
+                in_cell[0] = was
             elif isinstance(it, Table):
                 if pending:
                     bp = container.add_paragraph()
@@ -794,6 +875,45 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
         if len(header.paragraphs) > 1:
             first.getparent().remove(first)
 
+    if setups:                  # each paper is a section of its own, numbered from 1
+        groups: List[Tuple[Any, List[Any]]] = []
+        for item in flow:
+            if isinstance(item, NewSetup):
+                groups.append((item.opt, []))
+            elif groups:
+                groups[-1][1].append(item)
+        for i, (o, items) in enumerate(groups):
+            section = new_section() if i else doc.sections[0]
+            width = shape(section, o)
+            section.header.is_linked_to_previous = section.footer.is_linked_to_previous = False
+            for part in (section.header, section.footer):
+                for par in part.paragraphs:
+                    par.text = ""
+            borders = section._sectPr.find(qn("w:pgBorders"))
+            if borders is not None:
+                section._sectPr.remove(borders)
+            numbering = section._sectPr.find(qn("w:pgNumType"))
+            if numbering is None:
+                numbering = OxmlElement("w:pgNumType")
+                anchor = section._sectPr.find(qn("w:cols"))
+                if anchor is not None:
+                    anchor.addprevious(numbering)
+                else:
+                    section._sectPr.append(numbering)
+            numbering.set(qn("w:start"), "1")
+            if o.frame:
+                _docx_frame(section, o, total="SECTIONPAGES")
+            else:
+                section.header_distance = section.footer_distance = Cm(1.27)
+            head = items[0] if items and isinstance(items[0], RunningHead) else None
+            if head is not None:
+                write_head(section, head.blocks)
+                items = items[1:]
+            write_flow(doc, items, width)
+        buf = io.BytesIO()
+        doc.save(buf)
+        return buf.getvalue()
+
     # one Word section for each document that has its own letterhead; otherwise the whole file is one section
     parts: List[Tuple[Optional[RunningHead], List[Any]]] = [(None, [])]
     for item in flow:
@@ -811,6 +931,62 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+def _docx_frame(section: Any, opt: PageOptions, total: str = "NUMPAGES") -> None:
+    """The box round the page, the draft line above it and "Page N of M" under it."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
+    borders = OxmlElement("w:pgBorders")
+    borders.set(qn("w:offsetFrom"), "page")
+    for side in ("top", "left", "bottom", "right"):
+        line = OxmlElement(f"w:{side}")
+        for key, value in (("val", "single"), ("sz", "4"), ("space", str(int(form_table.FRAME))), ("color", "000000")):
+            line.set(qn(f"w:{key}"), value)
+        borders.append(line)
+    pr = section._sectPr
+    after = next((pr.find(qn(t)) for t in ("w:lnNumType", "w:pgNumType", "w:cols", "w:formProt", "w:vAlign", "w:noEndnote", "w:titlePg",
+                                           "w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid") if pr.find(qn(t)) is not None), None)
+    if after is not None:
+        after.addprevious(borders)
+    else:
+        pr.append(borders)
+
+    section.header_distance = section.footer_distance = Cm(0.15)
+    head = section.header.paragraphs[0]
+    head.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    run = head.add_run(opt.stamp)
+    run.font.size, run.font.color.rgb = Pt(7), RGBColor(0xC0, 0, 0)
+
+    foot = section.footer.paragraphs[0]
+    foot.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    if opt.margins == "eform":          # "Page N of M" starts where the form prints it, not at the margin
+        room = (opt.size_cm()[0] - opt.margin_cm()[0]) / 2.54 * 72
+        foot.paragraph_format.right_indent = Pt(max(0.0, room - opt.page_no[0] - 52))
+
+    def field_of(name: str) -> None:
+        run = foot.add_run()
+        run.font.size = Pt(10)
+        for kind, text in (("begin", None), (None, f" {name} "), ("separate", None), (None, None), ("end", None)):
+            if kind:
+                el = OxmlElement("w:fldChar")
+                el.set(qn("w:fldCharType"), kind)
+            elif text:
+                el = OxmlElement("w:instrText")
+                el.set(qn("xml:space"), "preserve")
+                el.text = text
+            else:
+                el = OxmlElement("w:t")
+                el.text = "1"
+            run._r.append(el)
+
+    foot.add_run("Page ").font.size = Pt(10)
+    field_of("PAGE")
+    foot.add_run(" of ").font.size = Pt(10)
+    field_of(total)
 
 
 # ── PDF ────────────────────────────────────────────────────────────────────────
@@ -864,6 +1040,31 @@ def _pdf_text(s: str) -> str:
     return s.encode("cp1252", "replace").decode("cp1252")
 
 
+def _numbered_canvas(page_height: float, at: Tuple[float, float]):
+    """A canvas that writes "Page N of M", which needs every page made before the first is finished.
+    `at` is where the words start, in points from the top left of the page, as measured on the form."""
+    from reportlab.pdfgen.canvas import Canvas
+
+    class Numbered(Canvas):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._pages = []
+
+        def showPage(self):
+            self._pages.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            for page in self._pages:
+                self.__dict__.update(page)
+                self.setFont(form_table.form_face(False, False), 10)
+                self.drawString(at[0], page_height - at[1] - 7.5, f"Page {self._pageNumber} of {len(self._pages)}")
+                super().showPage()
+            super().save()
+
+    return Numbered
+
+
 def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark documents") -> bytes:
     from reportlab.lib.colors import HexColor
     from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
@@ -878,6 +1079,8 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
     frame_w = (w - 2 * mlr) * cm
     AL = {"left": TA_LEFT, "center": TA_CENTER, "right": TA_RIGHT, "justify": TA_JUSTIFY}
 
+    in_form = [False]          # inside a form table: set in the form's own face
+
     def markup(runs: List[Run]) -> Tuple[str, float]:
         out, biggest = [], 0.0
         for r in runs:
@@ -889,7 +1092,11 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
             biggest = max(biggest, size)
             if s.sup or s.sub:
                 size = size * 0.7
-            t = _xml_escape(_pdf_text(r.text))
+            if in_form[0]:
+                t = form_table.with_symbols(_xml_escape("".join(c if c in form_table.SYMBOLS else _pdf_text(c) for c in r.text)),
+                                            size, (s.color or "").lower() == "c00000")
+            else:
+                t = _xml_escape(_pdf_text(r.text))
             if s.underline:
                 t = f"<u>{t}</u>"
             if s.strike:
@@ -898,7 +1105,8 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
                 t = f"<super>{t}</super>"
             elif s.sub:
                 t = f"<sub>{t}</sub>"
-            attrs = f'name="{pdf_face(s.font or opt.base_font, s.bold, s.italic)}" size="{size:.1f}"'
+            face = form_table.form_face(s.bold, s.italic) if in_form[0] else pdf_face(s.font or opt.base_font, s.bold, s.italic)
+            attrs = f'name="{face}" size="{size:.1f}"'
             if s.color:
                 attrs += f' color="#{s.color}"'
             if s.bg:
@@ -909,8 +1117,9 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
     def para_flowable(p: Para, avail: float):
         body, biggest = markup(p.runs)
         size = biggest or p.size or opt.base_size
-        base_face = pdf_face(opt.base_font, False, False)
-        style = ParagraphStyle("p", fontName=base_face, fontSize=size, leading=size * 1.17 * p.line, alignment=AL.get(p.align, TA_LEFT),
+        base_face = form_table.form_face(False, False) if in_form[0] else pdf_face(opt.base_font, False, False)
+        style = ParagraphStyle("p", fontName=base_face, fontSize=size, leading=size * (form_table.PITCH * p.line / DEFAULT_LINE if in_form[0] else 1.17 * p.line),
+                               alignment=AL.get(p.align, TA_LEFT),
                                spaceBefore=p.before, spaceAfter=p.after, leftIndent=p.left, firstLineIndent=0 if p.marker else p.first,
                                bulletIndent=max(0.0, p.left - 18), bulletFontName=base_face, bulletFontSize=size,
                                backColor=HexColor("#" + p.bg) if p.bg else None, borderColor=HexColor("#000000") if p.border else None,
@@ -933,6 +1142,15 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
                 add(HRFlowable(width="100%", thickness=0.6, color=HexColor("#808080"), dash=(3, 2), spaceBefore=0, spaceAfter=10), it.keep_next)
             elif isinstance(it, Para):
                 add(para_flowable(it, avail), it.keep_next)
+            elif isinstance(it, FormTable):
+                def cell_flow(blocks, width):
+                    was, in_form[0] = in_form[0], True
+                    made = flow_to_flowables(blocks, width)
+                    in_form[0] = was
+                    return made
+                add(form_table.flowable(it, avail, cell_flow), it.keep_next)
+                if it.after:
+                    add(Spacer(1, it.after), it.keep_next)
             elif isinstance(it, Table) and it.rows:
                 widths = [avail * x for x in it.widths]
                 data = [[flow_to_flowables(c.blocks, widths[ci] - (8 if it.border else 0)) or [Spacer(1, 1)] for ci, c in enumerate(row)]
@@ -983,7 +1201,14 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
                 y -= f.getSpaceBefore()
                 f.drawOn(canvas, mlr * cm, y - fh)
                 y -= fh + f.getSpaceAfter()
-            if opt.page_numbers:
+            if opt.frame:
+                canvas.setLineWidth(form_table.LINE)
+                canvas.rect(form_table.FRAME, form_table.FRAME, w * cm - 2 * form_table.FRAME, h * cm - 2 * form_table.FRAME)
+                if opt.stamp:
+                    canvas.setFont(form_table.form_face(True, False), 7)
+                    canvas.setFillColor(HexColor("#C00000"))
+                    canvas.drawRightString(w * cm - form_table.FRAME, h * cm - 12, _pdf_text(opt.stamp))
+            elif opt.page_numbers:
                 canvas.setFont("Helvetica", 9)
                 canvas.drawCentredString(w * cm / 2, mtb * cm / 2.2, str(canvas.getPageNumber()))
             canvas.restoreState()
@@ -1021,5 +1246,5 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
     buf = io.BytesIO()
     pdf = BaseDocTemplate(buf, pagesize=(w * cm, h * cm), leftMargin=mlr * cm, rightMargin=mlr * cm, topMargin=mtb * cm,
                           bottomMargin=mtb * cm, title=title, author="", pageTemplates=templates)
-    pdf.build(story or [Spacer(1, 1)])
+    pdf.build(story or [Spacer(1, 1)], **({"canvasmaker": _numbered_canvas(h * cm, opt.page_no)} if opt.frame else {}))
     return buf.getvalue()

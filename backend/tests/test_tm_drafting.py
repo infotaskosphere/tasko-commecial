@@ -79,3 +79,42 @@ def test_bad_inputs_are_refused(d):
         run(d.generate(d.GenerateIn(tm_id="m1", kind="nope"), USER))
     with pytest.raises(Exception):
         run(d.generate(d.GenerateIn(tm_id="missing", kind="objection"), USER))
+
+
+def test_an_edited_page_is_kept_and_needs_approving_again(d):
+    saved = run(d.save_draft(d.SaveIn(tm_id="m1", kind="objection", body="Title\nBody"), USER))
+    run(d.approve_draft(saved["id"], USER))
+    again = run(d.save_draft(d.SaveIn(id=saved["id"], tm_id="m1", kind="objection", body="Title\nBody"), USER))
+    assert "status" not in again                                                   # nothing changed: still approved
+    page = "<p><b>Title</b></p><p>Body</p><table><tr><td>Exhibit A</td></tr></table>"
+    out = run(d.save_draft(d.SaveIn(id=saved["id"], tm_id="m1", kind="objection", body="Title\nBody", html=page), USER))
+    assert out["status"] == "draft" and "<table>" in out["html"]
+    assert run(d.drafts("m1", USER))["items"][0]["status"] == "draft"
+
+
+def test_a_saved_page_keeps_its_layout_and_nothing_that_runs():
+    dirty = ('<p onclick="x()" style="text-align:center">Hi <img src=x onerror=alert(1)><a href="javascript:alert(1)">there</a></p>'
+             '<script>alert(2)</script><iframe src="//e"></iframe><!--note--><div style="background:url(//e)">d</div>'
+             '<table><tr><td colspan="2" style="width:50%">c</td></tr></table><hr data-pb="1">')
+    clean = td.clean_html(dirty)
+    for gone in ("onclick", "onerror", "<img", "<a ", "javascript", "<script", "alert", "<iframe", "note", "url("):
+        assert gone not in clean
+    for kept in ('style="text-align:center"', "Hi there", 'colspan="2"', 'style="width:50%"', 'data-pb="1"'):
+        assert kept in clean
+
+
+def test_word_and_pdf_of_the_page(d):
+    from docx import Document
+    from pypdf import PdfReader
+
+    async def bytes_of(body, fmt):
+        res = await d.export_draft(body, fmt, USER)
+        return res.body
+
+    edited = d.ExportIn(title="Reply", body="x", html="<p>Typed in the editor</p><table><tr><td>Exhibit A</td></tr></table>")
+    doc = Document(io.BytesIO(run(bytes_of(edited, "docx"))))
+    assert doc.tables and "Exhibit A" in doc.tables[0].cell(0, 0).text
+    assert "Typed in the editor" in PdfReader(io.BytesIO(run(bytes_of(edited, "pdf")))).pages[0].extract_text()
+    plain = d.ExportIn(title="Reply", body="BEFORE THE REGISTRAR\n\nPlain <draft> words")
+    assert any("Plain <draft> words" in p.text for p in Document(io.BytesIO(run(bytes_of(plain, "docx")))).paragraphs)
+    assert "Plain <draft> words" in PdfReader(io.BytesIO(run(bytes_of(plain, "pdf")))).pages[0].extract_text()

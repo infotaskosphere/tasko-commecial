@@ -722,7 +722,7 @@ def _render_trademark_dossier(story: List, report: dict, branding: dict, st: dic
     story.append(Spacer(1, 14))
     story.append(_section_rule())
     story.append(Paragraph(
-        "Data source: quickcompany.in · IP India trademark index. "
+        "Data source: quickcompany.in trademark records. "
         "For informational purposes only — not legal advice.",
         st["footer"],
     ))
@@ -1041,7 +1041,7 @@ def build_combined_report_pdf(items: list, branding: dict) -> bytes:
     story.append(Spacer(1, 14))
     story.append(_section_rule())
     story.append(Paragraph(
-        "Data source: quickcompany.in · IP India trademark index. "
+        "Data source: quickcompany.in trademark records. "
         "For informational purposes only — not legal advice.",
         st["footer"],
     ))

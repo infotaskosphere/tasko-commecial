@@ -120,7 +120,8 @@ export default function DocumentsStep({ what = 'documents', section, company, co
   const current = listed.find((d) => d.key === shown) || listed[0];
   const pagesOf = (list) => {
     const live = editing && editor.current ? editor.current.getPages() : [];
-    return list.map((d) => ({ key: d.key, title: name(d), html: live.find((p) => p.key === d.key)?.html ?? edited.current[d.key] ?? d.html }));
+    return list.map((d) => ({ key: d.key, title: name(d), html: live.find((p) => p.key === d.key)?.html ?? edited.current[d.key] ?? d.html,
+      ...(d.options ? { options: d.options } : {}) }));       // a draft MCA form brings its own page set-up
   };
   const title = `${label(spec)} - ${form.name || 'Company'}`;
 
@@ -156,7 +157,7 @@ export default function DocumentsStep({ what = 'documents', section, company, co
   const exportAs = (format, list) => { const pages = pagesOf(list); return proofThen('downloading', list, () => download(format, list, pages)); };
   const print = (list) => { const pages = pagesOf(list); return proofThen('printing', list, () => {
     api.post('/document-log/printed', { module: 'ROC Sphere', company: form.name || '', documents: pages.map((p) => p.title) }, { _silent: true }).catch(() => {});
-    printPages(pages.map((p) => p.html), options, title);
+    printPages(pages.map((p) => (p.options ? { html: p.html, options: p.options } : p.html)), options, title);
   }); };
   // every form together: the ticked papers in one ZIP, a folder for each form
   const everything = () => tabs.filter((t) => t.id !== 'adt' || appointing).flatMap((t) => t.docs).filter(ofStep);
@@ -260,7 +261,7 @@ export default function DocumentsStep({ what = 'documents', section, company, co
           )}
           {error && <div role="alert" className="border-b border-red-300 bg-red-50 text-red-800 px-3 py-1.5 text-[12px]">{error}</div>}
           <div className="flex-1 min-h-0">
-            {current ? <PagePreview html={edited.current[current.key] ?? current.html} options={options} /> : (
+            {current ? <PagePreview html={edited.current[current.key] ?? current.html} options={current.options || options} /> : (
               <div className={`h-full flex items-center justify-center text-[13px] ${s.muted}`}>{loading ? <Loader2 className="w-4 h-4 animate-spin" /> : tab === 'adt' && !appointing ? 'No ADT-1 this year.' : 'Nothing to show.'}</div>
             )}
           </div>

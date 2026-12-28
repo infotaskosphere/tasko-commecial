@@ -108,3 +108,35 @@ def test_the_screen_gets_the_list_and_the_server_has_the_route():
     from backend.server import app
     paths = set(app.openapi()["paths"])
     assert {"/api/lexdraft/drafts", "/api/lexdraft/drafts/{key}"} <= paths
+
+
+def test_a_page_edited_by_hand_is_what_is_downloaded():
+    from pypdf import PdfReader
+    admin = User(id="a", email="a@sample.example", full_name="Sample Admin", role="admin")
+    draft = lx.DRAFTS[0]
+    edited = lx.DraftRequest(edited_html="<p>Typed in the editor</p>")
+
+    def made(req, fmt):
+        return asyncio.run(lx.make_draft(draft.key, req, preview=False, format=fmt, current_user=admin))
+
+    assert [p.text for p in Document(io.BytesIO(made(edited, "docx").body)).paragraphs if p.text] == ["Typed in the editor"]
+    pdf = made(edited, "pdf")
+    assert pdf.media_type == "application/pdf" and ".pdf" in pdf.headers["content-disposition"]
+    assert "Typed in the editor" in PdfReader(io.BytesIO(pdf.body)).pages[0].extract_text()
+    # not edited: the draft as it is filled
+    assert made(lx.DraftRequest(), "pdf").body[:4] == b"%PDF"
+    assert len(Document(io.BytesIO(made(lx.DraftRequest(), "docx").body)).paragraphs) > 3
+
+
+def test_an_indent_and_lines_kept_together_survive_editing():
+    from backend.docx_preview import to_html
+    from backend.tm_doc_render import make_docx, parse_pages, PageOptions
+    document = Document()
+    first = document.add_paragraph("Signed by")
+    first.paragraph_format.keep_with_next = True
+    document.add_paragraph("    Name: ______")
+    out = io.BytesIO()
+    document.save(out)
+    again = Document(io.BytesIO(make_docx(parse_pages([to_html(out.getvalue())]), PageOptions.read({}))))
+    assert again.paragraphs[0].paragraph_format.keep_with_next
+    assert again.paragraphs[1].text == "    Name: ______"

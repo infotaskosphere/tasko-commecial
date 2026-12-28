@@ -1,14 +1,16 @@
 // LexDraft (CompliGenie): agreements, deeds and other papers outside company law. It is drawn on ROC Sphere's own
 // frame: the clients on the left, the chosen client's header, figures and tabs, then the drafts, the page and its
 // details. The client fills one party of every draft; names can be typed instead.
-// Nothing typed here is saved; the server makes the page and the Word file from it (backend/lexdraft.py).
-import React, { useEffect, useMemo, useState } from 'react';
-import { FileText, Loader2, RotateCcw, ScrollText, Search, UserX } from 'lucide-react';
+// The server makes the page and the files from what is typed (backend/lexdraft.py); nothing is saved there. A page
+// changed by hand in the Word editor is kept while the app is open, and it is what gets printed and downloaded.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronLeft, FileText, Loader2, Pencil, Printer, RotateCcw, ScrollText, Search, UserX } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { useDark } from '@/hooks/useDark';
 import { HubBanner } from '@/components/SectionHub.jsx';
 import PagePreview from '@/components/roc/PagePreview';
+import WordEditor, { printPages } from '@/components/trademark/wordEditor/WordEditor';
 import EntityFrame from '@/components/roc/EntityFrame';
 import DraftForm, { partyFromClient } from '@/components/lexdraft/DraftForm';
 import AddClient from '@/components/lexdraft/AddClient';
@@ -17,7 +19,11 @@ import { SHADES } from '@/components/roc/shades';
 import '@/components/roc/shade.css';
 import '@/components/roc/yearly/yearly.css';
 
-const PAGE = { paper: 'A4', base_size: 12, base_font: 'Times New Roman', margins: 'normal' };
+const PAGE = { paper: 'A4', landscape: false, page_numbers: false, base_size: 12, base_font: 'Times New Roman', margins: 'normal' };
+
+// pages changed by hand and their page setup, for each client's draft, while the app is open
+const EDITED = new Map();
+const SETUP = new Map();
 const COMMON = ['place', 'date'];       // typed once, printed on every draft that asks for them
 
 async function detailOf(error) {
@@ -54,7 +60,10 @@ export default function LexDraftPage() {
   const [common, setCommon] = useState({});
   const [page, setPage] = useState({ key: '', html: '', error: '' });
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [, redraw] = useState(0);
+  const editor = useRef(null);
 
   useEffect(() => {
     let on = true;
@@ -128,21 +137,45 @@ export default function LexDraftPage() {
     if (home && home.key !== category) { setCategory(home.key); setGroup('all'); }
   };
 
-  const download = async () => {
-    setBusy(true);
+  const shown = page.key === draft?.key ? page : null;
+
+  // a page changed by hand belongs to the client it was changed for
+  const id = `${clientId}|${draft?.key}`;
+  const byHand = EDITED.get(id);
+  const options = SETUP.get(id) || PAGE;
+  const html = byHand ?? shown?.html ?? '';
+  const made = shown?.html || byHand || '';
+  const docs = useMemo(() => (made ? [{ key: draft.key, title: draft.title, html: made }] : []), [draft?.key, made]);
+  const pageNow = () => (editing && editor.current?.getPages()[0]?.html) || html;
+  const unedit = () => { EDITED.delete(id); SETUP.delete(id); redraw((n) => n + 1); };
+
+  const download = async (format) => {
+    setBusy(format);
     try {
-      const res = await api.post(`/lexdraft/drafts/${draft.key}`, JSON.parse(body), { responseType: 'blob' });
+      const changed = SETUP.has(id) || EDITED.has(id) || (editing && editor.current?.isEdited(draft.key));
+      const own = changed ? { edited_html: pageNow(), edited_options: options } : {};
+      const res = await api.post(`/lexdraft/drafts/${draft.key}`, { ...JSON.parse(body), ...own }, { params: { format }, responseType: 'blob' });
       const name = /filename="?([^";]+)/.exec(res.headers?.['content-disposition'] || '')?.[1];
-      save(res.data, name || `${draft.title}.docx`);
-      toast.success('Word file downloaded');
+      save(res.data, name || `${draft.title}.${format}`);
+      toast.success(format === 'pdf' ? 'PDF downloaded' : 'Word file downloaded');
     } catch (e) {
-      toast.error((await detailOf(e)) || 'The Word file could not be made. Try again.');
+      toast.error((await detailOf(e)) || 'The file could not be made. Try again.');
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   };
-
-  const shown = page.key === draft?.key ? page : null;
+  const print = () => printPages([`<div style="font-family:'${options.base_font}',Caladea,serif;font-size:${options.base_size}pt">${pageNow()}</div>`], options, draft.title);
+  const fileButtons = (off) => (
+    <>
+      <button type="button" className={s.btn} disabled={off} onClick={print}><Printer className="w-3.5 h-3.5" />Print</button>
+      <button type="button" className={s.btn} disabled={off || !!busy} onClick={() => download('pdf')}>
+        {busy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}PDF
+      </button>
+      <button type="button" className={s.primary} style={{ background: NAVY }} disabled={!draft || !!busy} onClick={() => download('docx')}>
+        {busy === 'docx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Word
+      </button>
+    </>
+  );
   const count = (keys) => drafts.filter((d) => categories.some((c) => keys.includes(c.key) && c.groups.includes(d.group))).length;
   const typed = (field) => String(values[field.key] ?? field.default ?? '').trim();
   const blank = draft ? draft.fields.filter((f) => !typed(f)).length + draft.parties.filter((p) => !parties[p.key]?.name?.trim()).length : 0;
@@ -174,8 +207,25 @@ export default function LexDraftPage() {
 
       {failed && <div role="alert" className="border border-red-300 bg-red-50 text-red-800 px-3 py-2 text-[13px]">{failed}</div>}
 
+      {editing && draft && (
+        <div className="space-y-2 pb-6">
+          <button type="button" className={s.btn} onClick={() => setEditing(false)}><ChevronLeft className="w-3.5 h-3.5" />Back to drafts</button>
+          <WordEditor ref={editor} docs={docs}
+            initialEdited={EDITED.has(id) ? { [draft.key]: EDITED.get(id) } : {}}
+            onEditedChange={(m) => {
+              if (m[draft.key] === undefined) EDITED.delete(id); else EDITED.set(id, m[draft.key]);
+              redraw((n) => n + 1);
+            }}
+            options={options} onOptions={(o) => { SETUP.set(id, o); redraw((n) => n + 1); }}
+            actions={<>
+              <button type="button" className={s.primary} style={{ background: '#16a34a' }} onClick={() => { setEditing(false); toast.success('Your changes are kept while the app is open.'); }}><Check className="w-3.5 h-3.5" />Done</button>
+              {fileButtons(!docs.length)}
+            </>} />
+        </div>
+      )}
+
       {data && (
-        <>
+        <div className={editing ? 'hidden' : ''}>
           <div role="tablist" aria-label="Kinds of draft" className="onx-tabs onx-tabs-compact mb-2">
             {categories.map((c) => (
               <button key={c.key} type="button" role="tab" aria-selected={category === c.key} aria-current={category === c.key ? 'page' : undefined}
@@ -234,18 +284,23 @@ export default function LexDraftPage() {
 
               <div className={`flex flex-col min-h-0 h-[70vh] lg:h-auto border ${s.card}`}>
                 <div className={`flex flex-wrap items-center gap-1.5 p-2 border-b ${s.line}`}>
-                  <span className={`text-[12.5px] font-semibold truncate min-w-0 mr-auto ${s.text}`}>{draft?.title}</span>
+                  <span className={`text-[12.5px] font-semibold truncate min-w-0 w-full 2xl:w-auto 2xl:flex-1 ${s.text}`}>{draft?.title}</span>
                   {loading && <Loader2 className={`w-3.5 h-3.5 animate-spin ${s.muted}`} aria-label="Updating the page" />}
-                  <button type="button" className={s.btn} disabled={!draft} onClick={() => setFilled((all) => { const next = { ...all }; delete next[draft.key]; return next; })}>
+                  <button type="button" className={s.btn} disabled={!draft} onClick={() => { unedit(); setFilled((all) => { const next = { ...all }; delete next[draft.key]; return next; }); }}>
                     <RotateCcw className="w-3.5 h-3.5" />Clear
                   </button>
-                  <button type="button" className={s.primary} style={{ background: NAVY }} disabled={!draft || busy} onClick={download}>
-                    {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Word
-                  </button>
+                  <button type="button" className={s.btn} disabled={!html || loading} onClick={() => setEditing(true)}><Pencil className="w-3.5 h-3.5" />Edit</button>
+                  {fileButtons(!html || loading)}
                 </div>
+                {byHand !== undefined && (
+                  <div className="flex flex-wrap items-center gap-2 border-b border-amber-300 bg-amber-50 text-amber-900 px-3 py-1.5 text-[12px]">
+                    <span className="mr-auto">You edited this page by hand, so changes on the right don’t show on it.</span>
+                    <button type="button" className="font-semibold underline" onClick={unedit}>Use the details again</button>
+                  </div>
+                )}
                 {shown?.error && <div role="alert" className="border-b border-red-300 bg-red-50 text-red-800 px-3 py-1.5 text-[12px]">{shown.error}</div>}
                 <div className="flex-1 min-h-0">
-                  {shown?.html ? <PagePreview html={shown.html} options={PAGE} /> : (
+                  {html ? <PagePreview html={html} options={options} /> : (
                     <div className={`h-full flex items-center justify-center text-[13px] ${s.muted}`}>{loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Nothing to show.'}</div>
                   )}
                 </div>
@@ -259,7 +314,7 @@ export default function LexDraftPage() {
               </div>
             </div>
           </EntityFrame>
-        </>
+        </div>
       )}
     </div>
   );

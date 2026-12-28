@@ -1,11 +1,13 @@
 // Shared Meetrix pieces: banner with logo, prefs hook, date parsing, minutes panel (edit, learn, add tasks/leads, export).
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Check, Download, FileText, Loader2, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, Download, FileText, Loader2, Pencil, Sparkles, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import api from '@/lib/api';
 import { meetrixApi, meetrixError } from '@/lib/meetrixApi';
+import MinutesEditor, { minutesFile, minutesPage } from './MinutesEditor';
+import { PAGE_SETUP, printPage } from '@/lib/pageFiles';
 
 export const NAVY = '#0D3B66';
 
@@ -110,12 +112,6 @@ export function parseDue(text, now = new Date()) {
   return null;
 }
 
-const downloadDoc = (title, html) => {
-  const blob = new Blob([`<html><head><meta charset="utf-8"><title>${title}</title></head><body>${html}</body></html>`], { type: 'application/msword' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${title.replace(/[^\w\- ]+/g, '').trim() || 'Minutes'}.doc`; a.click(); URL.revokeObjectURL(a.href);
-};
-const esc = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-
 /** Transcript + minutes for one session. Nothing becomes a task or lead until the user ticks it. */
 export function SessionPanel({ session, onChange }) {
   const [s, setS] = useState(session);
@@ -123,7 +119,8 @@ export function SessionPanel({ session, onChange }) {
   const [busy, setBusy] = useState('');
   const [users, setUsers] = useState([]);
   const [pick, setPick] = useState({});
-  useEffect(() => { setS(session); setText(session.transcript || ''); setPick({}); }, [session?.id]); // eslint-disable-line
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { setS(session); setText(session.transcript || ''); setPick({}); setEditing(false); }, [session?.id]); // eslint-disable-line
   useEffect(() => { api.get('/users').then((r) => setUsers(Array.isArray(r.data) ? r.data : (r.data?.users || []))).catch(() => {}); }, []);
   const m = s.minutes; const applied = s.applied || { tasks: [], leads: [], dismissed: [] };
   const done = useCallback((kind, i) => (kind === 'task' ? applied.tasks.some((t) => t.index === i) : applied.leads.some((t) => t.index === i)) || applied.dismissed.includes(`${kind}:${i}`), [applied]);
@@ -140,8 +137,9 @@ export function SessionPanel({ session, onChange }) {
     } catch (e) { toast.error(meetrixError(e)); } finally { setBusy(''); }
   };
   const makeMinutes = async () => {
+    if (s.minutes_page && !window.confirm('Prepare the minutes again? The document you edited will be replaced.')) return;
     setBusy('minutes');
-    try { const minutes = await meetrixApi.minutes(s.id); refresh({ ...s, minutes, applied: { tasks: [], leads: [], dismissed: [] } }); toast.success(minutes.source === 'rules' ? 'Minutes drafted (basic mode: Gemini key not set)' : 'Minutes drafted'); }
+    try { const minutes = await meetrixApi.minutes(s.id); refresh({ ...s, minutes, minutes_page: '', applied: { tasks: [], leads: [], dismissed: [] } }); toast.success(minutes.source === 'rules' ? 'Minutes drafted (basic mode: Gemini key not set)' : 'Minutes drafted'); }
     catch (e) { toast.error(meetrixError(e)); } finally { setBusy(''); }
   };
   const addTask = async (a, i) => {
@@ -161,23 +159,38 @@ export function SessionPanel({ session, onChange }) {
     } catch (e) { toast.error(meetrixError(e)); } finally { setBusy(''); }
   };
   const dismiss = async (kind, i) => { try { refresh(await meetrixApi.applied(s.id, { dismissed: [`${kind}:${i}`] })); } catch (e) { toast.error(meetrixError(e)); } };
-  const exportDoc = () => {
-    if (!m) return;
-    const li = (arr) => `<ul>${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
-    downloadDoc(`Minutes - ${s.title}`, `<h2>${esc(s.title)}</h2><p>${esc(fmtWhen(s.created_at))}</p><h3>Summary</h3><p>${esc(m.summary)}</p><h3>Decisions</h3>${li(m.decisions || [])}<h3>Action items</h3>${li((m.action_items || []).map((a) => `${a.text}${a.assignee ? ` - ${a.assignee}` : ''}${a.due ? ` (by ${a.due})` : ''}`))}${m.next_meeting ? `<h3>Next meeting</h3><p>${esc(m.next_meeting)}</p>` : ''}`);
+  const page = () => s.minutes_page || minutesPage(s, fmtWhen(s.created_at));
+  const file = async (format) => {
+    try { await minutesFile(s, page(), PAGE_SETUP, format); } catch { toast.error('The file could not be made. Please try again.'); }
+  };
+  const useList = async () => {
+    try { refresh(await meetrixApi.saveSession(s.id, { minutes_page: '' })); } catch (e) { toast.error(meetrixError(e)); }
   };
 
   return (
     <div className="space-y-4">
+      {editing && m && <MinutesEditor session={s} when={fmtWhen(s.created_at)} onSaved={refresh} onClose={() => setEditing(false)} />}
       <Box title="Transcript" right={<Button size="sm" onClick={saveText} disabled={busy === 'save' || text === (s.transcript || '')} className="rounded-none text-white" style={{ background: NAVY }}>{busy === 'save' ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : <Check className="h-3.5 w-3.5 mr-1" />}Save corrections</Button>}>
         {(s.segments || []).some((g) => g.needs_review) && <p className="text-xs text-amber-700 mb-2">Some parts are marked for review: the free engine could not read them and Gemini was not available.</p>}
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} className="w-full border border-slate-200 dark:border-slate-600 dark:bg-slate-900 p-3 text-sm leading-relaxed rounded-none" placeholder="No transcript yet." />
         <p className="text-[11px] text-slate-500 mt-1">Fix any wrong name or term here and save: Meetrix learns it for your next meetings.</p>
       </Box>
       <Box title="Minutes" right={<div className="flex gap-2">
-        <Button size="sm" onClick={makeMinutes} disabled={busy === 'minutes' || !(s.transcript || '').trim()} className="rounded-none text-white" style={{ background: NAVY }}>{busy === 'minutes' ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : <Sparkles className="h-3.5 w-3.5 mr-1" />}{m ? 'Redo minutes' : 'Prepare minutes'}</Button>
-        {m && <Button size="sm" variant="outline" onClick={exportDoc} className="rounded-none"><Download className="h-3.5 w-3.5 mr-1" />Word</Button>}
-        {m && <Button size="sm" variant="outline" onClick={() => window.print()} className="rounded-none"><FileText className="h-3.5 w-3.5 mr-1" />Print</Button>}</div>}>
+        <Button size="sm" onClick={makeMinutes} disabled={busy === 'minutes' || !(s.transcript || '').trim()} className="rounded-none text-white" style={{ background: NAVY }}>{busy === 'minutes' ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : <Sparkles className="h-3.5 w-3.5 mr-1" />}{m ? 'Redo minutes' : 'Prepare minutes'}</Button></div>}>
+        {m && (
+          <div className="grid grid-cols-4 gap-2 mb-3">
+            <Button size="sm" variant="outline" onClick={() => setEditing(true)} className="rounded-none"><Pencil className="h-3.5 w-3.5 mr-1" />Edit</Button>
+            <Button size="sm" variant="outline" onClick={() => file('docx')} className="rounded-none"><Download className="h-3.5 w-3.5 mr-1" />Word</Button>
+            <Button size="sm" variant="outline" onClick={() => file('pdf')} className="rounded-none"><Download className="h-3.5 w-3.5 mr-1" />PDF</Button>
+            <Button size="sm" variant="outline" onClick={() => printPage(page(), PAGE_SETUP, `Minutes - ${s.title}`)} className="rounded-none"><FileText className="h-3.5 w-3.5 mr-1" />Print</Button>
+          </div>
+        )}
+        {m && s.minutes_page && (
+          <div className="flex flex-wrap items-center gap-2 border border-amber-300 bg-amber-50 text-amber-900 px-3 py-1.5 mb-3 text-xs">
+            <span className="mr-auto">You edited the minutes document. Word, PDF and Print use your edited page, not the list below.</span>
+            <button type="button" className="font-semibold underline" onClick={useList}>Use the list again</button>
+          </div>
+        )}
         {!m ? <p className="text-sm text-slate-500">Prepare minutes to see the summary, decisions, action items and leads.</p> : (
           <div className="space-y-4 text-sm">
             {m.source === 'rules' && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 p-2">Basic mode: minutes were drafted by simple rules because the Gemini key is not set. Check every item before adding.</p>}

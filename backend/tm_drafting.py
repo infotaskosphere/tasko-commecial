@@ -13,11 +13,12 @@ import os
 import re
 import uuid
 from datetime import datetime
+from html import escape
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from backend.dependencies import db, get_current_user
@@ -25,6 +26,7 @@ from backend.models import User
 from backend.trademark_portfolio import _clean, _need_view
 from backend.groq_models import text_model, tuning
 from backend.request_speed import aside
+from backend.page_export import DOCX, clean_html, page_file
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/trademark-sphere/drafting", tags=["Trademark Drafting"])
@@ -179,12 +181,15 @@ class SaveIn(BaseModel):
     kind: str = Field(..., max_length=20)
     title: str = Field("", max_length=200)
     body: str = Field(..., max_length=60000)
+    html: str = Field("", max_length=200_000)         # the page as laid out in the Word editor, when it was edited
     grounds: List[str] = Field(default_factory=list, max_length=12)
 
 
 class ExportIn(BaseModel):
     title: str = Field("Draft", max_length=200)
     body: str = Field(..., max_length=60000)
+    html: str = Field("", max_length=200_000)
+    options: Dict[str, Any] = Field(default_factory=dict)
 
 
 @router.get("/grounds")
@@ -233,11 +238,15 @@ async def save_draft(body: SaveIn, user: User = Depends(get_current_user)):
         raise HTTPException(400, "Unknown draft type.")
     now = datetime.now(IST).isoformat()
     fields = {"tm_id": body.tm_id, "kind": body.kind, "title": body.title or KIND_TITLES[body.kind], "body": body.body,
-              "grounds": body.grounds, "updated_at": now, "updated_by": getattr(user, "id", None)}
+              "html": clean_html(body.html), "grounds": body.grounds, "updated_at": now,
+              "updated_by": getattr(user, "id", None)}
     if body.id:
-        res = await db.tm_drafts.update_one({"id": body.id}, {"$set": fields})
-        if not res.matched_count:
+        old = await db.tm_drafts.find_one({"id": body.id})
+        if not old:
             raise HTTPException(404, "Draft not found.")
+        if old.get("body") != body.body or (old.get("html") or "") != fields["html"]:
+            fields["status"] = "draft"                   # what was approved is not what is there now
+        await db.tm_drafts.update_one({"id": body.id}, {"$set": fields})
         return {"id": body.id, **fields}
     doc = {"id": str(uuid.uuid4()), "status": "draft", "created_at": now, **fields}
     await db.tm_drafts.insert_one(dict(doc))
@@ -284,9 +293,23 @@ def make_docx(title: str, body: str) -> bytes:
 
 
 @router.post("/export")
-async def export_docx(body: ExportIn, user: User = Depends(get_current_user)):
+async def export_draft(body: ExportIn, format: str = Query("docx", pattern="^(docx|pdf)$"),
+                       user: User = Depends(get_current_user)):
     _need_view(user)
-    name = re.sub(r"[^A-Za-z0-9 ._-]+", "", body.title).strip() or "Draft"
-    return StreamingResponse(io.BytesIO((await aside(make_docx, body.title, body.body))),
-                             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                             headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})
+    html = clean_html(body.html)
+    options = body.options or {"base_font": "Times New Roman", "base_size": 12}
+    if format == "docx" and not html:                     # not edited: the draft's own Word layout
+        name = re.sub(r"[^A-Za-z0-9 ._-]+", "", body.title).strip() or "Draft"
+        return Response(content=(await aside(make_docx, body.title, body.body)), media_type=DOCX,
+                        headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})
+    return await aside(page_file, html or text_html(body.body), options, format, body.title or "Draft")
+
+
+def text_html(body: str) -> str:
+    """A plain-text draft as a page, laid out as its Word file is: the two title lines centred and bold."""
+    out = []
+    for i, line in enumerate((body or "").split("\n")):
+        text = escape(line) or "<br>"
+        out.append(f'<p style="text-align:center"><b>{text}</b></p>' if i < 2 and line.strip()
+                   else f'<p style="white-space:pre-wrap">{text}</p>')
+    return "".join(out)

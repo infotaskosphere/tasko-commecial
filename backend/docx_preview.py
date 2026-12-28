@@ -23,6 +23,8 @@ def _runs(paragraph) -> str:
         if run._r.findall(qn("w:br")) and any(b.get(qn("w:type")) == "page" for b in run._r.findall(qn("w:br"))):
             out.append(PAGE_BREAK)
         text = escape(run.text).replace("\t", "&emsp;&emsp;").replace("\n", "<br>")
+        if not out and text.startswith(" "):     # an indent typed with spaces: kept when the page is exported
+            text = "&nbsp;" * (len(text) - len(text.lstrip(" "))) + text.lstrip(" ")
         if not text:
             continue
         if run.bold:
@@ -50,6 +52,8 @@ def _paragraph(paragraph, in_cell: bool = False) -> str:
         css.append(f"margin-top:{before.pt:g}pt")
     if indent is not None:
         css.append(f"padding-left:{indent.pt:g}pt")
+    if paragraph.paragraph_format.keep_with_next:        # read back by the export of an edited page
+        css.append("page-break-after:avoid")
     body = _runs(paragraph) or "&nbsp;"
     if body == PAGE_BREAK:                      # a new page on its own line
         return body
@@ -58,6 +62,8 @@ def _paragraph(paragraph, in_cell: bool = False) -> str:
         body = "• " + body
     if style.startswith(("Heading", "Title")):
         body = f"<b>{body}</b>"
+        if paragraph.style.font.size:
+            css.append(f"font-size:{paragraph.style.font.size.pt:g}pt")
     return f'<p style="{";".join(css)}">{body}</p>'
 
 

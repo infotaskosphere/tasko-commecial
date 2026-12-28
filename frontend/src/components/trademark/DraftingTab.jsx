@@ -1,17 +1,23 @@
 // Trademark Sphere — AI drafting: objection reply, notice of opposition, counter-statement.
-// Pick a mark → paste the examination report (grounds are read from it) → draft → edit → approve → export to Word.
+// Pick a mark → paste the examination report (grounds are read from it) → draft → edit (in the Word editor) → approve
+// → print, PDF or Word.
 // Filing itself stays on IP India's portal.
-import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Download, FileText, Loader2, Sparkles, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, ChevronLeft, Download, FileText, Loader2, Pencil, Printer, Save, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
+import PagePreview from '@/components/roc/PagePreview';
+import WordEditor, { printPages } from './wordEditor/WordEditor';
+import { pageText, textPage } from './draftPage';
 
 const D = '/trademark-sphere/drafting';
 const P = '/trademark-sphere/portfolio';
 const NAVY = '#0D3B66';
 const SUBS = [['objection', 'Objection reply'], ['opposition', 'Opposition filing (TM-O)'], ['opposition_reply', 'Opposition reply']];
 const err = (e, f) => e?.response?.data?.detail || f;
+const PAGE = { paper: 'A4', landscape: false, page_numbers: false, base_size: 12, base_font: 'Times New Roman', margins: 'normal' };
+const NOTE = { text: 'You have changed this page. Press Save to keep it.', action: 'Undo my changes' };
 
 export default function DraftingTab() {
   const dark = useDark();
@@ -23,7 +29,10 @@ export default function DraftingTab() {
   const [report, setReport] = useState('');
   const [facts, setFacts] = useState('');
   const [other, setOther] = useState({ mark: '', no: '' });
-  const [draft, setDraft] = useState(null);       // { id?, title, body, source, status }
+  const [draft, setDraft] = useState(null);       // { id?, title, body, html?, source, status }
+  const [opened, setOpened] = useState(null);     // the page as it was when the editor was opened; null = not editing
+  const [options, setOptions] = useState(PAGE);
+  const editor = useRef(null);
   const [saved, setSaved] = useState([]);
   const [busy, setBusy] = useState('');
 
@@ -56,29 +65,66 @@ export default function DraftingTab() {
       setDraft({ title: data.title, body: data.body, source: data.source, status: 'draft' }); setSel(data.grounds);
     } catch (e) { toast.error(err(e, 'Could not draft.')); } finally { setBusy(''); }
   };
+  // html is kept only for a page that was edited; until then it is the plain draft laid out
+  const html = draft ? draft.html || textPage(draft.body) : '';
+  const current = () => {
+    const page = opened !== null && editor.current?.isEdited('draft') ? editor.current.getPages()[0].html : draft.html || '';
+    return page ? { html: page, body: pageText(page) } : { html: '', body: draft.body };
+  };
+  const changed = (page) => setDraft((d) => {
+    if (!d) return d;
+    const next = page === undefined ? opened.saved : { html: page, body: pageText(page) };
+    if (next.body === d.body && next.html === (d.html || '')) return d;
+    return { ...d, ...next, status: d.status === 'approved' ? 'draft' : d.status };
+  });
+  const openEditor = () => setOpened({ page: html, saved: { html: draft.html || '', body: draft.body } });
+
   const save = async () => {
     setBusy('save');
-    try { const { data } = await api.post(`${D}/drafts`, { id: draft.id, tm_id: tmId, kind, title: draft.title, body: draft.body, grounds: sel }); setDraft({ ...draft, id: data.id }); toast.success('Draft saved'); loadSaved(); return data.id; }
+    const now = current();
+    try { const { data } = await api.post(`${D}/drafts`, { id: draft.id, tm_id: tmId, kind, title: draft.title, ...now, grounds: sel }); setDraft((d) => ({ ...d, ...now, id: data.id, status: data.status || d.status })); toast.success('Draft saved'); loadSaved(); return data.id; }
     catch (e) { toast.error(err(e, 'Could not save.')); } finally { setBusy(''); }
     return null;
   };
   const approve = async () => {
-    const id = draft.id || await save(); if (!id) return;
+    // what is approved is what is on the screen, so that is saved first
+    const id = await save(); if (!id) return;
     try { await api.put(`${D}/drafts/${id}/approve`); setDraft((d) => ({ ...d, id, status: 'approved' })); toast.success('Approved — ready to file on the IP India portal'); loadSaved(); }
     catch (e) { toast.error(err(e, 'Could not approve.')); }
   };
-  const exportDoc = async () => {
+  const exportDoc = async (format) => {
     try {
-      const res = await api.post(`${D}/export`, { title: draft.title, body: draft.body }, { responseType: 'blob' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(res.data); a.download = `${draft.title.replace(/[^A-Za-z0-9 ._-]+/g, '') || 'Draft'}.docx`; a.click(); URL.revokeObjectURL(a.href);
-    } catch (e) { toast.error(err(e, 'Could not export.')); }
+      const res = await api.post(`${D}/export`, { title: draft.title, ...current(), options }, { params: { format }, responseType: 'blob' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(res.data); a.download = `${draft.title.replace(/[^A-Za-z0-9 ._-]+/g, '') || 'Draft'}.${format}`; a.click(); URL.revokeObjectURL(a.href);
+    } catch { toast.error('Could not export.'); }
   };
+  const print = () => printPages([`<div style="font-family:'${options.base_font}',Caladea,serif;font-size:${options.base_size}pt">${current().html || html}</div>`], options, draft.title);
   const remove = async (id) => { try { await api.delete(`${D}/drafts/${id}`); if (draft?.id === id) setDraft(null); loadSaved(); } catch (e) { toast.error(err(e, 'Could not delete.')); } };
-  const open = (d) => { setKind(d.kind); setTmId(d.tm_id); setSel(d.grounds || []); setDraft({ id: d.id, title: d.title, body: d.body, status: d.status, source: 'saved' }); };
+  const open = (d) => { setKind(d.kind); setTmId(d.tm_id); setSel(d.grounds || []); setOptions(PAGE); setDraft({ id: d.id, title: d.title, body: d.body, html: d.html || '', status: d.status, source: 'saved' }); };
 
   const stepDone = [!!tmId, sel.length > 0 || !!report, !!draft, draft?.status === 'approved'];
   const needsOther = kind !== 'objection';
   const groundList = kind === 'opposition' ? all.filter((g) => ['9(1)(a)', '9(1)(b)', '9(1)(c)', '9(2)(a)', '11(1)', '11(2)', '11(3)', '18(1)'].includes(g.code)) : all;
+
+  const actions = draft && (
+    <>
+      <button type="button" className={btn} onClick={save} disabled={!!busy} data-testid="draft-save"><Save className="w-4 h-4" />Save</button>
+      <button type="button" className={`${primary} bg-emerald-600`} onClick={approve} disabled={!!busy} data-testid="draft-approve"><Check className="w-4 h-4" />Approve</button>
+      <button type="button" className={btn} onClick={print}><Printer className="w-4 h-4" />Print</button>
+      <button type="button" className={btn} onClick={() => exportDoc('pdf')}><Download className="w-4 h-4" />PDF</button>
+      <button type="button" className={btn} onClick={() => exportDoc('docx')} data-testid="draft-export"><Download className="w-4 h-4" />Word</button>
+    </>
+  );
+
+  if (draft && opened !== null) {
+    return (
+      <div className="space-y-2 pb-6" data-testid="drafting-tab">
+        <button type="button" className={btn} onClick={() => { changed(editor.current?.isEdited('draft') ? editor.current.getPages()[0].html : undefined); setOpened(null); }}><ChevronLeft className="w-4 h-4" />Back to drafting</button>
+        <WordEditor ref={editor} docs={[{ key: 'draft', title: draft.title, html: opened.page }]} note={NOTE}
+          onEditedChange={(m) => changed(m.draft)} options={options} onOptions={setOptions} actions={actions} />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3" data-testid="drafting-tab">
@@ -140,17 +186,16 @@ export default function DraftingTab() {
           <div className={`flex flex-wrap items-center justify-between gap-2 px-4 min-h-[44px] py-1 border-b ${line}`}>
             <span className="font-bold" style={{ color: dark ? '#e2e8f0' : NAVY }}>Draft {draft?.source === 'ai' && <span className="ml-2 px-1.5 py-0.5 text-[10px] text-white bg-violet-600">AI-improved</span>}{draft?.status === 'approved' && <span className="ml-2 px-1.5 py-0.5 text-[10px] text-white bg-emerald-600">Approved</span>}</span>
             {draft && (
-              <span className="flex gap-2">
-                <button type="button" className={btn} onClick={save} disabled={!!busy} data-testid="draft-save">Save</button>
-                <button type="button" className={`${primary} bg-emerald-600`} onClick={approve} data-testid="draft-approve"><Check className="w-4 h-4" />Approve</button>
-                <button type="button" className={btn} onClick={exportDoc} data-testid="draft-export"><Download className="w-4 h-4" />Export Word</button>
+              <span className="flex flex-wrap gap-2">
+                <button type="button" className={btn} onClick={openEditor} data-testid="draft-edit"><Pencil className="w-4 h-4" />Edit</button>
+                {actions}
               </span>
             )}
           </div>
           <div className="p-4">
             {draft ? (
               <>
-                <textarea className={`${input} py-3 h-[420px] font-serif leading-relaxed`} value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value, status: draft.status === 'approved' ? 'draft' : draft.status })} data-testid="draft-body" />
+                <div className={`h-[420px] border ${line}`} data-testid="draft-body"><PagePreview html={html} options={options} /></div>
                 <p className={`text-[11px] mt-2 ${muted}`}>First draft from the statutory template{draft.source === 'ai' ? ', improved by AI' : ''}. Fill every [bracket], check it against the report, then file it on IP India's e-filing portal yourself.</p>
               </>
             ) : <div className={`py-16 text-center text-[13px] ${muted}`}>Pick a mark and choose the grounds, then press Generate draft.</div>}

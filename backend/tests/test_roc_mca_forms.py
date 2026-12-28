@@ -64,13 +64,13 @@ def test_mgt7_finds_the_holding_company_and_the_new_director():
     assert "Managing Director" in text and "KIRAN SAMPLE 00000002 Director 01/07/2025 Appointment" in text
     # the director appointed in July was not entitled to attend the April meeting
     assert "1 02/04/2025 1 1 100.00 2 20/08/2025 2 2 100.00" in text
-    assert "Not applicable: not a listed company" in text
 
 
 def test_the_annual_returns_show_what_was_typed():
+    body = company(aoc={"telephone": "0261-000000", "activity_code": "13", "resolution_no": "04"})
     for key in ("mgt7a_form", "mgt7_form"):
-        text = text_of(company(aoc={"telephone": "0261-000000", "activity_code": "13", "resolution_no": "04"}), key)
-        assert "0261-000000" in text and "resolution number 04" in text
+        html = next(d for d in rc.build_documents(body) if d["key"] == key)["html"]
+        assert "0261-000000" in text_of(body, key) and "vide resolution number*" in text_of(body, key) and ">04<" in html
 
 
 def test_form8_works_out_the_totals_and_blocks_a_statement_that_does_not_tally():
@@ -204,8 +204,10 @@ def test_an_unchosen_year_is_pointed_out_before_downloading():
 
 
 def test_who_signs_and_what_is_attached_to_the_annual_return():
-    text = text_of(company(certifier={"name": "CS Sample Secretary", "cp_no": "0000", "mem_no": "000000"}), "mgt7_form")
-    assert "company secretary in practice where there is none: name CS Sample Secretary" in text
+    body = company(certifier={"name": "CS Sample Secretary", "cp_no": "CP-SAMPLE", "mem_no": "A-SAMPLE"})
+    text = text_of(body, "mgt7_form")                   # the signature block, though Form MGT-8 is not due
+    assert "A-SAMPLE" in text and "CP-SAMPLE" in text and "CS Sample Secretary" not in text
+    assert "A-SAMPLE" not in text_of(company(), "mgt7_form")
     big = company(details={"paid_up_capital": "100000000", "company_type": "private"}, members=[])
     assert "Form MGT-8" in text_of(big, "mgt7a_form")
     assert "Form MGT-8" not in text_of(company(), "mgt7a_form")

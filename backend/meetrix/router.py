@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 
 from backend.dependencies import get_current_user
 from backend.models import User
+from backend.page_export import PageIn, clean_html, has_words, page_file
+from backend.request_speed import aside
 
 from . import ai, lexicon
 from .common import (PREFS, SESSIONS, VOCAB, apply_vocab, clean, company_id_of, is_admin, iso, new_id, raw_db,
@@ -110,6 +112,7 @@ class SessionPatch(BaseModel):
     duration_sec: Optional[int] = Field(default=None, ge=0, le=60 * 60 * 24)
     status: Optional[Literal["recording", "done"]] = None
     minutes: Optional[dict] = None
+    minutes_page: Optional[str] = Field(default=None, max_length=200_000)   # the minutes as edited in the Word editor
     client_id: Optional[str] = Field(default=None, max_length=64)
     client_name: Optional[str] = Field(default=None, max_length=200)
     meeting_type: Optional[str] = Field(default=None, max_length=60)
@@ -181,7 +184,7 @@ async def list_sessions(q: str = "", type: str = "", date_from: str = "", date_t
         rx = {"$regex": re.escape(q.strip()[:80]), "$options": "i"}
         query["$or"] = [{"title": rx}, {"transcript": rx}, {"minutes.summary": rx}, {"minutes.decisions": rx},
                         {"minutes.action_items.text": rx}]
-    cursor = raw_db()[SESSIONS].find(query, {"segments": 0, "transcript": 0}).sort("created_at", -1).skip(skip).limit(limit)
+    cursor = raw_db()[SESSIONS].find(query, {"segments": 0, "transcript": 0, "minutes_page": 0}).sort("created_at", -1).skip(skip).limit(limit)
     items = [_strip(d) async for d in cursor]
     total = await raw_db()[SESSIONS].count_documents(query)
     return {"items": items, "total": total}
@@ -352,6 +355,8 @@ async def update_session(sid: str, body: SessionPatch, user: User = Depends(get_
         sets["status"] = body.status
     if body.minutes is not None:
         sets["minutes"] = body.minutes
+    if body.minutes_page is not None:
+        sets["minutes_page"] = clean_html(body.minutes_page)
     await raw_db()[SESSIONS].update_one(scoped(cid, {"id": sid}), {"$set": sets})
     return await _own(cid, uid, user, sid)
 
@@ -364,6 +369,17 @@ async def delete_session(sid: str, user: User = Depends(get_current_user)):
     return {"deleted": True}
 
 
+@router.post("/sessions/{sid}/minutes/file")
+async def minutes_file(sid: str, body: PageIn, format: str = Query("docx", pattern="^(docx|pdf)$"),
+                       user: User = Depends(get_current_user)):
+    """The minutes page on the screen, as Word or PDF."""
+    cid, uid = _ctx(user)
+    doc = await _own(cid, uid, user, sid)
+    if not has_words(body.html):
+        raise HTTPException(status_code=422, detail="There is nothing on the page to download.")
+    return await aside(page_file, body.html, body.options, format, f"Minutes - {doc.get('title') or 'meeting'}")
+
+
 @router.post("/sessions/{sid}/minutes")
 async def generate_minutes(sid: str, user: User = Depends(get_current_user)):
     cid, uid = _ctx(user)
@@ -372,7 +388,7 @@ async def generate_minutes(sid: str, user: User = Depends(get_current_user)):
     transcript = lexicon.fix_spelling(apply_vocab(doc.get("transcript") or "", v["replacements"]))
     minutes = await ai.make_minutes(transcript, v["terms"])
     minutes["generated_at"] = iso()
-    await raw_db()[SESSIONS].update_one(scoped(cid, {"id": sid}), {"$set": {"minutes": minutes, "updated_at": iso(),
+    await raw_db()[SESSIONS].update_one(scoped(cid, {"id": sid}), {"$set": {"minutes": minutes, "minutes_page": "", "updated_at": iso(),
                                         "applied": {"tasks": [], "leads": [], "dismissed": []}}})
     return minutes
 

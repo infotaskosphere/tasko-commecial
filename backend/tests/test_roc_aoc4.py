@@ -85,7 +85,13 @@ def red(value):
 def test_the_four_drafts_are_made_and_marked():
     pages = _forms()
     assert list(pages) == ["aoc4_form", "aoc2_form", "audit_extract", "board_extract"]
-    assert all("DRAFT" in html and "SAMPLE TRADERS PRIVATE LIMITED" in html for html in pages.values())
+    assert all("SAMPLE TRADERS PRIVATE LIMITED" in html for html in pages.values())
+    # every draft says it is one, on each sheet
+    built = {d["key"]: d for d in rc.build_documents(_body(documents=list(forms.FORMS)))}
+    for key in forms.FORMS:
+        options = built[key]["options"]
+        assert "DRAFT (not filed)" in options["stamp"] and "SAMPLE TRADERS PRIVATE LIMITED" in options["stamp"]
+        assert options["paper"] == "Letter" and options["frame"] is True
     assert red("000000W") in pages["aoc4_form"]                        # firm number: confirm before filing
     assert red("500") in pages["aoc4_form"]                            # AS-18 value is added up, so red
     assert red("31st") in pages["audit_extract"] and "Sample opinion" in pages["audit_extract"]
@@ -107,7 +113,7 @@ def test_caro_never_applies_to_a_section_8_company():
     pages = _forms(report={"opinion": "Sample opinion.", "scanned": "yes"},
                    details={"company_type": "section_8", "firm_name": "DEMO & CO"}, documents=["audit_extract"])
     after = pages["audit_extract"].split("is applicable on company")[1]
-    assert ">No<" in after[:300] and red("No") not in after[:300]
+    assert "◉ No" in after[:600] and "○ Yes" in after[:600] and red("◉ No") not in after[:600]
 
 
 def test_without_an_audit_report_the_extract_says_so():

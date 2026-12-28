@@ -45,7 +45,9 @@ from backend.models import User
 from backend.pdf_renderer import build_combined_report_pdf
 
 # ── QC availability report modules ────────────────────────────────────────────
-from backend.scraper import search_trademarks as _qc_availability_search
+from backend.trademark_sources import availability_search as _qc_availability_search
+from backend.trademark_sources import BULK_RESERVE, for_storage
+from backend import quickcompany_pages as qc_pages
 from backend.report_engine import build_report
 from backend.class_finder import find_classes
 from backend.qc_pdf_renderer import build_report_pdf
@@ -105,7 +107,7 @@ _COMMON_HEADERS = {
         "Chrome/124.0.0.0 Safari/537.36"
     ),
     "Accept-Language": "en-IN,en;q=0.9",
-    "Accept-Encoding": "gzip, deflate, br",
+    "Accept-Encoding": qc_pages.ACCEPT_ENCODING,
     "Connection":      "keep-alive",
 }
 
@@ -274,150 +276,21 @@ def _qc_detail_url(app_number: str) -> str:
 
 
 def _qc_parse_detail_page(html: str, app_number: str) -> Dict[str, Any]:
-    soup = BeautifulSoup(html, "lxml")
-
-    word_mark = ""
-    h1 = soup.find("h1")
-    if h1:
-        word_mark = _clean(h1.get_text()) or ""
-
-    kv: Dict[str, str] = {}
-    for tr in soup.find_all("tr"):
-        cells = tr.find_all(["td", "th"])
-        if len(cells) >= 2:
-            key = _clean(cells[0].get_text())
-            val = _clean(cells[1].get_text())
-            if key and val:
-                kv[key.lower()] = val
-
-    section = soup.find("div", string=re.compile(r"Trademark Information", re.I))
-    if not section:
-        for h in soup.find_all(["h3", "h4"]):
-            if "trademark information" in h.get_text().lower():
-                section = h.find_parent("div")
-                break
-
-    if section:
-        labels = section.find_all(["h4", "strong", "dt"])
-        for lbl in labels:
-            key = _clean(lbl.get_text())
-            nxt = lbl.find_next_sibling()
-            if nxt:
-                val = _clean(nxt.get_text())
-                if key and val:
-                    kv[key.lower()] = val
-
-    meta_desc = ""
-    meta = soup.find("meta", {"name": "description"})
-    if meta:
-        meta_desc = meta.get("content", "")
-
-    def g(*keys) -> str:
-        for k in keys:
-            v = kv.get(k, "")
-            if v:
-                return v
-        return ""
-
-    status_raw  = g("status", "tm status", "application status")
-    class_no    = g("classes", "class", "class number", "nice class")
-    proprietor  = g("proprietor", "applicant", "owner")
-    attorney    = g("attorney", "agent", "trademark agent", "trademark attorney")
-    filing_date = g("date of application", "filing date", "application date", "filed on", "applied on")
-    reg_date    = g("date of registration", "registration date", "registered on")
-    valid_upto  = g("valid / upto", "valid upto", "valid till", "expiry date", "renewal date", "validity")
-    address     = g("address", "applicant address", "proprietor address")
-    gs          = g("description", "goods and services", "goods & services", "specification")
-    state       = g("state")
-    ip_office   = g("ip office", "office")
-    filing_mode = g("filing mode")
-    used_since  = g("used since")
-    mark_type   = g("type", "mark type")
-
-    if not proprietor:
-        h4 = soup.find("h4")
-        if h4:
-            proprietor = _clean(h4.get_text()) or ""
-
-    if class_no:
-        m = re.search(r"\d+", class_no)
-        class_no = m.group(0) if m else class_no
-
-    img_url = ""
-    img_tag = soup.find("img", src=re.compile(r"quickcompany\.blob|trademarks.*image", re.I))
-    if img_tag:
-        img_url = img_tag.get("src", "")
-
-    documents: List[Dict] = []
-    for tr in soup.find_all("tr"):
-        cells = tr.find_all("td")
-        if len(cells) >= 3:
-            doc_name = _clean(cells[1].get_text()) if len(cells) > 1 else ""
-            doc_date = _clean(cells[2].get_text()) if len(cells) > 2 else ""
-            link_tag = cells[1].find("a") or tr.find("a")
-            doc_link = ""
-            if link_tag:
-                doc_link = urljoin(QC_BASE, link_tag.get("href", ""))
-            if doc_name and doc_name not in ("", "—"):
-                documents.append({
-                    "name": doc_name,
-                    "date": doc_date,
-                    "pdf_link": doc_link,
-                })
-
-    hearings = None
-    for tr in soup.find_all("tr"):
-        cells = tr.find_all("td")
-        row_text = " ".join(c.get_text() for c in cells).lower()
-        if "notice" in row_text or "hearing" in row_text:
-            date_cell = _clean(cells[-1].get_text()) if cells else ""
-            hearings = {"date": date_cell, "officer": ""}
-            break
-
-    pr_details = g("pr details", "applicant details")
-    applicant_name = proprietor
-
-    return {
-        "application_number":  str(app_number).strip(),
-        "word_mark":           word_mark,
-        "tm_status":           _status_map(status_raw),
-        "class_number":        class_no,
-        "proprietor":          proprietor,
-        "applicant_name":      applicant_name,
-        "filing_date":         filing_date,
-        "registration_date":   reg_date,
-        "valid_upto":          valid_upto,
-        "goods_and_services":  gs,
-        "address":             address,
-        "trademark_image_url": img_url,
-        "state":               state,
-        "ip_office":           ip_office,
-        "filing_mode":         filing_mode,
-        "used_since":          used_since,
-        "mark_type":           mark_type,
-        "attorney":            attorney,
-        "documents":           documents,
-        "hearings":            hearings,
-        "scrape_source":       "quickcompany",
-    }
+    """The mark's details, or {} when the page is not this application's page."""
+    data = qc_pages.parse_detail_page(html, app_number)
+    if data is None:
+        return {}
+    data["tm_status"] = _status_map(data.pop("tm_status_raw"))
+    return data
 
 
 def _qc_search_app_number(app_number: str) -> Optional[str]:
-    sess = _qc_sess()
+    """The mark's own page address. It ends in the mark's name, which only a search knows."""
     try:
-        r = sess.get(
-            f"{QC_SEARCH}",
-            params={"q": app_number},
-            timeout=20,
-        )
+        r = _qc_sess().get(QC_SEARCH, params={"q": app_number}, timeout=20)
         if r.status_code != 200:
             return None
-        soup = BeautifulSoup(r.text, "lxml")
-        for a in soup.find_all("a", href=True):
-            href = a["href"]
-            if f"/trademarks/{app_number}" in href or f"/trademarks/{app_number}-" in href:
-                return href
-        return None
+        return qc_pages.find_detail_path(r.text, app_number)
     except Exception as e:
         logger.warning(f"QC search failed for {app_number}: {e}")
         return None
@@ -432,36 +305,24 @@ def _qc_fetch_by_app_number(app_number: str) -> Dict[str, Any]:
     if cache_key in _tm_cache:
         return _tm_cache[cache_key]
 
-    sess = _qc_sess()
+    data: Dict[str, Any] = {}
+    path = _qc_search_app_number(app_number)
+    if path:
+        try:
+            time.sleep(0.5)
+            r = _qc_sess().get(urljoin(QC_BASE, path), timeout=25, allow_redirects=True)
+            if r.status_code == 200:
+                data = _qc_parse_detail_page(r.text, app_number)
+        except _requests.RequestException as e:
+            logger.error(f"QC fetch error for {app_number}: {e}")
 
-    url = f"{QC_DETAIL}/{app_number}"
-    detail_html = ""
-    final_url = url
-
-    try:
-        r = sess.get(url, timeout=25, allow_redirects=True)
-        if r.status_code == 200 and len(r.text) > 500:
-            detail_html = r.text
-            final_url = r.url
-        elif r.status_code == 404:
-            slug_path = _qc_search_app_number(app_number)
-            if slug_path:
-                time.sleep(0.8)
-                r2 = sess.get(urljoin(QC_BASE, slug_path), timeout=25)
-                if r2.status_code == 200:
-                    detail_html = r2.text
-                    final_url = r2.url
-    except _requests.RequestException as e:
-        logger.error(f"QC fetch error for {app_number}: {e}")
-
-    if not detail_html:
+    if not data:
         raise HTTPException(
             404,
             f"Trademark {app_number} not found on QuickCompany. "
             "Try adding it manually."
         )
 
-    data = _qc_parse_detail_page(detail_html, app_number)
     _tm_cache[cache_key] = data
     return data
 
@@ -1101,7 +962,7 @@ async def qc_generate_report(body: ReportRequest, user: User = Depends(get_curre
         "created_at": datetime.utcnow().isoformat(),
         "report":     report,
     }
-    await db.trademark_qc_reports.insert_one(doc)
+    await db.trademark_qc_reports.insert_one({**doc, "report": for_storage(doc["report"])})
     return {**doc, "id": doc["_id"]}
 
 
@@ -1116,7 +977,7 @@ async def qc_bulk_reports(body: BulkReportRequest, user: User = Depends(get_curr
     class_filters_bulk = body.class_filters or ([body.class_filter] if body.class_filter is not None else None)
     for name in names[:20]:
         try:
-            scraped = await _qc_availability_search(name, class_filters=class_filters_bulk)
+            scraped = await _qc_availability_search(name, class_filters=class_filters_bulk, reserve=BULK_RESERVE)
             report  = build_report(name, scraped, class_filter=body.class_filter, class_filters=class_filters_bulk)
             report["logo_data_url"]    = body.logo_data_url
             report["footer"]           = body.footer
@@ -1135,7 +996,7 @@ async def qc_bulk_reports(body: BulkReportRequest, user: User = Depends(get_curr
                 "created_at": datetime.utcnow().isoformat(),
                 "report":     report,
             }
-            await db.trademark_qc_reports.insert_one(doc)
+            await db.trademark_qc_reports.insert_one({**doc, "report": for_storage(doc["report"])})
             items.append({
                 **doc,
                 "id":             doc["_id"],
@@ -1198,7 +1059,7 @@ async def qc_bulk_export(
     class_filters_export = body.class_filters or ([body.class_filter] if body.class_filter is not None else None)
     for name in names[:20]:
         try:
-            scraped = await _qc_availability_search(name, class_filters=class_filters_export)
+            scraped = await _qc_availability_search(name, class_filters=class_filters_export, reserve=BULK_RESERVE)
             report  = build_report(name, scraped, class_filter=body.class_filter, class_filters=class_filters_export)
             enrich_report_with_analytics(report, enable_monitoring=body.enable_monitoring)
             items.append({

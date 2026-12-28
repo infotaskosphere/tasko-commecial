@@ -1,36 +1,25 @@
 """
-QuickCompany.in trademark search scraper — v3 (class-aware, robust).
+QuickCompany.in trademark search: fetches the result pages for a brand name.
 
-Scrapes ALL pages from:
-  1. https://www.quickcompany.in/trademarks?q=<name>&page=N  (generic, all classes)
-  2. https://www.quickcompany.in/trademarks?q=<name>&class[]=<C>&page=N  (class-specific, if requested)
+    https://www.quickcompany.in/trademarks?q=<name>&page=N                    all classes
+    https://www.quickcompany.in/trademarks?q=<name>&classes[]=<C>&page=N      one class
 
-Strategy:
-  - For generic searches: paginate until empty page or MAX_PAGES
-  - For class-filtered searches: ALSO fetch class-specific URLs to ensure completeness
-  - Deduplicate by application_id across all sources
-  - Parallel image fetching with semaphore throttle
-
-Why class-specific fetching matters:
-  QC returns ~10 results/page mixed across all classes. A search for "Shoka"
-  may show 40 results for CL35, 5 for CL24, and 3 for CL25. The CL24/25 results
-  often appear on later pages (5-10) that the generic scrape may not reach if
-  earlier pages have many results. Fetching class-specific URLs guarantees we
-  catch every filing across every requested class.
+QuickCompany lists the top 100 matches of a search (four pages), so a class search is made for every class asked
+for, and the result says when more marks exist than could be read. Page reading is in quickcompany_pages.py.
+A page that cannot be fetched or understood is recorded as failed: it is never counted as "no trademark".
 """
 from __future__ import annotations
 
-import re
 import asyncio
 import base64
 import logging
 import contextvars
 import random
 from typing import List, Dict, Optional, Set, Tuple
-from urllib.parse import quote_plus
 
 import httpx
-from bs4 import BeautifulSoup
+
+from backend.quickcompany_pages import ACCEPT_ENCODING, parse_search_page
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +30,6 @@ SEARCH_URL = f"{BASE_URL}/trademarks"
 MAX_PAGES = 20
 # Class-specific pagination limit (fewer results per class, so 10 pages is plenty)
 MAX_PAGES_CLASS = 10
-# Stop early if a page yields fewer than this many results
-MIN_RESULTS_PER_PAGE = 1
 # Max images to fetch as base64 (performance cap)
 IMAGE_FETCH_CAP = 60
 # Delay between page requests to avoid rate-limiting (seconds)
@@ -63,7 +50,7 @@ HEADERS = {
     "User-Agent":      UA,
     "Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-IN,en;q=0.9",
-    "Accept-Encoding": "gzip, deflate, br",
+    "Accept-Encoding": ACCEPT_ENCODING,
     "Connection":      "keep-alive",
     "Referer":         BASE_URL + "/",
     "sec-ch-ua":       '"Chromium";v="124", "Google Chrome";v="124"',
@@ -75,212 +62,6 @@ HEADERS = {
     "Upgrade-Insecure-Requests": "1",
     "Cache-Control":   "max-age=0",
 }
-
-STATUS_KEYWORDS = {
-    "registered":                    "Registered",
-    "abandoned":                     "Abandoned",
-    "objected":                      "Objected",
-    "opposed":                       "Opposed",
-    "refused":                       "Refused",
-    "withdrawn":                     "Withdrawn",
-    "accepted":                      "Accepted",
-    "advertised":                    "Advertised",
-    "pending":                       "Pending",
-    "removed":                       "Removed",
-    "examination":                   "Under Examination",
-    "formalities chk pass":          "Formalities Chk Pass",
-    "send to vienna codification":   "Vienna Codification",
-    "new application":               "Pending",
-    "send back to fo for correction":"Pending",
-    "marked for exam":               "Under Examination",
-    "examined":                      "Under Examination",
-}
-
-
-def _normalise_status(text: str) -> str:
-    t = text.lower().strip()
-    for k, v in STATUS_KEYWORDS.items():
-        if k in t:
-            return v
-    return text.strip().title() or "Unknown"
-
-
-def _parse_card(card) -> Optional[Dict]:
-    """Parse a single trademark card / turbo-frame from the search results listing."""
-    try:
-        a = card.find("a", href=re.compile(r"^/trademarks/"))
-        if not a:
-            return None
-        detail_path = a.get("href", "")
-        name = a.get_text(strip=True)
-
-        light_btns = card.find_all("button", class_=re.compile(r"btn-light"))
-        filing_date    = None
-        application_id = None
-        for b in light_btns:
-            txt = b.get_text(strip=True)
-            m = re.match(r"^ID:\s*(\d+)$", txt)
-            if m:
-                application_id = m.group(1)
-            elif re.match(r"^\d{1,2} [A-Za-z]{3} \d{4}$", txt):
-                filing_date = txt
-            elif re.match(r"^\d{4}-\d{2}-\d{2}$", txt):
-                filing_date = txt
-
-        # Fallback: extract application_id from detail URL
-        if application_id is None and detail_path:
-            m = re.search(r"/trademarks/(\d{4,})", detail_path)
-            if m:
-                application_id = m.group(1)
-
-        applicant_span = card.find("span", class_=re.compile(r"text-muted"))
-        applicant = applicant_span.get_text(strip=True) if applicant_span else None
-
-        # Also try finding applicant from paragraphs/divs
-        if not applicant:
-            for tag in card.find_all(["p", "small"]):
-                t = tag.get_text(strip=True)
-                if t and len(t) > 3 and t != name:
-                    applicant = t
-                    break
-
-        status = "Unknown"
-        for cls in ("btn-danger", "btn-success", "btn-warning", "btn-primary",
-                    "btn-info", "btn-secondary", "btn-dark"):
-            b = card.find("button", class_=re.compile(cls))
-            if b:
-                status = _normalise_status(b.get_text(strip=True))
-                break
-
-        # Fallback status detection from span/badge elements
-        if status == "Unknown":
-            for badge in card.find_all(["span", "div"], class_=re.compile(r"badge|status|pill")):
-                txt = badge.get_text(strip=True)
-                if txt:
-                    norm = _normalise_status(txt)
-                    if norm != "Unknown":
-                        status = norm
-                        break
-
-        tm_class  = None
-        mark_type = None
-        for b in card.find_all("button", class_=re.compile(r"btn-outline-dark")):
-            txt = b.get_text(strip=True)
-            m = re.match(r"Class:\s*(\d+)", txt, re.I)
-            if m:
-                tm_class = int(m.group(1))
-            elif txt and not re.match(r"^\d+$", txt):
-                mark_type = txt
-
-        # Fallback class from description text "[Class : 24]"
-        if tm_class is None:
-            for el in card.find_all(["div", "p", "span"]):
-                t = el.get_text(" ", strip=True)
-                m = re.search(r"\[Class\s*:\s*(\d+)\]", t, re.I)
-                if m:
-                    tm_class = int(m.group(1))
-                    break
-
-        description = None
-        # Primary: find div starting with "[Class :"
-        for d in card.find_all("div", class_=re.compile(r"text-break|lh-tight")):
-            t = d.get_text(" ", strip=True)
-            if t.startswith("[Class"):
-                description = t
-                break
-        if not description:
-            desc_div = card.find("div", string=re.compile(r"\[Class\s*:", re.I))
-            if desc_div:
-                description = desc_div.get_text(" ", strip=True)
-        if not description:
-            # Try any div with class description content
-            for d in card.find_all(["p", "div"]):
-                t = d.get_text(" ", strip=True)
-                if "[Class" in t and len(t) > 10:
-                    description = t
-                    break
-
-        if application_id is None and not name:
-            return None
-
-        mark_image_url = None
-        for img_tag in card.find_all("img"):
-            src = img_tag.get("src") or img_tag.get("data-src") or img_tag.get("data-lazy-src") or ""
-            if src and not src.startswith("data:") and "placeholder" not in src.lower():
-                if src.startswith("/"):
-                    src = f"{BASE_URL}{src}"
-                mark_image_url = src
-                break
-
-        return {
-            "application_id":  application_id,
-            "name":            name,
-            "applicant":       applicant,
-            "status":          status,
-            "class":           tm_class,
-            "mark_type":       mark_type,
-            "filing_date":     filing_date,
-            "description":     description,
-            "detail_url":      f"{BASE_URL}{detail_path}" if detail_path else None,
-            "mark_image_url":  mark_image_url,
-        }
-    except Exception as e:
-        logger.warning("Failed to parse card: %s", e)
-        return None
-
-
-def _parse_cards_from_soup(soup: BeautifulSoup) -> List[Dict]:
-    """Extract all trademark cards from a parsed page."""
-    results: List[Dict] = []
-
-    # Primary: turbo-frame elements
-    frames = soup.find_all("turbo-frame", id=re.compile(r"^trademark_"))
-    for f in frames:
-        parsed = _parse_card(f)
-        if parsed:
-            results.append(parsed)
-
-    # Fallback 1: list-group-item divs
-    if not results:
-        for item in soup.find_all("div", class_=re.compile(r"list-group-item")):
-            parsed = _parse_card(item)
-            if parsed:
-                results.append(parsed)
-
-    # Fallback 2: any card-like containers with trademark links
-    if not results:
-        for item in soup.find_all("div", class_=re.compile(r"card|tm-result|trademark-row")):
-            parsed = _parse_card(item)
-            if parsed:
-                results.append(parsed)
-
-    # Fallback 3: broad — any container with a trademark detail link
-    if not results:
-        for item in soup.find_all("div"):
-            a = item.find("a", href=re.compile(r"^/trademarks/\d"))
-            if a and item.find("button"):  # cards have buttons for status/class
-                parsed = _parse_card(item)
-                if parsed:
-                    results.append(parsed)
-
-    return results
-
-
-def _parse_total(soup: BeautifulSoup) -> Optional[int]:
-    """Extract total result count if present on the page."""
-    text = soup.get_text(" ", strip=True)
-    m = re.search(r"([\d,]{1,12})\s+(?:applications?|trademarks?|results?)\s+found", text, re.I)
-    if m:
-        return int(m.group(1).replace(",", ""))
-    m = re.search(r"Search\s+all\s+([\d,]{1,12})", text, re.I)
-    if m:
-        return int(m.group(1).replace(",", ""))
-    # Look for "Showing X of Y" pattern
-    m = re.search(r"(?:Showing|Displaying)\s+[\d\s\-]+of\s+([\d,]+)", text, re.I)
-    if m:
-        return int(m.group(1).replace(",", ""))
-    return None
-
 
 async def _fetch_image_as_data_url(url: str, client: httpx.AsyncClient) -> Optional[str]:
     """Fetch a remote image and return it as a base64 data URL."""
@@ -304,11 +85,11 @@ async def _fetch_image_as_data_url(url: str, client: httpx.AsyncClient) -> Optio
 _FAILED_PAGES: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("qc_failed_pages", default=None)
 
 
-def _failed(page: int, class_filter: Optional[int], status: Optional[int] = None):
+def _failed(page: int, class_filter: Optional[int], status: Optional[int] = None) -> None:
     bucket = _FAILED_PAGES.get()
     if bucket is not None and not (status == 404 and page > 1):  # a 404 past the last page is just the end
         bucket.append({"page": page, "class": class_filter, "status": status})
-    return [], None
+    return None
 
 
 async def _fetch_page(
@@ -317,12 +98,11 @@ async def _fetch_page(
     page: int,
     timeout: float,
     class_filter: Optional[int] = None,
-) -> Tuple[List[Dict], Optional[int]]:
+) -> Optional[Dict]:
     """
     Fetch a single search-result page, with retries on transient failures.
 
-    If class_filter is provided, appends class[]=N to the URL for class-specific scraping.
-    Returns (results, total_on_page_1).
+    Returns parse_search_page()'s dict, or None when the page could not be fetched or understood.
 
     Robustness:
       - Retries timeouts/connection errors/5xx up to MAX_RETRIES times with
@@ -333,26 +113,14 @@ async def _fetch_page(
       - 4xx errors other than 429 are NOT retried (they won't succeed on
         retry) — we log and return empty so the caller can move on.
     """
-    params: dict = {"q": query.strip(), "page": page}
+    params: list = [("q", query.strip()), ("page", page)]
     if class_filter is not None:
-        # QC uses class[]=N array param for filtering.
-        # httpx doesn't natively support repeated params with [] so we build the
-        # URL manually — the query MUST be percent-encoded or names containing
-        # spaces/&/# etc. would silently corrupt the class[] filter and make
-        # class-specific scraping return 0 results (which used to be masked by
-        # a fallback to all-classes results — now removed, see report_engine.py).
-        q_enc = quote_plus(query.strip())
-        url = f"{SEARCH_URL}?q={q_enc}&class[]={class_filter}&page={page}"
-    else:
-        url = SEARCH_URL
+        params.append(("classes[]", class_filter))
 
     last_exc: Optional[Exception] = None
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            if class_filter is not None:
-                resp = await client.get(url, headers=HEADERS, timeout=timeout)
-            else:
-                resp = await client.get(url, params=params, headers=HEADERS, timeout=timeout)
+            resp = await client.get(SEARCH_URL, params=params, headers=HEADERS, timeout=timeout)
 
             if resp.status_code == 429:
                 retry_after = resp.headers.get("Retry-After")
@@ -402,23 +170,25 @@ async def _fetch_page(
 
         # Success
         try:
-            soup  = BeautifulSoup(resp.text, "lxml")
-            cards = _parse_cards_from_soup(soup)
-            total = _parse_total(soup) if page == 1 else None
+            found = parse_search_page(resp.text)
         except Exception as e:
-            # Parsing failure shouldn't crash the whole multi-page/multi-class
-            # scrape — log it and treat this page as empty so pagination stops
-            # cleanly instead of raising up through the caller.
-            logger.error(
-                "QC parse error page=%d class=%s query=%r: %s", page, class_filter, query, e
-            )
+            logger.error("QC parse error page=%d class=%s query=%r: %s", page, class_filter, query, e, exc_info=True)
             return _failed(page, class_filter)
 
-        logger.debug(
-            "QC fetch: query=%r class=%s page=%d \u2192 %d cards",
-            query, class_filter, page, len(cards)
-        )
-        return cards, total
+        if not found["recognised"] and page == 1:
+            logger.error(
+                "QC page not understood page=%d class=%s query=%r: %d bytes, encoding=%r, total=%s — "
+                "the site layout may have changed", page, class_filter, query, len(resp.content),
+                resp.headers.get("content-encoding"), found["total"])
+            return _failed(page, class_filter)
+
+        cards = found["cards"]
+        if cards:
+            logger.info(
+                "QC page=%d class=%s: %d results (without status %d, without class %d), total=%s",
+                page, class_filter, len(cards), sum(c["status"] == "Unknown" for c in cards),
+                sum(c["class"] is None for c in cards), found["total"])
+        return found
 
     # Exhausted retries without a distinguishable branch above (defensive)
     if last_exc:
@@ -443,59 +213,51 @@ async def _scrape_all_pages(
     class_filter: Optional[int] = None,
     max_pages: int = MAX_PAGES,
     seen_ids: Optional[Set[str]] = None,
-) -> Tuple[List[Dict], Optional[int]]:
+) -> Tuple[List[Dict], Optional[int], int]:
     """
-    Paginate through QC search results for a given query (and optional class filter).
-    Returns (new_results, total_estimated).
-    
-    Only returns results NOT already in seen_ids (deduplication across calls).
+    Read every result page of one search (all classes, or one class).
+
+    Returns (results not already in seen_ids, total the site reports, how many distinct marks were read).
     """
     if seen_ids is None:
         seen_ids = set()
-    
+
     all_results: List[Dict] = []
-    total_estimated: Optional[int] = None
-    
+    read: Set[str] = set()
+    total: Optional[int] = None
+    last_page: Optional[int] = None
+
     for page_no in range(1, max_pages + 1):
-        cards, page_total = await _fetch_page(client, query, page_no, timeout, class_filter)
+        found = await _fetch_page(client, query, page_no, timeout, class_filter)
+        if found is None:
+            break
+        if page_no == 1:
+            total = found["total"]
+        last_page = found["last_page"] or last_page
 
-        if page_no == 1 and page_total is not None:
-            total_estimated = page_total
-
+        cards = found["cards"]
         if not cards:
-            logger.debug(
-                "QC search %r class=%s: no cards on page %d — stopping",
-                query, class_filter, page_no
-            )
+            if page_no > 1 and last_page and page_no <= last_page:  # the site linked this page, so it has marks
+                _failed(page_no, class_filter)
             break
 
-        new_this_page = 0
-        for card in cards:
-            # Build a dedup key: prefer application_id, fall back to name+class
-            aid = card.get("application_id")
-            if not aid:
-                aid = f"{card.get('name','')}__{card.get('class','')}"
-            
-            if aid in seen_ids:
-                continue
-            seen_ids.add(aid)
-            all_results.append(card)
-            new_this_page += 1
+        # A class search usually starts with marks the all-class search already has: keep reading its pages.
+        fresh = [c for c in cards if c["application_id"] not in read]
+        if not fresh:
+            break
+        read.update(c["application_id"] for c in fresh)
+        for card in fresh:
+            if card["application_id"] not in seen_ids:
+                seen_ids.add(card["application_id"])
+                all_results.append(card)
 
-        logger.debug(
-            "QC search %r class=%s: page %d → %d new (total so far: %d)",
-            query, class_filter, page_no, new_this_page, len(all_results)
-        )
-
-        if new_this_page < MIN_RESULTS_PER_PAGE:
-            # Sparse/empty page = end of results
+        if (last_page and page_no >= last_page) or (not last_page and total is not None and len(read) >= total):
             break
 
-        # Polite crawl delay with jitter (avoids a robotic, perfectly-even
-        # request cadence that's easy to rate-limit/fingerprint).
+        # Polite crawl delay with jitter
         await asyncio.sleep(PAGE_DELAY + random.uniform(0, PAGE_DELAY * 0.4))
 
-    return all_results, total_estimated
+    return all_results, total, len(read)
 
 
 async def search_trademarks(
@@ -536,7 +298,7 @@ async def search_trademarks(
         return {
             "query": query, "total_estimated": 0,
             "results": [], "source": "quickcompany.in",
-            "classes_fetched": [], "classes_failed": [],
+            "classes_fetched": [], "classes_failed": [], "truncated": [],
         }
 
     failed_pages: List[Dict] = []
@@ -545,6 +307,7 @@ async def search_trademarks(
     seen_ids:      Set[str]   = set()
     total_estimated: Optional[int] = None
     classes_fetched: List[int] = []
+    class_reads: List[Dict] = []  # per class asked for: {"class", "total", "read"}
 
     async with httpx.AsyncClient(
         timeout=timeout,
@@ -554,7 +317,7 @@ async def search_trademarks(
 
         # ── Round 1: Generic all-class pagination ─────────────────────────────
         logger.info("QC scrape [1/2]: generic pages for query=%r", query)
-        generic_results, total_est = await _scrape_all_pages(
+        generic_results, total_est, generic_read = await _scrape_all_pages(
             client, query, timeout,
             class_filter=None,
             max_pages=MAX_PAGES,
@@ -588,7 +351,7 @@ async def search_trademarks(
             for cls in class_filters:
                 await asyncio.sleep(CLASS_DELAY + random.uniform(0, CLASS_DELAY * 0.3))
                 try:
-                    class_results, _ = await _scrape_all_pages(
+                    class_results, class_total, class_read = await _scrape_all_pages(
                         client, query, timeout,
                         class_filter=cls,
                         max_pages=MAX_PAGES_CLASS,
@@ -602,6 +365,7 @@ async def search_trademarks(
                     classes_failed.append(cls)
                     continue
 
+                class_reads.append({"class": cls, "total": class_total, "read": class_read})
                 new_count = len(class_results)
                 if new_count > 0:
                     logger.info(
@@ -640,7 +404,12 @@ async def search_trademarks(
     )
 
     _FAILED_PAGES.reset(failed_token)
+    # The scopes the verdict rests on: the classes asked for, else the whole register.
+    scopes = class_reads if class_filters else [{"class": None, "total": total_estimated, "read": generic_read}]
+    truncated = [s for s in scopes if s["total"] and s["total"] > s["read"]]
     return {
+        # More marks exist than the site lists for these; the report must not call the name clear.
+        "truncated":       truncated,
         "query":           query.strip(),
         # Pages that could not be read; the report must not call the name clear when these exist.
         "failed_pages":    failed_pages,
