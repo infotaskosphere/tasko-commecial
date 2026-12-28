@@ -1,34 +1,39 @@
-// Trademark Document → "Fill from documents": KYC, GST and other certificates, any other paper, or files from the
-// client's Documents Depot folder. The server reads them (nothing is stored) and the details are put into the form,
-// where each one can be unticked.
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Plus, Upload, X } from 'lucide-react';
+// Trademark Document, step 1 "Upload documents": KYC, GST and other certificates, any other paper, or files from the
+// client's Documents Depot folder. The server reads them (nothing is stored), the details go into the form, and
+// step 2 says which document each one came from.
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, ArrowRight, CheckCircle2, FolderOpen, Loader2, Plus, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
+import { TYPE_LABELS } from './applicants';
+import { update } from './drafts';
 
 const BASE = '/trademark-sphere/documents/papers';
 const BLUE = 'var(--onx-shade-mid, #1d4ed8)';
+const NAVY = 'var(--onx-shade, #0D3B66)';
 const ACCEPT = '.pdf,.jpg,.jpeg,.png';
 const MAX_FILES = 12;
 const MAX_FILE = 15 * 1024 * 1024;
 const SLOTS = [
-  ['kyc', 'KYC of the person signing', 'PAN and Aadhaar · photo or PDF'],
-  ['gst', 'GST certificate', 'PDF or photo'],
-  ['certificate', 'Other certificate', 'Udyam, Startup India, incorporation'],
-  ['other', 'Other documents', 'ITR, bills, letterhead, anything'],
+  ['kyc', 'KYC of the person signing', 'Needed · PAN and Aadhaar'],
+  ['gst', 'GST certificate', 'Recommended · PDF or photo'],
+  ['certificate', 'Other certificate', 'Optional · Udyam, Startup India'],
+  ['other', 'Other documents', 'Optional · ITR, bills, anything'],
 ];
-const TYPE_LABELS = { company: 'Company', llp: 'LLP', firm: 'Partnership firm', proprietor: 'Individual / Proprietor' };
-
-// Kept outside the component, so moving to another section and back loses nothing.
-const KEPT = { files: {}, picked: [], pickedFor: '', jobId: '', result: null, ticks: {}, choice: {}, before: {} };
+const PICKED_UP = [
+  ['Applicant', 'Applicant type, name or trade name, registered office or place of business', 'GST, incorporation, Udyam, Startup India'],
+  ['Person signing', 'Name and residential address. Card numbers are not kept', 'PAN, Aadhaar, ITR'],
+  ['Business', 'Nature of business and place', 'Udyam, Startup India, GST'],
+];
 
 const errText = (e, fallback) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fallback);
 const shown = (key, value) => (key === 'applicant_type' ? TYPE_LABELS[value] || value : value);
 const day = (iso) => iso.split('-').reverse().join('-');
 const total = (files, picked) => Object.values(files).reduce((n, f) => n + f.length, 0) + picked.length;
+export const hasPapers = (draft) => !!draft.result || !!draft.jobId || draft.sending || total(draft.files, draft.picked) > 0;
 
 /** Files already in Documents Depot for one client. */
-function FolderPicker({ look, client, picked, room, onAdd, onClose, ClientSearch, onClient }) {
+function FolderPicker({ look, client, picked, room, onAdd, onClose }) {
   const [q, setQ] = useState('');
   const [data, setData] = useState(null);
   const [ticked, setTicked] = useState([]);
@@ -61,11 +66,8 @@ function FolderPicker({ look, client, picked, room, onAdd, onClose, ClientSearch
         <button type="button" onClick={onClose} aria-label="Close the folder" className={`ml-auto p-1 ${look.muted}`}><X className="w-4 h-4" /></button>
       </div>
       <div className="p-2.5 grid gap-2">
-        <div className="grid gap-2 md:grid-cols-2">
-          <ClientSearch look={look} onPick={onClient} placeholder={client?.id ? 'Change client' : 'Search your clients'} />
-          {client?.id && <input className={look.input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search file or folder name" aria-label="Search the client's files" />}
-        </div>
-        {!client?.id && <p className={`text-[12px] ${look.muted}`}>Choose the client first.</p>}
+        {client?.id && <input className={look.input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search file or folder name" aria-label="Search the client's files" />}
+        {!client?.id && <p className={`text-[12px] ${look.muted}`}>Choose the client in the list on the left first.</p>}
         {client?.id && busy && <p className={`text-[12px] inline-flex items-center gap-1.5 ${look.muted}`}><Loader2 className="w-3.5 h-3.5 animate-spin" />Looking in the folder…</p>}
         {client?.id && data?.note && <p className="text-[12px] text-amber-700">{data.note}</p>}
         {client?.id && data && !busy && !data.note && data.files.length === 0 && <p className={`text-[12px] ${look.muted}`}>No PDF or photo found.</p>}
@@ -98,61 +100,26 @@ function FolderPicker({ look, client, picked, room, onAdd, onClose, ClientSearch
   );
 }
 
-export default function UploadCard({ look, form, onFill, client, onClient, ClientSearch }) {
-  const [files, setFiles] = useState(KEPT.files);
-  const [picked, setPicked] = useState(KEPT.picked);
-  const [jobId, setJobId] = useState(KEPT.jobId);
-  const [result, setResult] = useState(KEPT.result);
-  const [ticks, setTicks] = useState(KEPT.ticks);
-  const [choice, setChoice] = useState(KEPT.choice);
-  const [progress, setProgress] = useState('');
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
-  const [folderOpen, setFolderOpen] = useState(false);
-  const before = useRef(KEPT.before);
-  const formRef = useRef(form);
-  formRef.current = form;
-  const reading = sending || !!jobId;
-  const count = total(files, picked);
+/** Sends the files, waits for the reading, and puts what was found into the draft's form. */
+export function useReading(draft) {
+  const { uid, jobId } = draft;
 
-  useEffect(() => { Object.assign(KEPT, { files, picked, jobId, result, ticks, choice }); }, [files, picked, jobId, result, ticks, choice]);
-
-  // files picked from one client's folder do not carry over to another client
-  useEffect(() => {
-    if (client?.id && KEPT.pickedFor && KEPT.pickedFor !== client.id) { setPicked([]); KEPT.pickedFor = ''; }
-  }, [client?.id]);
-
-  const addFiles = (slot, list) => {
-    const fresh = Array.from(list || []);
-    const big = fresh.find((f) => f.size > MAX_FILE);
-    if (big) toast.error(`${big.name} is larger than 15 MB.`);
-    const wrong = fresh.find((f) => !/\.(pdf|jpe?g|png)$/i.test(f.name));
-    if (wrong) toast.error(`${wrong.name}: use PDF, JPG or PNG.`);
-    const had = files[slot] || [];
-    const good = fresh.filter((f) => f !== wrong && f.size <= MAX_FILE && !had.some((x) => x.name === f.name && x.size === f.size));
-    if (count + good.length > MAX_FILES) { toast.error(`Read at most ${MAX_FILES} files at a time.`); return; }
-    setFiles({ ...files, [slot]: [...had, ...good] });
-    setError('');
-  };
-  const dropFile = (slot, i) => setFiles({ ...files, [slot]: files[slot].filter((_, k) => k !== i) });
-
-  // the details go into the form; what was there is remembered, so that unticking puts it back
-  const apply = useCallback((found) => {
+  // the details go into the form; what was there is remembered, so that "Put back" returns it
+  const apply = useCallback((found) => update(uid, (d) => {
     const patch = {};
     const kept = {};
     found.fields.forEach((f) => {
-      const now = formRef.current[f.key] ?? '';
-      const old = before.current[f.key];
+      const now = d.form[f.key] ?? '';
+      const old = d.before[f.key];
       kept[f.key] = old && old.put === now ? { was: old.was, put: f.value } : { was: now, put: f.value };
       patch[f.key] = f.value;
     });
-    before.current = kept;
-    KEPT.before = kept;
-    setResult(found);
-    setTicks(Object.fromEntries(found.fields.map((f) => [f.key, true])));
-    setChoice(Object.fromEntries(found.fields.map((f) => [f.key, f.value])));
-    onFill(patch);
-  }, [onFill]);
+    return {
+      jobId: '', progress: '', result: found, before: kept, form: { ...d.form, ...patch },
+      choice: Object.fromEntries(found.fields.map((f) => [f.key, f.value])),
+      step: d.step === 1 && found.fields.length ? 2 : d.step,
+    };
+  }), [uid]);
 
   // wait for the reading
   useEffect(() => {
@@ -165,51 +132,64 @@ export default function UploadCard({ look, form, onFill, client, onClient, Clien
         const { data } = await api.get(`${BASE}/read/${jobId}`, { _silent: true });
         if (!live) return;
         missed = 0;
-        if (data.status === 'done') { setJobId(''); setProgress(''); apply(data.result); return; }
-        if (data.status === 'failed') { setJobId(''); setProgress(''); setError(data.error); return; }
-        setProgress(data.progress || 'Reading…');
+        if (data.status === 'done') { apply(data.result); return; }
+        if (data.status === 'failed') { update(uid, { jobId: '', progress: '', error: data.error }); return; }
+        update(uid, { progress: data.progress || 'Reading…' });
       } catch (e) {
         if (!live) return;
         missed += 1;
-        if (e?.response?.status === 404 || missed > 5) { setJobId(''); setProgress(''); setError(errText(e, 'The connection was lost. Press Read documents again.')); return; }
+        if (e?.response?.status === 404 || missed > 5) { update(uid, { jobId: '', progress: '', error: errText(e, 'The connection was lost. Press Read documents again.') }); return; }
       }
       timer = setTimeout(ask, 2000);
     };
     ask();
     return () => { live = false; clearTimeout(timer); };
-  }, [jobId, apply]);
+  }, [jobId, uid, apply]);
 
-  const read = async () => {
+  return async (clientId) => {
     const data = new FormData();
-    Object.values(files).forEach((list) => list.forEach((f) => data.append('files', f)));
-    data.append('picked', JSON.stringify(picked.map((p) => p.id)));
-    data.append('client_id', picked.length ? KEPT.pickedFor : '');
-    setSending(true); setError(''); setResult(null); setProgress('Sending the files…');
+    Object.values(draft.files).forEach((list) => list.forEach((f) => data.append('files', f)));
+    data.append('picked', JSON.stringify(draft.picked.map((p) => p.id)));
+    data.append('client_id', draft.picked.length ? clientId : '');
+    update(uid, { sending: true, error: '', result: null, progress: 'Sending the files…' });
     try {
       const res = await upload(`${BASE}/read`, data, { timeout: 180000, _silent: true });
-      setJobId(res.data.job_id);
+      update(uid, { sending: false, jobId: res.data.job_id });
     } catch (e) {
-      setProgress('');
-      setError(errText(e, 'The files could not be sent. Check your connection and try again.'));
-    } finally { setSending(false); }
+      update(uid, { sending: false, progress: '', error: errText(e, 'The files could not be sent. Check your connection and try again.') });
+    }
   };
+}
 
-  const tick = (key, on) => {
-    setTicks({ ...ticks, [key]: on });
-    onFill({ [key]: on ? choice[key] : before.current[key]?.was ?? '' });
+const NOTHING = 'No details could be read from these files. A sharper photo or the original PDF usually works.';
+
+const Unread = ({ result, line }) => result.files.filter((f) => f.note).map((f) => (
+  <p key={`${f.file}-${f.note}`} className={`px-3 py-1.5 text-[12px] border break-words ${line} text-amber-700`}>{f.file}: {f.note}</p>
+));
+
+/** Step 1: the five boxes, what gets picked up, and the button that reads. */
+export default function UploadStep({ look, draft, client, onRead, onByHand }) {
+  const { uid, files, picked, sending, jobId, progress, error, result } = draft;
+  const [folderOpen, setFolderOpen] = useState(false);
+  const reading = sending || !!jobId;
+  const count = total(files, picked);
+  useEffect(() => { setFolderOpen(false); }, [uid, client?.id]);
+
+  const addFiles = (slot, list) => {
+    const fresh = Array.from(list || []);
+    const big = fresh.find((f) => f.size > MAX_FILE);
+    if (big) toast.error(`${big.name} is larger than 15 MB.`);
+    const wrong = fresh.find((f) => !/\.(pdf|jpe?g|png)$/i.test(f.name));
+    if (wrong) toast.error(`${wrong.name}: use PDF, JPG or PNG.`);
+    const had = files[slot] || [];
+    const good = fresh.filter((f) => f !== wrong && f.size <= MAX_FILE && !had.some((x) => x.name === f.name && x.size === f.size));
+    if (count + good.length > MAX_FILES) { toast.error(`Read at most ${MAX_FILES} files at a time.`); return; }
+    update(uid, { files: { ...files, [slot]: [...had, ...good] }, error: '' });
   };
-  const choose = (key, value) => {
-    setChoice({ ...choice, [key]: value });
-    setTicks({ ...ticks, [key]: true });
-    if (before.current[key]) before.current[key].put = value;
-    onFill({ [key]: value });
-  };
+  const dropFile = (slot, i) => update(uid, { files: { ...files, [slot]: files[slot].filter((_, k) => k !== i) } });
 
   const line = look.dark ? 'border-slate-700' : 'border-slate-300';
   const soft = look.dark ? 'border-slate-700' : 'border-slate-200';
-  const conflicts = result?.fields.filter((f) => f.choices.length > 1) || [];
-  const unread = result?.files.filter((f) => f.note) || [];
-  const fromOf = (f) => (f.choices.find((c) => c.value === choice[f.key]) || f).from.join(', ');
 
   const box = (title, hint, has, children) => (
     <div key={title} className={`flex flex-col border border-dashed p-2.5 min-w-0 ${has ? 'border-emerald-500' : line}`}>
@@ -225,88 +205,113 @@ export default function UploadCard({ look, form, onFill, client, onClient, Clien
     </div>
   );
   const button = 'h-8 w-full inline-flex items-center justify-center gap-1.5 text-[12px] font-semibold cursor-pointer';
-  const look_ = (has) => (has ? { style: { borderColor: BLUE, color: BLUE }, className: `${button} border` } : { style: { background: BLUE }, className: `${button} text-white` });
+  const looks = (has) => (has ? { style: { borderColor: BLUE, color: BLUE }, className: `${button} border` } : { style: { background: BLUE }, className: `${button} text-white` });
 
   return (
-    <section className={`border ${look.card}`}>
-      <div className={`px-3 py-2 border-b ${soft}`}>
-        <h3 className={`text-[13px] font-bold ${look.text}`}>Fill from documents</h3>
-        <p className={`text-[11.5px] ${look.muted}`}>Upload the papers and the details below are filled in for you. Read on OneNexa’s server and not kept. Card numbers are not stored.</p>
-      </div>
-      <div className="p-3 grid gap-3">
-        <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-5">
-          {SLOTS.map(([slot, title, hint]) => {
-            const list = files[slot] || [];
-            return box(title, hint, list.length > 0, (
-              <>
-                {list.map((f, i) => chip(`${f.name}-${f.size}`, f.name, () => dropFile(slot, i)))}
-                <label {...look_(list.length > 0)}>
-                  {list.length ? <><Plus className="w-3.5 h-3.5" />Add more</> : <><Upload className="w-3.5 h-3.5" />Choose files</>}
-                  <input type="file" multiple accept={ACCEPT} className="sr-only" disabled={reading} aria-label={`Choose files: ${title}`}
-                    onChange={(e) => { addFiles(slot, e.target.files); e.target.value = ''; }} />
-                </label>
-              </>
-            ));
-          })}
-          {box('Client’s folder', 'Files already in Documents Depot', picked.length > 0, (
+    <section className={`border p-3 grid gap-3 ${look.card}`} data-testid="tm-upload">
+      <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-5">
+        {SLOTS.map(([slot, title, hint]) => {
+          const list = files[slot] || [];
+          return box(title, hint, list.length > 0, (
             <>
-              {picked.map((p) => chip(p.id, p.name, () => setPicked(picked.filter((x) => x.id !== p.id))))}
-              <button type="button" disabled={reading} onClick={() => setFolderOpen((v) => !v)} {...look_(picked.length > 0)}>
-                <FolderOpen className="w-3.5 h-3.5" />{picked.length ? 'Pick more' : 'Pick files'}
-              </button>
+              {list.map((f, i) => chip(`${f.name}-${f.size}`, f.name, () => dropFile(slot, i)))}
+              <label {...looks(list.length > 0)}>
+                {list.length ? <><Plus className="w-3.5 h-3.5" />Add more</> : <><Upload className="w-3.5 h-3.5" />Choose files</>}
+                <input type="file" multiple accept={ACCEPT} className="sr-only" disabled={reading} aria-label={`Choose files: ${title}`}
+                  onChange={(e) => { addFiles(slot, e.target.files); e.target.value = ''; }} />
+              </label>
             </>
-          ))}
-        </div>
+          ));
+        })}
+        {box('Client’s folder', 'Optional · Documents Depot', picked.length > 0, (
+          <>
+            {picked.map((p) => chip(p.id, p.name, () => update(uid, { picked: picked.filter((x) => x.id !== p.id) })))}
+            <button type="button" disabled={reading} onClick={() => setFolderOpen((v) => !v)} {...looks(picked.length > 0)}>
+              <FolderOpen className="w-3.5 h-3.5" />{picked.length ? 'Pick more' : 'Pick files'}
+            </button>
+          </>
+        ))}
+      </div>
 
-        {folderOpen && (
-          <FolderPicker look={look} client={client} picked={picked} room={MAX_FILES - count} ClientSearch={ClientSearch} onClient={onClient}
-            onClose={() => setFolderOpen(false)}
-            onAdd={(more) => { KEPT.pickedFor = client.id; setPicked([...picked, ...more.map((f) => ({ id: f.id, name: f.name }))]); setFolderOpen(false); setError(''); }} />
-        )}
+      {folderOpen && (
+        <FolderPicker look={look} client={client} picked={picked} room={MAX_FILES - count} onClose={() => setFolderOpen(false)}
+          onAdd={(more) => { update(uid, { picked: [...picked, ...more.map((f) => ({ id: f.id, name: f.name }))], error: '' }); setFolderOpen(false); }} />
+      )}
 
-        {error && <div role="alert" className="border border-red-300 bg-red-50 text-red-800 px-3 py-2 text-[12px]">{error}</div>}
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {reading && <span role="status" className={`inline-flex items-center gap-1.5 text-[12px] ${look.muted}`}><Loader2 className="w-4 h-4 animate-spin" />{progress || 'Reading…'}</span>}
-          <button type="button" className={look.primary} style={{ background: BLUE }} disabled={!count || reading} onClick={read}>{result ? 'Read again' : 'Read documents'}</button>
-        </div>
+      <div className={`border overflow-x-auto ${soft}`}>
+        <table className="w-full text-[12px]">
+          <thead className={look.soft}><tr className={look.muted}>{['What gets picked up', 'Details', 'From'].map((h) => <th key={h} className="text-left font-semibold px-2.5 py-1.5">{h}</th>)}</tr></thead>
+          <tbody>{PICKED_UP.map(([what, details, from]) => (
+            <tr key={what} className={`border-t ${soft} ${look.text}`}>
+              <td className="px-2.5 py-1.5 font-semibold">{what}</td><td className="px-2.5 py-1.5">{details}</td><td className={`px-2.5 py-1.5 ${look.muted}`}>{from}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
 
-        {result && (
-          <div className={`border ${soft}`}>
-            <div className={`px-3 py-1.5 text-[12px] font-bold border-b flex items-center gap-1.5 ${look.dark ? 'border-slate-700' : 'border-slate-200 bg-slate-50'} ${look.text}`}>
-              {result.fields.length
-                ? <><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />{result.fields.length} {result.fields.length === 1 ? 'detail' : 'details'} filled in below. Untick any you do not want.</>
-                : <><AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />No details could be read from these files. A sharper photo or the original PDF usually works.</>}
-            </div>
-            <div className="grid lg:grid-cols-2">
-              {result.fields.map((f) => (
-                <label key={f.key} className={`flex items-start gap-2 px-3 py-1.5 border-b text-[12.5px] min-w-0 ${look.dark ? 'border-slate-800' : 'border-slate-100'} ${look.text}`}>
-                  <input type="checkbox" checked={!!ticks[f.key]} onChange={(e) => tick(f.key, e.target.checked)} className="mt-0.5" />
-                  <span className="min-w-0 break-words">
-                    <span className={`block text-[11px] ${look.muted}`}>{f.label} · from {fromOf(f)}</span>
-                    <span className="font-semibold">{shown(f.key, choice[f.key])}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            {conflicts.map((f) => (
-              <div key={f.key} role="group" aria-label={`Choose: ${f.label}`} className="px-3 py-2 bg-amber-50 text-amber-900 text-[12.5px] border-b border-amber-200">
-                <p className="font-semibold flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0" />Please choose: the documents differ on “{f.label.toLowerCase()}”</p>
-                {f.choices.map((c) => (
-                  <label key={c.value} className="flex items-start gap-2 mt-1 min-w-0">
-                    <input type="radio" className="mt-0.5" name={`tm-${f.key}`} checked={choice[f.key] === c.value} onChange={() => choose(f.key, c.value)} />
-                    <span className="min-w-0 break-words">{shown(f.key, c.value)} ({c.from.join(', ')})</span>
-                  </label>
-                ))}
-              </div>
-            ))}
-            {unread.map((f) => <p key={`${f.file}-${f.note}`} className={`px-3 py-1.5 text-[12px] border-b break-words ${soft} text-amber-700`}>{f.file}: {f.note}</p>)}
-            <p className={`px-3 py-2 text-[12px] ${look.muted}`}>
-              Date of first use is not filled from documents, because it goes into the affidavit.
-              {result.oldest ? ` The oldest paper seen is the ${result.oldest.document} (${day(result.oldest.date)}); please enter the date yourself.` : ' Please enter the date yourself.'}
-            </p>
-          </div>
-        )}
+      {error && <div role="alert" className="border border-red-300 bg-red-50 text-red-800 px-3 py-2 text-[12px]">{error}</div>}
+      {result && !result.fields.length && (
+        <>
+          <p role="status" className="border border-amber-400 bg-amber-50 text-amber-900 px-3 py-2 text-[12px] flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0" />{NOTHING}</p>
+          <Unread result={result} line={soft} />
+        </>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <p className={`text-[11.5px] mr-auto ${look.muted}`}>The files are read on OneNexa’s server, then discarded. Card numbers are not stored.</p>
+        {reading && <span role="status" className={`inline-flex items-center gap-1.5 text-[12px] ${look.muted}`}><Loader2 className="w-4 h-4 animate-spin" />{progress || 'Reading…'}</span>}
+        <button type="button" className={look.btn} onClick={onByHand}>Fill by hand instead</button>
+        <button type="button" className={look.primary} style={{ background: NAVY }} disabled={!count || reading} onClick={onRead}>{result ? 'Read again' : 'Read documents'}<ArrowRight className="w-3.5 h-3.5" /></button>
       </div>
     </section>
   );
 }
+
+/** Step 2, above the fields: how many details were read, the ones the documents disagree on, and files that gave nothing. */
+export function ReadNotes({ look, draft }) {
+  const { uid, result, choice, before } = draft;
+  if (!result) return null;
+  const soft = look.dark ? 'border-slate-700' : 'border-slate-200';
+  const conflicts = result.fields.filter((f) => f.choices.length > 1);
+
+  const choose = (key, value) => update(uid, (d) => ({
+    choice: { ...d.choice, [key]: value }, form: { ...d.form, [key]: value },
+    before: d.before[key] ? { ...d.before, [key]: { ...d.before[key], put: value } } : d.before,
+  }));
+  const putBack = () => update(uid, (d) => ({
+    form: { ...d.form, ...Object.fromEntries(Object.entries(before).map(([k, v]) => [k, v.was])) }, result: null, before: {}, choice: {},
+  }));
+
+  return (
+    <div className="space-y-2">
+      {result.fields.length > 0 ? (
+        <div role="status" className="border border-green-600 bg-green-50 text-green-900 px-2.5 py-1.5 text-[12px] flex flex-wrap items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span className="mr-auto">{result.fields.length} {result.fields.length === 1 ? 'detail' : 'details'} read from your documents. Change anything that is not right.</span>
+          <button type="button" className="font-semibold underline" onClick={putBack} title="Return these fields to what they held before the reading">Put back what was there</button>
+        </div>
+      ) : <p role="status" className="border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-1.5 text-[12px]">{NOTHING}</p>}
+      {conflicts.map((f) => (
+        <div key={f.key} role="group" aria-label={`Choose: ${f.label}`} className="border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-2 text-[12px]">
+          <p className="font-semibold flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0" />Please choose: the documents differ on “{f.label.toLowerCase()}”</p>
+          {f.choices.map((c) => (
+            <label key={c.value} className="flex items-start gap-2 mt-1 min-w-0">
+              <input type="radio" className="mt-0.5" name={`tm-${f.key}`} checked={choice[f.key] === c.value} onChange={() => choose(f.key, c.value)} />
+              <span className="min-w-0 break-words">{shown(f.key, c.value)} ({c.from.join(', ')})</span>
+            </label>
+          ))}
+        </div>
+      ))}
+      <Unread result={result} line={soft} />
+    </div>
+  );
+}
+
+/** "from GST certificate" beside a field, for as long as it still holds what the documents gave. */
+export const sourceOf = (draft, key) => {
+  const f = draft.result?.fields.find((x) => x.key === key);
+  if (!f || draft.form[key] !== draft.choice[key]) return '';
+  return (f.choices.find((c) => c.value === draft.choice[key]) || f).from.join(', ');
+};
+
+export const oldestPaper = (draft) => (draft.result?.oldest ? `The oldest paper seen is the ${draft.result.oldest.document} (${day(draft.result.oldest.date)}).` : '');

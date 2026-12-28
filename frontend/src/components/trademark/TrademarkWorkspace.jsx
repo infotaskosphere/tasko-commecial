@@ -1050,7 +1050,7 @@ function ExaminationPage({ overview, reloadKey, onChanged, onBack }) {
 
 /* ── workspace ────────────────────────────────────────────────────────────── */
 
-export default function TrademarkWorkspace({ tab, onTab, children, canDocument = true }) {
+export default function TrademarkWorkspace({ tab, onTab, children, canDocument = true, applicants }) {
   const t = useTheme();
   const [overview, setOverview] = useState(null);
   const [showConnect, setShowConnect] = useState(false);
@@ -1171,7 +1171,7 @@ export default function TrademarkWorkspace({ tab, onTab, children, canDocument =
         </>
       )}
       {section === 'search' && children}
-      {section === 'document' && canDocument && <DocumentTab />}
+      {section === 'document' && canDocument && <DocumentTab applicants={applicants} />}
 
       {showConnect && <ConnectAgentModal onClose={() => setShowConnect(false)} onStarted={(j) => { setShowConnect(false); watch(j); loadOverview(); }} />}
     </div>

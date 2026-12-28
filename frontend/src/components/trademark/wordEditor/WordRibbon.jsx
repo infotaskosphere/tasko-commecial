@@ -284,7 +284,7 @@ export default function WordRibbon({ fmt, act, painter, marks, fonts }) {
         </Row>
       </Group>
 
-      <Group label="Styles" className="!shrink flex-1 min-w-[150px] max-w-[640px]">
+      <Group label="Styles" className="tmw-styles !shrink flex-1 min-w-[150px] max-w-[640px]">
         <div className="flex gap-1 overflow-x-auto pb-1" role="listbox" aria-label="Styles">
           {BLOCK_STYLES.map((s) => (
             <button key={s.id} type="button" onMouseDown={stop} onClick={() => act.blockStyle(s)} title={s.label}

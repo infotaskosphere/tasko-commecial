@@ -1,5 +1,7 @@
 import TradeMarxAttribution from '@/components/trademark/TradeMarxAttribution.jsx';
 import { PageHeader } from '@/components/layout/PageHeader';
+import { HubBanner } from '@/components/SectionHub.jsx';
+import { guessType, useApplicants } from '@/components/trademark/applicants';
 import { useSearchParams } from 'react-router-dom';
 import TrademarkWorkspace, { TM_TABS, TM_PAGES } from '@/components/trademark/TrademarkWorkspace';
 /**
@@ -1886,6 +1888,7 @@ export default function TrademarkSphere() {
   const tsTab = (TM_TABS.some((t) => t.id === tmParams.get('tab')) || TM_PAGES.includes(tmParams.get('tab')) || ['search', ...(canDocument ? ['document'] : [])].includes(tmParams.get('tab'))) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
   const setTsTab = (id) => setTmParams((p) => { const n = new URLSearchParams(p); n.set('tab', id); return n; }, { replace: true });
   const isDark = useDark();
+  const applicants = useApplicants(tsTab === 'document' && canDocument);
   const T = useTokens(isDark);
 
   const [report, setReport]             = useState(null);
@@ -2043,6 +2046,13 @@ export default function TrademarkSphere() {
         <div style={{ width: "100%" }}>
 
           {/* ── Page header — standard blue header; report verdict below it ── */}
+          {tsTab === 'document' && canDocument ? (
+            <HubBanner icon={Shield} eyebrow="Compliance" title="Trademark Sphere" isDark={isDark}
+              subtitle="Applicant details, Affidavit and Power of Attorney, ready to download"
+              stats={[{ label: 'Clients', value: applicants.clients.length, loading: applicants.loading },
+                ...[['company', 'Company'], ['llp', 'LLP'], ['firm', 'Partnership firm'], ['proprietor', 'Individual / Proprietor']]
+                  .map(([id, label]) => ({ label, value: applicants.clients.filter((c) => guessType(c.client_type) === id).length, loading: applicants.loading }))]} />
+          ) : (
           <PageHeader
             className="mb-4"
             icon={Shield}
@@ -2050,11 +2060,10 @@ export default function TrademarkSphere() {
             title="Trademark Sphere"
             subtitle={tsTab === 'search'
               ? "Search trademark classes, see verdicts and build ready-to-share reports · data: quickcompany.in"
-              : tsTab === 'document'
-                ? "Prepare the Affidavit and Power of Attorney from a few details, then download Word or PDF"
-                : <>Your firm's agent portfolio, look-alike marks and journal alerts · <TradeMarxAttribution className="text-white" /></>}
+              : <>Your firm's agent portfolio, look-alike marks and journal alerts · <TradeMarxAttribution className="text-white" /></>}
           />
-          <TrademarkWorkspace tab={tsTab} onTab={setTsTab} canDocument={canDocument}>
+          )}
+          <TrademarkWorkspace tab={tsTab} onTab={setTsTab} canDocument={canDocument} applicants={applicants}>
           <>
           {report && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>

@@ -11,9 +11,11 @@ Agent details for the POA are kept as one small document per firm (`tm_doc_setti
 from __future__ import annotations
 
 import html
+import asyncio
 import io
 import logging
 import re
+import zipfile
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -476,6 +478,24 @@ class GenerateIn(BaseModel):
     mark: str = ""
 
 
+def _each_as_a_file(pages: List[PageIn], opt) -> bytes:
+    """A ZIP with each document on its own, as Word and as PDF, named after the document."""
+    out, used = io.BytesIO(), set()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for page in pages:
+            title = re.sub(r"[\u2013\u2014]", "-", _text(page.title or page.key))
+            base = re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9 ._-]+", " ", title)).strip(" .")[:80] or "Document"
+            name, n = base, 1
+            while name.lower() in used:
+                n += 1
+                name = f"{base} {n}"
+            used.add(name.lower())
+            flow = parse_pages([page.html])
+            z.writestr(f"{name}.docx", make_docx(flow, opt))
+            z.writestr(f"{name}.pdf", make_pdf(flow, opt))
+    return out.getvalue()
+
+
 @router.post("/preview")
 async def preview(body: DocIn, user: User = Depends(get_current_user)):
     _need(user, "view")
@@ -485,22 +505,28 @@ async def preview(body: DocIn, user: User = Depends(get_current_user)):
 
 
 @router.post("/download")
-async def generate(body: GenerateIn, format: str = Query("docx", pattern="^(docx|pdf)$"), user: User = Depends(get_current_user)):
-    """Write the pages exactly as they are in the editor (including the person's own formatting) to Word or PDF."""
+async def generate(body: GenerateIn, format: str = Query("docx", pattern="^(docx|pdf|zip)$"), user: User = Depends(get_current_user)):
+    """Write the pages exactly as they are in the editor (including the person's own formatting) to Word or PDF.
+    "zip" is every document as its own Word and PDF file."""
     _need(user, "export")
-    pages = [p.html for p in body.pages if _text(re.sub(r"<[^>]*>", " ", p.html))]
+    kept = [p for p in body.pages if _text(re.sub(r"<[^>]*>", " ", p.html))]
+    pages = [p.html for p in kept]
     if not pages:
         raise HTTPException(422, "There is nothing to download yet. Fill in the details on the left first.")
     opt = PageOptions.read(body.options)
     try:
-        flow = parse_pages(pages)
-        data = make_pdf(flow, opt) if format == "pdf" else make_docx(flow, opt)
+        if format == "zip":
+            data = await asyncio.to_thread(_each_as_a_file, kept, opt)
+        else:
+            flow = parse_pages(pages)
+            data = make_pdf(flow, opt) if format == "pdf" else make_docx(flow, opt)
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:
         logger.exception("Trademark document export failed")
         raise HTTPException(500, "The file could not be made. Please try again; if it keeps failing, remove any unusual formatting.")
     mark = re.sub(r"[^A-Za-z0-9 ._-]+", "", _text(body.mark)).strip() or "Documents"
-    mt = "application/pdf" if format == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    await document_log.record(user, "Trademark Sphere", mark, [p.title or p.key for p in body.pages], "PDF" if format == "pdf" else "Word")
+    mt, how = {"pdf": ("application/pdf", "PDF"), "zip": ("application/zip", "ZIP"),
+               "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Word")}[format]
+    await document_log.record(user, "Trademark Sphere", mark, [p.title or p.key for p in body.pages], how)
     return StreamingResponse(io.BytesIO(data), media_type=mt, headers={"Content-Disposition": f'attachment; filename="TM Documents - {mark}.{format}"'})

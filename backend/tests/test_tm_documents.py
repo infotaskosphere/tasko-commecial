@@ -421,3 +421,21 @@ async def _drain(resp):
     async for c in resp.body_iterator:
         chunks.append(c)
     return b"".join(chunks)
+
+
+def test_download_all_is_a_zip_with_each_document_as_word_and_pdf(api):
+    import io
+    import zipfile
+
+    async def content(response):
+        return b"".join([part async for part in response.body_iterator])
+
+    pages = [api.PageIn(key="affidavit-24", title="Affidavit · Class 24", html="<p>Affidavit</p>"),
+             api.PageIn(key="poa", title="Power of Attorney", html="<p>Power</p>"),
+             api.PageIn(key="again", title="Power of Attorney", html="<p>Power again</p>"),      # two of one name are both kept
+             api.PageIn(key="blank", title="Blank", html="<p> </p>")]
+    out = run(api.generate(api.GenerateIn(pages=pages, mark="SAMPLEMARK"), "zip", USER))
+    assert out.media_type == "application/zip" and 'TM Documents - SAMPLEMARK.zip' in out.headers["content-disposition"]
+    names = zipfile.ZipFile(io.BytesIO(run(content(out)))).namelist()
+    assert names == ["Affidavit Class 24.docx", "Affidavit Class 24.pdf", "Power of Attorney.docx", "Power of Attorney.pdf",
+                     "Power of Attorney 2.docx", "Power of Attorney 2.pdf"]
