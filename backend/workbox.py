@@ -13,8 +13,13 @@ private note: it is not stored and not answered (unless they switch on plain sen
     todo call the bank today 4pm
     lead Amit Shah 98250 00000 trademark
     list      done 2      undo      help
+    back      menu               one question back / the menu, while you are using WorkBox
 
-One small document per person in `workbox` (settings, the open question, the last 20 items): it never grows.
+It learns: a short message it does not know, sent while you are using it, is asked about once and remembered, and a
+nickname you explain once is understood from then on. Both can be seen and removed on the WorkBox page.
+
+One small document per person in `workbox` (settings, the open question, the last 20 items, at most 100 learned
+phrases and 100 nicknames): it never grows.
 """
 from __future__ import annotations
 
@@ -46,7 +51,13 @@ IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULTS = {"enabled": False, "confirm_first": False, "plain_text": False}
 KEEP_RECENT, KEEP_SEEN = 20, 60
 MAX_AGE = timedelta(hours=24)          # an old message arriving late (after a reconnect) is not acted on
-QUESTION_LASTS = timedelta(minutes=15)
+QUESTION_LASTS = timedelta(minutes=15)  # also how long after a reply "back", "menu" and unknown words are answered
+KEEP_LEARNED = 100
+BACK_WORDS = {"back", "go back", "previous", "previous step", "previous question", "previous message", "peeche", "piche", "wapas"}
+HOME_WORDS = {"menu", "main menu", "previous menu", "back to menu", "home"}
+SMALL_TALK = {"ok", "okay", "thanks", "thank you", "thx", "done", "good", "nice", "great", "fine", "yes", "no", "cancel", "stop"}
+LEARN_CHOICES = [("Add a task", "task"), ("Add a to-do", "todo"), ("Add a lead", "lead"), ("What is due today", "list"),
+                 ("Show the menu", "menu"), ("Nothing, it is just a note", "note")]
 DATE_ONLY = time(18, 0)                # when only a day is given
 
 COMMANDS = {"task": "task", "todo": "todo", "to-do": "todo", "lead": "lead", "list": "list", "done": "done",
@@ -65,7 +76,9 @@ HELP = ("*WorkBox*\n"
         "• lead Amit Shah 98250 00000 trademark\n"
         "• list  (due today)\n"
         "• done 2  (finish number 2 of the list)\n"
-        "• undo  (remove what was just added)")
+        "• undo  (remove what was just added)\n"
+        "• back  (the question before)   • menu\n"
+        "Say it your own way: I ask once what you meant and remember it.")
 
 
 # ── reading a message ──────────────────────────────────────────────────────
@@ -175,6 +188,52 @@ def command_of(message: str):
     return (kind, rest) if kind else (None, (message or "").strip())
 
 
+# ── what it has learned ────────────────────────────────────────────────────
+
+def _said(message: str) -> str:
+    """A message as it is compared and remembered: lower case, one space, no closing punctuation."""
+    return " ".join(str(message or "").lower().split()).strip(" .!?*,")
+
+
+def learned_command(state: dict, message: str):
+    """(what a remembered phrase means, the words after "phrase:") or (None, "")."""
+    head, colon, rest = str(message or "").partition(":")
+    for said, body in ((_said(message), ""), (_said(head) if colon else "", rest.strip())):
+        found = next((x for x in state.get("learned") or [] if said and x.get("said") == said), None)
+        if found and (not body or found.get("does") in ("task", "todo", "lead")):
+            return found.get("does"), body
+    return None, ""
+
+
+def learnable(message: str) -> bool:
+    """Short enough to be a command in other words (a longer message is a note and is never asked about)."""
+    said = _said(message)
+    return (bool(re.search(r"[^\W\d_]", said)) and len(said) <= 40 and len(said.split()) <= 6 and "\n" not in message.strip()
+            and said not in SMALL_TALK and "http" not in said and not EMAIL.search(said) and not PHONE.search(said))
+
+
+def learn(state: dict, said: str, does: str) -> None:
+    state["learned"] = [{"said": said, "does": does}] + [x for x in state.get("learned") or [] if x.get("said") != said]
+
+
+def learn_name(state: dict, said: str, person: dict) -> None:
+    said = _said(said)
+    state["aliases"] = ([{"said": said, "id": person["id"], "name": person.get("name") or ""}]
+                        + [x for x in state.get("aliases") or [] if x.get("said") != said])
+
+
+def find_people(state: dict, name: str, people: List[dict]) -> List[dict]:
+    """match_people, after the nicknames this person has explained before."""
+    alias = next((x for x in state.get("aliases") or [] if x.get("said") == _said(name)), None)
+    known = [p for p in people if alias and p["id"] == alias.get("id")]
+    return known or match_people(name, people)
+
+
+def in_session(state: dict, now: datetime) -> bool:
+    at = state.get("replied_at")
+    return bool(at) and now - datetime.fromisoformat(at) <= QUESTION_LASTS
+
+
 def parse_item(kind: str, body: str, now: datetime) -> dict:
     """What a task, to-do or lead message asks for."""
     text = " ".join(body.split())
@@ -255,13 +314,14 @@ def _raw_db():
 async def load_state(user_id: str) -> dict:
     doc = await _raw_db()[COLLECTION].find_one({"user_id": user_id}, {"_id": 0}) or {"user_id": user_id}
     doc["settings"] = {**DEFAULTS, **(doc.get("settings") or {})}
-    for key in ("recent", "seen", "listed"):
+    for key in ("recent", "seen", "listed", "learned", "aliases"):
         doc[key] = list(doc.get(key) or [])
     return doc
 
 
 async def save_state(state: dict) -> None:
     state["recent"], state["seen"] = state.get("recent", [])[:KEEP_RECENT], state.get("seen", [])[-KEEP_SEEN:]
+    state["learned"], state["aliases"] = state.get("learned", [])[:KEEP_LEARNED], state.get("aliases", [])[:KEEP_LEARNED]
     await _raw_db()[COLLECTION].update_one({"user_id": state["user_id"]}, {"$set": state}, upsert=True)
 
 
@@ -451,7 +511,7 @@ async def run_list(api: Api, state: dict, now: datetime) -> str:
         return "🎉 Nothing is due today."
     lines = [f"{i + 1}. {r['title']}" + (" (overdue)" if r["late"] else "") for i, r in enumerate(rows[:20])]
     more = f"\n…and {len(rows) - 20} more in OneNexa." if len(rows) > 20 else ""
-    return "*Due today*\n" + "\n".join(lines) + more + "\n\nReply *done 1* to finish one."
+    return "*Due today*\n" + "\n".join(lines) + more + "\n\nReply *done 1* to finish one, or *menu*."
 
 
 async def run_done(api: Api, state: dict, number: int) -> str:
@@ -555,14 +615,14 @@ def _give(item: dict, person: Optional[dict]) -> None:
                 everyone=[], who_set=True)
 
 
-async def ask_who(api: Api, state: dict, item: dict) -> str:
+async def ask_who(api: Api, state: dict, item: dict, head: str = "*Select a name*") -> str:
     rows = await departments(api)
     people = sorted((p for p in await team(state["user_id"]) if p["id"] != state["user_id"]),
                     key=lambda p: str(p.get("full_name") or "").lower())[:100]
     choices = [{"id": "", "name": ""}] + [{"id": p["id"], "name": p.get("full_name")} for p in people]
     lines = ["Me"] + [_person(p, rows) for p in people]
     tail = "\nFor a department, type its name, e.g. " + str(rows[0]["full"]) + "." if rows else ""
-    return _pend(state, "who", item, f"*Select a name*\n{_numbered(lines)}\nReply with a number or a name.{tail}", choices)
+    return _pend(state, "who", item, f"{head}\n{_numbered(lines)}\nReply with a number or a name.{tail}", choices)
 
 
 async def ask_department(api: Api, state: dict, item: dict, department: dict) -> str:
@@ -591,13 +651,16 @@ async def give_to(api: Api, state: dict, item: dict, name: str) -> Optional[str]
     department = match_department(name, rows)
     if department:
         return await ask_department(api, state, item, department)
-    found = match_people(name, await team(state["user_id"]))
+    found = find_people(state, name, await team(state["user_id"]))
     if len(found) == 1:
         _give(item, {"id": found[0]["id"], "name": found[0].get("full_name") or name})
         return None
     choices = [{"id": p["id"], "name": p.get("full_name")} for p in found[:20]]
     if not found:
-        return _pend(state, "who", item, f"🤔 I don't know anyone called {name} in your team. Reply with the name, or *me*.")
+        question = await ask_who(api, state, item, f"🤔 I don't know anyone called {name} in your team. "
+                                                   "Who is it? I will remember.")
+        state["pending"]["unknown"] = name
+        return question
     return _pend(state, "who", item, f"🤔 Which {name.title()}?\n{_numbered([_person(p, rows) for p in found[:20]])}", choices)
 
 
@@ -664,7 +727,8 @@ async def guided_item(api: Api, state: dict, kind: str, body: str, now: datetime
             words, people, rows = m.group(1).split(), await team(state["user_id"]), await departments(api)
             for size in (3, 2, 1):
                 name = " ".join(words[:size]).strip(" ,:;.-@").replace("_", " ")
-                if len(words) >= size and name and (name.lower() == "me" or match_department(name, rows) or match_people(name, people)):
+                if len(words) >= size and name and (name.lower() == "me" or match_department(name, rows)
+                                                    or find_people(state, name, people)):
                     said["names"] = [name]
                     body = " ".join(words[size:])
                     if body.lower().split()[:1] in (["department"], ["dept"], ["team"]):
@@ -696,6 +760,16 @@ async def answer_pending(api: Api, state: dict, pending: dict, text: str, now: d
         # inside the questions a wrong answer is asked again; after a one-line message it stays a private note
         return f"🤔 Reply with one of these, or *cancel*.\n{pending['question']}" if item.get("guided") else None
 
+    if ask == "learn":
+        if not picked:
+            return None
+        state["pending"] = None
+        learn(state, pending["said"], picked)
+        if picked == "note":
+            state["ended"] = True
+            return "👍 Kept as your note. I will not ask about it again."
+        kept = f"👍 I will remember that *{pending['said']}* means this.\n\n"
+        return kept + str(await run_command(api, state, picked, "", now))
     if ask == "menu":
         if number in (1, 2, 3):
             state["pending"] = None
@@ -704,16 +778,19 @@ async def answer_pending(api: Api, state: dict, pending: dict, text: str, now: d
         if number in (4, 5):
             state["pending"] = None
             return await run_list(api, state, now) if number == 4 else HELP
-        return "👍 Closed." if word in NO else None
+        if word not in NO:
+            return None
+        state["pending"], state["ended"] = None, True
+        return "👍 Closed."
     if word in ({"cancel", "stop"} if ask in ("phone", "about") else NO):     # there "no" means "skip this one"
-        state["pending"] = None
+        state["pending"], state["ended"] = None, True
         return "👍 Not added."
     if ask == "confirm":
         if number == 1 or word in YES:
             state["pending"] = None
             return await create(api, state, item, now)
         if number == 3:
-            state["pending"] = None
+            state["pending"], state["ended"] = None, True
             return "👍 Not added."
         if number == 2:
             fields = {"task": [("Person", "who"), ("Task", "title"), ("Due date", "day"), ("Priority", "priority")],
@@ -725,30 +802,28 @@ async def answer_pending(api: Api, state: dict, pending: dict, text: str, now: d
     if ask == "field":
         if not picked:
             return repeat()
-        if picked == "who":
-            item.update(who_set=False, names=[], department=None)
-            _give(item, None)
-            item["who_set"] = False
-        elif picked == "title":
-            item["title"] = ""
-        elif picked == "name":
-            item["name"] = ""
-        else:
-            item[{"day": "day_set", "priority": "priority_set", "phone": "phone_set", "about": "about_set"}[picked]] = False
+        _reopen(item, picked)
         return await advance(api, state, item, now)
     if ask == "who":
+        unknown = pending.get("unknown")
         if picked:
             _give(item, picked if picked["id"] else None)
+            if unknown and picked["id"]:
+                learn_name(state, unknown, picked)
         elif number is not None:
             return repeat()
         else:
             known = word in ("me", "self", "myself") or match_department(word, await departments(api)) \
-                or match_people(word, await team(state["user_id"]))
+                or find_people(state, word, await team(state["user_id"]))
             if not known:
+                if unknown:
+                    state["pending"]["unknown"] = unknown
                 return repeat()
             question = await give_to(api, state, item, word)
             if question:
                 return question
+            if unknown and item.get("assignee_id"):
+                learn_name(state, unknown, {"id": item["assignee_id"], "name": item["assignee_name"]})
     elif ask == "department":
         if not picked and number is None:
             found = [c for c in choices if c.get("do") == "one" and match_people(word, [{"full_name": c["name"]}])]
@@ -804,25 +879,109 @@ async def answer_pending(api: Api, state: dict, pending: dict, text: str, now: d
     return await advance(api, state, item, now)
 
 
+ORDER = {"task": ["who", "title", "day", "priority", "confirm"], "todo": ["title", "day", "confirm"],
+         "lead": ["name", "phone", "about", "confirm"]}
+
+
+def _reopen(item: dict, field: str) -> None:
+    """Forget one answer so that it is asked again."""
+    if field == "who":
+        item.update(names=[], department=None)
+        _give(item, None)
+        item["who_set"] = False
+    elif field in ("title", "name"):
+        item[field] = ""
+    else:
+        item[{"day": "day_set", "priority": "priority_set", "phone": "phone_set", "about": "about_set"}[field]] = False
+
+
+def show_menu(state: dict) -> str:
+    state["pending"] = None
+    return _pend(state, "menu", {}, MENU)
+
+
+async def go_back(api: Api, state: dict, pending: Optional[dict], now: datetime) -> str:
+    """The question before this one; the menu when there is none."""
+    ask = (pending or {}).get("ask")
+    item = (pending or {}).get("item") or {}
+    order = ORDER.get(item.get("kind") or "", [])
+    if ask == "field":
+        return await advance(api, state, item, now)
+    if ask == "department":
+        _reopen(item, "who")
+    elif ask in order and order.index(ask) > 0:
+        _reopen(item, order[order.index(ask) - 1])
+    else:
+        return show_menu(state)
+    item["guided"] = True
+    return await advance(api, state, item, now)
+
+
 async def respond(api: Api, state: dict, message: str, now: datetime) -> Optional[str]:
     """The reply to one message, or None when it is a private note."""
     settings, pending = state["settings"], state.get("pending")
     if pending and now - datetime.fromisoformat(pending.get("asked_at") or now.isoformat()) > QUESTION_LASTS:
         pending = state["pending"] = None
+    state.pop("ended", None)
+    using = bool(pending) or in_session(state, now)
     reply = await _respond(api, state, settings, pending, message, now)
-    if state.get("pending") and reply is not None:
-        state["pending"]["asked_at"] = now.isoformat()
+    if reply is None and using and (not pending or pending["ask"] in ("menu", "learn")):
+        reply = not_understood(state, pending, message)
+    if reply is not None:
+        state["replied_at"] = None if state.pop("ended", False) else now.isoformat()
+        if state.get("pending"):
+            state["pending"]["asked_at"] = now.isoformat()
     return reply
 
 
+def not_understood(state: dict, pending: Optional[dict], message: str) -> Optional[str]:
+    """Something WorkBox does not know, sent while it is being used: ask what it means, once."""
+    said = _said(message)
+    if re.fullmatch(r"\d{1,2}", said):
+        if state.get("listed"):
+            return f"To finish number {said} of the list reply *done {said}*. Or reply *menu*."
+        return show_menu(state)
+    if learned_command(state, message)[0] or not learnable(message):
+        return None
+    if (pending or {}).get("ask") == "learn":            # the question was ignored: these are notes, stop asking
+        state["pending"], state["replied_at"] = None, None
+        return None
+    return _pend(state, "learn", {}, f"🤔 I did not get *{said}*. What did you mean?\n"
+                 f"{_numbered([c[0] for c in LEARN_CHOICES])}\nReply with a number and I will remember it.",
+                 [c[1] for c in LEARN_CHOICES], said=said)
+
+
+async def run_command(api: Api, state: dict, kind: str, body: str, now: datetime) -> Optional[str]:
+    """What a remembered phrase asks for."""
+    if kind == "menu":
+        return show_menu(state)
+    if kind == "list":
+        return await run_list(api, state, now)
+    return await advance(api, state, await guided_item(api, state, kind, body, now), now)
+
+
 async def _respond(api: Api, state: dict, settings: dict, pending: Optional[dict], message: str, now: datetime) -> Optional[str]:
+    if pending or in_session(state, now):
+        if _said(message) in HOME_WORDS:
+            return show_menu(state)
+        if _said(message) in BACK_WORDS:
+            return await go_back(api, state, pending, now)
     kind, body = command_of(message)
     # while a name or title is being typed, "Lead generation report" is the answer, not a new lead
     typing = pending and pending["ask"] in ("title", "name", "about")
     if typing and kind != "menu" and (kind is None or body):
         kind, body = None, message.strip()
+    if kind is None and not typing:
+        does, rest = learned_command(state, message)
+        if does == "note":
+            return None
+        if does:
+            state["pending"] = None
+            return await run_command(api, state, does, rest, now)
     if kind is None and pending:
-        return await answer_pending(api, state, pending, body, now)
+        reply = await answer_pending(api, state, pending, body, now)
+        if reply is not None or pending["ask"] not in ("menu", "learn"):
+            return reply
 
     ask = settings["confirm_first"]
     if kind is None and settings["plain_text"]:
@@ -835,8 +994,7 @@ async def _respond(api: Api, state: dict, settings: dict, pending: Optional[dict
         return None
     state["pending"] = None
     if kind == "menu":
-        _pend(state, "menu", {}, MENU)
-        return Card(MENU)
+        return Card(show_menu(state))
     if kind == "help":
         return HELP
     if kind == "list":
@@ -850,7 +1008,7 @@ async def _respond(api: Api, state: dict, settings: dict, pending: Optional[dict
         return await advance(api, state, await guided_item(api, state, kind, body, now), now)
     if kind == "task" and body.lower().startswith("for "):          # "task for GST": only who is said
         name = body[4:].strip(" .@")
-        if match_department(name, await departments(api)) or match_people(name, await team(state["user_id"])):
+        if match_department(name, await departments(api)) or find_people(state, name, await team(state["user_id"])):
             return await advance(api, state, await guided_item(api, state, kind, body, now), now)
     return await advance(api, state, quick_item(kind, body, now, ask), now)
 
@@ -879,7 +1037,8 @@ async def handle(app, *, session_id: str, message_id: str, text: str, timestamp:
         state = await load_state(user_id)
         if not state["settings"]["enabled"] or (message_id and message_id in state["seen"]):
             return None
-        if command_of(text)[0] is None and not state.get("pending") and not state["settings"]["plain_text"]:
+        if (command_of(text)[0] is None and not state.get("pending") and not state["settings"]["plain_text"]
+                and not in_session(state, now) and learned_command(state, text)[0] in (None, "note")):
             return None                                    # a private note: nothing is kept
         api = Api(app, user_id)
         try:
@@ -983,7 +1142,25 @@ async def get_workbox(current_user: User = Depends(get_current_user)):
     for r in state["recent"]:
         at = datetime.fromisoformat(r["at"]).astimezone(IST)
         recent.append({**r, "when": f"{at.day} {at:%b}, {at:%I:%M %p}".replace(" 0", " ")})
-    return {"settings": state["settings"], "number": number, "recent": recent}
+    learned = {"phrases": [{"said": x["said"], "does": next(label for label, does in LEARN_CHOICES if does == x["does"])}
+                           for x in state["learned"]],
+               "names": [{"said": x["said"], "name": x.get("name") or ""} for x in state["aliases"]]}
+    return {"settings": state["settings"], "number": number, "recent": recent, "learned": learned}
+
+
+class Forget(BaseModel):
+    kind: str = Field(..., pattern="^(phrase|name)$")
+    said: str = Field(..., min_length=1, max_length=80)
+
+
+@router.post("/forget")
+async def forget(body: Forget, current_user: User = Depends(get_current_user)):
+    _need_view(current_user)
+    state = await load_state(str(current_user.id))
+    key = "learned" if body.kind == "phrase" else "aliases"
+    state[key] = [x for x in state[key] if x.get("said") != body.said]
+    await save_state(state)
+    return {"ok": True}
 
 
 class WorkBoxSettings(BaseModel):
@@ -1014,6 +1191,12 @@ async def try_message(body: TryBody, request: Request, current_user: User = Depe
     state = await load_state(str(current_user.id))          # changed below only in memory: it is never saved
     api = Api(request.app, str(current_user.id))
     kind, rest = command_of(body.message)
+    if kind is None:
+        does, after = learned_command(state, body.message)
+        if does == "note":
+            return {"reply": "Nothing happens: you told me this one is just a note."}
+        if does:
+            kind, rest = ("new-" + does, after) if does in ("task", "todo", "lead") else (does, after)
     if kind is None and state["settings"]["plain_text"]:
         kind, rest = command_of(await _plain_command(rest, now))
     if kind is None:

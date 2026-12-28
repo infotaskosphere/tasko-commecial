@@ -2,7 +2,7 @@
 // Backend: /api/engagex/whatsapp/workbox
 import React, { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { AlertTriangle, CheckCircle2, Inbox, Loader2, MessageSquareText, Sparkles } from 'lucide-react';
+import { AlertTriangle, Brain, CheckCircle2, Inbox, Loader2, MessageSquareText, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -25,6 +25,8 @@ const COMMANDS = [
   ['list', 'What is due today', 'list'],
   ['done', 'Mark an item from the list as finished', 'done 2'],
   ['undo', 'Remove what was just added', 'undo'],
+  ['back', 'The question before, while you are answering', 'back'],
+  ['menu', 'The menu again, while you are using WorkBox', 'menu'],
   ['help', 'This list, on your phone', 'help'],
 ];
 
@@ -32,6 +34,13 @@ const Toggle = ({ title, hint, checked, onChange }) => (
   <div className="flex items-start justify-between gap-4 border border-slate-200 p-3 dark:border-slate-700">
     <div className="min-w-0"><p className="text-sm font-semibold">{title}</p><p className="text-xs text-slate-500">{hint}</p></div>
     <Switch checked={checked} onCheckedChange={onChange} />
+  </div>
+);
+
+const Learned = ({ said, means, onForget }) => (
+  <div className="flex items-center gap-3 border-t border-slate-100 px-4 py-1.5 dark:border-slate-700/70">
+    <p className="min-w-0 flex-1 break-words text-sm"><span className="font-semibold">“{said}”</span> <span className="text-slate-500">means {means}</span></p>
+    <button type="button" onClick={onForget} className="flex-none whitespace-nowrap text-xs font-semibold text-rose-600 hover:underline">Forget</button>
   </div>
 );
 
@@ -79,7 +88,15 @@ export default function WorkBox() {
     catch { toast.error('Could not try this message. Please try again.'); }
     finally { setBusy(false); }
   };
+  const forget = (kind, said) => {
+    api.post(`${BASE}/forget`, { kind, said }).then(() => {
+      const key = kind === 'phrase' ? 'phrases' : 'names';
+      setData((d) => ({ ...d, learned: { ...d.learned, [key]: d.learned[key].filter((x) => x.said !== said) } }));
+    }).catch(() => toast.error('Could not forget it. Please try again.'));
+  };
   const { settings, number, recent = [] } = data;
+  const learned = { phrases: [], names: [], ...data.learned };
+  const learnedCount = learned.phrases.length + learned.names.length;
 
   return (
     <div className="space-y-5" data-testid="workbox">
@@ -90,7 +107,7 @@ export default function WorkBox() {
             <Toggle title={settings.enabled ? 'WorkBox is on' : 'WorkBox is off'} hint="Only your chat with yourself is read. Messages to anyone else are never read." checked={settings.enabled} onChange={(v) => set({ enabled: v })} />
             <NumberNote number={number} />
             <Toggle title="Ask before adding" hint="Off: added at once, and you can reply undo. On: WorkBox waits for your yes." checked={settings.confirm_first} onChange={(v) => set({ confirm_first: v })} />
-            <Toggle title="Understand plain sentences" hint="Off: only messages that start with workbox, task, todo, lead and the other words listed. Your other notes stay private." checked={settings.plain_text} onChange={(v) => set({ plain_text: v })} />
+            <Toggle title="Understand plain sentences" hint="Off: only the words listed. A short message it does not know, sent while you are using it, is asked about once." checked={settings.plain_text} onChange={(v) => set({ plain_text: v })} />
           </div>
         </ExCard>
 
@@ -129,6 +146,15 @@ export default function WorkBox() {
           ))}
         </ExCard>
       </div>
+
+      <ExCard icon={Brain} title="What WorkBox has learned" badge={learnedCount} color={BRAND.email}
+        description="Your own words and nicknames. It asks once, then remembers." padded={false}>
+        {!learnedCount && <p className="border-t border-slate-100 px-4 py-4 text-sm text-slate-500 dark:border-slate-700/70">Nothing yet. Send workbox, then say it your own way.</p>}
+        <div className="grid md:grid-cols-2">
+          {learned.phrases.map((x) => <Learned key={`p-${x.said}`} said={x.said} means={x.does.toLowerCase()} onForget={() => forget('phrase', x.said)} />)}
+          {learned.names.map((x) => <Learned key={`n-${x.said}`} said={x.said} means={x.name} onForget={() => forget('name', x.said)} />)}
+        </div>
+      </ExCard>
     </div>
   );
 }

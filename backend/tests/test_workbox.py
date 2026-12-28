@@ -336,3 +336,72 @@ def test_the_bridge_webhook_replies_on_the_same_chat(env, monkeypatch):
     client = TestClient(env[0])
     res = client.post("/api/whatsapp/hub/webhook/self-message", json=body.model_dump())
     assert res.status_code in (401, 403)                                   # only the bridge may call it
+
+
+def test_back_and_menu_work_instead_of_silence(env):
+    say(env, "workbox")
+    assert say(env, "4").startswith("🎉 Nothing is due today.")
+    for words in ("Go back", "Previous menu", "Main menu"):          # nothing open: the menu, not silence
+        assert say(env, words) == wb.MENU, words
+    say(env, "2"), say(env, "Renew the licence")
+    assert say(env, "back") == "*What is the to-do?*"
+    assert say(env, "Renew the trade licence").startswith("*When is it due?*")
+    assert say(env, "2").startswith("📝 *Add this to-do?*")
+    assert say(env, "go back").startswith("*When is it due?*")
+    assert say(env, "menu") == wb.MENU
+    assert rows(env, "todos") == []
+    later = NOW + timedelta(minutes=20)                              # not using it any more: a private note
+    assert say(env, "go back", now=later) is None and say(env, "menu", now=later) is None
+
+
+def test_an_unknown_phrase_is_asked_once_and_remembered(env):
+    assert say(env, "pending work") is None                          # not using WorkBox: nothing is asked
+    say(env, "workbox")
+    asked = say(env, "pending work")
+    assert asked.startswith("🤔 I did not get *pending work*. What did you mean?\n1. Add a task")
+    assert say(env, "4").startswith("👍 I will remember that *pending work* means this.\n\n🎉 Nothing is due today.")
+    later = NOW + timedelta(days=2)
+    assert say(env, "Pending work!", now=later) == "🎉 Nothing is due today."
+    say(env, "workbox")
+    assert say(env, "buy milk").startswith("🤔 I did not get")
+    assert say(env, "6") == "👍 Kept as your note. I will not ask about it again."
+    say(env, "workbox")
+    assert say(env, "buy milk") is None
+    assert say(env, "Spoke to the auditor about the closing stock and he will revert on Monday") is None
+
+
+def test_an_ignored_question_is_not_repeated(env):
+    say(env, "workbox")
+    assert say(env, "blue file").startswith("🤔 I did not get")
+    assert say(env, "red file") is None and say(env, "green file") is None
+
+
+def test_a_learned_word_can_carry_the_task(env):
+    say(env, "workbox"), say(env, "kaam")
+    assert say(env, "1").startswith("👍 I will remember that *kaam* means this.\n\n*Select a name*")
+    say(env, "cancel")
+    assert say(env, "kaam: File the annual return").startswith("*Select a name*")
+
+
+def test_a_nickname_is_explained_once(env):
+    asked = say(env, "task Send the draft @Bunty")
+    assert asked.startswith("🤔 I don't know anyone called Bunty in your team. Who is it? I will remember.\n1. Me\n")
+    number = next(line.split(".")[0] for line in asked.splitlines() if "Kabir Das" in line)
+    assert "For: Kabir Das" in say(env, number)
+    assert "For: Kabir Das" in say(env, "task Send the final copy @bunty")
+    assert [t["assigned_to"] for t in rows(env, "tasks")] == [f"{CO}-k", f"{CO}-k"]
+
+
+def test_the_page_shows_what_was_learned_and_can_forget_it(env):
+    app, raw, dep = env
+    run(raw.workbox.update_one({"user_id": ME}, {"$set": {
+        "learned": [{"said": "pending work", "does": "list"}],
+        "aliases": [{"said": "bunty", "id": f"{CO}-k", "name": "Kabir Das"}]}}))
+    client, auth = TestClient(app), headers(dep, ME)
+    got = client.get("/api/engagex/whatsapp/workbox", headers=auth).json()["learned"]
+    assert got == {"phrases": [{"said": "pending work", "does": "What is due today"}],
+                   "names": [{"said": "bunty", "name": "Kabir Das"}]}
+    for kind, said in (("phrase", "pending work"), ("name", "bunty")):
+        assert client.post("/api/engagex/whatsapp/workbox/forget", headers=auth, json={"kind": kind, "said": said}).status_code == 200
+    assert client.get("/api/engagex/whatsapp/workbox", headers=auth).json()["learned"] == {"phrases": [], "names": []}
+    assert say(env, "pending work") is None
