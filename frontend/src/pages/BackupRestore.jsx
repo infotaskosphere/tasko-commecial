@@ -21,6 +21,7 @@ import { toast } from 'sonner';
 import api, { BASE_URL, getToken } from '@/lib/api';
 import { useDark } from '@/hooks/useDark';
 import { useBackupManager } from '@/contexts/BackupContext';
+import NightlyBackupCard from '@/components/NightlyBackupCard';
 
 const MODULE_LABELS = {
   taskosphere: 'Taskosphere',
@@ -761,6 +762,8 @@ export default function BackupRestore() {
       </div>
 
       )}
+
+      {activeTab === 'backup' && <NightlyBackupCard isDark={isDark} card={card} heading={heading} muted={muted} input={input} />}
 
       {activeTab === 'restore' && (
       <div className={'rounded-2xl border p-5 ' + card}>

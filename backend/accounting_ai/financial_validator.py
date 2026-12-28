@@ -1,6 +1,7 @@
 """Fail-closed deterministic validation for Finix accounting postings."""
 
 from __future__ import annotations
+import re
 from typing import Dict, Any, List, Tuple
 from datetime import datetime
 import logging
@@ -61,7 +62,7 @@ class FinancialValidator:
                 async for pi in db.purchase_invoices.find({"company_id": company_id, "status": {"$ne": "cancelled"}, "$or": ors}, {"_id": 0, "invoice_no": 1}):
                     if _re.sub(r"[^a-z0-9]", "", str(pi.get("invoice_no") or "").lower()) == key:
                         return False, f"Invoice {invoice_no} from {vendor_name} is already in the Purchase Register."
-            if await db.journal_entries.find_one({"company_id": company_id, "source": "ai_zero_touch", "narration": {"$regex": invoice_no, "$options": "i"}}, {"_id": 0, "id": 1}):
+            if await db.journal_entries.find_one({"company_id": company_id, "source": "ai_zero_touch", "narration": {"$regex": re.escape(invoice_no), "$options": "i"}}, {"_id": 0, "id": 1}):
                 return False, f"Potential duplicate journal entry for invoice {invoice_no}."
             if await db.zte_processed_documents.find_one({"company_id": company_id, "status": "posted", "extracted.invoice_number": invoice_no, "extracted.vendor_or_customer_name": vendor_name}, {"_id": 0, "id": 1}):
                 return False, f"Invoice {invoice_no} from {vendor_name} has already been posted."

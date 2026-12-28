@@ -593,7 +593,7 @@ async def get_staff_attendance_report(
     user_map = {u["id"]: u for u in users}
 
     # SCOPE enforcement
-    attendance_query = {"date": {"$regex": f"^{target_month}"}}
+    attendance_query = {"date": {"$regex": f"^{re.escape(target_month)}"}}
     if current_user.role != "admin":
         permissions = get_user_permissions(current_user)
         allowed_others = permissions.get("view_other_attendance", []) or []
@@ -987,7 +987,7 @@ async def get_absent_summary(
     target_month = month or now.strftime("%Y-%m")
 
     if current_user.role == "admin":
-        query = {"date": {"$regex": f"^{target_month}"}, "status": "absent"}
+        query = {"date": {"$regex": f"^{re.escape(target_month)}"}, "status": "absent"}
     else:
         # Non-admins may see this card only for users explicitly granted to
         # them via the "view_other_attendance" cross-visibility permission,
@@ -997,7 +997,7 @@ async def get_absent_summary(
         visible_ids = list(set(cross_ids + [current_user.id]))
         query = {
             "user_id": {"$in": visible_ids},
-            "date": {"$regex": f"^{target_month}"},
+            "date": {"$regex": f"^{re.escape(target_month)}"},
             "status": "absent",
         }
 
@@ -1044,14 +1044,14 @@ async def get_leave_summary(
     target_month = month or now.strftime("%Y-%m")
 
     if current_user.role == "admin":
-        query = {"date": {"$regex": f"^{target_month}"}, "status": "leave"}
+        query = {"date": {"$regex": f"^{re.escape(target_month)}"}, "status": "leave"}
     else:
         perms = get_user_permissions(current_user)
         cross_ids = list(perms.get("view_other_attendance") or [])
         visible_ids = list(set(cross_ids + [current_user.id]))
         query = {
             "user_id": {"$in": visible_ids},
-            "date": {"$regex": f"^{target_month}"},
+            "date": {"$regex": f"^{re.escape(target_month)}"},
             "status": "leave",
         }
 
@@ -1112,7 +1112,7 @@ async def get_location_summary(
     target_month = month or now.strftime("%Y-%m")
 
     base_filter = {
-        "date": {"$regex": f"^{target_month}"},
+        "date": {"$regex": f"^{re.escape(target_month)}"},
         "$or": [
             {"location": {"$exists": True, "$ne": None}},
             {"punch_out_location": {"$exists": True, "$ne": None}},

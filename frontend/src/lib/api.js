@@ -495,6 +495,21 @@ api.interceptors.response.use(
     // No HTTP response = network-level problem.
     _reportNetworkResult(Boolean(error.response));
 
+    // The server asked us to slow down (backend/security/request_limit.py). Nothing was done with the request,
+    // so wait as long as it says and send it again: a large bulk action just takes a little longer.
+    if (error.response?.status === 429 && error.config && (error.config._slowDowns || 0) < 8) {
+      let body = error.response.data;
+      if (typeof Blob !== "undefined" && body instanceof Blob) {
+        try { body = JSON.parse(await body.text()); } catch { body = null; }
+      }
+      if (body?.code === "slow_down") {
+        error.config._slowDowns = (error.config._slowDowns || 0) + 1;
+        const wait = Math.min(Number(body.retry_after) || 1, 30) * 1000 + Math.random() * 1000;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        return api(error.config);
+      }
+    }
+
     // A second login replaces the first session. Let AuthContext show the
     // reason and perform the single coordinated logout instead of allowing
     // the generic 401 branch below to redirect silently.

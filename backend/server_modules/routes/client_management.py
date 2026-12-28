@@ -806,7 +806,7 @@ async def search_clients(
     # Build text filter (regex — fast enough for ≤10 k docs)
     search_filter: dict = {}
     if q.strip():
-        regex = {"$regex": q.strip(), "$options": "i"}
+        regex = {"$regex": re.escape(q.strip()), "$options": "i"}
         search_filter = {
             "$or": [
                 {"company_name": regex},

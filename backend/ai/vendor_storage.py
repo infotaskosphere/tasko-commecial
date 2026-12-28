@@ -1,3 +1,4 @@
+import re
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -75,7 +76,7 @@ async def find_vendor_profiles_by_name(name: str) -> List[Dict[str, Any]]:
     try:
         # Simple regex or exact query
         return await db.vendor_profiles.find({
-            "vendor_name": {"$regex": f"^{name.strip()}", "$options": "i"},
+            "vendor_name": {"$regex": f"^{re.escape(name.strip())}", "$options": "i"},
             "status": "Active"
         }, {"_id": 0}).to_list(100)
     except Exception as e:

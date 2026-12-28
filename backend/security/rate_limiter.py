@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional
 from backend.dependencies import db
 
@@ -15,7 +15,9 @@ class RateLimiter:
         # Increment request count for this minute bucket
         doc = await db.rate_limits.find_one_and_update(
             {"key": current_minute_key},
-            {"$inc": {"count": 1}, "$set": {"updated_at": now.isoformat()}},
+            {"$inc": {"count": 1},
+             # expires_at lets the database remove the counter itself (startup_indexes.py)
+             "$set": {"updated_at": now.isoformat(), "expires_at": now + timedelta(minutes=10)}},
             upsert=True,
             return_document=True
         )

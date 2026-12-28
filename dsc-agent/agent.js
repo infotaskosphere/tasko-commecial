@@ -135,6 +135,8 @@ const waArchive = require('./modules/waArchive').create({ apiClient, getToken: (
 // History of ROC documents made, kept on the super admin's computer (Documents\OneNexa Document History).
 const docHistory = require('./modules/docHistory').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
 const docmatic = require('./modules/docmatic').create({ apiClient, getToken: () => authToken, agentId: AGENT_ID });
+// Nightly backup, saved on the super admin's computer (Documents\OneNexa Backups).
+const nightlyBackup = require('./modules/nightlyBackup').create({ apiClient, getToken: () => authToken, getUserId: () => authUserId, agentId: AGENT_ID });
 
 // Everything done on this computer: folders and files, websites, idle periods, turned on / off, printing ... The full
 // detail stays on this computer (Documents is not touched; the log lives in the agent's own data folder); OneNexa
@@ -224,6 +226,7 @@ function applyAuth(token, userId, source) {
   try { waArchive.start(); } catch (e) { console.warn('[agent] WhatsApp chat keeping could not start:', e.message); }
   try { docHistory.start(); } catch (e) { console.warn('[agent] Document history could not start:', e.message); }
   try { docmatic.start(); } catch (e) { console.warn('[agent] DocMatic copies could not start:', e.message); }
+  try { nightlyBackup.start(); } catch (e) { console.warn('[agent] Nightly backup could not start:', e.message); }
 
   if (!monitoringStarted) {
     monitoringStarted = true;
@@ -593,7 +596,7 @@ app.get('/health', (req, res) => {
       'idle-detection', 'productivity', 'notifications',
       'offline-queue', 'auto-update', 'system-tray',
       'cross-platform', 'encrypted-storage', 'admin-rules', 'consent', 'screenshots', 'remote-commands',
-      'computer-activity',
+      'computer-activity', 'nightly-backup',
     ],
     platform: process.platform,
     computer_activity: computerActivity.status(),
@@ -699,6 +702,26 @@ app.post('/web/depot-folder', async (req, res) => {
     const folder = await depotShare.setFolder((req.body || {}).folder);
     res.json({ ok: true, folder });
   } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+});
+
+// Backup & Restore page: the nightly backup of this computer. The password is stored here and never sent back.
+app.get('/web/backup', (req, res) => {
+  if (!fromWebApp(req, res)) return;
+  res.json({ ok: true, machine_name: os.hostname(), user_name: connection.userName || null, ...nightlyBackup.status() });
+});
+app.post('/web/backup', (req, res) => {
+  if (!fromWebApp(req, res)) return;
+  try {
+    const state = nightlyBackup.configure(req.body || {});
+    if (state.enabled && (req.body || {}).run_now) nightlyBackup.run();
+    res.json({ ok: true, ...nightlyBackup.status() });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+});
+app.post('/web/backup/run', (req, res) => {
+  if (!fromWebApp(req, res)) return;
+  if (!nightlyBackup.status().enabled) return res.status(400).json({ ok: false, error: 'Turn on the nightly backup first.' });
+  nightlyBackup.run();
+  res.json({ ok: true, ...nightlyBackup.status() });
 });
 
 app.post('/api/auth', (req, res) => webAuth(req, res, 'Agent authenticated and monitoring'));

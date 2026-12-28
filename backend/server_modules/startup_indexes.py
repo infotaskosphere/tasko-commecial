@@ -43,6 +43,19 @@ async def initialize_startup_indexes(
     This subsystem intentionally preserves the current index definitions,
     uniqueness, sparse/background options, and non-fatal error handling.
     """
+    # Each on its own, so one older index failing below cannot skip them.
+    try:
+        await db.rate_limits.create_index("key", background=True)
+        await db.rate_limits.create_index("expires_at", expireAfterSeconds=0, background=True)
+        # Counters written before they had an expiry; they only ever mattered for one minute.
+        await db.rate_limits.delete_many({"expires_at": {"$exists": False}})
+    except Exception as e:
+        logger.warning(f"Rate limit index skipped (non-fatal): {e}")
+    try:
+        await db.audit_logs.create_index([("timestamp", -1)], background=True)
+    except Exception as e:
+        logger.warning(f"Audit log index skipped (non-fatal): {e}")
+
     try:
         await db.tasks.create_index("assigned_to")
         # ── Activity Timeline & Automation Engine indexes ──────────────────

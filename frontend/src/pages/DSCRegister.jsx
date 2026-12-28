@@ -1835,11 +1835,22 @@ export default function DSCRegister() {
     return [];
   };
 
+  // The server sends at most 500 at a time; ask for the rest too, so a large register is never cut short.
+  const fetchEveryDsc = async () => {
+    const first = await api.get('/dsc', { params: { limit: 500 } });
+    const items = extractItems(first.data);
+    const pages = Math.ceil((first.data?.total || items.length) / 500);
+    for (let page = 2; page <= pages; page += 1) {
+      const next = await api.get('/dsc', { params: { limit: 500, page } });
+      items.push(...extractItems(next.data));
+    }
+    return items;
+  };
+
   const fetchDSC = async () => {
     setLoading(true);
     try {
-      const response = await api.get('/dsc', { params: { limit: 500 } });
-      setDscList(extractItems(response.data));
+      setDscList(await fetchEveryDsc());
       listLoadedRef.current = true;
     } catch (error) {
       toast.error('Failed to fetch DSC');
@@ -1850,8 +1861,7 @@ export default function DSCRegister() {
   };
 
   const refetchAndSync = async (editingId) => {
-    const response = await api.get('/dsc', { params: { limit: 500 } });
-    const items = extractItems(response.data);
+    const items = await fetchEveryDsc();
     setDscList(items);
     if (editingId) {
       const updated = items.find(d => d.id === editingId);

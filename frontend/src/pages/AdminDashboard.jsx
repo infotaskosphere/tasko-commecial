@@ -24,7 +24,7 @@ function useAdminFacts() {
         api.get('/users', { _silent: true }),
         api.get('/companies/list', { _silent: true }),
         api.get('/role-admin/roles', { _silent: true }),
-        api.get('/audit-logs', { _silent: true }),
+        api.get('/audit-logs', { params: { page: 1, page_size: 1 }, _silent: true }),     // only the total is shown
         api.get('/auth/me', { _silent: true }),
       ]);
       const [u, c, r, a, me] = results;

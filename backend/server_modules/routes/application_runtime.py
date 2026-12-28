@@ -243,7 +243,10 @@ if CORS_ORIGIN_REGEX:
 
 # Body size cap sits inside CORS so a 413 still carries CORS headers the page can read.
 from backend.security.request_size_limit import RequestBodyLimitMiddleware  # noqa: E402
+from backend.security.request_limit import RequestRateLimitMiddleware  # noqa: E402
 
+# Added before CORS, so it sits inside it and the page can read the "slow down" answer.
+app.add_middleware(RequestRateLimitMiddleware)
 app.add_middleware(DesktopOAuthReturnMiddleware)        # a connect started in the software returns to it
 app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(CORSMiddleware, **_cors_kwargs)
@@ -388,11 +391,29 @@ def _health_route_paths():
         return [f"__route_scan_failed__: {e}"]
 
 
+async def _database_state(timeout: float = 4) -> str:
+    """"connected" or "unreachable", by asking the database itself."""
+    from backend import dependencies as _deps
+
+    client = getattr(_deps, "client", None)
+    if type(client).__name__ == "MockMongoClient":      # development and tests keep records in memory
+        return "connected"
+    try:
+        await asyncio.wait_for(client.admin.command("ping"), timeout=timeout)
+        return "connected"
+    except Exception:
+        return "unreachable"
+
+
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
+    """What the host checks before it moves people onto a new version (Railway healthcheckPath).
+    A version that cannot reach the database answers 503, so the previous one keeps serving."""
     all_paths = _health_route_paths()
-    return JSONResponse({
-        "status": "ok",
+    database = await _database_state()
+    return JSONResponse(status_code=200 if database == "connected" else 503, content={
+        "status": "ok" if database == "connected" else "degraded",
+        "database": database,
         "cors": "configured correctly",
         "build_marker": BUILD_MARKER,
         "client_groups_routes_present": any(
@@ -703,17 +724,10 @@ app.add_exception_handler(Exception, universal_exception_handler)
 async def api_health():
     """Is the server up, and can it reach its database? Always 200 (the server itself is up);
     "database" says whether data can be read. Used by the login page to explain failures."""
-    import asyncio as _asyncio
     import time as _time
-    from backend import dependencies as _deps
 
-    client = getattr(_deps, "client", None)
     started = _time.perf_counter()
-    try:
-        await _asyncio.wait_for(client.admin.command("ping"), timeout=4)
-        state = "connected"
-    except Exception:
-        state = "unreachable"
+    state = await _database_state()
     out = {"status": "ok" if state == "connected" else "degraded", "database": state}
     out["ms"] = round((_time.perf_counter() - started) * 1000)
     return out

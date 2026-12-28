@@ -29,6 +29,7 @@ from datetime import datetime
 from datetime import timezone
 from fastapi import Depends
 from fastapi import HTTPException
+from fastapi import Query
 from pydantic import BaseModel
 from typing import List
 from typing import Optional
@@ -1686,6 +1687,8 @@ async def get_audit_logs(
     module: Optional[str] = None,
     record_id: Optional[str] = None,
     action: Optional[str] = None,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
     current_user: User = Depends(check_permission("can_view_audit_logs")),
 ):
     """
@@ -1713,9 +1716,13 @@ async def get_audit_logs(
             visible_ids = [current_user.id]
         query["user_id"] = {"$in": visible_ids}
 
-    logs = (
-        await db.audit_logs.find(query, {"_id": 0}).sort("timestamp", -1).to_list(2000)
-    )
+    newest_first = db.audit_logs.find(query, {"_id": 0}).sort("timestamp", -1)
+    total = None
+    if page is None:            # older screens: the newest 2000 as a plain list
+        logs = await newest_first.to_list(2000)
+    else:
+        total = await db.audit_logs.count_documents(query)
+        logs = await newest_first.skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     logs = convert_objectids(logs)
     for log in logs:
         if isinstance(log.get("timestamp"), str):
@@ -1723,7 +1730,9 @@ async def get_audit_logs(
                 log["timestamp"] = datetime.fromisoformat(log["timestamp"])
             except Exception:
                 pass
-    return logs
+    if page is None:
+        return logs
+    return {"items": logs, "total": total, "page": page, "page_size": page_size}
 
 
 # INTERNAL FUNCTION FOR AUTO REMINDER

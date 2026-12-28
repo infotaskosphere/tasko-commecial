@@ -19,21 +19,28 @@ import {
 import { toast } from "sonner";
 
 const C = { deepBlue: "#0D3B66", mediumBlue: "#1F6FB2" };
+const PAGE_SIZE = 50;
 
 export default function TaskAudit() {
   const isDark = useDark();
   const [filter, setFilter] = useState("ALL");
   const [isExporting, setIsExporting] = useState(false);
 
-  const { data: logs = [], isLoading, refetch } = useQuery({
-    queryKey: ["taskAuditLogs", filter],
+  const [page, setPage] = useState(1);
+  const { data, isLoading, refetch } = useQuery({
+    queryKey: ["taskAuditLogs", filter, page],
     queryFn: async () => {
-      const params = new URLSearchParams({ module: "task" });
+      const params = new URLSearchParams({ module: "task", page: String(page), page_size: String(PAGE_SIZE) });
       if (filter !== "ALL") params.append("action", filter);
       const res = await api.get(`/audit-logs?${params.toString()}`);
       return res.data;
     },
+    placeholderData: (previous) => previous,      // keep the current page on screen while the next one loads
   });
+  // An older server answers with a plain list.
+  const logs = Array.isArray(data) ? data : data?.items || [];
+  const total = Array.isArray(data) ? data.length : data?.total || 0;
+  const pages = Array.isArray(data) ? 1 : Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const getActionStyles = (action) => {
     const base = isDark ? {
@@ -121,7 +128,7 @@ export default function TaskAudit() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 sm:flex-shrink-0">
-              <Select value={filter} onValueChange={setFilter}>
+              <Select value={filter} onValueChange={(value) => { setFilter(value); setPage(1); }}>
                 <SelectTrigger
                   className="w-full sm:w-[190px] rounded-xl h-9 text-xs font-semibold bg-white/15 border-white/25 text-white focus:ring-0"
                 >
@@ -269,6 +276,19 @@ export default function TaskAudit() {
                 })
               )}
             </div>
+
+            {pages > 1 && (
+              <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
+                <span style={{ color: metaTxt }} className="text-xs font-semibold">
+                  {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total.toLocaleString("en-IN")}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>Newer</Button>
+                  <span style={{ color: metaTxt }} className="text-xs font-semibold">Page {page} of {pages}</span>
+                  <Button size="sm" variant="outline" disabled={page >= pages} onClick={() => setPage(page + 1)}>Older</Button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

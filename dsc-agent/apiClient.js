@@ -1,7 +1,9 @@
 'use strict';
 
+const fs    = require('fs');
 const https = require('https');
 const http  = require('http');
+const { pipeline } = require('stream');
 const config = require('./config');
 
 // Called when the backend answers 401 (the computer was disconnected).
@@ -70,4 +72,31 @@ function getBinary(path, token, opts = {}) {
   });
 }
 
-module.exports = { post, get, request, getBinary, setOnUnauthorized };
+/** A large download written straight to a file (never held in memory). Resolves { status, size }. */
+function download(path, token, file, opts = {}) {
+  return new Promise((resolve, reject) => {
+    let baseUrl = config.BACKEND_URL;
+    if (!baseUrl.startsWith('http')) baseUrl = 'https://' + baseUrl;
+    const url = new URL(path, baseUrl);
+    const isHttps = url.protocol === 'https:';
+    const req = (isHttps ? https : http).request({
+      hostname: url.hostname, port: url.port || (isHttps ? 443 : 80), path: url.pathname + (url.search || ''), method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }, (res) => {
+      if (res.statusCode === 401 && token && onUnauthorized) { try { onUnauthorized(); } catch {} }
+      if (res.statusCode !== 200) { res.resume(); return resolve({ status: res.statusCode, size: 0 }); }
+      pipeline(res, fs.createWriteStream(file, { mode: 0o600 }), (err) => {
+        if (err) return reject(err);
+        const size = fs.statSync(file).size;
+        const expected = Number(res.headers['content-length'] || 0);
+        if (expected && size !== expected) return reject(new Error('The download stopped part way.'));
+        return resolve({ status: 200, size });
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(opts.timeoutMs || 10 * 60 * 1000, () => { req.destroy(new Error('Request timeout')); });
+    req.end();
+  });
+}
+
+module.exports = { post, get, request, getBinary, download, setOnUnauthorized };

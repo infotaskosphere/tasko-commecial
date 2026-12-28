@@ -979,7 +979,7 @@ async def create_client_group(
         raise HTTPException(status_code=400, detail="Group name is required")
 
     existing = await db.client_groups.find_one(
-        {"name": {"$regex": f"^{name}$", "$options": "i"}}
+        {"name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}
     )
     if existing:
         raise HTTPException(

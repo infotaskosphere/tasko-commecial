@@ -52,3 +52,22 @@ def test_health_reports_database_state(monkeypatch):
     monkeypatch.setattr(deps, "client", types.SimpleNamespace(admin=Admin(False)), raising=False)
     out = asyncio.run(rt.api_health())
     assert out == {"status": "degraded", "database": "unreachable", "ms": out["ms"]}
+
+
+def test_deploy_check_refuses_a_version_that_cannot_reach_the_database(monkeypatch):
+    from backend import dependencies as deps
+
+    class Admin:
+        def __init__(self, ok):
+            self.ok = ok
+
+        async def command(self, name):
+            if not self.ok:
+                raise ServerSelectionTimeoutError("timed out")
+            return {"ok": 1}
+
+    monkeypatch.setattr(deps, "client", types.SimpleNamespace(admin=Admin(True)), raising=False)
+    assert asyncio.run(rt.health()).status_code == 200
+    monkeypatch.setattr(deps, "client", types.SimpleNamespace(admin=Admin(False)), raising=False)
+    res = asyncio.run(rt.health())
+    assert res.status_code == 503 and json.loads(res.body)["database"] == "unreachable"

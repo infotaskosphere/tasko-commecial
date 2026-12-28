@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
-from bson import ObjectId, json_util
+from bson import Binary, ObjectId, json_util
 from bson.json_util import CANONICAL_JSON_OPTIONS
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -82,7 +82,14 @@ EXCLUDED_COLLECTIONS = {
     BACKUP_HISTORY_COLLECTION,
     f"{BACKUP_GRIDFS_BUCKET}.files",
     f"{BACKUP_GRIDFS_BUCKET}.chunks",
+    # When this computer last saved the nightly backup (backend/desktop_backup.py): a note, not company data.
+    "desktop_backup_status",
 }
+
+# Files kept in the database (backend/file_store.py, a GridFS bucket). They are not ordinary records, so they are
+# packed and restored by their own two steps below.
+STORED_FILES = "app_files.files"
+STORED_CHUNKS = "app_files.chunks"
 
 AUTH_FIELDS_TO_PRESERVE = {
     "password", "password_hash", "hashed_password", "hash", "auth_provider",
@@ -267,6 +274,15 @@ def _raw_db():
         return client[tenant_name]
     raw = getattr(db, "_database", None)
     return raw if raw is not None else client[DB_NAME]
+
+
+def _own_database() -> bool:
+    """True when this request's business records live in a database that belongs to this licensee alone, so a record
+    there without a company on it is still theirs (older attendance records, for one)."""
+    from backend.tenant_runtime import authenticated_tenant_database_name, in_platform_owner_context
+
+    name = str(authenticated_tenant_database_name() or "")
+    return name.startswith(("tnt_", "taskosphere_tenant_")) and name != DB_NAME and not in_platform_owner_context()
 
 
 def _collection(raw, name: str):
@@ -1732,7 +1748,10 @@ async def _restore(manifest: dict, collections: list[tuple[str, str]], current_u
                     restored += written
                     conflicts_rekeyed += rekeyed
 
+    restored_files = await _restore_stored_files(zip_path, replacements, target_id_set, target_company_id)
+
     return {
+        "restored_files": restored_files,
         "restored_documents": restored,
         "removed_documents": removed,
         "target_company_id": target_company_id,
@@ -2030,7 +2049,10 @@ async def _build_archive(
             compression=zipfile.ZIP_STORED,
             allowZip64=True,
         ) as archive:
+            own_database = _own_database()
             for name in selected:
+                if name in (STORED_FILES, STORED_CHUNKS):
+                    continue
                 safe = name.replace("/", "_")
                 document_count = 0
 
@@ -2059,6 +2081,10 @@ async def _build_archive(
                             include_doc = _s(doc.get("company_id")) in company_id_set
                         else:
                             include_doc = _linked(doc, user_ids, identities)
+
+                        # users and companies come from the shared central database, never by this rule
+                        if not include_doc and own_database and name not in ("users", "companies"):
+                            include_doc = not _s(doc.get("company_id"))
 
                         if not include_doc:
                             continue
@@ -2124,6 +2150,9 @@ async def _build_archive(
                         "documents": document_count,
                         "safe_name": safe,
                     }
+
+            if not requested or STORED_FILES in selected:
+                manifest["stored_files"] = await _pack_stored_files(archive, raw, company_id_set, own_database)
 
             archive.writestr(
                 "manifest.json",
@@ -2195,6 +2224,64 @@ async def _build_archive(
         except FileNotFoundError:
             pass
 
+
+
+async def _pack_stored_files(archive: zipfile.ZipFile, raw, company_ids: set, own_database: bool) -> dict:
+    """Put each stored file of these companies in the archive: files/data/<n> plus one line in files/index.jsonl."""
+    index, count, size = [], 0, 0
+    async for info in raw[STORED_FILES].find({}):
+        owner = _s((info.get("metadata") or {}).get("company_id"))
+        if owner not in company_ids and not (own_database and not owner):
+            continue
+        parts = []
+        async for chunk in raw[STORED_CHUNKS].find({"files_id": info["_id"]}).sort("n", 1):
+            parts.append(bytes(chunk.get("data") or b""))
+        data = b"".join(parts)
+        if len(data) != int(info.get("length") or 0):
+            logger.warning("Stored file %s is incomplete in the database and was left out of the backup", info.get("_id"))
+            continue
+        entry = f"files/data/{count}"
+        archive.writestr(entry, data)
+        index.append(_dump({**info, "entry": entry}))
+        count += 1
+        size += len(data)
+        await asyncio.sleep(0)
+    if index:
+        archive.writestr("files/index.jsonl", "\n".join(index))
+    return {"files": count, "bytes": size}
+
+
+async def _restore_stored_files(zip_path: str, replacements: dict[str, str], target_ids: set, target_company_id: str) -> int:
+    """Put back the files that are missing. A file that is already there is left exactly as it is."""
+    raw = _raw_db()
+    added = 0
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        if "files/index.jsonl" not in archive.namelist():
+            return 0
+        lines = archive.read("files/index.jsonl").decode("utf-8").split("\n")
+        await raw[STORED_CHUNKS].create_index([("files_id", 1), ("n", 1)], unique=True)
+        for line in lines:
+            if not line.strip():
+                continue
+            info = _load(line)
+            entry = str(info.pop("entry", ""))
+            if info.get("_id") is None or not entry.startswith("files/data/"):
+                continue
+            if await raw[STORED_FILES].find_one({"_id": info["_id"]}, {"_id": 1}):
+                continue
+            meta = _replace(dict(info.get("metadata") or {}), replacements)
+            if _s(meta.get("company_id")) not in target_ids:
+                meta["company_id"] = target_company_id
+            data = archive.read(entry)
+            step = int(info.get("chunkSize") or 255 * 1024)
+            await raw[STORED_CHUNKS].delete_many({"files_id": info["_id"]})     # leftovers of an interrupted restore
+            for n, start in enumerate(range(0, len(data), step)):
+                await raw[STORED_CHUNKS].insert_one({"files_id": info["_id"], "n": n, "data": Binary(data[start:start + step])})
+            # listed only after its contents are in, so a file is never shown half-written
+            await raw[STORED_FILES].insert_one({**info, "metadata": meta, "length": len(data), "chunkSize": step})
+            added += 1
+            await asyncio.sleep(0)
+    return added
 
 
 def _encrypt_with_progress(
