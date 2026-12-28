@@ -1,5 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+// First, so its marks are in place before anything measures the page.
+import "./lib/hasMarks.js";
 import "./index.css";
 import "./commercial-console-native-tab.css";
 import "./commercial-console-sidebar.css";

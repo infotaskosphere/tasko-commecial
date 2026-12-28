@@ -234,8 +234,12 @@ _cors_kwargs = {
         "Content-Type",
         "Origin",
         "X-Requested-With",
+        # A header missing here makes the browser drop the request before it is sent:
+        # backup progress needs X-Backup-Progress-ID, resumed downloads need Range.
+        "X-Backup-Progress-ID",
+        "Range",
     ],
-    "expose_headers": ["Content-Disposition", "X-Request-ID"],
+    "expose_headers": ["Content-Disposition", "X-Request-ID", "Content-Range", "X-Backup-Size"],
     "max_age": 3600,
 }
 if CORS_ORIGIN_REGEX:
