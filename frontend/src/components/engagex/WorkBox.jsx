@@ -2,7 +2,7 @@
 // Backend: /api/engagex/whatsapp/workbox
 import React, { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { AlertTriangle, CheckCircle2, Inbox, Loader2, MessageSquareText, Smartphone, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Inbox, Loader2, MessageSquareText, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -18,6 +18,7 @@ const KIND = {
 };
 
 const COMMANDS = [
+  ['workbox', 'A menu, then one question at a time', 'workbox'],
   ['task', 'A task, for you or a team member', 'task File GSTR-3B for Sample Traders @Riya tomorrow 5pm high'],
   ['todo', 'Your own to-do, with a reminder', 'todo call the bank today 4pm'],
   ['lead', 'A new lead in LeadSense', 'lead Amit Shah 98250 00000 trademark'],
@@ -83,13 +84,13 @@ export default function WorkBox() {
   return (
     <div className="space-y-5" data-testid="workbox">
       <div className="grid gap-5 xl:grid-cols-2">
-        <ExCard icon={Smartphone} title="Message yourself, get it done" color={BRAND.whatsapp}
+        <ExCard title={<img src="/workbox-logo.png" alt="WorkBox" className="h-7 w-auto dark:bg-white dark:px-1" />} color={BRAND.whatsapp}
           description="Send a message to your own WhatsApp number. WorkBox adds it as a task, to-do or lead and replies there.">
           <div className="space-y-3">
             <Toggle title={settings.enabled ? 'WorkBox is on' : 'WorkBox is off'} hint="Only your chat with yourself is read. Messages to anyone else are never read." checked={settings.enabled} onChange={(v) => set({ enabled: v })} />
             <NumberNote number={number} />
             <Toggle title="Ask before adding" hint="Off: added at once, and you can reply undo. On: WorkBox waits for your yes." checked={settings.confirm_first} onChange={(v) => set({ confirm_first: v })} />
-            <Toggle title="Understand plain sentences" hint="Off: only messages that start with task, todo or lead. Your other notes to yourself stay private." checked={settings.plain_text} onChange={(v) => set({ plain_text: v })} />
+            <Toggle title="Understand plain sentences" hint="Off: only messages that start with workbox, task, todo, lead and the other words listed. Your other notes stay private." checked={settings.plain_text} onChange={(v) => set({ plain_text: v })} />
           </div>
         </ExCard>
 
@@ -108,10 +109,10 @@ export default function WorkBox() {
       </div>
 
       <div className="grid gap-5 xl:grid-cols-2">
-        <ExCard icon={MessageSquareText} title="What you can send" color={BRAND.teal} description="Start the message with one of these words." padded={false}>
+        <ExCard icon={MessageSquareText} title="What you can send" color={BRAND.teal} description="Start the message with one of these words. “task” or “create a task” on its own asks you the rest." padded={false}>
           {COMMANDS.map(([word, does, example]) => (
             <div key={word} className="flex gap-3 border-t border-slate-100 px-4 py-1.5 dark:border-slate-700/70">
-              <span className="w-14 flex-none"><span className="bg-indigo-50 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-indigo-700">{word}</span></span>
+              <span className="w-20 flex-none"><span className="whitespace-nowrap bg-indigo-50 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-indigo-700">{word}</span></span>
               <div className="min-w-0"><p className="text-sm">{does}</p><p className="break-words font-mono text-[11px] text-slate-500">{example}</p></div>
             </div>
           ))}

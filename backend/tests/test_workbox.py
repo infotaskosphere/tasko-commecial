@@ -141,7 +141,7 @@ def test_off_until_switched_on_private_notes_and_repeats(env):
 
 def test_ask_before_adding(env):
     run(env[1].workbox.update_one({"user_id": ME}, {"$set": {"settings.confirm_first": True}}))
-    assert say(env, "todo send the notice").startswith("📝 Shall I add this to-do?\nsend the notice")
+    assert say(env, "todo send the notice").startswith("📝 *Add this to-do?*\nsend the notice")
     assert rows(env, "todos") == []
     assert say(env, "yes").startswith("✅ *To-do added*")
     say(env, "lead Neha Rao")
@@ -153,7 +153,7 @@ def test_ask_before_adding(env):
 
 def test_plain_sentences_are_always_confirmed(env, monkeypatch):
     run(env[1].workbox.update_one({"user_id": ME}, {"$set": {"settings.plain_text": True}}))
-    assert say(env, "remind me to renew the licence friday").startswith("📝 Shall I add this to-do?\nrenew the licence")
+    assert say(env, "remind me to renew the licence friday").startswith("📝 *Add this to-do?*\nrenew the licence")
     say(env, "no")
 
     from backend import whatsapp_lead_ai as ai
@@ -163,7 +163,7 @@ def test_plain_sentences_are_always_confirmed(env, monkeypatch):
     monkeypatch.setattr(ai, "_call_gemini", fake)
     monkeypatch.setattr(ai, "_call_groq", fake)
     assert say(env, "holiday was nice") is None
-    assert say(env, "need to ring the bank").startswith("📝 Shall I add this to-do?")
+    assert say(env, "need to ring the bank").startswith("📝 *Add this to-do?*")
 
 
 def test_try_adds_nothing_and_the_page_lists_what_came_in(env, monkeypatch):
@@ -187,6 +187,118 @@ def test_try_adds_nothing_and_the_page_lists_what_came_in(env, monkeypatch):
     assert other.status_code in (200, 403)
     if other.status_code == 200:
         assert other.json()["number"] is None and other.json()["recent"] == []
+
+
+def departments_of(env, **who):
+    from backend import auth_cache
+
+    for uid, codes in who.items():
+        run(env[1].users.update_one({"id": {"me": ME, "sen": STAFF, "kapoor": f"{CO}-r2", "kabir": f"{CO}-k"}[uid]},
+                                    {"$set": {"departments": codes}}))
+    auth_cache.clear()
+
+
+def test_workbox_opens_a_menu_and_task_lists_every_name(env):
+    departments_of(env, sen=["GST"], kapoor=["ACC"], kabir=["GST"])
+    reply = say(env, "WorkBox")
+    assert isinstance(reply, wb.Card) and reply == wb.MENU
+    names = say(env, "1")                                       # no "who is it for" step
+    assert names.startswith("*Select a name*\n1. Me\n2. Kabir Das (GST)\n3. Riya Kapoor (Accounts)\n4. Riya Sen (GST)\n")
+    assert say(env, "2") == "*What is the task?*"
+    assert say(env, "Lead generation report").startswith("*When is it due?*\n1. Today\n2. Tomorrow\n3. Friday, 6 Mar\n4. No date")
+    assert say(env, "2") == "*Priority?*\n1. High\n2. Medium\n3. Low"
+    assert say(env, "soon").startswith("🤔 Reply with one of these")
+    check = say(env, "1")
+    assert check == ("📝 *Add this task?*\nLead generation report\nFor: Kabir Das\nDue: tomorrow\nPriority: High\n\n"
+                     "1. Add\n2. Change something\n3. Cancel")
+    assert rows(env, "tasks") == []
+    assert say(env, "2") == "*Change what?*\n1. Person\n2. Task\n3. Due date\n4. Priority"
+    assert say(env, "4").startswith("*Priority?*")
+    assert "Priority: Low" in say(env, "3")
+    assert say(env, "1").endswith("Reply *undo* to remove it, or *workbox* to add another.")
+    (task,) = rows(env, "tasks")
+    assert (task["assigned_to"], task["priority"], task["title"]) == (f"{CO}-k", "low", "Lead generation report")
+
+
+def test_a_task_for_a_department(env):
+    departments_of(env, sen=["GST"], kapoor=["ACC"], kabir=["GST"])
+    asked = say(env, "create a task for GST")
+    assert asked == ("*GST department. Who should do it?*\n1. Kabir Das\n2. Riya Sen\n3. Everyone in GST (one shared task)\n"
+                     "4. Me, marked as GST")
+    say(env, "3"), say(env, "Reconcile GSTR-2B"), say(env, "5 Mar 4pm")
+    check = say(env, "medium")
+    assert "For: everyone in GST (Kabir Das, Riya Sen)\nDepartment: GST\nDue: Thu 5 Mar, 4:00 pm\nPriority: Medium" in check
+    say(env, "add")
+    (task,) = rows(env, "tasks")
+    assert task["assigned_to"] == f"{CO}-k" and task["sub_assignees"] == [STAFF] and task["categories"] == ["gst"]
+    assert say(env, "task for Accounts").startswith("*Accounts department. Who should do it?*\n1. Riya Kapoor\n2. Me, marked as")
+    assert say(env, "cancel") == "👍 Not added."
+
+
+def test_only_what_is_missing_is_asked(env):
+    departments_of(env, sen=["GST"], kapoor=["ACC"])
+    which = say(env, "create a task for Riya to send the engagement letter tomorrow")
+    assert which == "🤔 Which Riya?\n1. Riya Kapoor (Accounts)\n2. Riya Sen (GST)" or which == "🤔 Which Riya?\n1. Riya Sen (GST)\n2. Riya Kapoor (Accounts)"
+    assert say(env, "1").startswith("*Priority?*")
+    assert "send the engagement letter\nFor: Riya" in say(env, "2")
+    say(env, "cancel")
+    assert say(env, "task").startswith("*Select a name*")
+    say(env, "cancel")
+    assert say(env, "todo") == "*What is the to-do?*"
+    say(env, "file papers"), say(env, "4")
+    assert say(env, "1").startswith("✅ *To-do added*\nfile papers\n")
+
+
+def test_a_lead_step_by_step(env):
+    say(env, "workbox")
+    assert say(env, "3") == "*What is the person's or company's name?*"
+    assert say(env, "Neha Rao").startswith("*Phone number?*")
+    assert say(env, "12345").startswith("🤔 That is not a 10 digit")
+    assert say(env, "98250 00001").startswith("*Which service?*")
+    assert "Neha Rao, 98250 00001\nService: Trademark Registration" in say(env, "trademark")
+    say(env, "1")
+    assert rows(env, "leads")[0]["phone"] == "9825000001"
+
+
+def test_workbox_stays_silent_while_off_and_private_notes_stay_private(env):
+    assert say(env, "1") is None and say(env, "work in progress") is None
+    run(env[1].workbox.delete_many({}))
+    assert say(env, "workbox") is None and say(env, "create a task for GST") is None
+
+
+def test_try_it_shows_the_questions_and_saves_nothing(env):
+    departments_of(env, sen=["GST"], kabir=["GST"])
+    client = TestClient(env[0])
+    h = headers(env[2], ME)
+
+    def ask(message):
+        return client.post("/api/engagex/whatsapp/workbox/try", headers=h, json={"message": message}).json()["reply"]
+    assert ask("workbox") == wb.MENU
+    assert ask("task").startswith("*Select a name*")
+    assert ask("create a task for GST").startswith("*GST department. Who should do it?*")
+    assert ask("task File return @GST").startswith("*GST department.")
+    assert "(not added, this is a try)" in ask("lead Neha Rao")
+    assert rows(env, "tasks") == [] and rows(env, "leads") == [] and not rows(env, "workbox")[0].get("pending")
+
+
+def test_no_skips_the_phone_but_does_not_drop_the_lead(env):
+    say(env, "lead")
+    say(env, "Sample Traders")
+    assert say(env, "no").startswith("*Which service?*")
+    assert say(env, "no").startswith("📝 *Add this lead?*\nSample Traders")
+
+
+def test_the_menu_goes_out_with_the_logo(env, monkeypatch):
+    from backend import whatsapp_integration as wi
+
+    sent = []
+
+    async def large(path, payload, *a, **k):
+        sent.append((path, payload["caption"], payload["mimeType"], len(payload["base64"]) > 1000))
+        return {"success": True}
+    monkeypatch.setattr(wi, "_bridge_post_large", large)
+    run(wb._answer(env[0], wb.SelfMessage(session_id=SESSION, message_id="menu1", jid=SELF, text="workbox")))
+    assert sent == [("/send-media-base64", wb.MENU, "image/png", True)]
 
 
 def test_nobody_outside_the_server_can_act_as_someone(env):

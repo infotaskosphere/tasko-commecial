@@ -7,7 +7,9 @@ person, so licences, permissions, notifications and the audit log work exactly a
 Nothing happens until the person switches WorkBox on. A message that does not start with one of the words below is a
 private note: it is not stored and not answered (unless they switch on plain sentences).
 
-    task File GSTR-3B for Sample Traders @Riya tomorrow 5pm high
+    workbox                      a menu, then one question at a time
+    task  /  create a task for GST      one question at a time (who, what, when, priority)
+    task File GSTR-3B for Sample Traders @Riya tomorrow 5pm high      added at once
     todo call the bank today 4pm
     lead Amit Shah 98250 00000 trademark
     list      done 2      undo      help
@@ -17,15 +19,17 @@ One small document per person in `workbox` (settings, the open question, the las
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import logging
 import re
 import weakref
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from backend import internal_actor
@@ -48,7 +52,14 @@ DATE_ONLY = time(18, 0)                # when only a day is given
 COMMANDS = {"task": "task", "todo": "todo", "to-do": "todo", "lead": "lead", "list": "list", "done": "done",
             "undo": "undo", "help": "help"}
 YES, NO = {"yes", "y", "ok", "okay", "haan", "ha", "add"}, {"no", "n", "cancel", "stop", "nahi"}
+START = re.compile(r"\s*(?:create|add|new)\s+(?:(?:a|an)\s+)?(task|to[\s-]?do|lead)\b\s*[:\-]?\s*(.*)$", re.S | re.I)
+LOGO = Path(__file__).with_name("workbox_card.png")
+MENU = ("*What would you like to do?*\n1. Add a task\n2. Add a to-do\n3. Add a lead\n4. What is due today\n5. Help\n"
+        "Reply with a number.")
+NOUN = {"task": "task", "todo": "to-do", "lead": "lead"}
+PRIORITIES = ["high", "medium", "low"]
 HELP = ("*WorkBox*\n"
+        "• workbox  (menu, then one question at a time)\n"
         "• task File GSTR-3B @Riya tomorrow 5pm high\n"
         "• todo call the bank today 4pm\n"
         "• lead Amit Shah 98250 00000 trademark\n"
@@ -136,8 +147,20 @@ def _tidy(text: str) -> str:
     return re.sub(r"\s+(by|on|at|before|due|for|to)$", "", text, flags=re.I).strip(" -:,;.")
 
 
+class Card(str):
+    """A reply that goes out with the WorkBox logo above it."""
+
+
 def command_of(message: str):
-    """("task", the rest) when the message starts with a WorkBox word, else (None, message)."""
+    """("task", the rest) when the message starts with a WorkBox word, else (None, message).
+
+    "workbox" alone is the menu; "create a task ..." (also todo, lead) starts the questions."""
+    if re.fullmatch(r"\s*work\s?box\s*[.!]?\s*", message or "", re.I):
+        return "menu", ""
+    started = START.match(message or "")
+    if started:
+        word = re.sub(r"[\s-]", "", started.group(1).lower())
+        return "new-" + word, started.group(2).strip()
     m = re.match(r"\s*(to[\s-]do|[A-Za-z-]+)\b\s*[:\-]?\s*(.*)$", message or "", re.S | re.I)
     if not m:
         return None, (message or "").strip()
@@ -277,7 +300,8 @@ async def team(user_id: str) -> List[dict]:
     either = [{k: me[k]} for k in ("company_id", "commercial_customer_id") if me.get(k)]
     if not either:
         return []
-    rows = await raw["users"].find({"$or": either}, {"_id": 0, "id": 1, "full_name": 1, "is_active": 1, "status": 1}).to_list(300)
+    rows = await raw["users"].find({"$or": either}, {"_id": 0, "id": 1, "full_name": 1, "is_active": 1, "status": 1,
+                                                    "departments": 1}).to_list(300)
     return [r for r in rows if r.get("id") and r.get("is_active") is not False
             and str(r.get("status") or "active").lower() not in ("inactive", "deleted", "disabled", "suspended", "rejected")]
 
@@ -313,26 +337,39 @@ def describe(item: dict, now: datetime) -> str:
             lines.append(f"Service: {lead_service(item['about'])}")
         return "\n".join(lines)
     lines = [item["title"]]
+    department = item.get("department") or {}
     if item["kind"] == "task":
-        lines.append(f"For: {item.get('assignee_name') or 'you'}")
+        who = item.get("assignee_name") or "you"
+        if item.get("everyone"):
+            who = f"everyone in {department.get('full')} ({', '.join(item['everyone'])})"
+        lines.append(f"For: {who}")
+        if department:
+            lines.append(f"Department: {department.get('full')}")
     if when_text(item, now):
         lines.append(f"{'Due' if item['kind'] == 'task' else 'Reminder' if item.get('clock') else 'Date'}: {when_text(item, now)}")
-    if item.get("priority") in ("high", "low") and item["kind"] == "task":
-        lines.append(f"Priority: {item['priority'].title()}")
+    if item["kind"] == "task" and (item.get("priority") in ("high", "low") or item.get("guided")):
+        lines.append(f"Priority: {str(item.get('priority') or 'medium').title()}")
     return "\n".join(lines)
 
 
 async def create(api: Api, state: dict, item: dict, now: datetime) -> str:
     """Add it through the web app's API. Returns the reply."""
     user_id, due = state["user_id"], due_at(item)
+    undo = "Reply *undo* to remove it, or *workbox* to add another." if item.get("guided") else "Reply *undo* to remove it."
     if item["kind"] == "task":
-        assignee = item.get("assignee_id") or user_id
-        row = await api("POST", "/tasks", json={
-            "title": item["title"], "assigned_to": assignee, "priority": item.get("priority") or "medium",
-            "due_date": due.isoformat() if due else None, "description": "Added from WhatsApp (WorkBox)"})
-        _remember(state, {"kind": "task", "id": row.get("id"), "title": item["title"], "for": item.get("assignee_name") or "You",
+        department = item.get("department") or {}
+        payload = {"title": item["title"], "assigned_to": item.get("assignee_id") or user_id,
+                   "priority": item.get("priority") or "medium", "due_date": due.isoformat() if due else None,
+                   "description": "Added from WhatsApp (WorkBox)"}
+        if item.get("helpers"):
+            payload["sub_assignees"] = item["helpers"]
+        if department:
+            payload["category"], payload["categories"] = department["key"], [department["key"]]
+        row = await api("POST", "/tasks", json=payload)
+        whom = f"Everyone in {department.get('full')}" if item.get("everyone") else item.get("assignee_name") or "You"
+        _remember(state, {"kind": "task", "id": row.get("id"), "title": item["title"], "for": whom,
                           "due": when_text(item, now), "status": "Added"}, now)
-        return f"✅ *Task added*\n{describe(item, now)}\nReply *undo* to remove it."
+        return f"✅ *Task added*\n{describe(item, now)}\n{undo}"
 
     if item["kind"] == "todo":
         row = await api("POST", "/todos", json={"title": item["title"], "due_date": due.isoformat() if due else None,
@@ -348,7 +385,7 @@ async def create(api: Api, state: dict, item: dict, now: datetime) -> str:
             except Refused:
                 note = "\n(No reminder: your account does not have Reminders.)"
         _remember(state, entry, now)
-        return f"✅ *To-do added*\n{describe(item, now)}{note}\nReply *undo* to remove it."
+        return f"✅ *To-do added*\n{describe(item, now)}{note}\n{undo}"
 
     service = lead_service(item.get("about") or "")
     existing = None
@@ -376,7 +413,7 @@ async def create(api: Api, state: dict, item: dict, now: datetime) -> str:
         "notes": "Added from WhatsApp (WorkBox)"})
     _remember(state, {"kind": "lead", "id": row.get("id") or row.get("_id"), "title": item["name"] + (f" - {service}" if service else ""),
                       "for": "You", "due": "", "status": "New lead"}, now)
-    return f"✅ *Lead added in LeadSense*\n{describe(item, now)}\nReply *undo* to remove it."
+    return f"✅ *Lead added in LeadSense*\n{describe(item, now)}\n{undo}"
 
 
 async def due_today(api: Api, user_id: str, now: datetime) -> List[dict]:
@@ -478,40 +515,293 @@ async def _plain_command(message: str, now: datetime) -> str:
     return ""
 
 
-async def _resolve_people(state: dict, item: dict) -> Optional[str]:
-    """Turn @name into a team member. Returns a question to ask when it is not clear."""
-    if item["kind"] != "task" or item.get("assignee_id") or not item.get("names"):
+# ── one question at a time ─────────────────────────────────────────────────
+
+async def departments(api: Api) -> List[dict]:
+    """The active departments of this firm, as the web app lists them."""
+    try:
+        rows = (await api("GET", "/departments", params={"include_archived": False})).get("departments") or []
+    except Refused:
+        return []
+    return [{"code": str(d.get("code") or "").upper(), "key": d.get("task_key") or str(d.get("code") or "").lower(),
+             "name": d.get("name") or d.get("code"), "full": d.get("full_name") or d.get("name") or d.get("code")}
+            for d in rows if d.get("code") and d.get("is_active", True)]
+
+
+def match_department(name: str, rows: List[dict]) -> Optional[dict]:
+    wanted = re.sub(r"\s+(department|dept|team)$", "", " ".join(name.lower().split()))
+    return next((d for d in rows if wanted in {d["code"].lower(), d["key"].lower(), str(d["name"]).lower(), str(d["full"]).lower()}), None)
+
+
+def _person(person: dict, rows: List[dict]) -> str:
+    """"Riya Sen (GST)": the name with the person's departments."""
+    names = {d["code"]: d["full"] for d in rows}
+    mine = [str(names[c]) for c in (str(x).upper() for x in person.get("departments") or []) if c in names]
+    return str(person.get("full_name") or "") + (f" ({', '.join(mine[:2])})" if mine else "")
+
+
+def _numbered(lines: List[str]) -> str:
+    return "\n".join(f"{i + 1}. {line}" for i, line in enumerate(lines))
+
+
+def _pend(state: dict, ask: str, item: dict, question: str, choices: Optional[list] = None, **extra) -> str:
+    state["pending"] = {"ask": ask, "item": item, "choices": choices or [], "question": question, **extra}
+    return question
+
+
+def _give(item: dict, person: Optional[dict]) -> None:
+    """Set who a task is for (None: the person themselves)."""
+    item.update(assignee_id=person["id"] if person else "", assignee_name=person["name"] if person else "", helpers=[],
+                everyone=[], who_set=True)
+
+
+async def ask_who(api: Api, state: dict, item: dict) -> str:
+    rows = await departments(api)
+    people = sorted((p for p in await team(state["user_id"]) if p["id"] != state["user_id"]),
+                    key=lambda p: str(p.get("full_name") or "").lower())[:100]
+    choices = [{"id": "", "name": ""}] + [{"id": p["id"], "name": p.get("full_name")} for p in people]
+    lines = ["Me"] + [_person(p, rows) for p in people]
+    tail = "\nFor a department, type its name, e.g. " + str(rows[0]["full"]) + "." if rows else ""
+    return _pend(state, "who", item, f"*Select a name*\n{_numbered(lines)}\nReply with a number or a name.{tail}", choices)
+
+
+async def ask_department(api: Api, state: dict, item: dict, department: dict) -> str:
+    people = [p for p in await team(state["user_id"])
+              if department["code"] in {str(x).upper() for x in p.get("departments") or []}]
+    people.sort(key=lambda p: str(p.get("full_name") or "").lower())
+    members = [{"id": p["id"], "name": p.get("full_name")} for p in people[:60]]
+    choices = [{"do": "one", **m} for m in members]
+    lines = [m["name"] for m in members]
+    if len(members) > 1:
+        choices.append({"do": "all", "members": members})
+        lines.append(f"Everyone in {department['full']} (one shared task)")
+    choices.append({"do": "me"})
+    lines.append(f"Me, marked as {department['full']}")
+    item["department"] = department
+    head = f"*{department['full']} department. Who should do it?*" if members else f"No one is in {department['full']} yet."
+    return _pend(state, "department", item, f"{head}\n{_numbered(lines)}", choices)
+
+
+async def give_to(api: Api, state: dict, item: dict, name: str) -> Optional[str]:
+    """Set who the task is for from a typed name. Returns the next question when more is needed."""
+    if name.lower() in ("me", "self", "myself"):
+        _give(item, None)
         return None
-    name = item["names"][0]
-    if name.lower() in ("me", "self"):
-        return None
+    rows = await departments(api)
+    department = match_department(name, rows)
+    if department:
+        return await ask_department(api, state, item, department)
     found = match_people(name, await team(state["user_id"]))
     if len(found) == 1:
-        item["assignee_id"], item["assignee_name"] = found[0]["id"], found[0].get("full_name") or name
+        _give(item, {"id": found[0]["id"], "name": found[0].get("full_name") or name})
         return None
-    state["pending"] = {"ask": "who", "item": item, "choices": [{"id": p["id"], "name": p.get("full_name")} for p in found[:8]]}
+    choices = [{"id": p["id"], "name": p.get("full_name")} for p in found[:20]]
     if not found:
-        return f"🤔 I don't know anyone called {name} in your team. Reply with the name, or *me*."
-    return f"🤔 Which {name}?\n" + "\n".join(f"{i + 1}. {p.get('full_name')}" for i, p in enumerate(found[:8]))
+        return _pend(state, "who", item, f"🤔 I don't know anyone called {name} in your team. Reply with the name, or *me*.")
+    return _pend(state, "who", item, f"🤔 Which {name.title()}?\n{_numbered([_person(p, rows) for p in found[:20]])}", choices)
 
 
-async def _settle(api: Api, state: dict, item: dict, now: datetime, ask: bool) -> str:
-    """Ask what is missing or unclear, else add it (or show it first, when asked to)."""
+def due_choices(now: datetime) -> List[tuple]:
+    today = now.astimezone(IST).date()
+    third = today + timedelta(days=(4 - today.weekday()) % 7)          # Friday, else next Monday
+    if third <= today + timedelta(days=1):
+        third = today + timedelta(days=(0 - today.weekday()) % 7 or 7)
+        if third <= today + timedelta(days=1):
+            third += timedelta(days=7)
+    return [("Today", today), ("Tomorrow", today + timedelta(days=1)), (f"{third:%A}, {third.day} {third:%b}", third), ("No date", None)]
+
+
+async def advance(api: Api, state: dict, item: dict, now: datetime) -> str:
+    """Ask the next thing that is missing or unclear; when nothing is, add it (or show it first)."""
     state["pending"] = None
-    if item["kind"] == "lead" and not item.get("name"):
-        state["pending"] = {"ask": "name", "item": item}
-        return "🤔 What is the person's or company's name?"
-    if item["kind"] != "lead" and not item.get("title"):
-        state["pending"] = {"ask": "title", "item": item}
-        return "🤔 What should it say?"
-    question = await _resolve_people(state, item)
-    if question:
-        return question
-    if ask:
-        state["pending"] = {"ask": "confirm", "item": item}
-        label = {"task": "task", "todo": "to-do", "lead": "lead"}[item["kind"]]
-        return f"📝 Shall I add this {label}?\n{describe(item, now)}\nReply *yes* or *no*."
+    kind = item["kind"]
+    if kind == "task" and not item.get("who_set"):
+        if item.get("names"):
+            question = await give_to(api, state, item, item["names"].pop(0))
+            if question:
+                return question
+        else:
+            return await ask_who(api, state, item)
+    if kind == "lead":
+        if not item.get("name"):
+            return _pend(state, "name", item, "*What is the person's or company's name?*")
+        if not item.get("phone_set"):
+            return _pend(state, "phone", item, "*Phone number?*\nType the 10 digits, or 0 to skip.")
+        if not item.get("about_set"):
+            return _pend(state, "about", item, "*Which service?*\nType it, e.g. trademark, or 0 to skip.")
+    else:
+        if not item.get("title"):
+            return _pend(state, "title", item, f"*What is the {NOUN[kind]}?*")
+        if not item.get("day_set"):
+            options = due_choices(now)
+            question = "*When is it due?*\n" + _numbered([o[0] for o in options]) + "\nOr type it: 5 Jan 4pm"
+            return _pend(state, "day", item, question, [o[1].isoformat() if o[1] else "" for o in options])
+        if kind == "task" and not item.get("priority_set"):
+            return _pend(state, "priority", item, "*Priority?*\n1. High\n2. Medium\n3. Low")
+    if item.get("confirm"):
+        return _pend(state, "confirm", item,
+                     f"📝 *Add this {NOUN[kind]}?*\n{describe(item, now)}\n\n1. Add\n2. Change something\n3. Cancel")
     return await create(api, state, item, now)
+
+
+def quick_item(kind: str, body: str, now: datetime, confirm: bool) -> dict:
+    """A message that says it all: nothing is asked unless something is missing or unclear."""
+    item = parse_item(kind, body, now)
+    item.update(confirm=confirm, who_set=not item.get("names"), day_set=True, priority_set=True, phone_set=True, about_set=True)
+    return item
+
+
+async def guided_item(api: Api, state: dict, kind: str, body: str, now: datetime) -> dict:
+    """What "task", "create a task for GST ..." or a menu choice already says; the rest is asked."""
+    item = parse_item(kind, "", now)
+    item.update(guided=True, confirm=True, who_set=False, day_set=False, priority_set=False, phone_set=False, about_set=False)
+    if not body:
+        return item
+    said: Dict[str, Any] = {}
+    if kind == "task":
+        m = re.match(r"(?:for|to)\s+(.+)$", body, re.I | re.S) if body.lower().startswith("for ") else None
+        if m:
+            words, people, rows = m.group(1).split(), await team(state["user_id"]), await departments(api)
+            for size in (3, 2, 1):
+                name = " ".join(words[:size]).strip(" ,:;.-@").replace("_", " ")
+                if len(words) >= size and name and (name.lower() == "me" or match_department(name, rows) or match_people(name, people)):
+                    said["names"] = [name]
+                    body = " ".join(words[size:])
+                    if body.lower().split()[:1] in (["department"], ["dept"], ["team"]):
+                        body = " ".join(body.split()[1:])
+                    break
+        body = re.sub(r"^\s*(?:to\s+|[:,\-]\s*)", "", body, flags=re.I)
+    if body:
+        parsed = parse_item(kind, body, now)
+        if kind == "lead":
+            said.update({k: parsed[k] for k in ("name", "phone", "email", "about")},
+                        phone_set=bool(parsed["phone"]), about_set=bool(parsed["about"]))
+        else:
+            said.update(title=parsed["title"], day=parsed["day"], clock=parsed["clock"], day_set=bool(parsed["day"]),
+                        priority=parsed["priority"], priority_set=parsed["priority"] != "medium")
+            said["names"] = said.get("names") or parsed["names"]
+    item.update(said)
+    return item
+
+
+async def answer_pending(api: Api, state: dict, pending: dict, text: str, now: datetime) -> Optional[str]:
+    """The reply to an answer, or None when the message is not one."""
+    ask, item, choices = pending["ask"], pending.get("item") or {}, pending.get("choices") or []
+    answer = " ".join(text.split())
+    word = answer.lower().strip(" .!*")
+    number = int(word) if re.fullmatch(r"\d{1,3}", word) else None
+    picked = choices[number - 1] if number and 1 <= number <= len(choices) else None
+
+    def repeat() -> Optional[str]:
+        # inside the questions a wrong answer is asked again; after a one-line message it stays a private note
+        return f"🤔 Reply with one of these, or *cancel*.\n{pending['question']}" if item.get("guided") else None
+
+    if ask == "menu":
+        if number in (1, 2, 3):
+            state["pending"] = None
+            kind = ("task", "todo", "lead")[number - 1]
+            return await advance(api, state, await guided_item(api, state, kind, "", now), now)
+        if number in (4, 5):
+            state["pending"] = None
+            return await run_list(api, state, now) if number == 4 else HELP
+        return "👍 Closed." if word in NO else None
+    if word in ({"cancel", "stop"} if ask in ("phone", "about") else NO):     # there "no" means "skip this one"
+        state["pending"] = None
+        return "👍 Not added."
+    if ask == "confirm":
+        if number == 1 or word in YES:
+            state["pending"] = None
+            return await create(api, state, item, now)
+        if number == 3:
+            state["pending"] = None
+            return "👍 Not added."
+        if number == 2:
+            fields = {"task": [("Person", "who"), ("Task", "title"), ("Due date", "day"), ("Priority", "priority")],
+                      "todo": [("To-do", "title"), ("Date", "day")],
+                      "lead": [("Name", "name"), ("Phone", "phone"), ("Service", "about")]}[item["kind"]]
+            item["guided"] = True
+            return _pend(state, "field", item, "*Change what?*\n" + _numbered([f[0] for f in fields]), [f[1] for f in fields])
+        return repeat()
+    if ask == "field":
+        if not picked:
+            return repeat()
+        if picked == "who":
+            item.update(who_set=False, names=[], department=None)
+            _give(item, None)
+            item["who_set"] = False
+        elif picked == "title":
+            item["title"] = ""
+        elif picked == "name":
+            item["name"] = ""
+        else:
+            item[{"day": "day_set", "priority": "priority_set", "phone": "phone_set", "about": "about_set"}[picked]] = False
+        return await advance(api, state, item, now)
+    if ask == "who":
+        if picked:
+            _give(item, picked if picked["id"] else None)
+        elif number is not None:
+            return repeat()
+        else:
+            known = word in ("me", "self", "myself") or match_department(word, await departments(api)) \
+                or match_people(word, await team(state["user_id"]))
+            if not known:
+                return repeat()
+            question = await give_to(api, state, item, word)
+            if question:
+                return question
+    elif ask == "department":
+        if not picked and number is None:
+            found = [c for c in choices if c.get("do") == "one" and match_people(word, [{"full_name": c["name"]}])]
+            picked = found[0] if len(found) == 1 else None
+        if not picked:
+            return repeat()
+        if picked["do"] == "one":
+            _give(item, picked)
+        elif picked["do"] == "me":
+            _give(item, None)
+        else:
+            members = sorted(picked["members"], key=lambda m: m["id"] != state["user_id"])
+            _give(item, members[0])
+            item["helpers"] = [m["id"] for m in members[1:]]
+            item["everyone"] = [m["name"] for m in picked["members"]]
+    elif ask == "day":
+        if number is not None:
+            if picked is None:
+                return repeat()
+            item.update(day=picked, clock="")
+        elif word in ("no date", "none", "skip"):
+            item.update(day="", clock="")
+        else:
+            day, clock, rest = read_when(answer, now)
+            if not day or _tidy(rest):
+                return repeat()
+            item.update(day=day.isoformat(), clock=clock.strftime("%H:%M") if clock else "")
+        item["day_set"] = True
+    elif ask == "priority":
+        level = PRIORITIES[number - 1] if number and 1 <= number <= 3 else word if word in PRIORITIES else ""
+        if not level:
+            return repeat()
+        item.update(priority=level, priority_set=True)
+    elif ask == "phone":
+        if word in ("0", "skip", "no number", "none", *NO):
+            item.update(phone="", phone_set=True)
+        else:
+            found = PHONE.search(answer)
+            if not found:
+                return "🤔 That is not a 10 digit mobile number. Type it again, or 0 to skip."
+            item.update(phone=re.sub(r"\D", "", found.group(1)), phone_set=True)
+    elif ask == "about":
+        item.update(about="" if word in ("0", "skip", "none", *NO) else answer[:200], about_set=True)
+    elif ask == "name":
+        item["name"] = answer[:120]
+    else:                                                       # the title: a date or priority in it counts too
+        parsed = parse_item(item["kind"], answer, now)
+        item["title"] = parsed["title"] or answer[:200]
+        if parsed["day"] and not item.get("day"):
+            item.update(day=parsed["day"], clock=parsed["clock"], day_set=True)
+        if parsed["priority"] != "medium":
+            item.update(priority=parsed["priority"], priority_set=True)
+    return await advance(api, state, item, now)
 
 
 async def respond(api: Api, state: dict, message: str, now: datetime) -> Optional[str]:
@@ -519,39 +809,20 @@ async def respond(api: Api, state: dict, message: str, now: datetime) -> Optiona
     settings, pending = state["settings"], state.get("pending")
     if pending and now - datetime.fromisoformat(pending.get("asked_at") or now.isoformat()) > QUESTION_LASTS:
         pending = state["pending"] = None
+    reply = await _respond(api, state, settings, pending, message, now)
+    if state.get("pending") and reply is not None:
+        state["pending"]["asked_at"] = now.isoformat()
+    return reply
+
+
+async def _respond(api: Api, state: dict, settings: dict, pending: Optional[dict], message: str, now: datetime) -> Optional[str]:
     kind, body = command_of(message)
-
-    async def settle(item, ask):
-        reply = await _settle(api, state, item, now, ask)
-        if state.get("pending"):
-            state["pending"]["asked_at"] = now.isoformat()
-            state["pending"]["ask_first"] = ask
-        return reply
-
+    # while a name or title is being typed, "Lead generation report" is the answer, not a new lead
+    typing = pending and pending["ask"] in ("title", "name", "about")
+    if typing and kind != "menu" and (kind is None or body):
+        kind, body = None, message.strip()
     if kind is None and pending:
-        answer, item, asked = body.strip(), pending["item"], pending["ask"]
-        word = answer.lower().strip(" .!*")
-        if word in NO:
-            state["pending"] = None
-            return "👍 Not added."
-        if asked == "confirm":
-            if word not in YES:
-                return None
-            state["pending"] = None
-            return await create(api, state, item, now)
-        if asked == "who":
-            choices = pending.get("choices") or []
-            if word == "me":
-                item["names"] = []
-            elif word.isdigit() and 1 <= int(word) <= len(choices):
-                item["assignee_id"], item["assignee_name"] = choices[int(word) - 1]["id"], choices[int(word) - 1]["name"]
-            elif match_people(word, await team(state["user_id"])):
-                item["names"] = [word]
-            else:
-                return None
-        else:
-            item["title" if asked == "title" else "name"] = answer[:200]
-        return await settle(item, pending.get("ask_first", settings["confirm_first"]))
+        return await answer_pending(api, state, pending, body, now)
 
     ask = settings["confirm_first"]
     if kind is None and settings["plain_text"]:
@@ -563,6 +834,9 @@ async def respond(api: Api, state: dict, message: str, now: datetime) -> Optiona
     if kind is None:
         return None
     state["pending"] = None
+    if kind == "menu":
+        _pend(state, "menu", {}, MENU)
+        return Card(MENU)
     if kind == "help":
         return HELP
     if kind == "list":
@@ -571,9 +845,14 @@ async def respond(api: Api, state: dict, message: str, now: datetime) -> Optiona
         return await run_done(api, state, int(body))
     if kind == "undo":
         return await run_undo(api, state, now)
-    if not body:
-        return HELP
-    return await settle(parse_item(kind, body, now), ask)
+    if kind.startswith("new-") or not body:
+        kind = kind.replace("new-", "")
+        return await advance(api, state, await guided_item(api, state, kind, body, now), now)
+    if kind == "task" and body.lower().startswith("for "):          # "task for GST": only who is said
+        name = body[4:].strip(" .@")
+        if match_department(name, await departments(api)) or match_people(name, await team(state["user_id"])):
+            return await advance(api, state, await guided_item(api, state, kind, body, now), now)
+    return await advance(api, state, quick_item(kind, body, now, ask), now)
 
 
 _locks: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
@@ -638,9 +917,15 @@ async def _answer(app, body: SelfMessage) -> None:
     try:
         reply = await handle(app, session_id=body.session_id, message_id=body.message_id, text=body.text, timestamp=body.timestamp)
         if reply:
-            from backend.whatsapp_integration import _bridge_post
+            from backend.whatsapp_integration import _bridge_post, _bridge_post_large
 
-            res = await _bridge_post("/send", {"to": body.jid, "message": reply, "sessionId": body.session_id})
+            res = {}
+            if isinstance(reply, Card) and LOGO.is_file():
+                res = await _bridge_post_large("/send-media-base64", {
+                    "to": body.jid, "sessionId": body.session_id, "caption": str(reply), "mimeType": "image/png",
+                    "filename": "WorkBox.png", "base64": base64.b64encode(LOGO.read_bytes()).decode()})
+            if not res.get("success"):                  # without the picture, the words still go
+                res = await _bridge_post("/send", {"to": body.jid, "message": str(reply), "sessionId": body.session_id})
             if not res.get("success"):
                 logger.warning("workbox: the reply could not be sent: %s", res.get("error"))
     except Exception:
@@ -722,29 +1007,31 @@ class TryBody(BaseModel):
 
 
 @router.post("/try")
-async def try_message(body: TryBody, current_user: User = Depends(get_current_user)):
+async def try_message(body: TryBody, request: Request, current_user: User = Depends(get_current_user)):
     """What WorkBox would reply. Nothing is added and nothing is sent."""
     _need_view(current_user)
     now = datetime.now(timezone.utc)
-    state = await load_state(str(current_user.id))
+    state = await load_state(str(current_user.id))          # changed below only in memory: it is never saved
+    api = Api(request.app, str(current_user.id))
     kind, rest = command_of(body.message)
-    note = ""
     if kind is None and state["settings"]["plain_text"]:
         kind, rest = command_of(await _plain_command(rest, now))
     if kind is None:
-        return {"reply": "Nothing happens: this would stay your private note. Start with task, todo or lead."}
-    if kind == "help" or (kind in ("task", "todo", "lead") and not rest):
-        return {"reply": HELP}
-    if kind not in ("task", "todo", "lead"):
+        return {"reply": "Nothing happens: this would stay your private note. Start with workbox, task, todo or lead."}
+    if kind in ("list", "done", "undo"):
         return {"reply": {"list": "Would reply with what is due today.", "done": "Would mark that item of the list as done.",
                           "undo": "Would remove what you added last."}[kind]}
-    item = parse_item(kind, rest, now)
-    if kind == "lead" and not item["name"]:
-        return {"reply": "🤔 What is the person's or company's name?"}
-    if kind != "lead" and not item["title"]:
-        return {"reply": "🤔 What should it say?"}
-    question = await _resolve_people(state, item)        # the state is not saved
-    if question:
-        return {"reply": question}
+    state["pending"] = None
+    if kind in ("menu", "help"):
+        return {"reply": MENU if kind == "menu" else HELP}
+    guided = kind.startswith("new-") or not rest
+    kind = kind.replace("new-", "")
+    if not guided and kind == "task" and rest.lower().startswith("for "):
+        name = rest[4:].strip(" .@")
+        guided = bool(match_department(name, await departments(api)) or match_people(name, await team(state["user_id"])))
+    item = await guided_item(api, state, kind, rest, now) if guided else quick_item(kind, rest, now, True)
+    reply = await advance(api, state, item, now)            # it always stops at a question, so nothing is created
     label = {"task": "Task", "todo": "To-do", "lead": "Lead"}[kind]
-    return {"reply": f"✅ *{label}* (not added, this is a try)\n{describe(item, now)}{note}"}
+    if not guided and state["pending"] and state["pending"]["ask"] == "confirm":
+        reply = f"✅ *{label}* (not added, this is a try)\n{describe(item, now)}"
+    return {"reply": reply}
