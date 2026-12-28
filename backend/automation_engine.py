@@ -40,6 +40,8 @@ import uuid
 from backend.dependencies import db, get_current_user, personal_birthday_candidates, get_user_permissions
 from backend.notifications import create_notification
 from backend.client_activity import log_client_activity
+from backend.tenant_runtime import authenticated_company_id
+from backend import wish_email
 
 router = APIRouter(prefix="/automation", tags=["Automation Engine"])
 expiry_router = APIRouter(prefix="/clients/{client_id}/service-expiries", tags=["Service Expiry Alerts"])
@@ -84,10 +86,6 @@ def require_approval_access(current_user=Depends(get_current_user)):
         )
     return current_user
 
-DEFAULT_BIRTHDAY_EMAIL_TEMPLATE = (
-    "Dear {name},\n\nOn behalf of our entire team, we wish you a very Happy Birthday! "
-    "Thank you for being a valued part of our journey.\n\nBest wishes,\nTaskosphere Team"
-)
 DEFAULT_BIRTHDAY_WA_TEMPLATE = "🎂 Happy Birthday, {name}! Wishing you a wonderful year ahead. 🎉"
 
 
@@ -99,7 +97,9 @@ class Festival(BaseModel):
     month_day: str  # "MM-DD"
     wa_template: str = "🪔 Happy {festival}! Wishing you and your family joy and prosperity."
     wa_image_url: Optional[str] = None
-    email_template: str = "Dear {name},\n\nWishing you a very Happy {festival}!\n\nBest wishes,\nTaskosphere Team"
+    email_subject: str = wish_email.FESTIVAL_SUBJECT
+    email_template: str = wish_email.FESTIVAL_BODY
+    email_enabled: bool = True
     email_attachment_url: Optional[str] = None
     enabled: bool = True
 
@@ -110,10 +110,13 @@ class AutomationSettings(BaseModel):
     birthday_email_enabled: bool = True
     birthday_wa_enabled: bool = True
     birthday_requires_approval: bool = True
-    birthday_email_template: str = DEFAULT_BIRTHDAY_EMAIL_TEMPLATE
+    birthday_email_subject: str = wish_email.BIRTHDAY_SUBJECT
+    birthday_email_template: str = wish_email.BIRTHDAY_BODY
+    birthday_email_requires_approval: bool = True
     birthday_wa_template: str = DEFAULT_BIRTHDAY_WA_TEMPLATE
     birthday_wa_image_url: Optional[str] = None
-    festival_requires_approval: bool = True
+    festival_requires_approval: bool = True            # WhatsApp; email has its own below
+    festival_email_requires_approval: bool = True
     festivals: List[Festival] = Field(default_factory=list)
     follow_up_days_threshold: int = 30
     follow_up_enabled: bool = True
@@ -127,13 +130,26 @@ class AutomationSettingsUpdate(BaseModel):
     birthday_email_enabled: Optional[bool] = None
     birthday_wa_enabled: Optional[bool] = None
     birthday_requires_approval: Optional[bool] = None
-    birthday_email_template: Optional[str] = None
+    birthday_email_subject: Optional[str] = Field(None, max_length=200)
+    birthday_email_template: Optional[str] = Field(None, max_length=4000)
+    birthday_email_requires_approval: Optional[bool] = None
+    festival_email_requires_approval: Optional[bool] = None
     birthday_wa_template: Optional[str] = None
     birthday_wa_image_url: Optional[str] = None
     festival_requires_approval: Optional[bool] = None
     follow_up_days_threshold: Optional[int] = None
     follow_up_enabled: Optional[bool] = None
     expiry_alert_enabled: Optional[bool] = None
+
+
+class FestivalUpdate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: Optional[str] = Field(None, min_length=1, max_length=80)
+    month_day: Optional[str] = Field(None, pattern=r"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
+    email_subject: Optional[str] = Field(None, max_length=200)
+    email_template: Optional[str] = Field(None, max_length=4000)
+    email_enabled: Optional[bool] = None
+    enabled: Optional[bool] = None
 
 
 class PendingClientMessage(BaseModel):
@@ -179,18 +195,62 @@ class ServiceExpiryCreate(BaseModel):
 
 # ====================== SETTINGS ======================
 
+# Email used to share the WhatsApp approval switch: until it has its own, it follows that one.
+EMAIL_APPROVAL = {"birthday_requires_approval": "birthday_email_requires_approval",
+                  "festival_requires_approval": "festival_email_requires_approval"}
+
+
+def _complete(doc: dict) -> dict:
+    for shared, own in EMAIL_APPROVAL.items():
+        if doc.get(own) is None:
+            doc[own] = doc.get(shared, True)
+    # A record made by saving one switch holds nothing else: the screen shows the defaults, so the jobs use them too.
+    doc = {**AutomationSettings().model_dump(), **doc}
+    doc["birthday_email_subject"] = doc.get("birthday_email_subject") or wish_email.BIRTHDAY_SUBJECT
+    doc["birthday_email_template"] = wish_email.current_text(doc.get("birthday_email_template"), wish_email.BIRTHDAY_BODY)
+    for festival in doc.get("festivals") or []:
+        festival["email_subject"] = festival.get("email_subject") or wish_email.FESTIVAL_SUBJECT
+        festival["email_template"] = wish_email.current_text(
+            festival.get("email_template"), wish_email.FESTIVAL_BODY, festival.get("name") or "")
+        festival.setdefault("email_enabled", True)
+    return doc
+
+
 async def _get_settings() -> dict:
     doc = await db.automation_settings.find_one({"id": "global"}, {"_id": 0})
     if not doc:
-        defaults = AutomationSettings().model_dump()
-        await db.automation_settings.insert_one(defaults)
-        return defaults
-    return doc
+        doc = AutomationSettings().model_dump()
+        await db.automation_settings.insert_one(dict(doc))
+    return _complete(doc)
+
+
+async def send_birthday_email_to(company_id: str, recipient: str, name: str) -> bool:
+    """One birthday email with the saved wording (the "Send birthday wish" button on a client)."""
+    settings = await _get_settings()
+    company = await wish_email.company_name(company_id)
+    try:
+        await wish_email.send(company_id, recipient,
+                              wish_email.fill(settings["birthday_email_subject"], name=name, company=company),
+                              wish_email.fill(settings["birthday_email_template"], name=name, company=company))
+    except HTTPException as exc:
+        logger.warning("birthday email not sent: %s", exc.detail)
+        return False
+    return True
 
 
 @router.get("/settings", response_model=AutomationSettings)
 async def get_automation_settings(current_user=Depends(require_admin)):
     return await _get_settings()
+
+
+@router.get("/email-sender")
+async def email_sender(current_user=Depends(require_admin)):
+    """The firm name the wishes are signed with and the mailbox they go from (shown beside the wording)."""
+    from backend.org_mail import org_email_status
+
+    status = await org_email_status(current_user)
+    return {"company": await wish_email.company_name(current_user.company_id),
+            "from_email": status["default_from_email"], "connected": status["connected"]}
 
 
 @router.put("/settings", response_model=AutomationSettings)
@@ -200,6 +260,11 @@ async def update_automation_settings(
     updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
     updates["updated_at"] = datetime.now(timezone.utc)
     updates["updated_by"] = current_user.id
+    # Changing a WhatsApp approval switch must not change the email one with it.
+    stored = await db.automation_settings.find_one({"id": "global"}, {"_id": 0}) or {}
+    for shared, own in EMAIL_APPROVAL.items():
+        if shared in updates and own not in updates and stored.get(own) is None:
+            updates[own] = stored.get(shared, True)
     await db.automation_settings.update_one({"id": "global"}, {"$set": updates}, upsert=True)
     return await _get_settings()
 
@@ -209,6 +274,19 @@ async def add_festival(festival: Festival, current_user=Depends(require_admin)):
     await db.automation_settings.update_one(
         {"id": "global"}, {"$push": {"festivals": festival.model_dump()}}, upsert=True
     )
+    return await _get_settings()
+
+
+@router.put("/settings/festivals/{festival_id}", response_model=AutomationSettings)
+async def update_festival(festival_id: str, payload: FestivalUpdate, current_user=Depends(require_admin)):
+    updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    stored = await db.automation_settings.find_one({"id": "global"}, {"_id": 0}) or {}
+    festivals = stored.get("festivals") or []
+    found = next((f for f in festivals if f.get("id") == festival_id), None)
+    if not found:
+        raise HTTPException(status_code=404, detail="Festival not found")
+    found.update(updates)
+    await db.automation_settings.update_one({"id": "global"}, {"$set": {"festivals": festivals}})
     return await _get_settings()
 
 
@@ -263,8 +341,9 @@ async def _dispatch_pending_message(msg: dict) -> bool:
             )
             ok = result is not False
     elif msg["channel"] == "email":
-        from backend.server import send_birthday_email  # reuse existing Brevo sender
-        ok = await send_birthday_email(msg["recipient_contact"], msg["recipient_name"])
+        # exactly the queued subject and text; a failure raises with the reason, so nothing is marked as sent
+        await wish_email.send(authenticated_company_id() or msg.get("company_id"), msg["recipient_contact"],
+                              msg.get("subject") or "Best wishes", msg["message"])
 
     await log_client_activity(
         client_id=msg["client_id"],
@@ -345,12 +424,15 @@ async def _queue_or_send(kind, channel, client, recipient_name, recipient_contac
                 popup=False,
             )
     else:
-        ok = await _dispatch_pending_message({
-            "kind": kind, "channel": channel, "client_id": client["id"],
-            "recipient_name": recipient_name, "recipient_contact": recipient_contact,
-            "message": message, "media_url": media_url,
-        })
-        return ok
+        try:
+            return await _dispatch_pending_message({
+                "kind": kind, "channel": channel, "client_id": client["id"], "company_id": client.get("company_id"),
+                "recipient_name": recipient_name, "recipient_contact": recipient_contact,
+                "message": message, "subject": subject, "media_url": media_url,
+            })
+        except HTTPException as exc:           # one address that fails must not stop the others
+            logger.warning("automation %s email not sent: %s", kind, exc.detail)
+            return False
 
 
 # ====================== SERVICE EXPIRY ALERTS (renewals) ======================
@@ -405,6 +487,7 @@ async def run_birthday_automation():
     settings = await _get_settings()
     today = date.today()
     clients = await db.clients.find({"status": {"$ne": "archived"}}, {"_id": 0}).to_list(5000)
+    company = await wish_email.company_name(authenticated_company_id())
 
     for client in clients:
         if client.get("wa_auto_birthday") is False:
@@ -430,10 +513,10 @@ async def run_birthday_automation():
                 await asyncio.sleep(0.5)
 
             if settings.get("birthday_email_enabled") and person.get("email"):
-                msg = settings["birthday_email_template"].format(name=name)
+                msg = wish_email.fill(settings["birthday_email_template"], name=name, company=company)
                 await _queue_or_send("birthday", "email", client, name, person["email"], msg,
-                                      f"Happy Birthday, {name}!",
-                                      settings.get("birthday_requires_approval", True))
+                                      wish_email.fill(settings["birthday_email_subject"], name=name, company=company),
+                                      settings["birthday_email_requires_approval"])
 
 
 async def run_festival_greetings():
@@ -444,6 +527,7 @@ async def run_festival_greetings():
         return
 
     clients = await db.clients.find({"status": "active"}, {"_id": 0}).to_list(5000)
+    company = await wish_email.company_name(authenticated_company_id())
     for festival in festivals:
         for client in clients:
             if client.get("wa_auto_birthday") is False:  # reuse same opt-out flag for all auto-greetings
@@ -458,11 +542,12 @@ async def run_festival_greetings():
                                       settings.get("festival_requires_approval", True),
                                       media_url=festival.get("wa_image_url"))
                 await asyncio.sleep(0.5)
-            if client.get("email"):
-                msg = festival["email_template"].format(name=name, festival=festival["name"])
-                await _queue_or_send("festival", "email", client, name, client["email"], msg,
-                                      f"Happy {festival['name']}!",
-                                      settings.get("festival_requires_approval", True))
+            if client.get("email") and festival["email_enabled"]:
+                words = {"name": name, "company": company, "festival": festival["name"]}
+                await _queue_or_send("festival", "email", client, name, client["email"],
+                                      wish_email.fill(festival["email_template"], **words),
+                                      wish_email.fill(festival["email_subject"], **words),
+                                      settings["festival_email_requires_approval"])
 
 
 async def run_service_expiry_alerts():

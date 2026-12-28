@@ -24,6 +24,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useDark } from "@/hooks/useDark";
 import { useAuth } from "@/contexts/AuthContext";
 import { motion, AnimatePresence } from "framer-motion";
+import { Link as RouterLink } from "react-router-dom";
 import { toast } from "sonner";
 import {
   MessageCircle, Settings, Save, CheckCircle2, FileText, Users,
@@ -694,10 +695,9 @@ function AutoSendTab({ isDark, onOpenAutomation }) {
           <div className="mt-4 rounded-xl border border-pink-200 bg-pink-50 dark:bg-pink-950/20 dark:border-pink-900 px-3 py-2.5 flex items-start gap-2">
             <Cake className="h-4 w-4 text-pink-500 flex-shrink-0 mt-0.5" />
             <div>
-              <p className={`text-xs font-semibold ${txt}`}>Birthday & festival wishes live right here now</p>
+              <p className={`text-xs font-semibold ${txt}`}>Birthday & festival wishes</p>
               <p className={`text-[11px] mt-0.5 ${muted}`}>
-                Birthday (and festival) wishes across WhatsApp and Email — templates, images, and the admin
-                approval gate — are managed in the same Message Automation page.
+                WhatsApp wishes are managed here. Birthday and festival emails are under Settings → Email Accounts → Wishes.
               </p>
               <button type="button" onClick={onOpenAutomation} className="text-[11px] font-semibold mt-1 inline-block hover:underline" style={{ color: "#ec4899" }}>
                 Open Birthday & Approval Gate →
@@ -758,7 +758,7 @@ function AutomationTab({ isDark }) {
   const [settings, setSettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [newFestival, setNewFestival] = useState({ name: "", month_day: "", wa_template: "", wa_image_url: "", email_template: "" });
+  const [newFestival, setNewFestival] = useState({ name: "", month_day: "", wa_template: "", wa_image_url: "" });
   const [addingFestival, setAddingFestival] = useState(false);
 
   const card  = isDark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-200";
@@ -808,11 +808,10 @@ function AutomationTab({ isDark }) {
         month_day: newFestival.month_day,
         wa_template: newFestival.wa_template || `🪔 Happy ${newFestival.name}! Wishing you and your family joy and prosperity.`,
         wa_image_url: newFestival.wa_image_url || null,
-        email_template: newFestival.email_template || `Dear {name},\n\nWishing you a very Happy ${newFestival.name}!\n\nBest wishes,\nTaskosphere Team`,
         enabled: true,
       });
       setSettings(res.data);
-      setNewFestival({ name: "", month_day: "", wa_template: "", wa_image_url: "", email_template: "" });
+      setNewFestival({ name: "", month_day: "", wa_template: "", wa_image_url: "" });
       toast.success("Festival added");
     } catch (err) {
       toast.error("Failed to add festival");
@@ -822,6 +821,7 @@ function AutomationTab({ isDark }) {
   };
 
   const removeFestival = async (id) => {
+    if (!window.confirm("Delete this festival? Its email greeting is removed too.")) return;
     try {
       const res = await api.delete(`/automation/settings/festivals/${id}`);
       setSettings(res.data);
@@ -843,13 +843,13 @@ function AutomationTab({ isDark }) {
           <div className="space-y-3">
             <div className={rowCls}>
               <div className="pr-4">
-                <p className={`text-sm font-semibold ${txt}`}>Require admin approval before sending birthday wishes</p>
+                <p className={`text-sm font-semibold ${txt}`}>Require admin approval before sending WhatsApp birthday wishes</p>
                 <p className={`text-[11px] mt-0.5 ${muted}`}>When on, wishes are queued in Pending Approvals instead of sent automatically.</p>
               </div>
               <Toggle on={!!settings.birthday_requires_approval} onChange={v => save({ birthday_requires_approval: v })} isDark={isDark} />
             </div>
             <div className={rowCls}>
-              <p className={`text-sm font-semibold ${txt}`}>Require admin approval before sending festival greetings</p>
+              <p className={`text-sm font-semibold ${txt}`}>Require admin approval before sending WhatsApp festival greetings</p>
               <Toggle on={!!settings.festival_requires_approval} onChange={v => save({ festival_requires_approval: v })} isDark={isDark} />
             </div>
           </div>
@@ -862,7 +862,6 @@ function AutomationTab({ isDark }) {
           <div className="flex items-center gap-2 mb-4"><Cake className="h-4 w-4 text-pink-500" /><span className={`text-sm font-bold ${txt}`}>Birthday Wishes</span></div>
           <div className="flex flex-wrap gap-5 mb-3">
             <label className={`flex items-center gap-2.5 cursor-pointer text-sm ${muted}`}><Toggle on={!!settings.birthday_wa_enabled} onChange={v => save({ birthday_wa_enabled: v })} isDark={isDark} />Send via WhatsApp</label>
-            <label className={`flex items-center gap-2.5 cursor-pointer text-sm ${muted}`}><Toggle on={!!settings.birthday_email_enabled} onChange={v => save({ birthday_email_enabled: v })} isDark={isDark} />Send via Email</label>
           </div>
           <div className="mb-3">
             <label className={labelCls}>WhatsApp template <span className="normal-case font-normal opacity-70">(use {"{name}"})</span></label>
@@ -875,10 +874,9 @@ function AutomationTab({ isDark }) {
               <img src={settings.birthday_wa_image_url} alt="Birthday WhatsApp preview" className="mt-2 h-16 rounded-lg border object-cover" style={{ borderColor: isDark ? "#334155" : "#e2e8f0" }} />
             )}
           </div>
-          <div>
-            <label className={labelCls}>Email template <span className="normal-case font-normal opacity-70">(use {"{name}"})</span></label>
-            <textarea rows={4} className={`${inputCls} resize-none`} defaultValue={settings.birthday_email_template} onBlur={e => save({ birthday_email_template: e.target.value })} />
-          </div>
+          <RouterLink to="/settings/email?tab=wishes" className={`block rounded-xl border p-3 text-sm ${muted} ${isDark ? "border-slate-700" : "border-slate-200"}`}>
+            Birthday and festival <b>emails</b> are now in <span className="font-semibold underline">Settings → Email Accounts → Wishes</span>.
+          </RouterLink>
         </div>
       </motion.div>
 

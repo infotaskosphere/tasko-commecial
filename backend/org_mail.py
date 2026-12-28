@@ -51,7 +51,7 @@ router = APIRouter(prefix="/organisation-email", tags=["Organisation email"])
 SETTINGS_RETURN_PATH = "/settings/email?tab=organisation"
 USED_BY = [
     "Invoices", "Quotations", "Client emails (bulk)", "Compliance client emails",
-    "Task reminders", "Client portal codes", "EngageX MailMaster",
+    "Task reminders", "Client portal codes", "Birthday & festival wishes", "EngageX MailMaster",
 ]
 NOT_CONNECTED_HINT = "Connect your organisation's email in Settings → Email Accounts → Organisation Email."
 

@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import api from "@/lib/api";
 import SendFromSelect from '@/components/SendFromSelect';
 import OrganisationEmail from '@/components/OrganisationEmail';
+import EmailWishes from '@/components/EmailWishes';
 import { normalizeCompanies } from "@/lib/companies";
 import { useDark } from "@/hooks/useDark";
 import { useAuth } from "@/contexts/AuthContext";
@@ -35,7 +36,7 @@ import {
   Square, Save, CalendarOff,
   Send, FileText, Building2, Pencil, Users,
   ToggleLeft, ToggleRight, Copy, Zap, Paperclip,
-  UserPlus, UserMinus, Key,
+  UserPlus, UserMinus, Key, Cake,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -3490,6 +3491,7 @@ export default function EmailSettings() {
     // ?tab=organisation (also legacy ?tab=sender) opens the Organisation Email tab,
     // e.g. after a Google/Microsoft sign-in or from a module's "Connect your email" link.
     const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab === "wishes") return "wishes";
     return tab === "organisation" || tab === "sender" ? "organisation" : "accounts";
   });
   // Session-level set of saved event keys — prevents duplicates within the session
@@ -3696,6 +3698,7 @@ export default function EmailSettings() {
     { id: "compose",   label: "Compose & Send", icon: Send      },
     { id: "templates", label: "Templates",      icon: FileText  },
     { id: "organisation", label: "Organisation Email", icon: Send },
+    { id: "wishes",    label: "Wishes",         icon: Cake      },
     { id: "settings",  label: "Settings",       icon: Settings2 },
   ];
 
@@ -3760,7 +3763,7 @@ export default function EmailSettings() {
             style={{ backgroundColor: isDark ? D.card : "#ffffff", borderColor: isDark ? D.border : "#e2e8f0" }}>
             {TAB_CONFIG.map(tab => (
               <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-                className="flex-auto shrink-0 whitespace-nowrap flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all"
+                className="flex-auto shrink-0 whitespace-nowrap flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-xl text-sm font-semibold transition-all"
                 style={activeTab === tab.id
                   ? { background: `linear-gradient(135deg, ${COLORS.deepBlue}, ${COLORS.mediumBlue})`, color: "#ffffff", boxShadow: "0 4px 14px rgba(13,59,102,0.25)" }
                   : { color: isDark ? D.muted : "#64748b" }}>
@@ -4005,6 +4008,13 @@ export default function EmailSettings() {
                 <SenderSelectorPanel isDark={isDark} />
               </div>
             )}
+          </motion.div>
+        )}
+
+        {/* ══ WISHES TAB (birthday & festival emails) ══ */}
+        {activeTab === "wishes" && (
+          <motion.div variants={itemVariants}>
+            <EmailWishes />
           </motion.div>
         )}
 

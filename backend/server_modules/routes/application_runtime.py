@@ -124,7 +124,7 @@ import pytz
 import traceback
 from backend.server import api_router, app, logger, scheduler  # created in backend/server.py before route modules load
 from backend.server_modules.routes.dashboard_ops import _run_daily_reminder_job
-from backend.server_modules.routes.email_service_routes import send_birthday_email
+from backend.automation_engine import send_birthday_email_to
 _last_reminder_date_cache = None  # in-process cache for the daily reminder middleware
 
 # Early legacy compatibility mount for quotation-owned /api/quotations
@@ -548,7 +548,7 @@ async def send_birthday_wish_manual(
 
     if is_individual:
         if client_email:
-            ok = await send_birthday_email(client_email, client_name)
+            ok = await send_birthday_email_to(current_user.company_id, client_email, client_name)
             (sent_to if ok else failed).append(client_email)
         else:
             no_email.append(client_name)
@@ -582,7 +582,7 @@ async def send_birthday_wish_manual(
         cp_email = cp.get("email")
         cp_name = cp.get("name") or client_name
         if cp_email:
-            ok = await send_birthday_email(cp_email, cp_name)
+            ok = await send_birthday_email_to(current_user.company_id, cp_email, cp_name)
             (sent_to if ok else failed).append(cp_email)
         else:
             no_email.append(cp_name)
