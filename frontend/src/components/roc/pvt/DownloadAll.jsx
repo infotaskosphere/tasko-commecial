@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { FileArchive, FileText, Files, Loader2, X } from 'lucide-react';
 import { NAVY, styles } from './ui';
 
-export default function DownloadAll({ what = 'documents', groups, skipped, setSkipped, missing = [], loading, busy, onClose, onDownload, isDark }) {
+export default function DownloadAll({ what = 'documents', groups, skipped, setSkipped, missing = [], loading, busy, onClose, onDownload, isDark, folders = 'one folder for each form', note }) {
   const s = styles(isDark);
   const [asking, setAsking] = useState(false);          // "Word, PDF or both?"
   useEffect(() => {
@@ -38,6 +38,7 @@ export default function DownloadAll({ what = 'documents', groups, skipped, setSk
         <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
           {loading && <p role="status" className={`flex items-center gap-2 text-[12px] ${s.muted}`}><Loader2 className="w-4 h-4 animate-spin" />Preparing the {what}…</p>}
           {!loading && missing.length > 0 && <p className="border border-amber-300 bg-amber-50 text-amber-900 px-2.5 py-1.5 text-[11.5px]">Still needed: {missing.join('; ')}.</p>}
+          {note && <p className={`text-[11.5px] ${s.muted}`}>{note}</p>}
           <div className="grid gap-2 sm:grid-cols-2">
             {groups.map((g) => (
               <div key={g.label} className={`border ${s.line}`}>
@@ -64,7 +65,7 @@ export default function DownloadAll({ what = 'documents', groups, skipped, setSk
         <div className={`flex flex-wrap items-center gap-2 p-2 border-t ${s.line}`}>
           <button type="button" className={s.btn} onClick={() => setSkipped([])}>Tick all</button>
           <button type="button" className={s.btn} onClick={() => setSkipped(all.map((d) => d.key))}>Untick all</button>
-          <span className={`text-[11.5px] mr-auto ${s.muted}`}>{chosen.length} of {all.length} chosen · one folder for each form</span>
+          <span className={`text-[11.5px] mr-auto ${s.muted}`}>{chosen.length} of {all.length} chosen · {folders}</span>
           <button type="button" className={s.btn} onClick={onClose}>Cancel</button>
           <button type="button" className={s.primary} style={{ background: NAVY }} disabled={loading || !!busy || !chosen.length} aria-expanded={asking} onClick={() => setAsking(true)}>
             <FileArchive className="w-3.5 h-3.5" />Download

@@ -2,7 +2,7 @@
 // The pages are ordinary HTML (inline styles) edited with the browser's own engine; `getPages()` hands that HTML to the server,
 // which writes it as Word / PDF. No highlight is ever added by the app: only colours the person picks appear.
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, RotateCcw, Settings2, X } from 'lucide-react';
+import { ChevronDown, Minus, Plus, RotateCcw, Settings2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import WordRibbon from './WordRibbon';
 import { COMMON_FONTS, SIZES, loadLocalFonts } from './fonts';
@@ -22,6 +22,8 @@ const PAGE_CSS = `
 ${markerCss('.tm-page')}${LIST_CSS}
 .tm-page blockquote{margin:0 0 0 30pt;padding:0;border:0}
 .tm-page table{border-collapse:collapse}.tm-page td,.tm-page th{vertical-align:top;min-width:12px}
+/* on screen only: the edges of a table that prints without borders, as Word shows them */
+.tm-page td:not([style*="solid"]),.tm-page th:not([style*="solid"]){outline:1px dashed #cbd5e1;outline-offset:-1px}
 .tm-page hr{border:0;border-top:1px dashed #808080;margin:0 0 10pt}
 .tm-page hr[data-pb]{border-top:2px dashed #94a3b8;margin:14px 0;position:relative;overflow:visible}
 .tm-page hr[data-pb]::after{content:'Page break';position:absolute;left:50%;top:-9px;transform:translateX(-50%);background:#fff;color:#64748b;font:11px Arial,sans-serif;padding:0 8px}
@@ -30,6 +32,9 @@ ${markerCss('.tm-page')}${LIST_CSS}
 @media (max-width:1599px){.tmw-ribbon .tmw-label{display:none}}
 @media (max-width:1100px){.tmw-ribbon .tmw-group{padding-left:4px;padding-right:4px}}
 .tmw-ribbon{scrollbar-width:thin}
+/* where the window is narrow the groups go to a second line, so the Styles are never squeezed out */
+.tmw-ribbon{flex-wrap:wrap;row-gap:6px;overflow-x:visible}.tmw-ribbon .tmw-styles{flex:1 1 180px!important}
+@media (max-width:1999px){.tmw-ribbon .tmw-group:first-child .tmw-label{display:none}}
 `;
 
 const makeStyle = (options, zoomPx) => {
@@ -46,14 +51,17 @@ const makeStyle = (options, zoomPx) => {
   };
 };
 
+// the app squares every button's corners; Word's plus is round
+const round = (el) => el?.style.setProperty('border-radius', '50%', 'important');
+
 const stripEditorBits = (el) => {
   const c = el.cloneNode(true);
   c.querySelectorAll('[contenteditable]').forEach((n) => n.removeAttribute('contenteditable'));
   return c.innerHTML.replace(/\u200b/g, '');
 };
 
-const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEditedChange, options, onOptions, actions }, ref) {
-  const [active, setActive] = useState(docs[0]?.key);
+const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEditedChange, options, onOptions, actions, initialActive, onActive }, ref) {
+  const [active, setActive] = useState(initialActive || docs[0]?.key);
   const [fmt, setFmt] = useState(null);
   const [marks, setMarks] = useState(false);
   const [painter, setPainter] = useState(false);
@@ -68,6 +76,9 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
   const [recent, setRecent] = useState([]);
   const [loadingFonts, setLoadingFonts] = useState(false);
 
+  const [inCell, setInCell] = useState(null);         // the table cell the caret is in
+  const [edge, setEdge] = useState(null);             // where the pointer offers a new row or column
+  const pointer = useRef(null);
   const roots = useRef({});
   const saved = useRef(null);
   const pending = useRef(null);
@@ -77,6 +88,9 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
   const timer = useRef(null);
 
   const root = () => roots.current[active];
+
+  // the ribbon stops showing the last page's lettering when another page is opened
+  useEffect(() => { setFmt(null); onActive?.(active); }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the open tab valid when documents come and go
   useEffect(() => { if (!docs.some((d) => d.key === active)) setActive(docs[0]?.key); }, [docs, active]);
@@ -114,6 +128,7 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
       const range = C.getRange(r);
       if (!range) return;
       saved.current = range.cloneRange();
+      setInCell(C.cellOf(r, range.startContainer));
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => setFmt(C.readFormat(r)));
     };
@@ -144,13 +159,69 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
     setFmt(C.readFormat(r));
   };
 
-  const onInput = (key) => (e) => {
-    const el = e.currentTarget;
-    if (pending.current) { if (C.fixSizes(el, pending.current)) pending.current = null; }
+  // as in Word: near a table, a round plus stands beside the closest row line and above the closest column line
+  const locate = (x, y) => {
+    pointer.current = { x, y };
+    const box = boxRef.current;
+    const page = root();
+    if (!box || !page) return;
+    const near = [...page.querySelectorAll('table')].map((table) => ({ table, r: table.getBoundingClientRect() }))
+      .filter(({ r }) => x >= r.left - 30 && x <= r.right + 10 && y >= r.top - 30 && y <= r.bottom + 14)
+      .sort((p, q) => p.r.width * p.r.height - q.r.width * q.r.height)[0];          // a table inside a table comes first
+    const rows = near ? [...near.table.rows].filter((row) => row.cells.length) : [];
+    if (!rows.length) { setEdge(null); return; }
+    const area = box.getBoundingClientRect();
+    const left = near.r.left - area.left + box.scrollLeft;
+    const top = near.r.top - area.top + box.scrollTop;
+    const fullest = rows.reduce((p, q) => (q.cells.length > p.cells.length ? q : p));
+    const cells = [...fullest.cells];
+    const ys = [...rows.map((row) => row.getBoundingClientRect().top), rows[rows.length - 1].getBoundingClientRect().bottom];
+    const xs = [...cells.map((c) => c.getBoundingClientRect().left), cells[cells.length - 1].getBoundingClientRect().right];
+    const closest = (list, value) => list.reduce((best, v, i) => (Math.abs(v - value) < Math.abs(list[best] - value) ? i : best), 0);
+    const i = closest(ys, y);
+    const j = closest(xs, x);
+    // the caret goes to the new column's cell in the row the pointer is beside
+    const under = rows.find((row) => y < row.getBoundingClientRect().bottom) || rows[rows.length - 1];
+    const beside = under.cells.length === cells.length ? [...under.cells] : cells;
+    setEdge({
+      left, top, width: near.r.width, height: near.r.height,
+      rowY: ys[i] - area.top + box.scrollTop, row: i === 0 ? rows[0].cells[0] : rows[i - 1].cells[0], below: i > 0,
+      colX: xs[j] - area.left + box.scrollLeft, column: j === 0 ? beside[0] : beside[j - 1], right: j > 0,
+    });
+  };
+  const onPointer = (e) => { if (!e.target.closest?.('[data-tabletool]')) locate(e.clientX, e.clientY); };
+  useEffect(() => { setInCell(null); setEdge(null); }, [active, zoom, options.paper, options.margins, options.landscape, options.base_font, options.base_size]);
+
+  // make a change to a table and keep the caret in it
+  const tableAct = (cell, change) => {
+    const r = root();
+    if (!r || !cell?.isConnected) { setInCell(null); setEdge(null); return; }
+    const next = change(cell);
+    r.focus({ preventScroll: true });
+    if (next) {
+      const range = document.createRange();
+      range.selectNodeContents(next);
+      range.collapse(true);
+      C.putRange(range);
+      saved.current = range.cloneRange();
+    }
+    setInCell(next);
+    keep(active, r);
+    if (pointer.current) locate(pointer.current.x, pointer.current.y);
+  };
+
+  const keep = (key, el) => {
     snapshot.current[key] = el.innerHTML;
     setEdited((s) => (s.has(key) ? s : new Set(s).add(key)));
     clearTimeout(timer.current);
     timer.current = setTimeout(() => { onEditedChange?.(snapshot.current); refreshStats(); }, 350);
+  };
+
+  const onInput = (key) => (e) => {
+    const el = e.currentTarget;
+    if (pending.current) { if (C.fixSizes(el, pending.current)) pending.current = null; }
+    keep(key, el);
+    setEdge(null);
   };
 
   const onKeyDown = (e) => {
@@ -277,6 +348,8 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
     el.innerHTML = d.html;
     el.dataset.src = d.html;
     delete snapshot.current[key];
+    setInCell(null);
+    setEdge(null);
     setEdited((s) => { const n = new Set(s); n.delete(key); return n; });
     onEditedChange?.(snapshot.current);
     refreshStats();
@@ -293,7 +366,7 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
   return (
     <div className="flex flex-col min-w-0">
       <style>{PAGE_CSS}</style>
-      <WordRibbon fmt={fmt} act={act} painter={painter} marks={marks} fonts={fontsProp} />
+      <WordRibbon fmt={fmt || { family: options.base_font, size: options.base_size }} act={act} painter={painter} marks={marks} fonts={fontsProp} />
 
       {find.open && (
         <div role="search" className="flex flex-wrap items-center gap-2 px-2 py-1.5 border border-t-0 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[12px]">
@@ -331,7 +404,33 @@ const WordEditor = forwardRef(function WordEditor({ docs, initialEdited, onEdite
         </div>
       </div>
 
-      <div ref={boxRef} className="bg-slate-300 dark:bg-slate-950 border border-slate-300 dark:border-slate-600 overflow-auto p-3" style={{ maxHeight: 'calc(100vh - 250px)', minHeight: 360 }}>
+      <div ref={boxRef} className="bg-slate-300 dark:bg-slate-950 border border-slate-300 dark:border-slate-600 overflow-auto p-3 relative" style={{ maxHeight: 'calc(100vh - 250px)', minHeight: 360 }} onMouseMove={onPointer} onMouseLeave={() => setEdge(null)}>
+        {inCell && (
+          <div className="sticky top-0 z-20 h-0">
+            <div role="toolbar" data-tabletool aria-label="Remove a row or column" className="absolute right-0 flex items-center gap-1 p-1 whitespace-nowrap bg-white dark:bg-slate-900 border border-slate-400 dark:border-slate-600 shadow-md"
+              style={{ top: edited.has(active) ? 36 : 0 }} onMouseDown={(e) => e.preventDefault()}>
+              {[['Remove row', 'Remove this row', C.deleteRow], ['Remove column', 'Remove this column', C.deleteColumn]].map(([text, name, change]) => (
+                <button key={name} type="button" title={name} aria-label={name} onClick={() => tableAct(inCell, change)}
+                  className="inline-flex items-center gap-1 h-6 px-1.5 text-[11.5px] font-semibold border border-slate-300 dark:border-slate-600 text-red-700 dark:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+                  <Minus className="w-3 h-3" />{text}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {edge && [
+          ['row', 'Add a row here', edge.left - 22, edge.rowY - 9, () => tableAct(edge.row, (c) => C.insertRow(c, edge.below)),
+            { left: '100%', top: 7, height: 2, width: edge.width + 4 }],
+          ['column', 'Add a column here', edge.colX - 9, edge.top - 22, () => tableAct(edge.column, (c) => C.insertColumn(c, edge.right)),
+            { top: '100%', left: 7, width: 2, height: edge.height + 4 }],
+        ].map(([kind, name, left, top, add, line]) => (
+          <button key={kind} type="button" data-tabletool title={name} aria-label={name} onMouseDown={(e) => e.preventDefault()} onClick={add} ref={round}
+            className="group absolute z-20 flex items-center justify-center w-[18px] h-[18px] !p-0 !min-h-0 bg-white border border-blue-600 text-blue-600 hover:bg-blue-600 hover:text-white"
+            style={{ left, top }}>
+            <Plus className="w-3 h-3" />
+            <span aria-hidden="true" className="hidden group-hover:block absolute bg-blue-600 pointer-events-none" style={{ ...line, maxWidth: 'none' }} />
+          </button>
+        ))}
         {docs.map((d) => (
           <div key={d.key} hidden={d.key !== active} style={{ zoom: z, width: 'max-content', margin: '0 auto' }}>
             {edited.has(d.key) && (

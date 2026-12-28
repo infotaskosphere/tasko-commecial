@@ -14,13 +14,14 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 
 ALIGN = {1: "center", 2: "right", 3: "justify"}
+PAGE_BREAK = '<hr data-pb="1">'      # the value is what the export reads to start a new page
 
 
 def _runs(paragraph) -> str:
     out = []
     for run in paragraph.runs:
         if run._r.findall(qn("w:br")) and any(b.get(qn("w:type")) == "page" for b in run._r.findall(qn("w:br"))):
-            out.append("<hr data-pb>")
+            out.append(PAGE_BREAK)
         text = escape(run.text).replace("\t", "&emsp;&emsp;").replace("\n", "<br>")
         if not text:
             continue
@@ -50,7 +51,7 @@ def _paragraph(paragraph, in_cell: bool = False) -> str:
     if indent is not None:
         css.append(f"padding-left:{indent.pt:g}pt")
     body = _runs(paragraph) or "&nbsp;"
-    if body == "<hr data-pb>":                      # a new page on its own line
+    if body == PAGE_BREAK:                      # a new page on its own line
         return body
     if style.startswith("List"):
         css.append("padding-left:18pt;text-indent:-12pt")
@@ -73,9 +74,12 @@ def _table(table) -> str:
                 seen[-1][1] += 1
             else:
                 seen.append([cell._tc, 1, cell])
+        at = 0
         for _, span, cell in seen:
             inner = "".join(_paragraph(p, in_cell=True) for p in cell.paragraphs)
-            cells.append(f'<td colspan="{span}" style="{ruled}padding:2pt 5pt">{inner}</td>')
+            width = f"width:{100 * sum(grid[at:at + span]) / total:.1f}%;"       # the export reads widths from the cells
+            at += span
+            cells.append(f'<td colspan="{span}" style="{width}{ruled}padding:2pt 5pt">{inner}</td>')
         rows.append(f"<tr>{''.join(cells)}</tr>")
     return f'<table style="width:100%;table-layout:fixed;margin:0 0 8pt"><colgroup>{cols}</colgroup>{"".join(rows)}</table>'
 

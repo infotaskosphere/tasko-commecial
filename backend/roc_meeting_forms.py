@@ -29,7 +29,7 @@ MEETINGS = {"board": "Meeting of the Board of Directors", "agm": "Annual General
             "egm": "Extra-Ordinary General Meeting"}
 
 
-class FormRequest(BaseModel):
+class FormRequest(rs.EditedPage):
     model_config = ConfigDict(extra="ignore")
     meeting_type: str = "board"                  # board | agm | egm
     meeting_date: str = ""
@@ -311,7 +311,8 @@ async def make(company_id: str, kind: str, req: FormRequest, current_user: User 
         raise HTTPException(404, "Company not found")
     if rs._is_llp(company) and not FORMS[kind][2]:
         raise HTTPException(400, "That format is for a company, not an LLP")
-    content = (await aside(build, kind, company, req))
+    content = None if preview else rs.edited_doc(req)
+    content = content or (await aside(build, kind, company, req))
     if preview:
         return rs._preview(content)
     fname = f"{FORMS[kind][1]}_{rs._safe(company.get('company_name'))}.docx"

@@ -33,6 +33,8 @@ const ROC_SECTIONS = [
 import ROCFormsDumpTab from '@/components/roc/ROCFormsDumpTab.jsx';
 import { mayRoc } from '@/components/roc/parts';
 import MeetingWorkbench, { useBenchDraft } from '@/components/roc/yearly/bench';
+import { draftOf } from '@/components/roc/yearly/session';
+import Fold from '@/components/roc/yearly/Fold';
 import EntityFrame from '@/components/roc/EntityFrame';
 import { styles } from '@/components/roc/pvt/ui';
 import { useAuth } from '@/contexts/AuthContext';
@@ -394,12 +396,12 @@ export default function ROCSpherePage() {
           subtabs={group.key === 'meetings' ? undefined : group.tabs.map((t) => ({ id: t.key, label: t.label, icon: t.icon }))} subtab={tab} onSubtab={setTab}>
           {company && (group.key === 'meetings' ? (
             <MeetingWorkbench key={company.id} company={shownCompany} docs={group.tabs} tab={tab} onTab={setTab} isDark={isDark}>
-              {(bench) => (
+              {(bench, paper) => (
                 <>
-                  {tab === 'notice' && <NoticeTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={(type) => setTab(type === 'board' ? 'resolution' : 'general-resolution')} bench={bench} />}
-                  {tab === 'resolution' && <ResolutionTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('minutes')} bench={bench} />}
-                  {tab === 'minutes' && <MinutesTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('history')} bench={bench} />}
-                  {tab === 'general-resolution' && <GeneralMeetingResolutionTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('minutes')} bench={bench} />}
+                  {paper === 'notice' && <NoticeTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={(type) => setTab(type === 'board' ? 'resolution' : 'general-resolution')} bench={bench} />}
+                  {paper === 'resolution' && <ResolutionTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('minutes')} bench={bench} />}
+                  {paper === 'minutes' && <MinutesTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('history')} bench={bench} />}
+                  {paper === 'general-resolution' && <GeneralMeetingResolutionTab company={company} isDark={isDark} input={input} text={text} muted={muted} onNext={() => setTab('minutes')} bench={bench} />}
                 </>
               )}
             </MeetingWorkbench>
@@ -1889,35 +1891,25 @@ function DirectorMultiSelect({ company, value = [], onChange, input, muted, plac
     </div>
   );
 }
-function meetingFlowKey(companyId) { return `roc-meeting-flow:${companyId}`; }
-function saveMeetingFlow(companyId, payload) {
-  const board = !payload.meeting_type || payload.meeting_type === 'board';
-  try {
-    sessionStorage.setItem(meetingFlowKey(companyId), JSON.stringify(payload));
-    sessionStorage.setItem(`${meetingFlowKey(companyId)}:${board ? 'board' : 'general'}`, JSON.stringify(payload));
-  } catch {}
-}
-function readMeetingFlow(companyId) {
-  try { return JSON.parse(sessionStorage.getItem(meetingFlowKey(companyId)) || 'null'); } catch { return null; }
-}
-
-/** What was last typed for the same kind of meeting: a general meeting's business is not the Board's. */
-function flowFor(companyId, board) {
-  try { return JSON.parse(sessionStorage.getItem(`${meetingFlowKey(companyId)}:${board ? 'board' : 'general'}`) || 'null'); } catch { return null; }
-}
+/** The ready-made draft a meeting paper was started from, as it was kept. */
+const keptTopic = (kept) => (kept.template_key || kept.custom_topic
+  ? { template_key: kept.template_key, template_values: kept.template_values || {}, custom_topic: kept.custom_topic } : null);
+/** Who signs the certified copy: as last saved, else blank for this company. */
+const keptSignature = (company, kept) => Object.fromEntries(Object.entries(newSignature(company))
+  .map(([key, empty]) => [key, kept[key] ?? empty]));
 
 function ResolutionTab({ company, isDark, input, text, muted, onNext, bench }) {
-  const flow = flowFor(company.id, true);
-  const [meetingDate, setMeetingDate] = useState(flow?.meeting_date || '');
-  const [meetingTime, setMeetingTime] = useState(flow?.meeting_time || '11:00 AM');
-  const [venue, setVenue] = useState(flow?.venue || 'Registered Office of the Company');
-  const [chairman, setChairman] = useState('');
-  const [directorsPresent, setDirectorsPresent] = useState([]);
-  const [resolutions, setResolutions] = useState((flow?.resolutions || flow?.special_business || []).map((r) => ({ ...r })));
-  const [draftMeta, setDraftMeta] = useState(flow ? { template_key: flow.template_key, template_values: flow.template_values || flow.values || {}, custom_topic: flow.custom_topic } : null);
+  const [kept] = useState(() => draftOf(company.id, 'resolution'));
+  const [meetingDate, setMeetingDate] = useState(kept.meeting_date || '');
+  const [meetingTime, setMeetingTime] = useState(kept.meeting_time || '11:00 AM');
+  const [venue, setVenue] = useState(kept.venue || 'Registered Office of the Company');
+  const [chairman, setChairman] = useState(kept.chairman || '');
+  const [directorsPresent, setDirectorsPresent] = useState(kept.directors_present || []);
+  const [resolutions, setResolutions] = useState((kept.resolutions || []).map((r) => ({ ...r })));
+  const [draftMeta, setDraftMeta] = useState(() => keptTopic(kept));
   const [generating, setGenerating] = useState(false);
 
-  const [signature, setSignature] = useState(() => newSignature(company));
+  const [signature, setSignature] = useState(() => keptSignature(company, kept));
   const useDraft = (draft) => {
     setDraftMeta({ template_key: draft.template_key, custom_topic: draft.custom_topic });
     setResolutions((prev) => [...prev, newResolution(draft, company, meetingDate)]);
@@ -1939,23 +1931,23 @@ function ResolutionTab({ company, isDark, input, text, muted, onNext, bench }) {
     directors_present: directorsPresent,
     resolutions, ...signature,
   };
-  const generate = async () => {
+  const generate = async (extra = {}) => {
     if (!meetingDate) { toast.error('Meeting date is required'); return; }
     if (!resolutions.length || !resolutions.some((r) => r.resolution_text)) { toast.error('Select a draft or add a resolution'); return; }
     setGenerating(true);
     try {
-      saveMeetingFlow(company.id, { ...flowFor(company.id, true), meeting_type: 'board', meeting_date: meetingDate, meeting_time: meetingTime, venue, chairman, directors_present: directorsPresent, resolutions });
-      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/board-resolution`, payload, { responseType: 'blob' });
+      const { minutes: minutesPage, ...own } = extra;      // the minutes, if their page was edited by hand
+      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/board-resolution`, { ...payload, ...own }, { responseType: 'blob' });
       triggerBlobDownload(res.data, `Board_Resolution_${company.company_name.replace(/\s+/g, '_')}.docx`);
       try {
-        await downloadMinutes(payload);
+        await downloadMinutes({ ...payload, ...minutesPage });
         toast.success('Board Resolution and Minutes generated');
       } catch (e) { toast.error(`The resolution is ready, but the minutes could not be made: ${await parseBlobError(e)}`); }
     } catch (e) { toast.error(await parseBlobError(e) || 'Generation failed'); }
     finally { setGenerating(false); }
   };
 
-  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/board-resolution`, payload, generate, generating);
+  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/board-resolution`, payload, generate, generating, { label: 'Minutes', go: onNext });
 
   return (
     <div className="space-y-4">
@@ -1963,7 +1955,10 @@ function ResolutionTab({ company, isDark, input, text, muted, onNext, bench }) {
         <p className={`text-xs font-semibold ${text}`}>Choose the occasion — the draft is prepared for you</p>
         <p className={`text-[10px] mt-1 ${muted}`}>The library is based on the uploaded ICSI Company Law & Practice and Drafting, Pleadings & Appearances materials, including SS-1 agenda items and specimen drafting principles.</p>
       </div>
+      <Fold title="Ready-made draft" start>
       <DraftTemplatePicker input={input} muted={muted} onApply={useDraft} />
+      </Fold>
+      <Fold title="Meeting and attendance" start>
       <div className="grid sm:grid-cols-3 gap-3">
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting Date *</label><input type="date" className={input} value={meetingDate} onChange={(e) => setMeetingDate(e.target.value)} /></div>
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Time</label><input className={input} value={meetingTime} onChange={(e) => setMeetingTime(e.target.value)} /></div>
@@ -1973,13 +1968,17 @@ function ResolutionTab({ company, isDark, input, text, muted, onNext, bench }) {
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Chairman</label><select className={input} value={chairman} onChange={(e) => setChairman(e.target.value)}><option value="">Select chairman…</option>{(company.directors || []).map(d=><option key={d.name} value={d.name}>{d.name}{d.din ? ` — ${d.din}` : ''}</option>)}</select></div>
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Directors Present</label><DirectorMultiSelect company={company} value={directorsPresent} onChange={setDirectorsPresent} input={input} muted={muted} placeholder="Select present directors…" /></div>
       </div>
+      </Fold>
+      <Fold title="Resolutions">
       <ResolutionListEditor items={resolutions} setItems={setResolutions} input={input} muted={muted} mode="board" meetingType="board" company={company} meetingDate={meetingDate} />
+      </Fold>
+      <Fold title="Signature">
       <SignatureFields company={company} value={signature} onChange={setSignature} input={input} muted={muted} />
+      </Fold>
       <p className={`text-[11px] ${muted}`}>Word downloads the resolution and its minutes. The meeting and who attended are recorded, and fill the annual filing papers.</p>
-      <div className="flex justify-end">
-        <button type="button" onClick={onNext} className="px-3 py-2 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50">Continue to Minutes →</button>
-      </div>
+      <Fold title="Past board resolutions">
       <MeetingDocumentsCard company={company} meetingType="board" docType="board_resolution" isDark={isDark} text={text} muted={muted} title="Past Board Resolutions" />
+      </Fold>
     </div>
   );
 }
@@ -1989,16 +1988,17 @@ function ResolutionTab({ company, isDark, input, text, muted, onNext, bench }) {
  * ═══════════════════════════════════════════════════════════════════════ */
 
 function NoticeTab({ company, isDark, input, text, muted, onNext, bench }) {
-  const [meetingType, setMeetingType] = useState('board');
-  const [meetingDate, setMeetingDate] = useState('');
-  const [meetingTime, setMeetingTime] = useState('11:00 AM');
-  const [venue, setVenue] = useState('Registered Office of the Company');
-  const [agendaText, setAgendaText] = useState('');
-  const [specialBusiness, setSpecialBusiness] = useState([]);
-  const [meetingNumber, setMeetingNumber] = useState('');
-  const [contact, setContact] = useState('');
-  const [noticeDate, setNoticeDate] = useState('');
-  const [draftMeta, setDraftMeta] = useState(null);
+  const [kept] = useState(() => draftOf(company.id, 'notice'));
+  const [meetingType, setMeetingType] = useState(kept.meeting_type || 'board');
+  const [meetingDate, setMeetingDate] = useState(kept.meeting_date || '');
+  const [meetingTime, setMeetingTime] = useState(kept.meeting_time || '11:00 AM');
+  const [venue, setVenue] = useState(kept.venue || 'Registered Office of the Company');
+  const [agendaText, setAgendaText] = useState((kept.agenda_items || []).join('\n'));
+  const [specialBusiness, setSpecialBusiness] = useState((kept.special_business || []).map((r) => ({ ...r })));
+  const [meetingNumber, setMeetingNumber] = useState(kept.meeting_number || '');
+  const [contact, setContact] = useState(kept.contact || '');
+  const [noticeDate, setNoticeDate] = useState(kept.notice_date || '');
+  const [draftMeta, setDraftMeta] = useState(() => keptTopic(kept));
   const [generating, setGenerating] = useState(false);
 
   const useDraft = (draft) => {
@@ -2014,24 +2014,32 @@ function NoticeTab({ company, isDark, input, text, muted, onNext, bench }) {
     agenda_items: agendaText.split('\n').map((s) => s.trim()).filter(Boolean),
     special_business: specialBusiness, meeting_number: meetingNumber, contact, notice_date: noticeDate,
   };
-  const generate = async () => {
+  const generate = async (extra = {}) => {
     if (!meetingDate) { toast.error('Meeting date is required'); return; }
     setGenerating(true);
     try {
-      saveMeetingFlow(company.id, payload);
-      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/notice`, payload, { responseType: 'blob' });
+      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/notice`, { ...payload, ...extra }, { responseType: 'blob' });
       triggerBlobDownload(res.data, `Notice_${meetingType.toUpperCase()}_${company.company_name.replace(/\s+/g, '_')}.docx`);
       toast.success('Notice generated');
     } catch (e) { toast.error(await parseBlobError(e) || 'Generation failed'); }
     finally { setGenerating(false); }
   };
 
-  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/notice`, payload, generate, generating);
+  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/notice`, payload, generate, generating, {
+    label: meetingType === 'board' ? 'Board Resolution' : 'General Meeting Resolution',
+    go: () => {
+      if (!meetingDate) { toast.error('Meeting date is required'); return; }
+      onNext(meetingType);
+    },
+  });
 
   return (
     <div className="space-y-4">
       <p className="hidden">Board Meeting notices should follow Section 173, the Companies (Meetings of Board and its Powers) Rules and SS-1; the uploaded ICSI material includes a specimen Board/Committee notice and agenda framework. AGM/EGM notices follow the applicable Companies Act / SS-2 requirements.</p>
+      <Fold title="Ready-made draft" start>
       <DraftTemplatePicker input={input} muted={muted} onApply={useDraft} mode="notice" />
+      </Fold>
+      <Fold title="Meeting" start>
       <div className="grid sm:grid-cols-4 gap-3">
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting Type</label><select className={input} value={meetingType} onChange={(e) => setMeetingType(e.target.value)}><option value="board">Board Meeting</option><option value="agm">Annual General Meeting (AGM)</option><option value="egm">Extra-Ordinary General Meeting (EGM)</option></select></div>
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting Date *</label><input type="date" className={input} value={meetingDate} onChange={(e) => setMeetingDate(e.target.value)} /></div>
@@ -2043,6 +2051,8 @@ function NoticeTab({ company, isDark, input, text, muted, onNext, bench }) {
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>{meetingType === 'board' ? 'Meeting No.' : meetingType === 'agm' ? 'AGM No.' : 'EGM No.'}</label><input className={input} value={meetingNumber} onChange={(e) => setMeetingNumber(e.target.value)} /></div>
         {meetingType === 'board' && <div><label className={`text-xs font-medium ${muted} mb-1 block`}>To join by video, inform</label><input className={input} placeholder="Company e-mail, unless typed here" value={contact} onChange={(e) => setContact(e.target.value)} /></div>}
       </div>
+      </Fold>
+      <Fold title="Agenda and business">
       <div>
         <label className={`text-xs font-medium ${muted} mb-1 block`}>Agenda / Ordinary Business</label>
         <textarea className={input} rows={4} value={agendaText} onChange={(e) => setAgendaText(e.target.value)} placeholder="Select a ready-made occasion above, or enter your own agenda item." />
@@ -2051,20 +2061,10 @@ function NoticeTab({ company, isDark, input, text, muted, onNext, bench }) {
         <label className={`text-xs font-medium ${muted} mb-1 block`}>Special Business / Resolutions</label>
         <ResolutionListEditor items={specialBusiness} setItems={setSpecialBusiness} input={input} muted={muted} mode="notice" meetingType={meetingType} company={company} meetingDate={meetingDate} />
       </div>
-      <div className="flex justify-end">
-        <button type="button" onClick={() => {
-          if (!meetingDate) { toast.error('Meeting date is required'); return; }
-          saveMeetingFlow(company.id, {
-            ...draftMeta, meeting_type: meetingType, meeting_date: meetingDate, meeting_time: meetingTime, venue,
-            agenda_items: agendaText.split('\n').map((s) => s.trim()).filter(Boolean),
-            special_business: specialBusiness,
-          });
-          onNext(meetingType);
-        }} className="px-3 py-2 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50">
-          {meetingType === 'board' ? 'Continue to Board Resolution →' : 'Continue to General Meeting Resolution →'}
-        </button>
-      </div>
+      </Fold>
+      <Fold title="Past notices">
       <MeetingDocumentsCard company={company} meetingType={meetingType} docType="notice" isDark={isDark} text={text} muted={muted} title="Past Notices of Meeting" />
+      </Fold>
     </div>
   );
 }
@@ -2099,23 +2099,27 @@ function RecordedMeetingSelector({ company, input, muted, onSelect }) {
 }
 
 function MinutesTab({ company, isDark, input, text, muted, onNext, bench }) {
-  const flow = readMeetingFlow(company.id);
-  const [meetingType, setMeetingType] = useState(flow?.meeting_type || 'board');
-  const [meetingDate, setMeetingDate] = useState(flow?.meeting_date || '');
-  const [meetingTime, setMeetingTime] = useState(flow?.meeting_time || '11:00 AM');
-  const [venue, setVenue] = useState(flow?.venue || 'Registered Office of the Company');
-  const [chairman, setChairman] = useState(flow?.chairman || '');
-  const [directorsPresent, setDirectorsPresent] = useState(flow?.directors_present || []);
-  const [directorsAbsent, setDirectorsAbsent] = useState([]);
-  const [attendeesOther, setAttendeesOther] = useState('');
-  const [discussion, setDiscussion] = useState('');
-  const [more, setMore] = useState({ meeting_number: '', closing_time: '', next_meeting_date: '', actions: '', invitees: '', members_in_person: '', members_by_proxy: '', shares_represented: '', first_page: '' });
-  const [byVideo, setByVideo] = useState([]);
+  const [kept] = useState(() => draftOf(company.id, 'minutes'));
+  const [meetingType, setMeetingType] = useState(kept.meeting_type || 'board');
+  const [meetingDate, setMeetingDate] = useState(kept.meeting_date || '');
+  const [meetingTime, setMeetingTime] = useState(kept.meeting_time || '11:00 AM');
+  const [venue, setVenue] = useState(kept.venue || 'Registered Office of the Company');
+  const [chairman, setChairman] = useState(kept.chairman || '');
+  const [directorsPresent, setDirectorsPresent] = useState(kept.directors_present || []);
+  const [directorsAbsent, setDirectorsAbsent] = useState(kept.directors_absent || []);
+  const [attendeesOther, setAttendeesOther] = useState((kept.attendees_other || []).join(', '));
+  const [discussion, setDiscussion] = useState(kept.discussion_notes || '');
+  const [more, setMore] = useState({
+    meeting_number: kept.meeting_number || '', closing_time: kept.closing_time || '', next_meeting_date: kept.next_meeting_date || '',
+    actions: (kept.action_points || []).join('\n'), invitees: (kept.invitees || []).join(', '), members_in_person: kept.members_in_person || '',
+    members_by_proxy: kept.members_by_proxy || '', shares_represented: kept.shares_represented || '', first_page: String(kept.first_page || ''),
+  });
+  const [byVideo, setByVideo] = useState(kept.video_attendees || []);
   const setExtraField = (key) => (e) => setMore((m) => ({ ...m, [key]: e.target.value }));
-  const [resolutions, setResolutions] = useState((flow?.resolutions || []).map((r) => ({ ...r })));
-  const [draftMeta, setDraftMeta] = useState(null);
-  const [selectedRecordId, setSelectedRecordId] = useState(flow?.selected_record_id || '');
-  const [selectedOccasion, setSelectedOccasion] = useState(flow?.occasion || '');
+  const [resolutions, setResolutions] = useState((kept.resolutions || []).map((r) => ({ ...r })));
+  const [draftMeta, setDraftMeta] = useState(() => keptTopic(kept));
+  const [selectedRecordId, setSelectedRecordId] = useState(kept.selected_record_id || '');
+  const [selectedOccasion, setSelectedOccasion] = useState(kept.occasion || '');
   const [generating, setGenerating] = useState(false);
 
   const useDraft = (draft) => {
@@ -2138,24 +2142,23 @@ function MinutesTab({ company, isDark, input, text, muted, onNext, bench }) {
   const directorCount = directorsPresent.length + directorsAbsent.length;
   const quorum = Math.max(2, Math.ceil(directorCount / 3));
   const short = meetingType === 'board' && company.category === 'private' && directorCount > 1 && directorsPresent.length < quorum;
-  const generate = async () => {
-    if (!selectedRecordId) { toast.error('Select a recorded meeting first'); return; }
+  const generate = async (extra = {}) => {
     if (!meetingDate) { toast.error('Meeting date is required'); return; }
     setGenerating(true);
     try {
-      saveMeetingFlow(company.id, { ...readMeetingFlow(company.id), selected_record_id: selectedRecordId, occasion: selectedOccasion, meeting_type: meetingType, meeting_date: meetingDate, meeting_time: meetingTime, venue, chairman, directors_present: directorsPresent, directors_absent: directorsAbsent, resolutions });
-      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/minutes`, payload, { responseType: 'blob' });
+      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/minutes`, { ...payload, ...extra }, { responseType: 'blob' });
       triggerBlobDownload(res.data, `Minutes_${meetingType.toUpperCase()}_${company.company_name.replace(/\s+/g, '_')}.docx`);
       toast.success('Minutes generated');
     } catch (e) { toast.error(await parseBlobError(e) || 'Generation failed'); }
     finally { setGenerating(false); }
   };
 
-  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/minutes`, payload, generate, generating);
+  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/minutes`, payload, generate, generating, { label: 'Meeting Records', go: onNext });
 
   return (
     <div className="space-y-4">
       <p className="hidden">Minutes must be entered in the Minutes Book within 30 days of the meeting (Section 118); the uploaded ICSI specimen also covers the standard sequence: Chairman, leave of absence, quorum, previous minutes, committee minutes, circulation resolutions, registers/disclosures, business, and conclusion.</p>
+      <Fold title="Recorded meeting or draft" start>
       <RecordedMeetingSelector company={company} input={input} muted={muted} onSelect={(record) => {
         setSelectedRecordId(record.id);
         setSelectedOccasion(record.occasion || record.resolution_items?.[0]?.particulars || record.agenda_items?.[0] || '');
@@ -2183,6 +2186,8 @@ function MinutesTab({ company, isDark, input, text, muted, onNext, bench }) {
       ) : (
         <DraftTemplatePicker input={input} muted={muted} onApply={useDraft} mode="minutes" />
       )}
+      </Fold>
+      <Fold title="Meeting and attendance" start>
       <div className="grid sm:grid-cols-4 gap-3">
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting Type</label><select className={input} value={meetingType} onChange={(e) => setMeetingType(e.target.value)}><option value="board">Board Meeting</option><option value="agm">Annual General Meeting (AGM)</option><option value="egm">Extra-Ordinary General Meeting (EGM)</option></select></div>
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting Date *</label><input type="date" className={input} value={meetingDate} onChange={(e) => setMeetingDate(e.target.value)} /></div>
@@ -2195,6 +2200,8 @@ function MinutesTab({ company, isDark, input, text, muted, onNext, bench }) {
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Absent / Leave granted</label><DirectorMultiSelect company={company} value={directorsAbsent} onChange={setDirectorsAbsent} input={input} muted={muted} placeholder="Select absent directors…" /></div>
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Other attendees</label><input className={input} value={attendeesOther} onChange={(e) => setAttendeesOther(e.target.value)} /></div>
       </div>
+      </Fold>
+      <Fold title="Minute book and notes">
       <div className="grid sm:grid-cols-4 gap-3">
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting No.</label><input className={input} value={more.meeting_number} onChange={setExtraField('meeting_number')} /></div>
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Minute book page No.</label><input className={input} inputMode="numeric" placeholder="1" value={more.first_page} onChange={setExtraField('first_page')} /></div>
@@ -2216,11 +2223,13 @@ function MinutesTab({ company, isDark, input, text, muted, onNext, bench }) {
         <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Action points — one per line: what | who | by when</label><textarea className={input} rows={2} value={more.actions} onChange={setExtraField('actions')} /></div>
       )}
       <div><label className={`text-xs font-medium ${muted} mb-1 block`}>{meetingType === 'board' ? 'Discussion Notes' : 'Chairman’s remarks, members’ questions and replies'}</label><textarea className={input} rows={2} value={discussion} onChange={(e) => setDiscussion(e.target.value)} placeholder="Record the material discussion and decisions actually taken." /></div>
+      </Fold>
+      <Fold title="Resolutions passed">
       <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Resolutions Passed</label><ResolutionListEditor items={resolutions} setItems={setResolutions} input={input} muted={muted} mode="minutes" meetingType={meetingType} company={company} meetingDate={meetingDate} /></div>
-      <div className="flex justify-end">
-        <button type="button" onClick={onNext} className="px-3 py-2 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50">Open Meeting Records →</button>
-      </div>
+      </Fold>
+      <Fold title="Past minutes">
       <MeetingDocumentsCard company={company} meetingType={meetingType} docType="minutes" isDark={isDark} text={text} muted={muted} title="Past Minutes of Meeting" />
+      </Fold>
     </div>
   );
 }
@@ -2230,15 +2239,15 @@ function MinutesTab({ company, isDark, input, text, muted, onNext, bench }) {
  * ═══════════════════════════════════════════════════════════════════════ */
 
 function GeneralMeetingResolutionTab({ company, isDark, input, text, muted, onNext, bench }) {
-  const flow = flowFor(company.id, false);
-  const [meetingType, setMeetingType] = useState(flow?.meeting_type === 'egm' ? 'egm' : 'agm');
-  const [meetingDate, setMeetingDate] = useState(flow?.meeting_date || '');
-  const [meetingTime, setMeetingTime] = useState(flow?.meeting_time || '11:00 AM');
-  const [venue, setVenue] = useState(flow?.venue || company.registered_office_address || 'Registered Office of the Company');
-  const [chairman, setChairman] = useState(flow?.chairman || '');
-  const [membersPresent, setMembersPresent] = useState(flow?.members_present || []);
-  const [resolutions, setResolutions] = useState((flow?.resolutions || flow?.special_business || []).map((r) => ({ ...r })));
-  const [draftMeta, setDraftMeta] = useState(null);
+  const [kept] = useState(() => draftOf(company.id, 'general-resolution'));
+  const [meetingType, setMeetingType] = useState(kept.meeting_type === 'egm' ? 'egm' : 'agm');
+  const [meetingDate, setMeetingDate] = useState(kept.meeting_date || '');
+  const [meetingTime, setMeetingTime] = useState(kept.meeting_time || '11:00 AM');
+  const [venue, setVenue] = useState(kept.venue || company.registered_office_address || 'Registered Office of the Company');
+  const [chairman, setChairman] = useState(kept.chairman || '');
+  const [membersPresent, setMembersPresent] = useState(kept.members_present || []);
+  const [resolutions, setResolutions] = useState((kept.resolutions || []).map((r) => ({ ...r })));
+  const [draftMeta, setDraftMeta] = useState(() => keptTopic(kept));
   const [generating, setGenerating] = useState(false);
 
   const useDraft = (draft) => {
@@ -2246,30 +2255,32 @@ function GeneralMeetingResolutionTab({ company, isDark, input, text, muted, onNe
     setResolutions((prev) => [...prev, newResolution(draft, company, meetingDate)]);
   };
 
-  const [signature, setSignature] = useState(() => newSignature(company));
+  const [signature, setSignature] = useState(() => keptSignature(company, kept));
   const payload = { ...draftMeta, meeting_type: meetingType, meeting_date: meetingDate, meeting_time: meetingTime, venue, chairman, members_present: membersPresent, resolutions, ...signature };
-  const generate = async () => {
+  const generate = async (extra = {}) => {
     if (!meetingDate) { toast.error('Meeting date is required'); return; }
     if (!resolutions.some((r) => r.resolution_text)) { toast.error('Select a pre-decided business item or add a resolution'); return; }
     setGenerating(true);
     try {
-      saveMeetingFlow(company.id, { ...flowFor(company.id, false), ...payload });
-      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/general-resolution`, payload, { responseType: 'blob' });
+      const res = await api.post(`/roc-sphere/companies/${company.id}/generate/general-resolution`, { ...payload, ...extra }, { responseType: 'blob' });
       triggerBlobDownload(res.data, `General_Meeting_Resolution_${meetingType.toUpperCase()}_${company.company_name.replace(/\s+/g, '_')}.docx`);
       toast.success('General Meeting Resolution generated');
     } catch (e) { toast.error(await parseBlobError(e) || 'Generation failed'); }
     finally { setGenerating(false); }
   };
 
-  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/general-resolution`, payload, generate, generating);
+  useBenchDraft(bench, `/roc-sphere/companies/${company.id}/generate/general-resolution`, payload, generate, generating, { label: 'Minutes', go: onNext });
 
   return <div className="space-y-4">
     <div className="hidden">
       <p className={`text-xs font-semibold ${text}`}>Resolution at General Meeting</p>
       <p className={`text-[10px] mt-1 ${muted}`}>Choose AGM/EGM business from the pre-decided General Meetings library, enter the meeting details, review the resolution and generate the certified draft.</p>
     </div>
-    <DraftTemplatePicker input={input} muted={muted} onApply={useDraft} mode="general" />
-    <div className="grid sm:grid-cols-4 gap-3">
+    <Fold title="Ready-made draft" start>
+      <DraftTemplatePicker input={input} muted={muted} onApply={useDraft} mode="general" />
+      </Fold>
+    <Fold title="Meeting and attendance" start>
+      <div className="grid sm:grid-cols-4 gap-3">
       <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting Type</label><select className={input} value={meetingType} onChange={e=>setMeetingType(e.target.value)}><option value="agm">Annual General Meeting (AGM)</option><option value="egm">Extra-Ordinary General Meeting (EGM)</option></select></div>
       <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Meeting Date *</label><input type="date" className={input} value={meetingDate} onChange={e=>setMeetingDate(e.target.value)}/></div>
       <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Time</label><input className={input} value={meetingTime} onChange={e=>setMeetingTime(e.target.value)}/></div>
@@ -2279,12 +2290,16 @@ function GeneralMeetingResolutionTab({ company, isDark, input, text, muted, onNe
       <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Chairman</label><select className={input} value={chairman} onChange={e=>setChairman(e.target.value)}><option value="">Select chairman…</option>{(company.directors || []).map(d=><option key={d.name} value={d.name}>{d.name}{d.din ? ` — ${d.din}` : ''}</option>)}</select></div>
       <div><label className={`text-xs font-medium ${muted} mb-1 block`}>Members Present</label><DirectorMultiSelect company={{ directors: company.shareholders || company.directors || [] }} value={membersPresent} onChange={setMembersPresent} input={input} muted={muted} placeholder="Select members / shareholders…" /></div>
     </div>
-    <ResolutionListEditor items={resolutions} setItems={setResolutions} input={input} muted={muted} mode="general" meetingType={meetingType} company={company} meetingDate={meetingDate} />
-    <SignatureFields company={company} value={signature} onChange={setSignature} input={input} muted={muted} />
-    <div className="flex justify-end">
-      <button type="button" onClick={onNext} className="px-3 py-2 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50">Continue to Minutes →</button>
-    </div>
-    <MeetingDocumentsCard company={company} meetingType={meetingType} docType="general_resolution" isDark={isDark} text={text} muted={muted} title="Past General Meeting Resolutions" />
+    </Fold>
+    <Fold title="Resolutions">
+      <ResolutionListEditor items={resolutions} setItems={setResolutions} input={input} muted={muted} mode="general" meetingType={meetingType} company={company} meetingDate={meetingDate} />
+    </Fold>
+    <Fold title="Signature">
+      <SignatureFields company={company} value={signature} onChange={setSignature} input={input} muted={muted} />
+    </Fold>
+    <Fold title="Past general meeting resolutions">
+      <MeetingDocumentsCard company={company} meetingType={meetingType} docType="general_resolution" isDark={isDark} text={text} muted={muted} title="Past General Meeting Resolutions" />
+      </Fold>
   </div>;
 }
 

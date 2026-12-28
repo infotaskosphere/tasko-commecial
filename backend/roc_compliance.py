@@ -660,6 +660,8 @@ class PageIn(BaseModel):
     title: str = ""
     html: str = ""
     folder: str = ""                     # in a ZIP of several forms, the form the paper belongs to
+    options: Optional[Dict[str, Any]] = None   # its own page setup, where the papers differ
+    first_page: Optional[int] = None           # minutes: the minute book page they start on
 
 
 class DownloadIn(BaseModel):
@@ -698,6 +700,15 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
     if not pages:
         raise HTTPException(422, "There is nothing to download yet. Choose a company and at least one document.")
     opt = PageOptions.read(body.options)
+    setup = lambda p: PageOptions.read(p.options) if p.options else opt
+
+    async def word(p):
+        content = await aside(make_docx, parse_pages([p.html], MAX_DOCS), setup(p))
+        if p.key == "meeting_minutes" and p.first_page:      # page numbers and the Chairman's initials
+            from backend.roc_sphere import _with_minutes_footer
+            content = _with_minutes_footer(content, p.first_page)
+        return content
+
     safe = lambda value, fallback: re.sub(r"[^A-Za-z0-9 ._-]+", "", _clean(value)).strip()[:80] or fallback
     try:
         if format == "zip":                      # each paper as its own Word file, PDF, or both
@@ -710,13 +721,21 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
                     folder = safe(p.folder, "").strip(". ")
                     stem = f"{folder + '/' if folder else ''}{i:02d} {safe(title, 'Document')}"
                     if files != "pdf":
-                        z.writestr(f"{stem}.docx", (await aside(make_docx, parse_pages([p.html], MAX_DOCS), opt)))
+                        z.writestr(f"{stem}.docx", (await word(p)))
                     if files != "word":
-                        z.writestr(f"{stem}.pdf", (await aside(make_pdf, parse_pages([p.html], MAX_DOCS), opt, title or "Document")))
+                        z.writestr(f"{stem}.pdf", (await aside(make_pdf, parse_pages([p.html], MAX_DOCS), setup(p), title or "Document")))
             data = packed.getvalue()
+        elif format == "pdf" and any(p.options for p in chosen):   # each paper in its own setup, one after another
+            from pypdf import PdfWriter
+            joined, out = PdfWriter(), io.BytesIO()
+            for p in chosen:
+                joined.append(io.BytesIO(await aside(make_pdf, parse_pages([p.html], MAX_DOCS), setup(p), p.title or "Document")))
+            joined.write(out)
+            data = out.getvalue()
         else:
             flow = parse_pages(pages, MAX_DOCS)
-            title = f"{_clean(body.company or body.name)} - annual compliance"
+            title = f"{_clean(body.company or body.name)} - " + (
+                "meeting document" if all(p.key.startswith("meeting_") for p in chosen) else "annual compliance")
             data = (await aside(make_pdf, flow, opt, title)) if format == "pdf" else (await aside(make_docx, flow, opt))
     except ValueError as e:
         raise HTTPException(422, str(e))
@@ -725,7 +744,9 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
         raise HTTPException(500, "The file could not be made. Please try again; if it keeps failing, remove any unusual formatting.")
     name = safe(body.name, "Company")
     kinds = {p.key for p in chosen}
-    what = ("LLP Agreement" if kinds == {"llp_deed"} else "Supplementary LLP Agreement" if kinds == {"llp_supplementary"}
+    meeting = all(k.startswith("meeting_") for k in kinds)        # a meeting paper keeps its own name
+    what = (("Meeting papers" if len(chosen) > 1 else safe(chosen[0].title, "Meeting document")) if meeting
+            else "LLP Agreement" if kinds == {"llp_deed"} else "Supplementary LLP Agreement" if kinds == {"llp_supplementary"}
             else "LLP Compliance" if all(k.startswith("llp_") for k in kinds) else "Annual Compliance")
     await document_log.record(user, "ROC Sphere", body.company or body.name, [p.title or p.key for p in chosen],
                               {"docx": "Word", "pdf": "PDF"}.get(format)

@@ -178,6 +178,104 @@ export function insertTable(rows, cols) {
   exec('insertHTML', `<table style="width:100%;border-collapse:collapse;border:1px solid #000000"><tbody>${body}</tbody></table><p style="margin:0"><br></p>`);
 }
 
+// ── rows and columns ──────────────────────────────────────────────────────────
+
+/** The table cell of the page that `node` is in, if any. */
+export function cellOf(root, node) {
+  const el = node?.nodeType === 1 ? node : node?.parentElement;
+  const cell = el?.closest?.('td, th');
+  return cell && root.contains(cell) ? cell : null;
+}
+
+// an empty cell or line that looks like the one it is copied from
+function emptied(cell) {
+  const copy = cell.cloneNode(false);
+  const first = cell.firstElementChild;
+  if (first && /^(P|DIV)$/.test(first.tagName)) {
+    const line = first.cloneNode(false);
+    line.innerHTML = '<br>';
+    copy.appendChild(line);
+  } else copy.innerHTML = '<br>';
+  return copy;
+}
+
+// which column of the table a cell starts at, counting the cells that span several
+const columnOf = (cell) => [...cell.parentElement.cells].slice(0, cell.cellIndex).reduce((n, c) => n + c.colSpan, 0);
+const cellAt = (row, column) => {
+  let start = 0;
+  for (const cell of row.cells) {
+    if (column < start + cell.colSpan) return { cell, start };
+    start += cell.colSpan;
+  }
+  return null;
+};
+
+export function insertRow(cell, below) {
+  const row = cell.parentElement;
+  const copy = row.cloneNode(false);
+  [...row.cells].forEach((c) => copy.appendChild(emptied(c)));
+  row.parentElement.insertBefore(copy, below ? row.nextSibling : row);
+  return copy.cells[Math.min(cell.cellIndex, copy.cells.length - 1)];
+}
+
+// widths given in percent: room for a new column is taken from the widest one, and given back to it, so that the
+// narrow columns are not squeezed until their words break
+const percent = (cell) => (cell.style.width.endsWith('%') ? parseFloat(cell.style.width) : 0);
+const setPercent = (cell, value) => { cell.style.width = `${Math.round(value * 100) / 100}%`; };
+const widest = (cells) => cells.reduce((a, b) => (percent(b) > percent(a) ? b : a));
+
+export function insertColumn(cell, right) {
+  const table = cell.closest('table');
+  const column = columnOf(cell) + (right ? cell.colSpan - 1 : 0);
+  let added = cell;
+  [...table.rows].forEach((row) => {
+    const found = cellAt(row, column);
+    if (!found) return;
+    const inside = right ? found.start + found.cell.colSpan - 1 > column : found.start < column;
+    if (inside) { found.cell.colSpan += 1; return; }      // the new column falls within a wide cell
+    const copy = emptied(found.cell);
+    copy.colSpan = 1;
+    const others = [...row.cells];
+    if (others.every(percent)) {
+      const giver = widest(others);
+      const share = Math.min(percent(giver) / 2, 100 / (others.length + 1));
+      setPercent(giver, percent(giver) - share);
+      setPercent(copy, share);
+    }
+    row.insertBefore(copy, right ? found.cell.nextSibling : found.cell);
+    if (row === cell.parentElement) added = copy;
+  });
+  table.querySelectorAll(':scope > colgroup').forEach((g) => g.remove());
+  return added;
+}
+
+export function deleteRow(cell) {
+  const table = cell.closest('table');
+  const at = cell.parentElement.rowIndex;
+  cell.parentElement.remove();
+  if (!table.rows.length) { table.remove(); return null; }
+  const row = table.rows[Math.min(at, table.rows.length - 1)];
+  return row.cells[Math.min(cell.cellIndex, row.cells.length - 1)];
+}
+
+export function deleteColumn(cell) {
+  const table = cell.closest('table');
+  const column = columnOf(cell);
+  const mine = cell.parentElement;
+  [...table.rows].forEach((row) => {
+    const found = cellAt(row, column);
+    if (!found) return;
+    if (found.cell.colSpan > 1) { found.cell.colSpan -= 1; return; }
+    const freed = percent(found.cell);
+    found.cell.remove();
+    const left = [...row.cells];
+    if (freed && left.length && left.every(percent)) { const taker = widest(left); setPercent(taker, percent(taker) + freed); }
+  });
+  if (![...table.rows].some((r) => r.cells.length)) { table.remove(); return null; }
+  table.querySelectorAll(':scope > colgroup').forEach((g) => g.remove());
+  return mine.cells[Math.max(0, Math.min(cell.cellIndex, mine.cells.length - 1))] || null;
+}
+
 export function insertPageBreak() {
   exec('insertHTML', '<hr data-pb="1" class="pb"><p style="margin:0"><br></p>');
 }

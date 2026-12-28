@@ -32,26 +32,46 @@ def certified(company=COMPANY, **kw):
     return words(rs.build_board_resolution_doc(company, req, "Someone"))[0]
 
 
-def test_the_certified_copy_reads_as_the_office_format():
-    text = certified(chairman="Asha Sample", signing_place="Sampletown", signing_date="2025-04-16")
-    assert text[0] == ("CERTIFIED TRUE COPY OF THE RESOLUTION PASSED BY THE BOARD OF DIRECTORS OF SAMPLE TRADERS PRIVATE "
-                       "LIMITED (CIN: U00000XX0000PTC000000) AT ITS MEETING HELD ON TUESDAY, 15 APRIL 2025 AT 11:00 AM AT "
-                       "THE REGISTERED OFFICE OF THE COMPANY AT 1 SAMPLE ROAD, SAMPLETOWN")
+def test_the_certified_copy_is_laid_out_as_the_adt_1_resolution():
+    text = [t for t in certified(chairman="Asha Sample", signing_place="Sampletown", signing_date="2025-04-16") if t.strip()]
+    assert text[0].startswith("CERTIFIED TRUE COPY OF RESOLUTION PASSED AT THE MEETING OF THE BOARD OF DIRECTORS OF Sample "
+                              "Traders Private Limited HELD ON Tuesday, 15 April 2025, AT 11:00 AM AT THE REGISTERED OFFICE "
+                              "OF THE COMPANY SITUATED AT 1 Sample Road, Sampletown")
     assert text[1] == "Opening of a Current Account with Sample Bank"
     assert text[2].startswith("“RESOLVED THAT a Current Account be opened in the name of the Company with Sample Bank, Main Branch")
     assert text[3:5] == ["Asha Sample, Director", "Vijay Sample, Director"]
     assert text[5].startswith("RESOLVED FURTHER THAT Asha Sample, Director,") and text[6].endswith("Company.”")
-    assert text[7:] == ["Certified true copy", "For Sample Traders Private Limited", "Asha Sample", "Director",
-                        "DIN: 00000001", "Place: Sampletown", "Date: 16 April 2025"]
+    closing = "\n".join(text[7:])
+    assert closing.startswith("CERTIFIED TRUE COPY OF RESOLUTION\nSample Traders Private Limited")
+    for line in ("Asha Sample", "Director", "DIN: 00000001", "PLACE: Sampletown", "Date: 16 April 2025"):
+        assert line in closing
     assert not any("ROC Sphere" in line or "Prepared by" in line for line in text)
+
+
+def test_the_company_letterhead_heads_every_page():
+    req = rs.BoardResolutionRequest(meeting_date="2025-04-15", resolutions=[bank_item()])
+    document = Document(io.BytesIO(rs.build_board_resolution_doc(dict(COMPANY, email="office@example.com"), req, "x")))
+    head = "\n".join(p.text for p in document.sections[0].header.paragraphs)
+    for line in ("Sample Traders Private Limited", "REG ADD: 1 Sample Road, Sampletown", "CIN: U00000XX0000PTC000000",
+                 "office@example.com"):
+        assert line in head
 
 
 def test_an_empty_box_prints_as_a_blank_and_a_secretary_signs_with_a_membership_number():
     text = certified(item=bank_item(bank_name="", account_type="Current Account"), signatory_name="Meera Sample",
                      signatory_designation="Company Secretary", signing_date="")
-    assert "{" not in "".join(text)
-    assert text[1] == f"Opening of a Current Account with {formats.BLANK}"
-    assert f"Membership No.: {formats.BLANK}" in text and f"Date: {formats.BLANK}" in text and "Company Secretary" in text
+    body = "\n".join(text)
+    assert "{" not in body
+    assert f"Opening of a Current Account with {formats.BLANK}" in text
+    assert f"Membership No.: {formats.BLANK}" in body and f"Date: {formats.BLANK}" in body and "Company Secretary" in body
+
+
+def test_a_page_edited_by_hand_is_what_gets_downloaded():
+    req = rs.BoardResolutionRequest(meeting_date="2025-04-15", resolutions=[bank_item()],
+                                    edited_html="<p>Changed by hand.</p>", edited_options={"paper": "A4"})
+    assert "Changed by hand." in words(rs.edited_doc(req))[0]
+    for untouched in (None, "", "<p><br></p>", "<p>&nbsp;</p>"):
+        assert rs.edited_doc(req.model_copy(update={"edited_html": untouched})) is None
 
 
 def test_every_ready_made_draft_has_its_full_wording_and_named_boxes():
@@ -156,3 +176,41 @@ def test_a_notice_item_from_a_ready_made_draft_is_numbered_once(monkeypatch):
                                   special_business=[item])
     asyncio.run(rs.generate_notice("c1", req, None, preview=True))
     assert seen["req"].agenda_items == [] and len(seen["req"].special_business) == 1
+
+
+def test_meeting_papers_download_together_each_in_its_own_page_setup(monkeypatch):
+    import zipfile
+
+    from pypdf import PdfReader
+
+    from backend import roc_compliance as rc
+
+    async def noop(*a, **k):
+        return None
+
+    async def body_of(response):
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    monkeypatch.setattr(rc.document_log, "record", noop)
+    body = rc.DownloadIn(company="Sample Traders Private Limited", name="Sample Traders Private Limited", pages=[
+        rc.PageIn(key="meeting_board-resolution", title="Board Resolution", html="<p>Resolution page</p>", folder="Meeting documents",
+                  options={"base_font": "Cambria", "base_size": 11}),
+        rc.PageIn(key="meeting_minutes", title="Minutes of Meeting", html="<p>Minutes page</p>", folder="Meeting documents",
+                  options={"base_font": "Times New Roman", "base_size": 12}, first_page=7),
+    ])
+
+    async def run(kind, files="word"):
+        response = await rc.download(body, kind, files, None)
+        return response.headers["content-disposition"], await body_of(response)
+
+    name, data = asyncio.run(run("zip"))
+    assert "Meeting papers - Sample Traders Private Limited.zip" in name
+    packed = zipfile.ZipFile(io.BytesIO(data))
+    resolution, minutes = (Document(io.BytesIO(packed.read(n))) for n in packed.namelist())
+    assert resolution.styles["Normal"].font.name == "Cambria" and minutes.styles["Normal"].font.name == "Times New Roman"
+    foot = lambda doc: " ".join(p.text for p in doc.sections[0].footer.paragraphs)
+    assert "Chairman's initials" in foot(minutes) and "Chairman's initials" not in foot(resolution)
+
+    name, data = asyncio.run(run("pdf"))
+    assert "Meeting papers" in name
+    assert len(PdfReader(io.BytesIO(data)).pages) == 2

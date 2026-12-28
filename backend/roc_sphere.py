@@ -29,6 +29,7 @@ judgement, and COMPLIANCE_RULES should be reviewed periodically against
 the current Companies Act / MCA rules.
 """
 
+import html
 import io
 import logging
 import base64
@@ -40,6 +41,8 @@ from typing import Optional, List, Any, Dict, Literal
 from backend import dependencies as _dependencies
 from backend import answer_cache
 from backend import docx_preview, roc_resolution_formats
+from backend import roc_compliance_text as pages
+from backend.tm_doc_render import PageOptions, make_docx, parse_pages
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
@@ -688,7 +691,23 @@ MEETING_DRAFT_TEMPLATES = [
 roc_resolution_formats.apply(MEETING_DRAFT_TEMPLATES)
 
 
-class BoardResolutionRequest(BaseModel):
+class EditedPage(BaseModel):
+    """The page as it was changed by hand in the Word editor: it is what gets downloaded and filed."""
+    edited_html: Optional[str] = Field(None, max_length=300_000)
+    edited_options: Dict[str, Any] = Field(default_factory=dict)
+
+
+def edited_doc(req: EditedPage) -> Optional[bytes]:
+    """The Word file of the edited page, or None when the page was not edited."""
+    if not re.sub(r"<[^>]*>|&nbsp;|\s", "", req.edited_html or ""):
+        return None
+    try:
+        return make_docx(parse_pages([req.edited_html]), PageOptions.read(req.edited_options))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+class BoardResolutionRequest(EditedPage):
     model_config = ConfigDict(extra="ignore")
     template_legal_basis: Optional[str] = None
     template_key: Optional[str] = None
@@ -707,7 +726,7 @@ class BoardResolutionRequest(BaseModel):
     signing_date: Optional[str] = None
 
 
-class GeneralMeetingResolutionRequest(BaseModel):
+class GeneralMeetingResolutionRequest(EditedPage):
     model_config = ConfigDict(extra="ignore")
     template_legal_basis: Optional[str] = None
     template_key: Optional[str] = None
@@ -727,7 +746,7 @@ class GeneralMeetingResolutionRequest(BaseModel):
     signing_date: Optional[str] = None
 
 
-class MeetingNoticeRequest(BaseModel):
+class MeetingNoticeRequest(EditedPage):
     model_config = ConfigDict(extra="ignore")
     template_legal_basis: Optional[str] = None
     template_key: Optional[str] = None
@@ -745,7 +764,7 @@ class MeetingNoticeRequest(BaseModel):
     contact: Optional[str] = None          # whom a director tells that they will join by video
 
 
-class MinutesRequest(BaseModel):
+class MinutesRequest(EditedPage):
     model_config = ConfigDict(extra="ignore")
     template_legal_basis: Optional[str] = None
     template_key: Optional[str] = None
@@ -4128,34 +4147,48 @@ def _long_date(value: Any) -> str:
     return f"{day:%A}, {day.day} {day:%B %Y}"
 
 
-def _certified_copy(company: Dict[str, Any], req, passed_by: str, at: str) -> bytes:
-    """A certified true copy: the heading that says whose meeting, when and where; each resolution under its subject;
-    and the certificate that the director or company secretary signs."""
-    from docx.shared import Pt
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
+def _resolution_html(text: str) -> str:
+    """A resolution on the page: its paragraphs, and any list inside one (such as the signatories) line by line."""
+    out = []
+    for paragraph in roc_resolution_formats.paragraphs(text):
+        first, *rest = [html.escape(line.strip(), quote=False) for line in paragraph.split("\n") if line.strip()]
+        first = re.sub(r"^(“?RESOLVED(?: FURTHER)? THAT)", r"<b>\1</b>", first)
+        out.append(pages.p(first, after=8, keep=bool(rest)))
+        for i, line in enumerate(rest):
+            more = i < len(rest) - 1
+            out.append(f'<p style="text-align:left;margin:0 0 {0 if more else 8}pt;padding-left:24pt'
+                       f'{";page-break-after:avoid" if more else ""}">{line}</p>')
+    return "".join(out)
+
+
+def _certified_html(company: Dict[str, Any], req, passed: str) -> str:
+    """A certified true copy laid out as the AGM resolution of the annual filing papers: the letterhead, the heading
+    that says whose meeting, when and where, each resolution under its subject, and the certificate that is signed."""
     blank = roc_resolution_formats.BLANK
-    d = _base_doc(2.2)
     is_llp = _is_llp(company)
     name = company.get("company_name", "")
+    office = str(company.get("registered_office_address") or "").strip()
     venue = str(req.venue or "").strip()
     if not venue or venue.lower().rstrip(".") in ("registered office", "registered office of the company",
                                                  "the registered office of the company"):
-        venue = (f"the Registered Office of the {'LLP' if is_llp else 'Company'} at "
-                 f"{company.get('registered_office_address') or blank}")
-    heading = (f"CERTIFIED TRUE COPY OF THE RESOLUTION PASSED BY {passed_by} {name} "
-               f"({'LLPIN' if is_llp else 'CIN'}: {company.get('cin') or blank}) {at} {_long_date(req.meeting_date)} "
-               f"AT {str(req.meeting_time or '').strip() or blank} AT {venue}").upper()
-    _heading(d, heading, size=12).paragraph_format.space_after = Pt(18)
+        venue = f"THE REGISTERED OFFICE OF THE {'LLP' if is_llp else 'COMPANY'} SITUATED AT {office or blank}"
+    head = {"name": name, "office": office, "cin": company.get("cin") or company.get("llpin") or "",
+            "id_label": "LLPIN" if is_llp else "CIN", "email": _company_email(company)}
+    heading = (f"CERTIFIED TRUE COPY OF RESOLUTION PASSED {passed} {pages.v(name)} HELD ON "
+               f"{pages.v(_long_date(req.meeting_date))}, AT {pages.v(str(req.meeting_time or '').strip())} "
+               f"AT {pages.v(venue)}")
+    out = [pages.letterhead(head, "Email id"), pages.p(pages.b(heading), after=2), pages.rule()]
 
     for i, item in enumerate(req.resolutions, 1):
         subject = re.sub(r"\{[a-zA-Z0-9_]+\}", blank, str(item.particulars or "")).strip()
         if subject:
-            _heading(d, subject if len(req.resolutions) == 1 else f"{i}. {subject}", size=12)
-        last = _resolved(d, item.resolution_text)
-        bits = [f"{label}: {who}" for label, who in (("Proposed by", item.proposed_by), ("Seconded by", item.seconded_by)) if who]
+            number = "" if len(req.resolutions) == 1 else f"{i}. "
+            out.append(pages.p(pages.b(number + html.escape(subject, quote=False)), "left", 6, keep=True))
+        out.append(_resolution_html(item.resolution_text))
+        bits = [f"{label}: {html.escape(who, quote=False)}"
+                for label, who in (("Proposed by", item.proposed_by), ("Seconded by", item.seconded_by)) if who]
         if bits:
-            last.paragraph_format.keep_with_next = True
-            _para(d, " | ".join(bits), italic=True)
+            out.append(pages.left(f"<i>{' | '.join(bits)}</i>", 8))
 
     # who signs the certificate
     people = company.get("designated_partners") or company.get("directors") or [] if is_llp else company.get("directors") or []
@@ -4174,34 +4207,34 @@ def _certified_copy(company: Dict[str, Any], req, passed_by: str, at: str) -> by
     except ValueError:
         pass
     number_label = "Membership No." if secretary else "DPIN" if is_llp else "DIN"
+    lines = [pages.b(pages.v(signer)), pages.b(pages.v(role)), pages.b(f"{number_label}: {pages.v(number)}")]
+    out.append(pages.together(
+        pages.left(pages.b(f"CERTIFIED TRUE COPY OF RESOLUTION<br>{pages.v(name)}")),
+        pages.gap(4) + pages.left("------------------------------------------") + pages.left("<br>".join(lines)),
+        pages.place_date({"place": str(req.signing_place or "").strip(), "report_date": signed_on})))
+    return "".join(out)
 
-    closing = len(d.paragraphs)
-    _para(d, "Certified true copy", bold=True).paragraph_format.space_before = Pt(18)
-    _para(d, f"For {name}", bold=True)
-    lines = [signer or blank, role, f"{number_label}: {number or blank}",
-             f"Place: {str(req.signing_place or '').strip() or blank}", f"Date: {signed_on or blank}"]
-    for n, line in enumerate(lines):
-        p = d.add_paragraph()
-        p.add_run(line)
-        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        p.paragraph_format.space_after = Pt(0)
-        if n == 0:
-            p.paragraph_format.space_before = Pt(42)         # room for the signature
-    _keep_together(d, closing)
-    buf = io.BytesIO()
-    d.save(buf)
-    return buf.getvalue()
+
+def _html_doc(page: str) -> bytes:
+    return make_docx(parse_pages([page]), PageOptions.read({}))
+
+
+def board_resolution_html(company: Dict[str, Any], req: BoardResolutionRequest) -> str:
+    whose = "THE DESIGNATED PARTNERS OF" if _is_llp(company) else "THE BOARD OF DIRECTORS OF"
+    return _certified_html(company, req, f"AT THE MEETING OF {whose}")
+
+
+def general_resolution_html(company: Dict[str, Any], req: GeneralMeetingResolutionRequest) -> str:
+    meeting = "ANNUAL GENERAL MEETING" if req.meeting_type == "agm" else "EXTRA-ORDINARY GENERAL MEETING"
+    return _certified_html(company, req, f"IN {meeting} OF THE MEMBERS OF")
 
 
 def build_board_resolution_doc(company: Dict[str, Any], req: BoardResolutionRequest, prepared_by: str) -> bytes:
-    if _is_llp(company):
-        return _certified_copy(company, req, "THE DESIGNATED PARTNERS OF", "AT THEIR MEETING HELD ON")
-    return _certified_copy(company, req, "THE BOARD OF DIRECTORS OF", "AT ITS MEETING HELD ON")
+    return _html_doc(board_resolution_html(company, req))
 
 
 def build_general_meeting_resolution_doc(company: Dict[str, Any], req: GeneralMeetingResolutionRequest, prepared_by: str) -> bytes:
-    meeting = "ANNUAL GENERAL MEETING" if req.meeting_type == "agm" else "EXTRA-ORDINARY GENERAL MEETING"
-    return _certified_copy(company, req, "THE MEMBERS OF", f"AT THE {meeting} HELD ON")
+    return _html_doc(general_resolution_html(company, req))
 
 
 def _nth(number: Any) -> str:
@@ -4369,6 +4402,16 @@ def _minutes_footer(d, first_page: Optional[int] = None):
     field.set(qn("w:instr"), "PAGE")
     p._p.append(field)
     p.add_run("          Chairman's initials: ____________").font.size = Pt(9)
+
+
+def _with_minutes_footer(content: bytes, first_page: Optional[int]) -> bytes:
+    """An edited page keeps the minute book's page numbers and the Chairman's initials."""
+    from docx import Document
+    document = Document(io.BytesIO(content))
+    _minutes_footer(document, first_page)
+    buf = io.BytesIO()
+    document.save(buf)
+    return buf.getvalue()
 
 
 def _section(d, text: str):
@@ -5000,8 +5043,23 @@ def _attendance(company: Dict[str, Any], present: Optional[List[str]], absent: O
 
 
 def _preview(content: bytes):
+    return _preview_html(docx_preview.to_html(content))
+
+
+def _preview_html(page: str):
     from fastapi.responses import HTMLResponse
-    return HTMLResponse(docx_preview.to_html(content), headers={"Cache-Control": "no-store"})
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+async def _with_email(company: Dict[str, Any]) -> Dict[str, Any]:
+    """The letterhead's e-mail, taken from the client's record when the company's own has none."""
+    if not _company_email(company) and company.get("client_id"):
+        client = await CLIENTS.find_one({"id": company["client_id"]}, {"_id": 0})
+        for key in ("email", "company_email", "email_address", "registered_office_email"):
+            if client and client.get(key):
+                company["email"] = client.get(key)
+                break
+    return company
 
 
 @router.get("/meeting-draft-templates")
@@ -5047,19 +5105,13 @@ async def generate_board_resolution(company_id: str, req: BoardResolutionRequest
     company = await COMPANIES.find_one({"id": company_id})
     if not company:
         raise HTTPException(404, "Company not found")
-    if not _company_email(company) and company.get("client_id"):
-        client = await CLIENTS.find_one({"id": company["client_id"]}, {"_id": 0})
-        if client:
-            for key in ("email", "company_email", "email_address", "registered_office_email"):
-                if client.get(key):
-                    company["email"] = client.get(key)
-                    break
+    company = await _with_email(company)
+    if preview:                     # shown on the screen only: nothing is saved or recorded
+        return _preview_html(board_resolution_html(company, req))
     try:
-        content = build_board_resolution_doc(company, req, _who(current_user))
+        content = edited_doc(req) or build_board_resolution_doc(company, req, _who(current_user))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
-    if preview:                     # shown on the screen only: nothing is saved or recorded
-        return _preview(content)
     fname = f"Board_Resolution_{_safe(company.get('company_name'))}_{_safe(req.meeting_date)}.docx"
     doc = await _log_doc(company_id, "board_resolution", fname, current_user, content)
     await _upsert_generated_meeting_record(company_id, "board", req.meeting_date, req.meeting_time, req.venue, doc, resolutions=req.resolutions, occasion_label=(resolved.get("label") if resolved else (req.resolutions[0].particulars if req.resolutions else None)),
@@ -5082,12 +5134,13 @@ async def generate_general_meeting_resolution(company_id: str, req: GeneralMeeti
         raise HTTPException(404, "Company not found")
     if req.meeting_type not in {"agm", "egm"}:
         raise HTTPException(400, "General Meeting Resolution supports AGM or EGM only")
+    company = await _with_email(company)
+    if preview:                     # shown on the screen only: nothing is saved or recorded
+        return _preview_html(general_resolution_html(company, req))
     try:
-        content = build_general_meeting_resolution_doc(company, req, _who(current_user))
+        content = edited_doc(req) or build_general_meeting_resolution_doc(company, req, _who(current_user))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
-    if preview:                     # shown on the screen only: nothing is saved or recorded
-        return _preview(content)
     fname = f"General_Meeting_Resolution_{req.meeting_type.upper()}_{_safe(company.get('company_name'))}_{_safe(req.meeting_date)}.docx"
     doc = await _log_doc(company_id, f"general_resolution_{req.meeting_type}", fname, current_user, content)
     await _upsert_generated_meeting_record(company_id, req.meeting_type, req.meeting_date, req.meeting_time, req.venue, doc, resolutions=req.resolutions, occasion_label=(resolved.get("label") if resolved else (req.resolutions[0].particulars if req.resolutions else None)))
@@ -5113,7 +5166,8 @@ async def generate_notice(company_id: str, req: MeetingNoticeRequest, current_us
     if not company:
         raise HTTPException(404, "Company not found")
     try:
-        content = (await aside(build_notice_doc, company, req, _who(current_user)))
+        content = None if preview else edited_doc(req)
+        content = content or (await aside(build_notice_doc, company, req, _who(current_user)))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     if preview:                     # shown on the screen only: nothing is saved or recorded
@@ -5148,7 +5202,10 @@ async def generate_minutes(company_id: str, req: MinutesRequest, current_user: U
                 raise HTTPException(404, "Selected meeting record not found")
             if source_record.get("meeting_type") != req.meeting_type:
                 raise HTTPException(400, "Selected meeting record type does not match the Minutes meeting type")
-        content = (await aside(build_minutes_doc, company, req, _who(current_user), source_record=source_record))
+        content = None if preview else edited_doc(req)
+        if content:
+            content = _with_minutes_footer(content, req.first_page)
+        content = content or (await aside(build_minutes_doc, company, req, _who(current_user), source_record=source_record))
     except ImportError as e:
         raise HTTPException(500, f"Document generator not installed on the server: {e}")
     if preview:                     # shown on the screen only: nothing is saved or recorded
