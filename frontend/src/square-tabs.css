@@ -66,3 +66,6 @@ html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs.onx-tabs-line
   html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs.onx-tabs-line.onx-tabs-line > :is(button, a, [role="tab"]) { padding: 4px 6px !important; gap: 4px !important; font-size: 11.5px !important; }
   html body :is(#root#root#root, [role="dialog"]) .onx-tabs.onx-tabs-line > :is(button, a, [role="tab"]) > svg { display: none !important; }
 }
+
+/* ChatPilot has eight tabs: a little less padding keeps them on one line on a laptop screen */
+html body :is(#root#root#root) .cp-tabs.cp-tabs[role="tablist"] > [role="tab"] { padding: 6px 10px !important; }

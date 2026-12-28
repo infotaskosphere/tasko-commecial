@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDown, ArrowUp, ArrowUpToLine, BellRing, Bot, Brain, Hash, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
+  ArrowDown, ArrowUp, ArrowUpToLine, BellRing, Bot, Brain, Briefcase, Hash, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
   Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, Save, Send, Smartphone, Sparkles, Trash2, UserPlus, Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -21,6 +21,7 @@ import api from '@/lib/api';
 import { engagexApi, engagexError } from '@/lib/engagexApi';
 import { normalizeCompanies } from '@/lib/companies';
 import { BRAND, ExCard, fmtAgo } from '@/components/engagex/shared';
+import WorkBox from '@/components/engagex/WorkBox';
 
 const BASE = '/engagex/whatsapp/chatpilot';
 const cp = {
@@ -34,6 +35,7 @@ const cp = {
   teach: (body) => api.post(`${BASE}/learning`, body).then((r) => r.data),
   unlearn: (id) => api.delete(`${BASE}/learning/${encodeURIComponent(id)}`).then((r) => r.data),
   sendChecklist: (body) => api.post(`${BASE}/send-checklist`, body, { timeout: 60000 }).then((r) => r.data),
+  checklistPdf: (service) => api.get(`${BASE}/checklist-pdf`, { params: { service }, responseType: 'blob', timeout: 60000 }).then((r) => r.data),
   pause: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/pause`).then((r) => r.data),
   resume: (id) => api.post(`${BASE}/chats/${encodeURIComponent(id)}/resume`).then((r) => r.data),
   simulate: (body) => api.post(`${BASE}/simulate`, body, { timeout: 60000 }).then((r) => r.data),
@@ -507,6 +509,19 @@ export default function EngageXChatPilot() {
     return { ...prev, details: list };
   });
 
+  const downloadChecklist = async (sv) => {
+    try {
+      const url = URL.createObjectURL(await cp.checklistPdf(sv.id));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${(sv.checklist_name || sv.name).replace(/[^A-Za-z0-9 .-]+/g, ' ').replace(/\s+/g, ' ').trim()} - Document Checklist.pdf`;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch {
+      toast.error('The PDF could not be made. Save your changes first if you have just added this service.');
+    }
+  };
+
   if (error) return <div className="space-y-5"><PageBanner icon={Bot} eyebrow="EngageX · ChatPilot" title="ChatPilot" subtitle="Automatic WhatsApp replies" /><GuidanceNote tone="warning">{error} <button type="button" className="font-semibold underline" onClick={load}>Retry</button></GuidanceNote></div>;
   if (!s) return <LoadingState label="Loading ChatPilot…" />;
 
@@ -539,7 +554,7 @@ export default function EngageXChatPilot() {
       {!canManage ? <GuidanceNote>Only an Admin can change ChatPilot. You can look at the settings, try the flow and manage chats.</GuidanceNote> : null}
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+        <TabsList className="flex h-auto flex-wrap justify-start gap-1 cp-tabs">
           <TabsTrigger value="setup"><Smartphone className="mr-1.5 h-4 w-4" />Setup</TabsTrigger>
           <TabsTrigger value="messages"><MessageSquareText className="mr-1.5 h-4 w-4" />Messages</TabsTrigger>
           <TabsTrigger value="services"><ListChecks className="mr-1.5 h-4 w-4" />Services &amp; checklists</TabsTrigger>
@@ -547,6 +562,7 @@ export default function EngageXChatPilot() {
           <TabsTrigger value="learning"><Brain className="mr-1.5 h-4 w-4" />Learning</TabsTrigger>
           <TabsTrigger value="try"><Sparkles className="mr-1.5 h-4 w-4" />Try it</TabsTrigger>
           <TabsTrigger value="chats"><Inbox className="mr-1.5 h-4 w-4" />Chats</TabsTrigger>
+          <TabsTrigger value="workbox"><Briefcase className="mr-1.5 h-4 w-4" />WorkBox</TabsTrigger>
         </TabsList>
 
         {/* ── Setup ── */}
@@ -702,7 +718,7 @@ export default function EngageXChatPilot() {
         {/* ── Services ── */}
         <TabsContent value="services" className="mt-4">
           <ExCard icon={ListChecks} title="Services, fees and document checklists" color={BRAND.email}
-            description="The list people choose from, in this order (use the arrows to move a service). The checklist is sent as written here. A fee above zero lets ChatPilot make the quotation itself (GST is added if your company is registered). #checklist on its own shows the list."
+            description="The list people choose from, in this order (use the arrows to move a service). The checklist is sent as a message with a PDF. A fee above zero lets ChatPilot make the quotation itself (GST is added if your company is registered). #checklist on its own shows the list."
             actions={canManage ? <>
               <Button size="sm" variant="outline" onClick={() => set({ services: data.defaults.services })}><RotateCcw className="mr-1.5 h-3.5 w-3.5" />Restore standard list</Button>
               <Button size="sm" onClick={() => set({ services: [...s.services, { id: `s${Date.now()}`, name: 'New service', enabled: true, price: 0, keywords: [], checklist: [], shortcut: '' }] })}><Plus className="mr-1.5 h-3.5 w-3.5" />Add service</Button>
@@ -715,6 +731,7 @@ export default function EngageXChatPilot() {
                     <Switch checked={sv.enabled} onCheckedChange={(v) => setService(i, { enabled: v })} disabled={!canManage} onClick={(e) => e.stopPropagation()} />
                     <span className="min-w-0 flex-1 truncate text-sm font-semibold">{sv.name}</span>
                     {sv.shortcut ? <span className="hidden rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-700 sm:inline dark:bg-indigo-500/15 dark:text-indigo-200">{sv.shortcut}</span> : null}
+                    {sv.checklist_id ? <span className="hidden bg-blue-50 px-1.5 py-0.5 text-[11px] font-semibold text-blue-700 md:inline">LeadSense checklist · PDF</span> : null}
                     <span className="text-xs text-slate-500">{sv.checklist.length} documents</span>
                     {canManage ? (
                       <span className="flex gap-0.5" onClick={(e) => { e.preventDefault(); e.stopPropagation(); }} role="presentation">
@@ -733,7 +750,16 @@ export default function EngageXChatPilot() {
                       <div className="flex items-center gap-2"><Hash className="h-4 w-4 text-slate-400" /><Input value={(sv.shortcut || '').replace(/^#/, '')} onChange={(e) => setService(i, { shortcut: e.target.value ? `#${e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase()}` : '' })} disabled={!canManage} placeholder="gst" /></div>
                     </Field>
                     <div className="flex items-end justify-end md:col-span-2">{canManage ? <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => set({ services: s.services.filter((_, j) => j !== i) })}><Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove service</Button> : null}</div>
-                    <div className="md:col-span-2"><Field label="Documents checklist" hint="One document per line."><Textarea rows={6} value={sv.checklist.join('\n')} onChange={(e) => setService(i, { checklist: e.target.value.split('\n') })} onBlur={(e) => setService(i, { checklist: linesToList(e.target.value) })} disabled={!canManage} className="text-sm" /></Field></div>
+                    {sv.checklist_id ? (
+                      <div className="border border-blue-200 bg-blue-50/60 p-3 md:col-span-2 dark:border-slate-700 dark:bg-slate-900/40">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm font-semibold">Uses the LeadSense checklist “{sv.checklist_name}”. It is sent with a PDF.</p>
+                          <span className="flex gap-2"><Button size="sm" variant="outline" onClick={() => downloadChecklist(sv)}><FileText className="mr-1.5 h-3.5 w-3.5" />Download PDF</Button><Button size="sm" variant="outline" asChild><Link to="/document-checklist">Edit in LeadSense</Link></Button></span>
+                        </div>
+                        <ol className="mt-2 list-decimal columns-1 gap-8 pl-5 text-sm text-slate-700 md:columns-2 dark:text-slate-300">{sv.checklist.map((d) => <li key={d}>{d}</li>)}</ol>
+                      </div>
+                    ) : null}
+                    <div className={`md:col-span-2 ${sv.checklist_id ? 'hidden' : ''}`}><Field label="Documents checklist" hint="One document per line."><Textarea rows={6} value={sv.checklist.join('\n')} onChange={(e) => setService(i, { checklist: e.target.value.split('\n') })} onBlur={(e) => setService(i, { checklist: linesToList(e.target.value) })} disabled={!canManage} className="text-sm" /></Field></div>
                   </div>
                 </details>
               ))}
@@ -773,6 +799,7 @@ export default function EngageXChatPilot() {
         <TabsContent value="learning" className="mt-4"><LearningPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
         <TabsContent value="try" className="mt-4"><Simulator settings={s} /></TabsContent>
         <TabsContent value="chats" className="mt-4 space-y-5"><SendChecklistCard services={(s.services || []).filter((x) => x.enabled)} sessions={sessions.filter((x) => x.connected)} defaultSession={s.session_ids[0]} /><ChatsPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
+        <TabsContent value="workbox" className="mt-4"><WorkBox /></TabsContent>
       </Tabs>
 
       {canManage && dirty ? (

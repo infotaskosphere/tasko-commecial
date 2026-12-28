@@ -1939,7 +1939,7 @@ async def hub_conversation(
 async def hub_reply(body: HubReply, current_user: User = Depends(get_current_user)):
     if not await _has_hub_access(current_user):
         raise HTTPException(403, "No access")
-    from backend.whatsapp_integration import _bridge_post, resolve_sendable_session
+    from backend.whatsapp_integration import _bridge_post, _bridge_post_large, resolve_sendable_session
 
     # Only a number that belongs to the caller's company; never the bridge default.
     session_id = await resolve_sendable_session(current_user, body.session_id)
@@ -1951,9 +1951,11 @@ async def hub_reply(body: HubReply, current_user: User = Depends(get_current_use
         raise HTTPException(422, "Cannot send: @lid JID could not be resolved to a real phone number. Try again after receiving a message from this contact.")
 
     db = _db()
+    attachment = None
     try:        # ChatPilot shortcut: a reply that is only "#gst" goes out as that service's documents checklist
-        from backend.chatpilot import expand_shortcut
+        from backend.chatpilot import expand_shortcut, shortcut_pdf
 
+        attachment = await shortcut_pdf(body.message)
         expanded = await expand_shortcut(body.message)
         if expanded:
             body.message = expanded[:4096]
@@ -1992,6 +1994,18 @@ async def hub_reply(body: HubReply, current_user: User = Depends(get_current_use
         }},
         upsert=False,
     )
+    if attachment:
+        data, filename, caption = attachment
+        sent = await _bridge_post_large("/send-media-base64", {
+            "to": send_jid, "sessionId": session_id, "base64": base64.b64encode(data).decode(),
+            "mimeType": "application/pdf", "filename": filename, "caption": caption})
+        if not sent.get("success"):
+            raise HTTPException(502, "The message was sent, but the checklist PDF could not be. Try again in a minute.")
+        await db["whatsapp_hub_messages"].insert_one({
+            "jid": body.jid, "message_id": sent.get("messageId", ""), "session_id": session_id, "session_label": session_id,
+            "direction": "out", "from": session_id, "to": phone, "is_group": body.jid.endswith("@g.us"), "body": caption,
+            "media_url": None, "media_type": "document", "filename": filename, "file_size": len(data), "timestamp": ts,
+            "read": True, "assigned_to": None})
     return {"ok": True, "messageId": result.get("messageId")}
 
 

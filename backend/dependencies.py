@@ -895,7 +895,11 @@ async def get_current_user(credentials=Depends(security)) -> User:
     # to its user, then validated exactly like a JWT user below. Only the
     # agent's own endpoints accept it (device_token_guard middleware).
     device_owner_id = None
-    if token.startswith("tsa_"):
+    from backend.internal_actor import acting_user
+
+    if acting_user():                      # the server's own call for this person (internal_actor.py)
+        device_owner_id = acting_user()
+    elif token.startswith("tsa_"):
         from backend.desktop_agent_pairing import device_user_id
 
         device_owner_id = await device_user_id(token)

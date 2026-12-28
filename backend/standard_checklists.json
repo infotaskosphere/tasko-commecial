@@ -1,0 +1,751 @@
+[
+ {
+  "id": "company-formation",
+  "name": "Private Limited Company, LLP & Section 8 formation",
+  "short": "Company / LLP / Section 8",
+  "category": "Registrations",
+  "sections": [
+   {
+    "title": "Details of the company (WOS, company under incorporation)",
+    "items": [
+     {
+      "text": "Authorised capital"
+     },
+     {
+      "text": "Paid-up capital"
+     },
+     {
+      "text": "Per share value (share price)"
+     },
+     {
+      "text": "Number of shareholders"
+     },
+     {
+      "text": "Registered office address"
+     },
+     {
+      "text": "Email ID of the company"
+     },
+     {
+      "text": "Mobile number of the company"
+     },
+     {
+      "text": "Copy of utility bill for the place of business",
+      "note": "Not older than 2 months"
+     }
+    ]
+   },
+   {
+    "title": "Documents required for each Director & Shareholder",
+    "items": [
+     {
+      "text": "Proof of identity",
+      "note": "Self-attested driving licence, voter ID or passport"
+     },
+     {
+      "text": "Proof of residential address",
+      "note": "Bank statement not older than 2 months"
+     },
+     {
+      "text": "PAN & Aadhaar"
+     },
+     {
+      "text": "Passport-size photo"
+     },
+     {
+      "text": "Email ID"
+     },
+     {
+      "text": "Phone number"
+     },
+     {
+      "text": "Educational qualification"
+     },
+     {
+      "text": "Occupation"
+     },
+     {
+      "text": "Duration of stay at present address"
+     }
+    ]
+   },
+   {
+    "title": "Other details of the company",
+    "items": [
+     {
+      "text": "Suggested names for the company",
+      "note": "2 names, in priority order"
+     },
+     {
+      "text": "Address (place of business)"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "trademark",
+  "name": "Trademark registration",
+  "short": "Trademark",
+  "category": "Licences & IP",
+  "sections": [
+   {
+    "title": "",
+    "items": [
+     {
+      "text": "Aadhaar card of partners / directors"
+     },
+     {
+      "text": "PAN card of firm / company / directors"
+     },
+     {
+      "text": "Email"
+     },
+     {
+      "text": "Mobile"
+     },
+     {
+      "text": "Logo",
+      "optional": true,
+      "note": "If any"
+     },
+     {
+      "text": "Date of commencement of business"
+     },
+     {
+      "text": "A few bills from the date of commencement",
+      "optional": true,
+      "note": "If any"
+     },
+     {
+      "text": "Office address"
+     },
+     {
+      "text": "Passport-size photo"
+     },
+     {
+      "text": "MSME certificate",
+      "note": "In case of partnership, private limited company or LLP"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "gst-registration",
+  "name": "GST registration",
+  "short": "GST registration",
+  "category": "Tax",
+  "sections": [
+   {
+    "title": "",
+    "items": [
+     {
+      "text": "Photograph of the applicant"
+     },
+     {
+      "text": "Photograph of the office premises",
+      "note": "Entrance, staff sitting, boss cabin"
+     },
+     {
+      "text": "ID proof",
+      "pick": "Any two",
+      "options": [
+       "PAN card (compulsory)",
+       "Aadhaar card",
+       "Election card",
+       "Passport"
+      ]
+     },
+     {
+      "text": "Constitution document",
+      "options": [
+       "Proprietor: Shop Act registration / intimation",
+       "Partnership firm: partnership deed (certificate of incorporation in case of LLP)",
+       "Company (Private Ltd / OPC / Public company): certificate of incorporation"
+      ]
+     },
+     {
+      "text": "Proof of principal place of business",
+      "options": [
+       "Owned: property tax paid receipt, light bill, sale deed or Index II (any one)",
+       "Rented: rent agreement (notarised) and light bill"
+      ]
+     },
+     {
+      "text": "Bank account of the business",
+      "pick": "Any one",
+      "options": [
+       "Cancelled cheque",
+       "Copy of bank statement",
+       "First page of passbook"
+      ]
+     },
+     {
+      "text": "Address proof of residence",
+      "pick": "Any one",
+      "options": [
+       "Light bill",
+       "Telephone bill",
+       "Property tax paid receipt"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "rof",
+  "name": "Register of Firms (ROF), partnership firm",
+  "short": "Register of Firms (ROF)",
+  "category": "Registrations",
+  "sections": [
+   {
+    "title": "",
+    "items": [
+     {
+      "text": "Partnership deed",
+      "note": "Notarised original, setting out the terms and conditions of the partnership"
+     },
+     {
+      "text": "Identification and address proof",
+      "options": [
+       "Partners: PAN cards, Aadhaar cards and passport-size photos of all partners",
+       "Firm: PAN card of the partnership firm",
+       "Address proof: utility bill (electricity, water etc.), rent agreement if the premises are rented, or any other document proving the firm’s business address"
+      ]
+     },
+     {
+      "text": "Cancelled cheque of the partnership firm"
+     },
+     {
+      "text": "If the premises are rented",
+      "optional": true,
+      "note": "A notarised rent agreement and a No Objection Certificate (NOC) from the owner may be required"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "udyam",
+  "name": "Udyam (MSME) registration",
+  "short": "Udyam registration",
+  "category": "Registrations",
+  "sections": [
+   {
+    "title": "",
+    "items": [
+     {
+      "text": "Copy of the Aadhaar card",
+      "note": "Individual / Proprietor / Partners / Directors, duly linked with an active mobile number"
+     },
+     {
+      "text": "Copy of the PAN card",
+      "note": "Individual / Proprietor / Partners / Directors (linked with Aadhaar)"
+     },
+     {
+      "text": "MSME certification",
+      "note": "If already registered"
+     },
+     {
+      "text": "PAN card",
+      "note": "Of the company"
+     },
+     {
+      "text": "GST number",
+      "note": "Of the company"
+     },
+     {
+      "text": "Contact information of the company",
+      "note": "Phone number, email ID etc."
+     },
+     {
+      "text": "Details of the bank account",
+      "note": "Of the company or the individual; either savings or current account"
+     },
+     {
+      "text": "ITR statements",
+      "note": "Including losses and profits"
+     },
+     {
+      "text": "Information on the units of the company",
+      "note": "Whether the company registration and the name of its units are the same or different. If different, details to be included"
+     },
+     {
+      "text": "Category of the individual",
+      "note": "SC, ST, OBC etc."
+     },
+     {
+      "text": "Specify the disability",
+      "optional": true,
+      "note": "If there is any"
+     },
+     {
+      "text": "Information on the desired status",
+      "note": "Manufacturing unit, service provider or both"
+     },
+     {
+      "text": "Information on employees",
+      "note": "Number, details on their gender etc."
+     },
+     {
+      "text": "Information on the willingness to participate",
+      "note": "In the GeM portal"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "startup-india",
+  "name": "Startup India registration (DPIIT recognition)",
+  "short": "Startup India (DPIIT)",
+  "category": "Registrations",
+  "sections": [
+   {
+    "title": "Business entity documents",
+    "items": [
+     {
+      "text": "Certificate of incorporation / registration",
+      "options": [
+       "Private Limited Company: certificate from the Ministry of Corporate Affairs (MCA)",
+       "LLP: certificate from MCA",
+       "Partnership firm: registration certificate from the Registrar of Firms"
+      ]
+     },
+     {
+      "text": "PAN card of the entity"
+     }
+    ]
+   },
+   {
+    "title": "Details of the authorised representative",
+    "items": [
+     {
+      "text": "PAN card and Aadhaar card of the Director / Partner / authorised person"
+     },
+     {
+      "text": "Contact number and email ID",
+      "note": "For OTP and communication"
+     }
+    ]
+   },
+   {
+    "title": "Business information",
+    "items": [
+     {
+      "text": "Brief write-up on the business idea / innovation",
+      "note": "The problem being solved, uniqueness, solution offered and market potential"
+     },
+     {
+      "text": "Proof of concept",
+      "optional": true,
+      "pick": "Any one",
+      "note": "If available, not mandatory",
+      "options": [
+       "Pitch deck / presentation",
+       "Website or app links",
+       "Patent / trademark details (if any)",
+       "Video or demo link",
+       "Product sample / MVP screenshots",
+       "Tech documentation / white paper"
+      ]
+     }
+    ]
+   },
+   {
+    "title": "Supporting documents",
+    "items": [
+     {
+      "text": "MOA and AOA",
+      "note": "For a company"
+     },
+     {
+      "text": "Partnership deed",
+      "note": "For a partnership firm"
+     },
+     {
+      "text": "LLP agreement",
+      "note": "For an LLP"
+     }
+    ]
+   },
+   {
+    "title": "Additional (optional but recommended)",
+    "items": [
+     {
+      "text": "Startup pitch deck or business plan",
+      "optional": true
+     },
+     {
+      "text": "Funding proof",
+      "optional": true,
+      "note": "If already raised"
+     },
+     {
+      "text": "Income tax return / financials",
+      "optional": true,
+      "note": "If applicable"
+     },
+     {
+      "text": "Letter of recommendation",
+      "optional": true,
+      "note": "From an incubator, industry association or angel investor / VC. Earlier mandatory, now mostly waived for online self-certification"
+     }
+    ]
+   },
+   {
+    "title": "Website / social media presence (optional but useful)",
+    "items": [
+     {
+      "text": "Company website or product page",
+      "optional": true
+     },
+     {
+      "text": "LinkedIn / Instagram / YouTube handles",
+      "optional": true,
+      "note": "If relevant"
+     }
+    ]
+   }
+  ],
+  "notes": [
+   "DPIIT recognition is issued within 2 to 7 working days after the application.",
+   "Once approved the startup gets the Startup India recognition certificate, tax exemptions (Sec 80-IAC, Sec 56 Angel Tax) and access to government tenders, funding and incubators."
+  ]
+ },
+ {
+  "id": "gem",
+  "name": "GeM registration (Private Limited company)",
+  "short": "GeM registration",
+  "category": "Registrations",
+  "sections": [
+   {
+    "title": "Company documents",
+    "items": [
+     {
+      "text": "Certificate of incorporation (COI)",
+      "note": "Issued by MCA"
+     },
+     {
+      "text": "PAN card of the company"
+     },
+     {
+      "text": "Memorandum & Articles of Association (MOA & AOA)"
+     },
+     {
+      "text": "Company GST registration certificate",
+      "optional": true,
+      "note": "Optional, but mandatory for sellers dealing in taxable goods / services"
+     }
+    ]
+   },
+   {
+    "title": "Authorised person’s documents",
+    "items": [
+     {
+      "text": "Aadhaar card of the authorised signatory"
+     },
+     {
+      "text": "PAN card of the authorised signatory"
+     },
+     {
+      "text": "Mobile number and email ID linked with Aadhaar",
+      "note": "For OTP verification"
+     }
+    ]
+   },
+   {
+    "title": "Bank details",
+    "items": [
+     {
+      "text": "Cancelled cheque or bank statement",
+      "pick": "Any one",
+      "options": [
+       "Cancelled cheque with the company’s name printed",
+       "Recent bank statement showing the company name and account number"
+      ]
+     }
+    ]
+   },
+   {
+    "title": "Tax & compliance",
+    "items": [
+     {
+      "text": "Income tax return (ITR) acknowledgement",
+      "optional": true,
+      "note": "Preferably last 1 to 2 years. Optional, but helps in verification"
+     },
+     {
+      "text": "MSME / Udyam certificate",
+      "optional": true,
+      "note": "If applicable. Helps in availing MSE benefits"
+     }
+    ]
+   },
+   {
+    "title": "Business details",
+    "items": [
+     {
+      "text": "Product / service catalogue with a clear description"
+     },
+     {
+      "text": "Price list",
+      "optional": true,
+      "note": "Optional, but advisable"
+     },
+     {
+      "text": "Past experience / work orders / invoices",
+      "optional": true,
+      "note": "If available. To qualify for bidding in certain categories"
+     }
+    ]
+   },
+   {
+    "title": "Digital Signature Certificate (DSC)",
+    "items": [
+     {
+      "text": "Class 3 DSC of the authorised signatory",
+      "optional": true,
+      "note": "Optional, but may be required for bidding"
+     }
+    ]
+   },
+   {
+    "title": "Company logo & product images",
+    "items": [
+     {
+      "text": "High-quality images for product listings",
+      "note": "JPEG / PNG, maximum 2 MB per image"
+     }
+    ]
+   },
+   {
+    "title": "Other registrations (if applicable)",
+    "items": [
+     {
+      "text": "ISO certificate",
+      "optional": true
+     },
+     {
+      "text": "FSSAI licence",
+      "optional": true,
+      "note": "For food-related sellers"
+     },
+     {
+      "text": "Trade licence / Shop & Establishment certificate",
+      "optional": true
+     },
+     {
+      "text": "Import-Export Code (IEC)",
+      "optional": true,
+      "note": "For import-export sellers"
+     }
+    ]
+   }
+  ],
+  "notes": [
+   "All documents should be in PDF / JPEG format and clear / properly scanned.",
+   "The mobile number and email must be unique and not used for another GeM account.",
+   "Registration is free, but only authorised personnel can represent the company."
+  ]
+ },
+ {
+  "id": "gift-city",
+  "name": "GIFT City (IFSC) unit set-up, documents with Form F",
+  "short": "GIFT City unit set-up",
+  "category": "Registrations",
+  "sections": [
+   {
+    "title": "Annexures to Form F (application to the Office of the Development Commissioner)",
+    "items": [
+     {
+      "text": "Provisional Letter of Allotment (PLOA)",
+      "note": "Issued after the office space agreement with the SEZ developer"
+     },
+     {
+      "text": "Detailed project report"
+     },
+     {
+      "text": "Entity ID documents"
+     },
+     {
+      "text": "Board resolution"
+     },
+     {
+      "text": "Certificate of incorporation"
+     },
+     {
+      "text": "Financial statements"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "12a-80g",
+  "name": "12A & 80G registration (NGO / Trust)",
+  "short": "12A & 80G registration",
+  "category": "Trust & NGO",
+  "sections": [
+   {
+    "title": "",
+    "items": [
+     {
+      "text": "Copy of the PAN card of the registered applicant NGO"
+     },
+     {
+      "text": "Certificate of incorporation of the NGO"
+     },
+     {
+      "text": "Trust deed (in case of a Trust) or MOA & AOA of the company",
+      "note": "MOA & AOA in case of a Society / Section 8 company"
+     },
+     {
+      "text": "Complete list of welfare activities"
+     },
+     {
+      "text": "Photos of welfare activities"
+     },
+     {
+      "text": "List of trustees, or directors in case of a Section 8 company"
+     },
+     {
+      "text": "Email ID and mobile numbers of the trustees"
+     },
+     {
+      "text": "Email ID and mobile number of the company"
+     },
+     {
+      "text": "Address proof of the business",
+      "note": "Light bill or rent agreement"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "trust-audit",
+  "name": "Audit of a trust",
+  "short": "Audit of a trust",
+  "category": "Trust & NGO",
+  "sections": [
+   {
+    "title": "",
+    "items": [
+     {
+      "text": "Bank statement for the financial year"
+     },
+     {
+      "text": "Trust deed"
+     },
+     {
+      "text": "KYC documents of the trustees"
+     },
+     {
+      "text": "12A certificate"
+     },
+     {
+      "text": "80G certificate"
+     },
+     {
+      "text": "PAN card"
+     },
+     {
+      "text": "Previous year audit report"
+     },
+     {
+      "text": "Income Tax portal login",
+      "note": "ID and password"
+     },
+     {
+      "text": "Digital signature of the trustee registered on the portal"
+     },
+     {
+      "text": "Statements of income and all accounts of expenditure"
+     },
+     {
+      "text": "Balance sheet of the trust"
+     },
+     {
+      "text": "All reports of payments and receipts"
+     },
+     {
+      "text": "Business reports along with proof of profit and loss"
+     },
+     {
+      "text": "List of the top 10 donors"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "drug-licence",
+  "name": "Drug licence",
+  "short": "Drug licence",
+  "category": "Licences & IP",
+  "sections": [
+   {
+    "title": "For both",
+    "items": [
+     {
+      "text": "Mobile number"
+     },
+     {
+      "text": "Email ID"
+     }
+    ]
+   },
+   {
+    "title": "In case of Distributorship",
+    "items": [
+     {
+      "text": "Aadhaar card"
+     },
+     {
+      "text": "PAN card"
+     },
+     {
+      "text": "Rent agreement"
+     },
+     {
+      "text": "Photo"
+     },
+     {
+      "text": "Photos of the place of business",
+      "note": "Minimum area 130 sq ft, minimum height 8.5 ft"
+     },
+     {
+      "text": "Experience certificate"
+     }
+    ]
+   },
+   {
+    "title": "In case of Pharmacy",
+    "items": [
+     {
+      "text": "Aadhaar card"
+     },
+     {
+      "text": "PAN card"
+     },
+     {
+      "text": "Rent agreement"
+     },
+     {
+      "text": "Photo"
+     },
+     {
+      "text": "Photos of the place of business",
+      "note": "Minimum area 130 sq ft, minimum height 8.5 ft"
+     },
+     {
+      "text": "Name of the person handling operations, with his / her degree"
+     }
+    ]
+   }
+  ]
+ }
+]

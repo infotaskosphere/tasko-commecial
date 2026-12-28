@@ -132,7 +132,8 @@ def test_greeting_menu_and_documents_checklist_creates_a_lead(env, fake):
 def test_direct_question_jumps_to_the_checklist(env, fake):
     setup()
     say("what documents are required for gst registration?")
-    assert "Documents needed for GST Registration" in fake.last and "PAN Card" in fake.last
+    assert "Documents needed for GST Registration" in fake.last and "PAN card (compulsory)" in fake.last    # the LeadSense list
+    assert fake.media == [(JID, "GST registration - Document Checklist.pdf")]
 
 
 def test_quotation_is_created_sent_as_pdf_and_moves_the_lead_to_proposal(env, fake):

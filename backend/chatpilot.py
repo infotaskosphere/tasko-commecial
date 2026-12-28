@@ -31,10 +31,13 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
+from backend import chatpilot_checklists as checklists
+from backend import checklist_pdf
 from backend.dependencies import db, get_current_user
+from backend.request_speed import aside
 from backend.models import User
 
 logger = logging.getLogger(__name__)
@@ -127,6 +130,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "blocked_numbers": [],
     "messages": DEFAULT_MESSAGES,
     "services": [],                   # filled from the Quotations checklists on first read
+    "leadsense_seen": None,           # LeadSense checklists already offered as services (chatpilot_checklists.py)
     "faqs": [],                       # {id, question, keywords[], answer}
 }
 
@@ -309,8 +313,11 @@ def clean_settings(raw: Optional[dict]) -> dict:
             "keywords": [str(k).strip()[:60] for k in (sv.get("keywords") or []) if str(k).strip()][:30],
             "checklist": [str(c).strip()[:200] for c in (sv.get("checklist") or []) if str(c).strip()][:40],
             "shortcut": _clean_shortcut(sv.get("shortcut") if "shortcut" in sv else DEFAULT_SHORTCUTS.get(name, ""), taken),
+            "checklist_id": str(sv.get("checklist_id") or "")[:60],
         })
-    s["services"] = services[:60]
+    s["services"] = services[:100]
+    seen_lists = raw.get("leadsense_seen")
+    s["leadsense_seen"] = [str(x)[:60] for x in seen_lists][-200:] if isinstance(seen_lists, list) else None
     faqs = []
     for f in raw.get("faqs") or []:
         q, a = str((f or {}).get("question") or "").strip()[:200], str((f or {}).get("answer") or "").strip()[:1500]
@@ -333,9 +340,20 @@ def _clean_shortcut(value: Any, taken: set) -> str:
     return v
 
 
-async def load_settings() -> dict:
+async def _with_leadsense(s: dict, *firms: Optional[str]) -> dict:
+    """The services with their LeadSense checklists. A failure leaves ChatPilot with the documents saved here."""
+    try:
+        from backend.tenant_runtime import authenticated_company_id
+
+        return checklists.apply(s, await checklists.firm_lists(*firms, authenticated_company_id()))
+    except Exception:
+        logger.warning("chatpilot: could not read the LeadSense checklists", exc_info=True)
+        return s
+
+
+async def load_settings(*firms: Optional[str]) -> dict:
     doc = await db[SETTINGS].find_one({"_key": "main"}, {"_id": 0}) or {}
-    return clean_settings(doc)
+    return await _with_leadsense(clean_settings(doc), *firms)
 
 
 def enabled_services(s: dict) -> List[dict]:
@@ -375,10 +393,39 @@ def find_shortcut(text: str, s: dict) -> Optional[dict]:
 
 
 def checklist_text(s: dict, chat: dict, svc: dict, footer: bool = True) -> str:
-    docs = svc.get("checklist") or []
     body = _say(s, {**chat, "service": svc["name"]}, "checklist_header") + "\n\n" + (
-        "\n".join(f"{i + 1}. {d}" for i, d in enumerate(docs)) or _say(s, chat, "checklist_empty"))
+        "\n".join(checklists.message_lines(svc)) or _say(s, chat, "checklist_empty"))
     return body + ("\n\n" + _say(s, chat, "checklist_footer") if footer else "")
+
+
+async def checklist_attachment(s: dict, svc: dict, client_name: str = "") -> Optional[tuple]:
+    """(PDF, file name) of a service's checklist, on the letterhead of the company chosen for quotations."""
+    sheet = checklists.sheet(svc)
+    if not checklist_pdf.count(sheet):
+        return None
+    from backend.tenant_runtime import authenticated_company_id
+
+    company_id = s.get("quotation_company_id") or authenticated_company_id()
+    company = (await db.companies.find_one({"id": company_id}, {"_id": 0}) if company_id else None) or {}
+    company.setdefault("name", s.get("firm_name") or "")
+    data = await aside(checklist_pdf.build, sheet, company, client_name)
+    return data, checklist_pdf.file_name(sheet)
+
+
+def _pdf_caption(filename: str) -> str:
+    return filename[:-4]
+
+
+async def send_checklist_pdf(s: dict, svc: dict, out: "Outbox", client_name: str = "") -> bool:
+    """The PDF after the checklist message. False when it could not be sent (the message has already gone)."""
+    try:
+        found = await checklist_attachment(s, svc, client_name)
+        if found:
+            await out.document(found[0], found[1], _pdf_caption(found[1]))
+        return True
+    except Exception:
+        logger.warning("chatpilot: could not send the checklist PDF", exc_info=True)
+        return False
 
 
 def find_faq(text: str, s: dict) -> Optional[dict]:
@@ -944,6 +991,7 @@ async def _ask_for(chat: dict, s: dict, out: Outbox, purpose: str) -> None:
         return
     if purpose == "checklist":
         await out.text(_with_options(s, chat, checklist_text(s, chat, svc, footer=not chat.get("known"))))
+        await send_checklist_pdf(s, svc, out, chat.get("name") or "")
         chat["step"], chat["purpose"], chat["direct"] = "idle", None, False
         chat["checklists"] = sorted(set((chat.get("checklists") or []) + [svc["name"]]))
         await _event(chat, "checklist_sent", service=svc["name"])
@@ -1412,9 +1460,10 @@ async def _handle(*, session_id: str, jid: str, message_id: str, text: str, send
                   media_type: Optional[str] = None) -> Optional[dict]:
     if not jid or jid.endswith("@g.us") or jid.endswith("@broadcast") or jid.endswith("@newsletter") or not str(text or "").strip():
         return None
-    s = await load_settings()
+    s = clean_settings(await db[SETTINGS].find_one({"_key": "main"}, {"_id": 0}) or {})
     if not s["enabled"] or session_id not in s["session_ids"]:
         return None
+    s = await _with_leadsense(s, await _number_firm(session_id))
     phone = jid.split("@")[0] if jid.endswith("@s.whatsapp.net") else (sender_phone or "")
     phone = "".join(ch for ch in str(phone) if ch.isdigit())
     if phone10(phone) and phone10(phone) in s["blocked_numbers"]:
@@ -1465,6 +1514,19 @@ async def _handle(*, session_id: str, jid: str, message_id: str, text: str, send
         chat.pop("_quoted", None)
         await db[CHATS].update_one({"id": chat_id}, {"$set": chat}, upsert=True)
     return {"chat": chat, "sent": out.sent}
+
+
+async def _number_firm(session_id: str) -> Optional[str]:
+    """The company of the person who connected this number: LeadSense checklists are saved under it."""
+    try:
+        raw = checklists._raw_db()
+        record = await raw["whatsapp_sessions"].find_one({"session_id": session_id}, {"_id": 0, "added_by": 1})
+        if not record or not record.get("added_by"):
+            return None
+        user = await raw["users"].find_one({"id": record["added_by"]}, {"_id": 0, "company_id": 1})
+        return (user or {}).get("company_id")
+    except Exception:
+        return None
 
 
 # ── the page's API ─────────────────────────────────────────────────────────
@@ -1522,10 +1584,12 @@ class SimBody(BaseModel):
 @router.get("/settings")
 async def get_settings(current_user: User = Depends(get_current_user)):
     _need_view(current_user)
-    s = await load_settings()
+    firm = getattr(current_user, "company_id", None)
+    s = await load_settings(firm)
     if not s["firm_name"]:
         s["firm_name"] = await _firm_name_default(current_user)
-    return {"settings": s, "defaults": {"messages": DEFAULT_MESSAGES, "services": default_services()},
+    standard = await _with_leadsense(clean_settings({}), firm)
+    return {"settings": s, "defaults": {"messages": DEFAULT_MESSAGES, "services": standard["services"]},
             "menu": [label for _, label in MENU_ITEMS], "can_manage": _can_manage(current_user)}
 
 
@@ -1544,7 +1608,7 @@ async def put_settings(body: SettingsBody, current_user: User = Depends(get_curr
         raise HTTPException(400, "The company chosen for quotations was not found. Pick it again.")
     await db[SETTINGS].update_one({"_key": "main"}, {"$set": {**s, "_key": "main", "updated_by": current_user.id, "updated_at": iso()}},
                                   upsert=True)
-    return {"settings": s}
+    return {"settings": await _with_leadsense(s, getattr(current_user, "company_id", None))}
 
 
 @router.get("/chats")
@@ -1580,6 +1644,30 @@ async def expand_shortcut(text: str) -> Optional[str]:
     return checklist_text(s, {}, svc, footer=False) if svc else None
 
 
+async def shortcut_pdf(text: str) -> Optional[tuple]:
+    """(PDF, file name, caption) to send after a shortcut sent from WhatsApp Hub."""
+    t = str(text or "").strip()
+    if not t.startswith("#") or " " in t:
+        return None
+    s = await load_settings()
+    svc = find_shortcut(t, s)
+    found = await checklist_attachment(s, svc) if svc else None
+    return (found[0], found[1], _pdf_caption(found[1])) if found else None
+
+
+@router.get("/checklist-pdf")
+async def view_checklist_pdf(service: str = Query(..., max_length=60), current_user: User = Depends(get_current_user)):
+    """The PDF exactly as ChatPilot would attach it."""
+    _need_view(current_user)
+    s = await load_settings(getattr(current_user, "company_id", None))
+    svc = next((x for x in s["services"] if x["id"] == service), None)
+    found = await checklist_attachment(s, svc) if svc else None
+    if not found:
+        raise HTTPException(404, "That service has no documents listed. Save your changes first if you have just added it.")
+    return Response(content=found[0], media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{found[1]}"'})
+
+
 class SendChecklistBody(BaseModel):
     session_id: str = Field(..., max_length=80)
     to: str = Field(..., max_length=40)
@@ -1593,7 +1681,7 @@ async def send_checklist(body: SendChecklistBody, current_user: User = Depends(g
     _need_view(current_user)
     from backend.whatsapp_integration import resolve_sendable_session
 
-    s = await load_settings()
+    s = await load_settings(getattr(current_user, "company_id", None))
     svc = next((x for x in s["services"] if x["name"] == body.service), None)
     if not svc:
         raise HTTPException(400, "Choose a service from the list.")
@@ -1616,6 +1704,8 @@ async def send_checklist(body: SendChecklistBody, current_user: User = Depends(g
         await out.text(text)
     except RuntimeError as exc:
         raise HTTPException(502, str(exc))
+    if not await send_checklist_pdf(s, svc, out):
+        raise HTTPException(502, "The message was sent, but the PDF could not be. Try again in a minute.")
     await db[EVENTS].insert_one({"id": uuid.uuid4().hex, "chat_id": f"{session_id}|{jid}", "kind": "checklist_sent", "at": iso(),
                                  "phone": digits, "service": svc["name"], "by": current_user.id})
     return {"ok": True, "to": digits, "service": svc["name"]}
@@ -1796,7 +1886,8 @@ async def resume_chat(chat_id: str, current_user: User = Depends(get_current_use
 async def simulate(body: SimBody, current_user: User = Depends(get_current_user)):
     """The page's "Try it": runs the same flow on the (unsaved) settings. Sends nothing, creates no lead or quotation."""
     _need_view(current_user)
-    s = clean_settings(body.settings) if body.settings is not None else await load_settings()
+    firm = getattr(current_user, "company_id", None)
+    s = await _with_leadsense(clean_settings(body.settings), firm) if body.settings is not None else await load_settings(firm)
     if not s["firm_name"]:
         s["firm_name"] = await _firm_name_default(current_user)
     chat_id = f"{SIM_PREFIX}{current_user.id}"

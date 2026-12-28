@@ -43,6 +43,7 @@ const { listPersistedSessions } = require("./session_dirs");
 const nameStore = require("./name_store");
 const { classify, contextOf } = require("./message_content");
 const { profilePicture } = require("./profile_picture");
+const selfChat = require("./self_chat");
 
 // Big pushes to the backend (chat history, groups, contact names) go through this queue, one at a time with a short
 // pause. When a number is linked WhatsApp sends its whole history in a dozen or more pieces at once; pushing all of
@@ -504,7 +505,11 @@ async function drainQ(q) {
     const { fn, resolve, reject } = q.items.shift();
     let attempt = 0;
     while (attempt < 4) {
-      try { resolve(await fn()); break; }
+      try {
+        const sent = await fn();
+        selfChat.rememberSent(sent?.key?.id);      // so our own messages are never read back as notes
+        resolve(sent); break;
+      }
       catch (err) {
         const s = err?.output?.statusCode || err?.status;
         if ((s === 429 || s === 408 || s === 503) && attempt < 3) {
@@ -575,6 +580,17 @@ function extractMediaType(msg) {
 function tsOf(msg) {
   const ts = msg.messageTimestamp;
   return ts ? (typeof ts === "object" ? ts.low : ts) : Math.floor(Date.now() / 1000);
+}
+
+// ── WorkBox: a note the owner of the number wrote to themselves ───────────────
+const SELF_NOTE_WAIT_MS = 600;      // lets a send of our own record its id before we look
+async function forwardSelfNote(sessionId, me, msg) {
+  const note = selfChat.readSelfNote(me, msg);
+  if (!note) return;
+  await sleep(SELF_NOTE_WAIT_MS);
+  if (selfChat.wasSentByBridge(note.message_id)) return;
+  await webhookPost(`${BACKEND_URL}/api/whatsapp/hub/webhook/self-message`, { session_id: sessionId, ...note },
+    "self-note", { noRetryOnTimeout: true });
 }
 
 // ── Hub: forward incoming message ────────────────────────────────────────────
@@ -1036,6 +1052,10 @@ async function startSession(sessionId, webhookOnConnect = true, pairingPhone = n
   });
 
   sock.ev.on("messages.upsert", async ({ messages: msgs, type }) => {
+    // "append" too: a note written while this server was restarting arrives that way.
+    if (type === "notify" || type === "append") {
+      for (const msg of msgs || []) forwardSelfNote(sessionId, sock.user, msg).catch(() => {});
+    }
     if (type !== "notify") return;
     const label = sessions[sessionId]?.displayName || sessionId;
     if (!historyCache[sessionId]) historyCache[sessionId] = { chats: [], messages: [], contacts: [] };
@@ -1377,5 +1397,5 @@ const _server = app.listen(PORT, async () => {
 
 // Test hook: lets wa-bridge/push_flow.test.js drive the push code without a WhatsApp connection.
 if (process.env.WA_BRIDGE_TEST === "1") {
-  module.exports = { server: _server, baileysReady, notifyHubIncoming, syncHubHistory, queueContactNameSync, cacheContactNames, addLidPairs, nameStoreFor, saveNameStoreNow, pushStoredNames, webhookPost, bulkQueue, _delivered, sessions, SESSIONS_DIR };
+  module.exports = { server: _server, baileysReady, forwardSelfNote, enqueueSend, notifyHubIncoming, syncHubHistory, queueContactNameSync, cacheContactNames, addLidPairs, nameStoreFor, saveNameStoreNow, pushStoredNames, webhookPost, bulkQueue, _delivered, sessions, SESSIONS_DIR };
 }
