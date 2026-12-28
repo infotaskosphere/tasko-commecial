@@ -229,6 +229,11 @@ export default function DocumentTab({ applicants }) {
     firm: ['Firm name', 'Principal place of business'], proprietor: ['Trade name of the business (optional)', 'Principal place of business'],
   }[type] || ['Name', 'Address'];
   const from = (k) => sourceOf(draft, k);
+  const typeTabs = (
+    <div role="group" aria-label="Applicant type" className="onx-tabs onx-tabs-compact">
+      {typeOptions.map((x) => <button key={x.id} type="button" aria-pressed={type === x.id} onClick={() => set({ applicant_type: x.id })}>{x.label}</button>)}
+    </div>
+  );
 
   // agent block
   const agents = config?.agents || [];
@@ -346,8 +351,14 @@ export default function DocumentTab({ applicants }) {
         )}>
 
         {step === 1 && (
-          <UploadStep look={look} draft={draft} client={person ? { id: person.id, name: person.company_name } : null}
-            onRead={() => readDocuments(key)} onByHand={() => setStep(2)} />
+          <div className="space-y-3">
+            <div className={`border px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 ${s.card}`}>
+              <span className={`text-[12px] font-bold ${s.text}`}>Applicant type</span>
+              {typeTabs}
+            </div>
+            <UploadStep look={look} draft={draft} client={person ? { id: person.id, name: person.company_name } : null}
+              onRead={() => readDocuments(key)} onByHand={() => setStep(2)} />
+          </div>
         )}
 
         {step === 2 && (
@@ -355,9 +366,7 @@ export default function DocumentTab({ applicants }) {
             <ReadNotes look={look} draft={draft} />
             {otherName}
             <Box s={s} title="Applicant">
-              <div role="group" aria-label="Applicant type" className="onx-tabs onx-tabs-compact">
-                {typeOptions.map((x) => <button key={x.id} type="button" aria-pressed={type === x.id} onClick={() => set({ applicant_type: x.id })}>{x.label}</button>)}
-              </div>
+              {typeTabs}
               <Field s={s} label={wording[0]} from={from('applicant_name')} hint={isProprietor ? 'Leave empty if the applicant is an individual with no trade name.' : undefined}>
                 <input className={s.input} value={form.applicant_name} onChange={(e) => set({ applicant_name: e.target.value })} />
               </Field>
