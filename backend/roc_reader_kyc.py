@@ -12,6 +12,7 @@ import logging
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
+from backend import ocr_backup
 from backend import pdf_text
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,9 @@ def _picture_sources(picture) -> List[List[Dict[str, Any]]]:
                 picture, flat, sources = turned, turned_flat, again
                 break
     sources[1] += _father_strips(flat, picture.convert("L"))
+    if not known(sources):                       # nothing on it says which card it is: ask the backup reader
+        spare = [{"text": line["text"]} for line in ocr_backup.read([picture])[0]]
+        sources += [spare] if spare else []
     return sources
 
 
@@ -189,7 +193,10 @@ def card_sources(name: str, raw: bytes) -> List[List[Dict[str, Any]]]:
             layer += [{"text": x.strip()} for x in text.splitlines() if x.strip()]
     for number in range(1, count + 1):
         picture = convert_from_bytes(raw, dpi=300, first_page=number, last_page=number, grayscale=True, thread_count=1)[0]
-        ours += _ocr(picture)
+        found = _ocr(picture)
+        if ocr_backup.weak(" ".join(line["text"] for line in found)):
+            found += [{"text": line["text"]} for line in ocr_backup.read([picture])[0]]
+        ours += found
     return [x for x in (layer, ours) if x]
 
 

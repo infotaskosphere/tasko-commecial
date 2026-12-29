@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend import ocr_backup
 from backend import pdf_text
 from backend.roc_reader_learn import label_key
 
@@ -177,6 +178,17 @@ def _ocr_lines(image, number: int, evened: bool = True) -> List[Line]:
     return [Line(number, words) for words in lines.values()]
 
 
+def _backed_up(image, number: int, lines: List[Line]) -> List[Line]:
+    """A page Tesseract made little or nothing of, read by the backup reader when that makes out more."""
+    ours = " ".join(x.text for x in lines)
+    if not ocr_backup.weak(ours):
+        return lines
+    spare = ocr_backup.read([image])[0]
+    if ocr_backup.words_in(ocr_backup.as_text(spare)) <= ocr_backup.words_in(ours):
+        return lines
+    return [Line(number, [Word(w[0], 80.0, tuple(w[1:])) for w in line["words"]]) for line in spare if line["words"]]
+
+
 def _text_lines(pdf_page, number: int, size: int = 0, words: Optional[List[dict]] = None) -> List[Line]:
     scale = size / max(pdf_page.width, pdf_page.height) if size else DPI / 72
     rows: List[List[dict]] = []
@@ -267,7 +279,8 @@ def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None,
                     turned = _orientation(image)
                     if turned:
                         image = image.rotate(-turned, expand=True)
-                    pages.append(Page(number, _ocr_lines(image, number), scanned=True, turned=turned, size=size))
+                    pages.append(Page(number, _backed_up(image, number, _ocr_lines(image, number)), scanned=True,
+                                      turned=turned, size=size))
                 except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     logger.warning("roc reader: page %s could not be read: %s", number, exc)
                     pages.append(Page(number, [], scanned=True))

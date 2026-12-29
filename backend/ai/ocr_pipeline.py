@@ -8,6 +8,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from PIL import Image
 
 # Import helper modules
+from backend import ocr_backup
 from backend.ai.pdf_text_extractor import is_searchable_pdf, extract_searchable_pdf_text
 from backend.ai.page_splitter import split_pdf_pages, split_image_or_other
 from backend.ai.image_preprocessor import preprocess_image_for_ocr
@@ -93,7 +94,7 @@ class TesseractEngine(BaseOCREngine):
         try:
             import pytesseract
             img = Image.open(io.BytesIO(img_bytes))
-            text = pytesseract.image_to_string(img)
+            text = ocr_backup.one(img, pytesseract.image_to_string(img))
             # Estimate confidence based on orientation/data
             return text or "", 0.78
         except Exception as e:

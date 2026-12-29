@@ -10,6 +10,7 @@ import io
 import re
 from typing import Any, Dict, List, Optional
 
+from backend import ocr_backup
 from backend import cert_readers
 from backend import roc_reader_kyc as cards
 
@@ -204,7 +205,7 @@ def _tm_form(text: str) -> Dict[str, str]:
 
     out: Dict[str, str] = {}
     out["mark"] = row(r"(?:Word )?Mark|Trade ?Mark")
-    classes = re.search(start + r"Class(?:es)?\s*[:;]\s*(\d{1,2}(?:\s*,\s*\d{1,2})*)", body)
+    classes = re.search(start + r"Class(?:es)?\s*[:;=\-–—]?\s*(\d{1,2}(?:\s*,\s*\d{1,2})*)\b", body)
     if classes:
         out["class_no"] = ", ".join(n for n in re.findall(r"\d+", classes[1]) if 1 <= int(n) <= 45)
     since = re.search(r"(?i)(?:\bused\b[^.\d]{0,60}?\bsince|User(?: Detail)?\s*[:;]|date of (?:first )?use\s*[:;]?)\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})", body)
@@ -317,6 +318,28 @@ def text_of(name: str, raw: bytes):
     return (whole + "\n" + seen).strip(), sources
 
 
+def _second_reading(name: str, raw: bytes) -> str:
+    """A photo, or a PDF that is only pictures, read by the backup reader; "" for any other file."""
+    if not ocr_backup.available():
+        return ""
+    pictures: List[Any] = [raw]
+    if name.lower().endswith(".pdf"):
+        import pdfplumber
+        from pdf2image import convert_from_bytes
+        try:
+            with pdfplumber.open(io.BytesIO(raw)) as pdf:
+                if _has_text_layer(pdf.pages[:MAX_PAGES]):
+                    return ""
+            pictures = convert_from_bytes(raw, dpi=200, first_page=1, last_page=MAX_PAGES, thread_count=1)
+        except Exception:                      # the first reading must still stand
+            return ""
+    return "\n".join(ocr_backup.as_text(lines) for lines in ocr_backup.read(pictures)).strip()
+
+
+def _has_text_layer(sheets) -> bool:
+    return any(not ocr_backup.weak(sheet.extract_text() or "") for sheet in sheets)
+
+
 # ── putting the files together ───────────────────────────────────────────────
 
 _PREFER = {
@@ -387,6 +410,14 @@ def read_all(files: List[tuple], say=lambda text: None) -> Dict[str, Any]:
         try:
             text, sources = text_of(name, raw)
             one = read_one(name, text, raw, sources)
+            # A shadowed or tilted photo can be half read and still sound sure, so a picture is read twice and the
+            # reading that gives more details is kept. On a level tie the second one, except for a PAN or Aadhaar
+            # card, which the first reads block by block.
+            if again := _second_reading(name, raw):
+                second = read_one(name, again, raw)
+                card = one["kind"] in ("pan", "aadhaar") and bool(one["values"])
+                if second["values"] and len(second["values"]) >= len(one["values"]) + card:
+                    one, text = second, again
         except Exception as exc:                      # one bad file must not lose the others
             notes.append({"file": name, "kind": "", "note": f"Could not be opened ({type(exc).__name__}). Is it password-protected or damaged?"})
             continue

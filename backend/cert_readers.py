@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from io import BytesIO
 
+from backend import ocr_backup
 from backend import pdf_text
 
 
@@ -408,6 +409,8 @@ def _pdf_page_texts(pdf_bytes: bytes, max_pages: int = 0) -> list:
                                           capture_output=True, text=True, timeout=120).stdout or "")
             except Exception:
                 out.append("")
+        drawn = sorted(os.path.join(tmp, f) for f in os.listdir(tmp) if f.startswith("p") and f.endswith(".png"))
+        out = ocr_backup.improve(drawn, out)
     return out if any(t.strip() for t in out) else pages
 
 

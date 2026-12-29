@@ -94,6 +94,8 @@ et-xmlfile==2.0.0
     # via openpyxl
 fastapi==0.141.1
     # via -r requirements.txt
+flatbuffers==26.12.11
+    # via onnxruntime
 fonttools==4.68.0
     # via fpdf2
 fpdf2==2.8.8
@@ -204,10 +206,14 @@ multidict==6.9.1
 numpy==2.3.3
     # via
     #   -r requirements.txt
+    #   onnxruntime
     #   opencv-python-headless
     #   pandas
+    #   shapely
 oauthlib==4.0.0
     # via requests-oauthlib
+onnxruntime==1.32.0
+    # via -r requirements.txt
 openai==1.30.1
     # via -r requirements.txt
 opencv-python-headless==5.0.0.93
@@ -220,6 +226,7 @@ outcome==1.3.0.post0
     #   trio-websocket
 packaging==26.3
     # via
+    #   onnxruntime
     #   pikepdf
     #   pytesseract
 pandas==2.3.3
@@ -263,6 +270,7 @@ protobuf==5.29.6
     #   google-generativeai
     #   googleapis-common-protos
     #   grpcio-status
+    #   onnxruntime
     #   proto-plus
 pyasn1==0.6.5
     # via
@@ -270,6 +278,8 @@ pyasn1==0.6.5
     #   rsa
 pyasn1-modules==0.4.2
     # via google-auth
+pyclipper==1.4.0
+    # via -r requirements.txt
 pycparser==3.12
     # via cffi
 pydantic==2.13.5
@@ -328,6 +338,8 @@ pytz==2024.1
     #   -r requirements.txt
     #   apscheduler
     #   pandas
+pyyaml==6.0.5
+    # via -r requirements.txt
 pyzk==0.9
     # via -r requirements.txt
 rarfile==4.2
@@ -363,10 +375,13 @@ selenium==4.20.0
     # via -r requirements.txt
 sendgrid==6.11.0
     # via -r requirements.txt
+shapely==2.2.0
+    # via -r requirements.txt
 shellingham==1.5.4
     # via typer
 six==1.17.0
     # via
+    #   -r requirements.txt
     #   apscheduler
     #   python-dateutil
 sniffio==1.3.1

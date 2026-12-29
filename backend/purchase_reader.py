@@ -43,6 +43,7 @@ from bisect import bisect_left, bisect_right
 from datetime import date, datetime
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
+from backend import ocr_backup
 from backend import pdf_text
 from backend.request_speed import aside
 
@@ -1328,7 +1329,7 @@ def _tesseract_page(jpeg: bytes) -> str:
         try:
             res = subprocess.run(["tesseract", p, "stdout", "--psm", "6", "-l", "eng"],
                                  capture_output=True, text=True, timeout=45)
-            return res.stdout or ""
+            return ocr_backup.one(p, res.stdout or "")
         except Exception as e:  # pragma: no cover
             logger.warning("tesseract failed: %s", e)
             return ""

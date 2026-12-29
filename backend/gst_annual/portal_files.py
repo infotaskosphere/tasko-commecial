@@ -25,6 +25,7 @@ import tempfile
 import zipfile
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from backend import ocr_backup
 from backend import pdf_text
 
 log = logging.getLogger(__name__)
@@ -409,7 +410,7 @@ class PdfText:
             from pdf2image import convert_from_bytes
 
             images = convert_from_bytes(content, dpi=300, first_page=1, last_page=12)
-            self.text = "\n".join(pytesseract.image_to_string(img) for img in images)
+            self.text = "\n".join(ocr_backup.improve(images, [pytesseract.image_to_string(img) for img in images]))
             self.ocr = True
         except Exception as exc:
             self.error = f"This PDF is a scanned image and could not be read ({type(exc).__name__})."

@@ -32,6 +32,7 @@ from docx import Document as DocxDocument
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
+from backend import ocr_backup
 from backend.docx_layout import a4
 from backend.live_collection import LiveCollection
 from backend.dependencies import db, check_module_permission, get_current_user
@@ -308,6 +309,7 @@ def _ocr_pdf_text(raw: bytes) -> Tuple[str, int]:
                     timeout=OCR_PAGE_TIMEOUT,
                     config="--psm 6",
                 )
+                text = ocr_backup.one(image, text)
                 if text.strip():
                     parts.append(f"[OCR PAGE {index}]\n{text.strip()}")
             except Exception as exc:
@@ -550,6 +552,7 @@ def _extract_image_text(filename, raw):
                 timeout=OCR_PAGE_TIMEOUT,
                 config="--psm 6",
             )
+            text = ocr_backup.one(image, text)
         finally:
             image.close()
         return text.strip(), 0

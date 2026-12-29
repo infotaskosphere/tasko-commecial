@@ -3,7 +3,7 @@
 // The Affidavit (one per class) and General Power of Attorney are in the firm's own wording, shown on pages that can be
 // edited like Word, then downloaded as Word or PDF. Nothing is highlighted.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ClipboardCheck, Download, FileText, Loader2, Pencil, Plus, Printer, Trash2, Upload, UserPlus } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ClipboardCheck, Download, FileText, Loader2, Pencil, Plus, Printer, Trash2, Upload, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
@@ -59,6 +59,9 @@ function fontsInPages(pages, baseFont) {
 }
 
 const plain = (html) => String(html || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ');
+
+/** What a draft holds that Close would clear. */
+const asTyped = (d) => JSON.stringify([d.form, d.edited]);
 
 /** What the client's own record says about an applicant. */
 function fromClient(c) {
@@ -129,6 +132,7 @@ export default function DocumentTab({ applicants }) {
   const [agentDraft, setAgentDraft] = useState({ name: '', residence: '', office: '' });
   const [otherCode, setOtherCode] = useState(false);
   const [switching, setSwitching] = useState(null);       // the client picked while this one's documents are here
+  const [closing, setClosing] = useState(false);          // asking before closing papers that were never saved
   const readDocuments = useReading(draft);
 
   const loadConfig = useCallback(async () => {
@@ -177,7 +181,7 @@ export default function DocumentTab({ applicants }) {
   const person = people.find((c) => c.id === key);
   const types = people.some((p) => p.category === 'other') ? [...TYPES, ['other', 'Other']] : TYPES;
 
-  const settle = () => { setSwitching(null); setOtherCode(false); setEditAgent(false); };
+  const settle = () => { setSwitching(null); setClosing(false); setOtherCode(false); setEditAgent(false); };
   /** Show this client's own draft (or a new one), leaving the one on screen as it is. */
   const open = (id, record) => {
     write((st) => {
@@ -218,6 +222,18 @@ export default function DocumentTab({ applicants }) {
   };
   const choose = (id) => { const c = people.find((p) => p.id === id); if (c) chooseClient(c.client); };
   const newApplicant = () => open('');
+  /** The documents are done: put this applicant's working copy away and start at the first step again. */
+  const close = () => {
+    const name = person?.company_name || form.applicant_name.trim();
+    write((st) => {
+      delete st.drafts[key];
+      // a blank one made here, so it has today's dates and the agent; unfinished work for a new applicant stays
+      if (untouched(st.drafts[''])) st.drafts[''] = newDraft(startForm(st));
+      st.current = '';
+    });
+    settle();
+    toast.success(name ? `Closed ${name}.` : 'Closed.');
+  };
 
   const type = form.applicant_type === 'individual' ? 'proprietor' : form.applicant_type;      // older drafts said "individual"
   const typeOptions = config?.applicant_types?.length ? config.applicant_types : TYPES.map(([id, label]) => ({ id, label }));
@@ -254,6 +270,9 @@ export default function DocumentTab({ applicants }) {
   // the names, for Activity Tracker → Documents
   const titled = (pages) => pages.map((p) => ({ ...p, title: docs.find((d) => d.key === p.key)?.title || p.key }));
 
+  // what was last downloaded or printed, so Close asks first only when something would be lost
+  const markSaved = () => { update(uid, (d) => ({ saved: asTyped(d) })); setClosing(false); };
+
   // download: PDF and Word hold every page in one file; "all" is each document as its own Word and PDF, in one ZIP
   const exportAs = async (format) => {
     const pages = editorRef.current?.getPages() || [];
@@ -269,6 +288,7 @@ export default function DocumentTab({ applicants }) {
       const { data, headers } = await api.post(`${BASE}/download`, { pages: titled(pages), options, mark: form.mark }, { params: { format }, responseType: 'blob', timeout: 120000, _silent: true });
       const mark = String(form.mark || '').replace(/[^A-Za-z0-9 ._-]+/g, '').trim() || 'Documents';
       downloadBlob(data, filenameFromDisposition(headers?.['content-disposition'], `TM Documents - ${mark}.${format}`));
+      markSaved();
       toast.success({ pdf: 'PDF downloaded.', docx: 'Word file downloaded.', zip: 'All documents downloaded.' }[format]);
       if (format !== 'docx') {
         const swapped = fontsInPages(pages, options.base_font);
@@ -282,6 +302,7 @@ export default function DocumentTab({ applicants }) {
     if (!pages.length) { toast.error('Fill in the details first.'); return; }
     api.post('/document-log/printed', { module: 'Trademark Sphere', company: form.mark || '', documents: titled(pages).map((p) => p.title) }, { _silent: true }).catch(() => {});
     editorRef.current.print(`TM Documents - ${String(form.mark || '').replace(/[^A-Za-z0-9 ._-]+/g, '').trim() || 'Documents'}`);
+    markSaved();
   };
 
   const actions = (
@@ -495,6 +516,20 @@ export default function DocumentTab({ applicants }) {
                   </div>
                 )}
               </div>
+            </div>
+            {closing && (
+              <div role="alertdialog" aria-label="Close without saving" className="flex flex-wrap items-center gap-2 border border-amber-400 bg-amber-50 text-amber-900 px-2.5 py-2 text-[12px]">
+                <span className="flex-1 min-w-[220px]">These documents have not been downloaded or printed{draft.saved ? ' since the last change' : ''}. Close anyway? What is typed here will be cleared.</span>
+                <button type="button" className="h-8 px-3 font-semibold text-white" style={{ background: NAVY }} onClick={close}>Close anyway</button>
+                <button type="button" className="h-8 px-2 underline" onClick={() => setClosing(false)}>Keep working</button>
+              </div>
+            )}
+            <div className={`flex justify-between gap-2 border p-2 ${s.card}`}>
+              <button type="button" className={s.btn} onClick={() => setStep(2)}>Back</button>
+              <button type="button" className={`${s.primary} !h-9`} style={{ background: '#15803d' }} disabled={!!busy}
+                onClick={() => (draft.saved === asTyped(draft) ? close() : setClosing(true))} title="Finished with these documents: close this applicant">
+                <CheckCircle2 className="w-3.5 h-3.5" />Close
+              </button>
             </div>
           </div>
         )}

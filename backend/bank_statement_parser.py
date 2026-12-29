@@ -22,6 +22,7 @@ import re
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
+from backend import ocr_backup
 from backend import pdf_text
 
 # ── Header recognition ──────────────────────────────────────────────────────
@@ -768,6 +769,7 @@ def parse_scanned_ocr(contents: bytes, password: Optional[str] = None, max_pages
                 img = os.path.join(td, "p.png")
                 page.to_image(resolution=300).original.save(img)
                 out = subprocess.run(["tesseract", img, "-", "--psm", "6"], capture_output=True, text=True, timeout=180).stdout
+                out = ocr_backup.one(img, out)
             cur = None
             for line in out.splitlines():
                 m = _OCR_ROW.match(line)

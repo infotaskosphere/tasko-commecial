@@ -41,6 +41,11 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
+# The backup reader (backend/ocr_backup.py). Without --no-deps it would add opencv-python beside the headless build.
+# Starting it once here fails the build, not a client's upload, if it cannot run.
+RUN pip install --no-deps rapidocr-onnxruntime==1.4.4 \
+ && python -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR()"
+
 # Chromium for the IP India eFiling sign-in, plus the system libraries it needs.
 RUN playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
