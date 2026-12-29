@@ -1673,6 +1673,8 @@ def _extract_text_from_upload(filename: str, raw: bytes) -> str:
                 xfa_text = _extract_xfa_pdf_text(raw)
                 if xfa_text:
                     return xfa_text
+            if not placeholder and len("".join(text.split())) < 80:          # a scan of the form
+                return "\n".join(pdf_text.with_scans(raw, text_parts)).strip()
             return text
         if name.endswith((".xlsx", ".xlsm", ".xls")):
             import openpyxl

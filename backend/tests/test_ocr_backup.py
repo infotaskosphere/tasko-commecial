@@ -52,6 +52,16 @@ def test_the_class_is_found_however_a_scan_reads_the_colon(printed):
     assert trademark_papers._tm_form(form).get("class_no") == "35"
 
 
+@pytest.mark.parametrize("line_read, pieces", [
+    ("Business12,Pune411001", ["Business", "12,", "Pune", "41", "1", "001"]),       # a number cut at each "1"
+    ("Business12,Pune411001", ["Business", "12,", "Pune", "41", "00"]),             # a digit lost in the pieces
+    ("Business 12,Pune 411001", ["Business", "1", "2,", "Pune", "411001"]),
+])
+def test_spaces_are_put_in_without_changing_or_cutting_a_number(line_read, pieces):
+    spans = [(piece, i / 10, i / 10 + 0.05) for i, piece in enumerate(pieces)]
+    assert " ".join(word for word, _, _ in ocr_backup._spaced(line_read, spans)) == "Business 12, Pune 411001"
+
+
 def test_without_the_engine_the_first_reading_stands(monkeypatch):
     monkeypatch.setattr(ocr_backup, "available", lambda: False)
     assert ocr_backup.one(b"not even a picture", "~~") == "~~"

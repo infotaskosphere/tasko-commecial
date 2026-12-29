@@ -497,6 +497,7 @@ export default function MISReport() {
       } else {
         toast.success(`${label}: ${data.row_count} rows parsed successfully`);
       }
+      if (data.scanned) toast.warning(`${label}: this file is a scan. Check every figure against the original.`, { duration: 10000 });
       refreshAll();
     } catch (e) {
       const detail = e?.response?.data?.detail;

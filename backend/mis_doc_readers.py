@@ -352,6 +352,9 @@ def _read_pdf(file_bytes: bytes) -> ParsedDoc:
 
 
     texts = pdf_text.repaired(file_bytes, texts)
+    read = pdf_text.with_scans(file_bytes, texts)
+    doc.meta["scanned"] = read != texts                  # figures read by OCR are to be checked
+    texts = read
     doc.text = "\n".join(texts)
     doc.meta["page_count"] = len(texts)
 

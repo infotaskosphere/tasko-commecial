@@ -142,9 +142,27 @@ def _gaps(line) -> List[tuple]:
     return [(a, b) for a, b in spans if b - a > 1]
 
 
+def _spaced(text: str, pieces: Sequence[tuple]) -> List[tuple]:
+    """(word, from, to) of a line. `text` is the line as read whole; `pieces` are (text, from, to) of the stretches
+    between its blanks, each read by itself. The letters and digits stay those of `text`: the pieces only say where
+    the spaces go, and never inside a number (a "1" stands in a wide blank of its own)."""
+    blocks = difflib.SequenceMatcher(None, text, "".join(p[0] for p in pieces), autojunk=False).get_matching_blocks()
+    words, begun, start, so_far = [], 0, pieces[0][1], 0
+    for (piece, _, end), following in zip(pieces, pieces[1:]):
+        so_far += len(piece)
+        at = next((i + max(0, so_far - j) for i, j, size in blocks if so_far <= j + size), len(text))
+        number = 0 < at < len(text) and text[at - 1].isdigit() and text[at].isdigit()
+        if number or at <= begun:
+            continue
+        words.append((text[begun:at].strip(), start, end))
+        begun, start = at, following[1]
+    words.append((text[begun:].strip(), start, pieces[-1][2]))
+    return [word for word in words if word[0]]
+
+
 def _line(engine, image, corners, text: str, scale: float) -> Dict[str, Any]:
-    """One line with its words. The model often runs the words of a line together, so each is also read by itself;
-    that reading is taken when it spells the same thing."""
+    """One line with its words. The model often runs the words of a line together, so each stretch between blanks is
+    also read by itself, to find where the spaces are."""
     xs, ys = [p[0] / scale for p in corners], [p[1] / scale for p in corners]
     left, top, right, bottom = min(xs), min(ys), max(xs), max(ys)
     words: List[tuple] = []
@@ -160,6 +178,7 @@ def _line(engine, image, corners, text: str, scale: float) -> Dict[str, Any]:
                     words.append((got[0][0].strip(), a / wide, b / wide))
     squash = lambda value: re.sub(r"[^a-z0-9]", "", value.lower())
     if words and difflib.SequenceMatcher(None, squash(" ".join(w for w, _, _ in words)), squash(text)).ratio() > 0.9:
+        words = _spaced(text, words)
         text = " ".join(w for w, _, _ in words)
     else:                                       # share the line's width out by letters
         at, words, length = 0, [], max(1, len(text))

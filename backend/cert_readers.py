@@ -61,6 +61,51 @@ def _clean_gst_watermark(text: str) -> str:
     return "\n".join(result_lines)
 
 
+def constitution_code(written: str) -> str:
+    """The client type for the constitution a GST certificate writes out."""
+    _cmap = {
+        "proprietorship": "proprietor",
+        "proprietary": "proprietor",
+        "sole proprietorship": "proprietor",
+        "proprietor": "proprietor",
+        "private limited company": "pvt_ltd",
+        "private limited": "pvt_ltd",
+        "pvt ltd": "pvt_ltd",
+        "pvt. ltd.": "pvt_ltd",
+        "limited liability partnership": "llp",
+        "llp": "llp",
+        "partnership firm": "partnership",
+        "partnership": "partnership",
+        "huf": "huf",
+        "hindu undivided family": "huf",
+        "trust": "trust",
+        "public limited company": "pvt_ltd",
+        "public limited": "pvt_ltd",
+        "society": "other",
+        "cooperative": "other",
+    }
+    lc_const = written.lower().strip()
+    constitution = _cmap.get(lc_const, "")
+    if not constitution:
+        if "private limited" in lc_const or "pvt" in lc_const:
+            constitution = "pvt_ltd"
+        elif "llp" in lc_const or "limited liability" in lc_const:
+            constitution = "llp"
+        elif "proprietor" in lc_const or "sole " in lc_const:
+            constitution = "proprietor"
+        elif "partnership" in lc_const:
+            constitution = "partnership"
+        elif "huf" in lc_const or "hindu undivided" in lc_const:
+            constitution = "huf"
+        elif "trust" in lc_const:
+            constitution = "trust"
+        elif "public limited" in lc_const:
+            constitution = "pvt_ltd"
+        else:
+            constitution = "other"
+    return constitution
+
+
 def _parse_gst_reg06_pdf(pdf_bytes: bytes) -> dict:
     """
     Parse a GST Form REG-06 PDF using pdfplumber + regex.
@@ -161,46 +206,7 @@ def _parse_gst_reg06_pdf(pdf_bytes: bytes) -> dict:
     if not const_raw:
         const_raw = _find(r"Constitution of Business\s*\n\s*([A-Za-z ]+)", page1)
 
-    _cmap = {
-        "proprietorship": "proprietor",
-        "proprietary": "proprietor",
-        "sole proprietorship": "proprietor",
-        "proprietor": "proprietor",
-        "private limited company": "pvt_ltd",
-        "private limited": "pvt_ltd",
-        "pvt ltd": "pvt_ltd",
-        "pvt. ltd.": "pvt_ltd",
-        "limited liability partnership": "llp",
-        "llp": "llp",
-        "partnership firm": "partnership",
-        "partnership": "partnership",
-        "huf": "huf",
-        "hindu undivided family": "huf",
-        "trust": "trust",
-        "public limited company": "pvt_ltd",
-        "public limited": "pvt_ltd",
-        "society": "other",
-        "cooperative": "other",
-    }
-    lc_const = const_raw.lower().strip()
-    constitution = _cmap.get(lc_const, "")
-    if not constitution:
-        if "private limited" in lc_const or "pvt" in lc_const:
-            constitution = "pvt_ltd"
-        elif "llp" in lc_const or "limited liability" in lc_const:
-            constitution = "llp"
-        elif "proprietor" in lc_const or "sole " in lc_const:
-            constitution = "proprietor"
-        elif "partnership" in lc_const:
-            constitution = "partnership"
-        elif "huf" in lc_const or "hindu undivided" in lc_const:
-            constitution = "huf"
-        elif "trust" in lc_const:
-            constitution = "trust"
-        elif "public limited" in lc_const:
-            constitution = "pvt_ltd"
-        else:
-            constitution = "other"
+    constitution = constitution_code(const_raw)
 
     # ── Address: extract the raw address block after watermark cleaning ───────
     addr_block_m = re.search(

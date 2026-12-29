@@ -336,6 +336,32 @@ def _second_reading(name: str, raw: bytes) -> str:
     return "\n".join(ocr_backup.as_text(lines) for lines in ocr_backup.read(pictures)).strip()
 
 
+def from_a_scan(raw: bytes, parse, first: Dict[str, Any]) -> Dict[str, Any]:
+    """For a certificate PDF that is only pictures: `parse` what the backup reader sees too, and keep whichever of the
+    two fills more boxes (`first` for a PDF with text of its own)."""
+    again = _second_reading("scan.pdf", raw)
+    if not again:
+        return first
+    second = parse(again)
+    filled = lambda data: sum(bool(value) for value in data.values())
+    return second if filled(second) and filled(second) >= filled(first) else first
+
+
+def scanned_gst(raw: bytes, pages: List[str]) -> Dict[str, str]:
+    """The boxes of a scanned GST certificate, for the client's record."""
+    text = "\n".join(pages)
+    out = {key: clean(value) for key, value in from_a_scan(raw, _gst_from_text, _gst_from_text(text)).items() if value}
+    if written := out.get("constitution_raw"):
+        out["constitution"] = cert_readers.constitution_code(written)
+    if number := re.search(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", text):
+        out["gstin"] = number[0]
+    if address := out.get("full_address"):
+        out["address"] = address
+        if pin := re.search(r"\b\d{6}\b", address):
+            out["pin"] = pin[0]
+    return out
+
+
 def _has_text_layer(sheets) -> bool:
     return any(not ocr_backup.weak(sheet.extract_text() or "") for sheet in sheets)
 

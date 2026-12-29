@@ -7,6 +7,7 @@ object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/compliance_due_dates.py via backend.server_modules.routes.load_into().
 """
 from backend import pdf_text
+from backend.request_speed import aside
 from backend import client_list_cache as read_cache
 from backend.compliance_due_feed import compliance_due_entries
 from backend.dependencies import check_permission
@@ -314,7 +315,8 @@ async def extract_due_dates_from_file(
 
             parts = []
             with pdfplumber.open(BytesIO(file_bytes)) as pdf:
-                for page, t in zip(pdf.pages, pdf_text.read(file_bytes, pdf.pages)):
+                texts = await aside(pdf_text.with_scans, file_bytes, pdf_text.read(file_bytes, pdf.pages))
+                for page, t in zip(pdf.pages, texts):
                     if t:
                         parts.append(t)
                     for table in page.extract_tables():

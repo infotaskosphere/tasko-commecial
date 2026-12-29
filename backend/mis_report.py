@@ -33,6 +33,7 @@ Six report groups are exposed, matching the MIS spec:
     6. Profitability MIS        -> GET /api/mis/profitability
 """
 
+import asyncio
 import io
 import re
 import uuid
@@ -669,10 +670,12 @@ async def upload_mis_document(
     error = None
 
     gst_meta: Dict[str, Any] = {}
+    scanned = False
     try:
         # Every document type now accepts Excel, CSV, PDF and Word — the
         # reader normalises all four into tables + text before parsing.
-        doc = _read_any(file_bytes, filename)
+        doc = await asyncio.to_thread(_read_any, file_bytes, filename)
+        scanned = bool(doc.meta.get("scanned"))
 
         if doc_type in ("sales", "purchase"):
             # Try the highest-scoring table first; if that yields nothing useful,
@@ -800,6 +803,7 @@ async def upload_mis_document(
         "uploaded_at": _now().isoformat(),
         "status": status_msg,
         "row_count": len(parsed_rows),
+        "scanned": scanned,
         "balance_sheet_fields_found": list(bs_suggestions.keys()) if bs_suggestions else [],
         "gst_return_type": gst_meta.get("gst_return_type"),
         "gst_period": gst_meta.get("gst_period"),

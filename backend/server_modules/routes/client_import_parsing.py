@@ -25,6 +25,7 @@ from backend.server import MCA_API_KEY, api_router, logger  # created in backend
 from backend.upload_limits import read_upload
 from backend.cert_readers import _parse_gst_reg06_pdf, _parse_udyam_pdf, _pdf_page_texts
 from backend.request_speed import aside
+from backend import trademark_papers
 
 
 @api_router.get("/clients/check-gstin")
@@ -65,7 +66,7 @@ def _parse_itr_computation_pdf(pdf_bytes: bytes) -> dict:
     import re as _re
 
     with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
-        full_text = "\n".join(pdf_text.read(pdf_bytes, pdf.pages))
+        full_text = "\n".join(pdf_text.with_scans(pdf_bytes, pdf_text.read(pdf_bytes, pdf.pages)))
 
     text = full_text
     result = {}
@@ -1732,12 +1733,17 @@ async def parse_multi_documents(
             if is_udyam and not udyam_data:
                 try:
                     udyam_data = _parse_udyam_pdf(raw_content, pdf_pages)
+                    udyam_data = await aside(trademark_papers.from_a_scan, raw_content,
+                                             lambda text: _parse_udyam_pdf(raw_content, [text]), udyam_data)
                     doc_types_found.append("Udyam Certificate")
                 except Exception as e:
                     logger.warning(f"Udyam parse failed: {e}")
             elif is_gst and not gst_data:
                 try:
                     gst_data = (await aside(_parse_gst_reg06_pdf, raw_content))
+                    if not (gst_data.get("legal_name") or gst_data.get("trade_name")):   # a scan
+                        seen = await aside(trademark_papers.scanned_gst, raw_content, pdf_pages)
+                        gst_data = {**gst_data, **seen}
                     doc_types_found.append("GST Certificate")
                 except Exception as e:
                     logger.warning(f"GST parse failed: {e}")
@@ -2358,7 +2364,7 @@ async def parse_client_pdf(
         import pdfplumber, re as _re
 
         with pdfplumber.open(BytesIO(content)) as pdf:
-            full_text = "\n".join(pdf_text.read(content, pdf.pages))
+            full_text = "\n".join(await aside(pdf_text.with_scans, content, pdf_text.read(content, pdf.pages)))
 
         text = full_text
 

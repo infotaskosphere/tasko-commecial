@@ -16,11 +16,15 @@ import subprocess
 import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from backend import ocr_backup
+
 logger = logging.getLogger(__name__)
 
 _WORD = re.compile(r"[a-z]{3,}")
 ENOUGH_WORDS = 20              # fewer than this says nothing either way
 AGREE = 0.75                   # of the words, how many both must find
+A_PICTURE = 40                 # a page with fewer characters than this has no text of its own
+SCAN_PAGES = 10                # as many such pages as are worth reading
 
 
 def _words(text: str) -> List[str]:
@@ -82,3 +86,38 @@ def word_boxes(raw: bytes, number: int) -> List[Dict[str, Any]]:
     page = _poppler(raw, ["-bbox", "-f", str(number), "-l", str(number)], None)
     return [{"x0": float(x0), "top": float(top), "x1": float(x1), "bottom": float(bottom), "text": html.unescape(text)}
             for x0, top, x1, bottom, text in _BOX.findall(page)]
+
+
+def with_scans(raw: bytes, pages: Sequence[str], password: Optional[str] = None) -> List[str]:
+    """`pages`, with those that are only a picture read by OCR. For the readers that would otherwise refuse a scan;
+    what goes wrong here leaves the pages as they were. Slow: call it off the event loop."""
+    out = list(pages)
+    blank = [i for i, text in enumerate(out) if len((text or "").strip()) < A_PICTURE][:SCAN_PAGES]
+    if not blank or not shutil.which("tesseract") or not shutil.which("pdftoppm"):
+        return out
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "in.pdf")
+            with open(source, "wb") as fh:
+                fh.write(raw)
+            drawn: List[str] = []
+            seen: List[str] = []
+            numbers: List[int] = []
+            for i in blank:
+                stem = os.path.join(folder, f"page{i}")
+                subprocess.run(["pdftoppm", "-r", "200", "-png", "-singlefile", "-f", str(i + 1), "-l", str(i + 1),
+                                *(["-upw", password] if password else []), source, stem],
+                               capture_output=True, timeout=120, check=False)
+                if not os.path.exists(stem + ".png"):
+                    continue
+                done = subprocess.run(["tesseract", stem + ".png", "-", "--psm", "4"],
+                                      capture_output=True, text=True, timeout=120, check=False)
+                drawn.append(stem + ".png")
+                seen.append(done.stdout or "")
+                numbers.append(i)
+            for i, text in zip(numbers, ocr_backup.improve(drawn, seen)):
+                if text.strip():
+                    out[i] = text
+    except Exception as exc:
+        logger.warning("could not read a scanned page: %s", type(exc).__name__)
+    return out

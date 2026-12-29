@@ -7,6 +7,7 @@ object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/holiday_trademark_misc.py via backend.server_modules.routes.load_into().
 """
 from backend import pdf_text
+from backend.request_speed import aside
 from backend import client_list_cache as read_cache
 from backend.dependencies import db
 from backend.dependencies import get_current_user
@@ -415,7 +416,8 @@ async def extract_holidays_from_pdf(
 
         parts = []
         with pdfplumber.open(BytesIO(content)) as pdf:
-            for page, text in zip(pdf.pages, pdf_text.read(content, pdf.pages)):
+            texts = await aside(pdf_text.with_scans, content, pdf_text.read(content, pdf.pages))
+            for page, text in zip(pdf.pages, texts):
                 # Extract plain text
                 if text:
                     parts.append(text)
@@ -434,7 +436,7 @@ async def extract_holidays_from_pdf(
     if not raw_text or len(raw_text.strip()) < 10:
         raise HTTPException(
             status_code=422,
-            detail="No readable text found in PDF. Try a text-based (non-scanned) PDF.",
+            detail="No readable text found in this PDF. If it is a scan, try a clearer one.",
         )
 
     holidays = _extract_holidays_from_text(raw_text)
@@ -701,7 +703,8 @@ async def extract_trademark_notice(
 
         parts = []
         with pdfplumber.open(BytesIO(content)) as pdf:
-            for page, text in zip(pdf.pages, pdf_text.read(content, pdf.pages)):
+            texts = await aside(pdf_text.with_scans, content, pdf_text.read(content, pdf.pages))
+            for page, text in zip(pdf.pages, texts):
                 if text:
                     parts.append(text)
                 # Also extract tables — helps with notices that put fields in table cells
@@ -719,7 +722,7 @@ async def extract_trademark_notice(
     if not raw_text or len(raw_text.strip()) < 20:
         raise HTTPException(
             status_code=422,
-            detail="No readable text found. Please upload a text-based (non-scanned) PDF.",
+            detail="No readable text found in this PDF. If it is a scan, try a clearer one.",
         )
 
     extracted = _extract_trademark_notice_data(raw_text)
