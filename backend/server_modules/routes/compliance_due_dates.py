@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/compliance_due_dates.py via backend.server_modules.routes.load_into().
 """
+from backend import pdf_text
 from backend import client_list_cache as read_cache
 from backend.compliance_due_feed import compliance_due_entries
 from backend.dependencies import check_permission
@@ -313,8 +314,7 @@ async def extract_due_dates_from_file(
 
             parts = []
             with pdfplumber.open(BytesIO(file_bytes)) as pdf:
-                for page in pdf.pages:
-                    t = page.extract_text()
+                for page, t in zip(pdf.pages, pdf_text.read(file_bytes, pdf.pages)):
                     if t:
                         parts.append(t)
                     for table in page.extract_tables():

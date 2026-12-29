@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/client_import_parsing.py via backend.server_modules.routes.load_into().
 """
+from backend import pdf_text
 from backend.dependencies import db
 from backend.dependencies import get_current_user
 from backend.models import User
@@ -64,7 +65,7 @@ def _parse_itr_computation_pdf(pdf_bytes: bytes) -> dict:
     import re as _re
 
     with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
-        full_text = "\n".join((page.extract_text() or "") for page in pdf.pages)
+        full_text = "\n".join(pdf_text.read(pdf_bytes, pdf.pages))
 
     text = full_text
     result = {}
@@ -1213,7 +1214,7 @@ def _parse_mca_pdf(pdf_bytes: bytes) -> dict:
     from dateutil import parser as date_parser
 
     with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
-        pages = [p.extract_text() or "" for p in pdf.pages]
+        pages = pdf_text.read(pdf_bytes, pdf.pages)
 
     full_text = "\n".join(pages)
     lines = [l.rstrip() for l in full_text.splitlines()]
@@ -2357,7 +2358,7 @@ async def parse_client_pdf(
         import pdfplumber, re as _re
 
         with pdfplumber.open(BytesIO(content)) as pdf:
-            full_text = "\n".join((page.extract_text() or "") for page in pdf.pages)
+            full_text = "\n".join(pdf_text.read(content, pdf.pages))
 
         text = full_text
 

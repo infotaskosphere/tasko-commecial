@@ -6,6 +6,7 @@ that shared namespace is now imported explicitly below, from the same
 object the shared namespace held. It is loaded (in the original order) by
 backend/server_modules/holiday_trademark_misc.py via backend.server_modules.routes.load_into().
 """
+from backend import pdf_text
 from backend import client_list_cache as read_cache
 from backend.dependencies import db
 from backend.dependencies import get_current_user
@@ -414,9 +415,8 @@ async def extract_holidays_from_pdf(
 
         parts = []
         with pdfplumber.open(BytesIO(content)) as pdf:
-            for page in pdf.pages:
+            for page, text in zip(pdf.pages, pdf_text.read(content, pdf.pages)):
                 # Extract plain text
-                text = page.extract_text()
                 if text:
                     parts.append(text)
                 # Also extract tables so pipe-separated logic fires
@@ -701,8 +701,7 @@ async def extract_trademark_notice(
 
         parts = []
         with pdfplumber.open(BytesIO(content)) as pdf:
-            for page in pdf.pages:
-                text = page.extract_text()
+            for page, text in zip(pdf.pages, pdf_text.read(content, pdf.pages)):
                 if text:
                     parts.append(text)
                 # Also extract tables — helps with notices that put fields in table cells

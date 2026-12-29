@@ -32,6 +32,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
 from pydantic import BaseModel, Field, ConfigDict, EmailStr, field_validator
 from bson import ObjectId
 
+from backend import pdf_text
 from backend.dependencies import db, get_current_user, create_audit_log, _get_perm
 from backend.governance_core import has_action_access
 from backend.upload_limits import read_upload
@@ -593,8 +594,8 @@ async def _extract_resume_text(contents: bytes, filename: str) -> str:
 
         text_parts = []
         with pdfplumber.open(io.BytesIO(contents)) as pdf:
-            for page in pdf.pages[:10]:
-                t = page.extract_text(x_tolerance=3, y_tolerance=3) or ""
+            texts = pdf_text.read(contents, pdf.pages[:10], x_tolerance=3, y_tolerance=3)
+            for page, t in zip(pdf.pages[:10], texts):
                 for table in page.extract_tables():
                     rows = []
                     for row in table:

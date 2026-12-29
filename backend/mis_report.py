@@ -41,6 +41,7 @@ from datetime import datetime, timezone, date
 from typing import Optional, List, Dict, Any
 from zoneinfo import ZoneInfo
 
+from backend import pdf_text
 from backend.lazy_modules import pd  # loads pandas on first use
 from backend.lazy_modules import np  # loads numpy on first use
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
@@ -520,8 +521,7 @@ def _parse_balance_sheet_pdf(file_bytes: bytes) -> Dict[str, float]:
     text_lines: List[str] = []
     try:
         with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
-            for page in pdf.pages:
-                t = page.extract_text() or ""
+            for t in pdf_text.read(file_bytes, pdf.pages):
                 text_lines.extend(t.splitlines())
     except Exception as e:
         logger.warning(f"MIS: could not read balance sheet PDF: {e}")

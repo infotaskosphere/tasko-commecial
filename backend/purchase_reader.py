@@ -43,6 +43,7 @@ from bisect import bisect_left, bisect_right
 from datetime import date, datetime
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
+from backend import pdf_text
 from backend.request_speed import aside
 
 logger = logging.getLogger(__name__)
@@ -1248,8 +1249,9 @@ def extract_pdf_text(contents: bytes, max_pages: int = 12) -> Tuple[str, int]:
             idx = list(range(n))
             if n > 4:
                 idx = [0, 1, 2, n - 1]
-            for i in idx[:max_pages]:
-                t = pdf.pages[i].extract_text() or ""
+            picked = idx[:max_pages]
+            texts = [pdf.pages[i].extract_text() or "" for i in picked]
+            for t in pdf_text.repaired(contents, texts, numbers=[i + 1 for i in picked]):
                 if t.strip():
                     pages.append(t.strip())
     except Exception as e:  # pragma: no cover

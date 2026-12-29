@@ -42,6 +42,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
+from backend import pdf_text
 from backend.finix_action_permissions import require_finix_action
 from backend.dependencies import db, get_current_user
 from backend.modules.finix_ai.banking.models_banking import BankAccountCreate, ManualMatchInput, UnmatchInput, AIAutoMatchInput, IgnoreInput, BankRulePayload, ManualReconcilePayload, BackfillSuspenseInput, _mask_account_number, auto_match_similar_transactions, _log_recon_audit
@@ -570,8 +571,7 @@ async def _parse_pdf_statement_via_ai(contents: bytes, filename: str, password: 
     extracted_pages = []
     try:
         with pdfplumber.open(BytesIO(contents), password=password or "") as pdf:
-            for i, page in enumerate(pdf.pages[:300]):
-                text = page.extract_text()
+            for i, text in enumerate(pdf_text.read(contents, pdf.pages[:300], password=password)):
                 if text and text.strip():
                     extracted_pages.append((i + 1, text.strip()))
     except Exception:

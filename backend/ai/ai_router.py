@@ -8,6 +8,7 @@ from typing import Callable, Any, Optional, List, Dict
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from backend import pdf_text
 from backend.dependencies import db, get_current_user
 from backend.platform_owner import is_platform_owner
 from backend.ai.fingerprint import generate_document_fingerprint
@@ -539,8 +540,7 @@ def get_document_text_content(contents: bytes, filename: str) -> str:
             import pdfplumber
             extracted_pages = []
             with pdfplumber.open(io.BytesIO(contents)) as pdf:
-                for i, page in enumerate(pdf.pages[:30]):
-                    text = page.extract_text()
+                for i, text in enumerate(pdf_text.read(contents, pdf.pages[:30])):
                     if text and text.strip():
                         extracted_pages.append(f"--- Page {i+1} ---\n{text.strip()}")
             text_content = "\n\n".join(extracted_pages)

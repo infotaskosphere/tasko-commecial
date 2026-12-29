@@ -12,6 +12,7 @@ import logging
 import re
 from typing import Any, Callable, Dict, List, Tuple
 
+from backend import pdf_text
 from backend import cert_readers
 from backend import roc_filed_forms
 from backend import roc_meeting_dates
@@ -35,7 +36,7 @@ def _pages_text(raw: bytes, pages: int) -> str:
     try:
         import pdfplumber
         with pdfplumber.open(io.BytesIO(raw)) as pdf:
-            return "\n".join(p.extract_text() or "" for p in pdf.pages[:pages]).strip()
+            return "\n".join(pdf_text.read(raw, pdf.pages[:pages])).strip()
     except Exception:
         return ""
 

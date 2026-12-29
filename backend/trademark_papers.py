@@ -19,13 +19,14 @@ MAX_PAGES = 4
 
 LABELS = {"aadhaar": "Aadhaar card", "pan": "PAN card", "gst": "GST certificate", "udyam": "Udyam certificate",
           "startup": "Startup India certificate", "incorporation": "Certificate of incorporation",
-          "itr": "Income tax return", "other": "Other document"}
+          "itr": "Income tax return", "tm_form": "Trademark application (TM-1 / TM-A)", "other": "Other document"}
 
 # field key, label on screen
 FIELDS = (("applicant_type", "Applicant type"), ("applicant_name", "Name of the applicant"),
           ("registered_office", "Registered office / principal place of business"),
           ("signatory_name", "Person signing"), ("signatory_address", "Residential address"),
-          ("business", "Nature of business"), ("place", "Place"))
+          ("business", "Nature of business"), ("place", "Place"), ("mark", "Trademark"), ("class_no", "Class"),
+          ("used_since", "Used since"))
 TYPE_LABELS = {"company": "Company", "llp": "LLP", "firm": "Partnership firm", "proprietor": "Individual / Proprietor"}
 
 _AADHAAR_NUMBER = re.compile(r"(?<!\d)\d{4}[ \-]?\d{4}[ \-]?\d{4}(?!\d)")
@@ -67,6 +68,8 @@ def _person(line: str) -> str:
 
 def classify(text: str) -> str:
     low = re.sub(r"\s+", " ", text.lower())
+    if re.search(r"\b(form )?tm ?- ?(1|a)\b", low) and re.search(r"trade ?marks? act", low):
+        return "tm_form"
     if "udyam registration" in low or re.search(r"udyam-[a-z]{2}-\d{2}-\d+", low):
         return "udyam"
     if "form gst reg" in low or re.search(r"\b\d{2}[a-z]{5}\d{4}[a-z]\dz[a-z0-9]\b", low):
@@ -188,6 +191,40 @@ def _itr(text: str) -> Dict[str, str]:
     return out
 
 
+def _tm_form(text: str) -> Dict[str, str]:
+    """A trademark application already filed (TM-1, or today's TM-A): the mark, its class and use, and the applicant.
+    The agent's own name and address further down the form are not read."""
+    body = re.split(r"(?i)all communications relating", text)[0]
+
+    start = r"(?im)^[^A-Za-z0-9\n]*"                    # a line may be indented, or begin with a speck from the scan
+
+    def row(label: str) -> str:
+        m = re.search(start + r"(?:" + label + r")\s*[:;]\s*(.+)$", body)
+        return clean(m[1]) if m else ""
+
+    out: Dict[str, str] = {}
+    out["mark"] = row(r"(?:Word )?Mark|Trade ?Mark")
+    classes = re.search(start + r"Class(?:es)?\s*[:;]\s*(\d{1,2}(?:\s*,\s*\d{1,2})*)", body)
+    if classes:
+        out["class_no"] = ", ".join(n for n in re.findall(r"\d+", classes[1]) if 1 <= int(n) <= 45)
+    since = re.search(r"(?i)(?:\bused\b[^.\d]{0,60}?\bsince|User(?: Detail)?\s*[:;]|date of (?:first )?use\s*[:;]?)\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})", body)
+    if since:
+        out["used_since"] = _iso(*since.groups())
+
+    person = row(r"Name of (?:the )?Applicant")
+    trading = row(r"Trading As")
+    proprietor = bool(re.search(r"(?i)propriet|individual", person)) or bool(re.search(r"(?i)sole propriet", body))
+    person = clean(re.sub(r"(?i)\(?\s*(?:sole\s+)?propriet(?:or|rix)\s*\)?", " ", person))
+    if proprietor:
+        out["applicant_type"], out["applicant_name"], out["signatory_name"] = "proprietor", trading or person, _title(person)
+    elif person:
+        out["applicant_type"], out["applicant_name"] = _type_from_name(person), person
+    address = re.search(r"(?ims)^[^A-Za-z0-9\n]*Address\s*[:;]\s*(.+?)(?=^[^A-Za-z0-9\n]*(?:Who claim|Class|Mark|Goods|Trading|Trade Desc|Nationality|User|Dated)\b|\Z)", body)
+    if address:
+        out["registered_office"] = clean(address[1].replace("\n", " "))
+    return out
+
+
 def read_one(name: str, text: str, raw: bytes, sources: Optional[List[List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
     """What one file gives: {kind, values, dated}. `text` is what the file says, `sources` its OCR lines."""
     kind = classify(text)
@@ -246,6 +283,10 @@ def read_one(name: str, text: str, raw: bytes, sources: Optional[List[List[Dict[
             values["registered_office"] = clean(address)
     elif kind == "itr":
         values = _itr(text)
+    elif kind == "tm_form":
+        values = _tm_form(text)
+        m = re.search(r"(?i)Dated(?: this)?\s*[:;]?\s*(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})", text)
+        dated = _iso(*m.groups()) if m else ""
     elif kind == "pan":
         values = _pan(text, lines)
     elif kind == "aadhaar":

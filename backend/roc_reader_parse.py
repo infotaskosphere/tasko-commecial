@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend import pdf_text
 from backend.roc_reader_learn import label_key
 
 logger = logging.getLogger(__name__)
@@ -176,10 +177,10 @@ def _ocr_lines(image, number: int, evened: bool = True) -> List[Line]:
     return [Line(number, words) for words in lines.values()]
 
 
-def _text_lines(pdf_page, number: int, size: int = 0) -> List[Line]:
+def _text_lines(pdf_page, number: int, size: int = 0, words: Optional[List[dict]] = None) -> List[Line]:
     scale = size / max(pdf_page.width, pdf_page.height) if size else DPI / 72
     rows: List[List[dict]] = []
-    for w in sorted(pdf_page.extract_words(keep_blank_chars=False), key=lambda w: (round(w["top"]), w["x0"])):
+    for w in sorted(words or pdf_page.extract_words(keep_blank_chars=False), key=lambda w: (round(w["top"]), w["x0"])):
         if rows and abs(rows[-1][0]["top"] - w["top"]) <= 3:
             rows[-1].append(w)
         else:
@@ -254,8 +255,12 @@ def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None,
             number = index + 1
             sheet = pdf.pages[index]
             size = picture_size(sheet)
-            if len(re.sub(r"\s+", "", sheet.extract_text() or "")) >= 80:
-                pages.append(Page(number, _text_lines(sheet, number, size), scanned=False, size=size))
+            text = sheet.extract_text() or ""
+            if len(re.sub(r"\s+", "", text)) >= 80:
+                # a text layer with its words cut apart is taken from the second reading instead
+                again_read = pdf_text.repaired(raw, [text], numbers=[number])[0] != text
+                words = pdf_text.word_boxes(raw, number) if again_read else None
+                pages.append(Page(number, _text_lines(sheet, number, size, words), scanned=False, size=size))
             else:
                 try:
                     image = render_page(raw, number, size=size)

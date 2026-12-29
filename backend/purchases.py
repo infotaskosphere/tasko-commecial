@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from backend import pdf_text
 from backend.finix_action_permissions import require_finix_action
 from backend.dependencies import db, get_current_user
 from backend.models import User
@@ -148,8 +149,7 @@ async def _extract_text_from_upload(contents: bytes, filename: str) -> str:
 
             pages = []
             with pdfplumber.open(BytesIO(contents)) as pdf:
-                for page in pdf.pages[:10]:
-                    t = page.extract_text()
+                for t in pdf_text.read(contents, pdf.pages[:10]):
                     if t and t.strip():
                         pages.append(t.strip())
             text_content = "\n".join(pages)

@@ -29,6 +29,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from backend import pdf_text
 
 DOC_TYPES = [
     "GSTR1_JSON", "GSTR3B_JSON", "GSTR2B_JSON", "GSTR2B_EXCEL", "SALES_REGISTER", "PURCHASE_REGISTER",
@@ -1339,8 +1340,7 @@ def parse_financials_pdf(content: bytes, unit: Optional[float] = None) -> Dict[s
     import pdfplumber
     pages: List[str] = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
-        for page in pdf.pages[:120]:
-            pages.append(page.extract_text() or "")
+        pages = pdf_text.read(content, pdf.pages[:120])
     text = "\n".join(pages)
     warnings: List[str] = []
     if not text.strip():
@@ -1414,7 +1414,7 @@ def detect_pdf(content: bytes) -> str:
     try:
         import pdfplumber
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            head = " ".join((p.extract_text() or "") for p in pdf.pages[:3]).lower()
+            head = " ".join(pdf_text.read(content, pdf.pages[:3])).lower()
     except Exception:
         return "UNKNOWN"
     if "gstr-9" in head and ("system computed" in head or "annual return" in head) and "balance sheet" not in head:

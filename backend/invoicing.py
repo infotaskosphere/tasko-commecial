@@ -33,6 +33,7 @@ from fastapi.responses import StreamingResponse
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend import pdf_text
 from backend import document_log
 from backend.dependencies import db, get_current_user, check_module_permission
 from backend.finix_action_permissions import require_finix_action
@@ -2738,8 +2739,7 @@ async def _extract_purchase_invoice(contents: bytes, filename: str, content_type
             import pdfplumber
             pages = []
             with pdfplumber.open(BytesIO(contents)) as pdf:
-                for i, page in enumerate(pdf.pages[:12]):
-                    page_text = page.extract_text() or ""
+                for i, page_text in enumerate(pdf_text.read(contents, pdf.pages[:12])):
                     if page_text.strip():
                         pages.append(f"--- Page {i + 1} ---\n{page_text.strip()}")
             text = "\n\n".join(pages)

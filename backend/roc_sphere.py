@@ -38,6 +38,7 @@ import uuid
 from datetime import datetime, timezone, date, timedelta
 from typing import Optional, List, Any, Dict, Literal
 
+from backend import pdf_text
 from backend import dependencies as _dependencies
 from backend import answer_cache
 from backend import docx_preview, roc_resolution_formats
@@ -1658,8 +1659,7 @@ def _extract_text_from_upload(filename: str, raw: bytes) -> str:
             import pdfplumber
             text_parts = []
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
-                for page in pdf.pages[:20]:
-                    text_parts.append(page.extract_text() or "")
+                text_parts = pdf_text.read(raw, pdf.pages[:20])
             text = "\n".join(text_parts).strip()
 
             # Dynamic/XFA MCA forms often expose only an Adobe Reader
@@ -2957,7 +2957,7 @@ def _read_master_data_text(filename: str, raw: bytes) -> str:
                     except Exception:
                         t = None
                     parts.append(t or page.extract_text() or "")
-            return "\n".join(parts)
+            return "\n".join(pdf_text.repaired(raw, parts))
         if name.endswith((".xlsx", ".xls")):
             import openpyxl
             wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)

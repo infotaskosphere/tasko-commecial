@@ -1,6 +1,7 @@
 import io
 import logging
 from typing import Tuple
+from backend import pdf_text
 
 logger = logging.getLogger("pdf_text_extractor")
 
@@ -14,8 +15,7 @@ def is_searchable_pdf(contents: bytes) -> Tuple[bool, str]:
         extracted_text_list = []
         with pdfplumber.open(io.BytesIO(contents)) as pdf:
             # Inspect first 5 pages for any embedded text
-            for i, page in enumerate(pdf.pages[:5]):
-                text = page.extract_text()
+            for text in pdf_text.read(contents, pdf.pages[:5]):
                 if text and text.strip():
                     extracted_text_list.append(text.strip())
                     
@@ -38,8 +38,7 @@ def extract_searchable_pdf_text(contents: bytes, max_pages: int = 30) -> str:
         import pdfplumber
         extracted_pages = []
         with pdfplumber.open(io.BytesIO(contents)) as pdf:
-            for i, page in enumerate(pdf.pages[:max_pages]):
-                text = page.extract_text()
+            for i, text in enumerate(pdf_text.read(contents, pdf.pages[:max_pages])):
                 if text and text.strip():
                     extracted_pages.append(f"--- Page {i+1} ---\n{text.strip()}")
                     

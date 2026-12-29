@@ -25,6 +25,7 @@ import tempfile
 import zipfile
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from backend import pdf_text
 
 log = logging.getLogger(__name__)
 
@@ -457,7 +458,7 @@ def first_page_text(content: bytes) -> str:
         import pdfplumber
 
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            return (pdf.pages[0].extract_text() or "") if pdf.pages else ""
+            return pdf_text.read(content, pdf.pages[:1])[0] if pdf.pages else ""
     except Exception:
         return ""
 

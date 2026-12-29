@@ -31,6 +31,7 @@ import jwt
 from jwt import PyJWTError as JWTError
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
+from backend import pdf_text
 from backend.dependencies import (
     db,
     JWT_SECRET as SECRET_KEY,
@@ -2624,8 +2625,7 @@ Rules:
                 model = genai.GenerativeModel(MODEL)
                 text_pages = []
                 with pdfplumber.open(_io.BytesIO(file_bytes)) as pdf:
-                    for page in pdf.pages[:5]:
-                        t = page.extract_text()
+                    for t in pdf_text.read(file_bytes, pdf.pages[:5]):
                         if t: text_pages.append(t.strip())
                 text = "\n".join(text_pages)[:8000]
                 if text.strip():

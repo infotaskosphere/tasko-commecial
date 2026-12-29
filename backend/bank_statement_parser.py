@@ -22,6 +22,7 @@ import re
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
+from backend import pdf_text
 
 # ── Header recognition ──────────────────────────────────────────────────────
 
@@ -504,6 +505,7 @@ def pdf_grid(contents: bytes, password: Optional[str] = None, max_pages: int = 3
                 for table in tables:
                     grid.extend([[c for c in row] for row in table if row])
                 pages.append(grid)
+        texts = pdf_text.repaired(contents, texts, password=password)
     except Exception as e:
         if _is_password_error(e):
             raise PasswordRequired(

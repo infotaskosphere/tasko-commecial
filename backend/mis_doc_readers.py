@@ -32,6 +32,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 
+from backend import pdf_text
 from backend.lazy_modules import pd  # loads pandas on first use
 
 logger = logging.getLogger(__name__)
@@ -350,6 +351,7 @@ def _read_pdf(file_bytes: bytes) -> ParsedDoc:
                 pass
 
 
+    texts = pdf_text.repaired(file_bytes, texts)
     doc.text = "\n".join(texts)
     doc.meta["page_count"] = len(texts)
 

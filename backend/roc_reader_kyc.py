@@ -12,6 +12,7 @@ import logging
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
+from backend import pdf_text
 
 logger = logging.getLogger(__name__)
 MAX_PAGES = 4
@@ -184,8 +185,8 @@ def card_sources(name: str, raw: bytes) -> List[List[Dict[str, Any]]]:
     ours: List[Dict[str, Any]] = []
     with pdfplumber.open(io.BytesIO(raw)) as pdf:
         count = min(len(pdf.pages), MAX_PAGES)
-        for page in pdf.pages[:count]:
-            layer += [{"text": x.strip()} for x in (page.extract_text() or "").splitlines() if x.strip()]
+        for text in pdf_text.read(raw, pdf.pages[:count]):
+            layer += [{"text": x.strip()} for x in text.splitlines() if x.strip()]
     for number in range(1, count + 1):
         picture = convert_from_bytes(raw, dpi=300, first_page=number, last_page=number, grayscale=True, thread_count=1)[0]
         ours += _ocr(picture)

@@ -1,5 +1,6 @@
 import os, io, base64, asyncio, time, logging
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
+from backend import pdf_text
 from backend.dependencies import get_current_user, get_user_permissions
 from backend.platform_owner import is_platform_owner
 from backend.upload_limits import read_upload
@@ -319,8 +320,7 @@ async def analyze_document(
                 import pdfplumber
                 extracted_pages = []
                 with pdfplumber.open(io.BytesIO(contents)) as pdf:
-                    for i, page in enumerate(pdf.pages[:30]):
-                        text = page.extract_text()
+                    for i, text in enumerate(pdf_text.read(contents, pdf.pages[:30])):
                         if text and text.strip():
                             extracted_pages.append(f"--- Page {i+1} ---\n{text.strip()}")
                 text_content = "\n\n".join(extracted_pages)

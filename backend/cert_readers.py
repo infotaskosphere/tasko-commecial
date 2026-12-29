@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from io import BytesIO
 
+from backend import pdf_text
+
 
 def _strip_watermark(s: str) -> str:
     """Remove single/short watermark chars from start/end of a string."""
@@ -117,7 +119,7 @@ def _parse_gst_reg06_pdf(pdf_bytes: bytes) -> dict:
     }
 
     with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
-        raw_pages = [p.extract_text() or "" for p in pdf.pages]
+        raw_pages = pdf_text.read(pdf_bytes, pdf.pages)
 
     # Apply watermark cleaning to every page
     pages = [_clean_gst_watermark(p) for p in raw_pages]
@@ -386,6 +388,7 @@ def _pdf_page_texts(pdf_bytes: bytes, max_pages: int = 0) -> list:
             pages = [p.extract_text() or "" for p in todo]
     except Exception:
         pages = []
+    pages = pdf_text.repaired(pdf_bytes, pages)
     if sum(len(t.strip()) for t in pages) >= 40 or not shutil.which("tesseract") or not shutil.which("pdftoppm"):
         return pages
     n = min(max_pages or _OCR_MAX_PAGES, _OCR_MAX_PAGES)

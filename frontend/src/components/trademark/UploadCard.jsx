@@ -18,12 +18,13 @@ const SLOTS = [
   ['kyc', 'KYC of the person signing', 'Needed · PAN and Aadhaar'],
   ['gst', 'GST certificate', 'Recommended · PDF or photo'],
   ['certificate', 'Other certificate', 'Optional · Udyam, Startup India'],
-  ['other', 'Other documents', 'Optional · ITR, bills, anything'],
+  ['other', 'Other documents', 'Optional · ITR, TM-1, anything'],
 ];
 const PICKED_UP = [
   ['Applicant', 'Applicant type, name or trade name, registered office or place of business', 'GST, incorporation, Udyam, Startup India'],
   ['Person signing', 'Name and residential address. Card numbers are not kept', 'PAN, Aadhaar, ITR'],
   ['Business', 'Nature of business and place', 'Udyam, Startup India, GST'],
+  ['Trademark', 'Mark, class and date of first use', 'TM-1 or TM-A already filed'],
 ];
 
 const errText = (e, fallback) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fallback);
@@ -100,6 +101,14 @@ function FolderPicker({ look, client, picked, room, onAdd, onClose }) {
   );
 }
 
+/** The class rows an earlier application gives: one row for each class, with the date of first use. */
+const classRows = (fields) => {
+  const value = (key) => fields.find((f) => f.key === key)?.value || '';
+  return value('class_no').split(',').map((n) => n.trim()).filter(Boolean)
+    .map((n) => ({ class: n, use: 'used', since: value('used_since') }));
+};
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 /** Sends the files, waits for the reading, and puts what was found into the draft's form. */
 export function useReading(draft) {
   const { uid, jobId } = draft;
@@ -108,12 +117,16 @@ export function useReading(draft) {
   const apply = useCallback((found) => update(uid, (d) => {
     const patch = {};
     const kept = {};
-    found.fields.forEach((f) => {
-      const now = d.form[f.key] ?? '';
-      const old = d.before[f.key];
-      kept[f.key] = old && old.put === now ? { was: old.was, put: f.value } : { was: now, put: f.value };
-      patch[f.key] = f.value;
-    });
+    const put = (key, value) => {
+      const now = d.form[key] ?? '';
+      const old = d.before[key];
+      kept[key] = old && same(old.put, now) ? { was: old.was, put: value } : { was: now, put: value };
+      patch[key] = value;
+    };
+    found.fields.filter((f) => f.key !== 'class_no' && f.key !== 'used_since').forEach((f) => put(f.key, f.value));
+    // classes typed by hand stay as they are
+    const rows = classRows(found.fields);
+    if (rows.length && (!d.form.classes.some((c) => c.class) || same(d.before.classes?.put, d.form.classes))) put('classes', rows);
     return {
       jobId: '', progress: '', result: found, before: kept, form: { ...d.form, ...patch },
       choice: Object.fromEntries(found.fields.map((f) => [f.key, f.value])),
@@ -274,10 +287,16 @@ export function ReadNotes({ look, draft }) {
   const soft = look.dark ? 'border-slate-700' : 'border-slate-200';
   const conflicts = result.fields.filter((f) => f.choices.length > 1);
 
-  const choose = (key, value) => update(uid, (d) => ({
-    choice: { ...d.choice, [key]: value }, form: { ...d.form, [key]: value },
-    before: d.before[key] ? { ...d.before, [key]: { ...d.before[key], put: value } } : d.before,
-  }));
+  const choose = (key, value) => update(uid, (d) => {
+    const choice = { ...d.choice, [key]: value };
+    const inClasses = key === 'class_no' || key === 'used_since';
+    const field = inClasses ? 'classes' : key;
+    const put = inClasses ? classRows(Object.entries(choice).map(([k, v]) => ({ key: k, value: v }))) : value;
+    return {
+      choice, form: { ...d.form, [field]: put },
+      before: d.before[field] ? { ...d.before, [field]: { ...d.before[field], put } } : d.before,
+    };
+  });
   const putBack = () => update(uid, (d) => ({
     form: { ...d.form, ...Object.fromEntries(Object.entries(before).map(([k, v]) => [k, v.was])) }, result: null, before: {}, choice: {},
   }));
