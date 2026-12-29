@@ -59,3 +59,13 @@ export function smallCompany({ companyType, name, capital, turnoverBefore, turno
 
 /** MGT-8, a practising company secretary's certificate: capital of ₹10 crore or turnover of ₹50 crore, or when asked for. */
 export const needsMgt8 = ({ capital, turnover, asked }) => asked === 'Yes' || (num(capital) || 0) >= 10 * CRORE || (num(turnover) || 0) >= 50 * CRORE;
+
+/** An audit report signed this late leaves too little time for a full notice of the AGM, so a shorter notice is
+ * prepared too: after 4 September of the year the accounts close (AGM by 30 September), or after 5 December for a
+ * first AGM, which may be held up to 31 December. */
+export const signedLate = (text, fy, first = false) => {
+  const t = String(text || '').trim();
+  const typed = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(t);
+  const iso = typed ? `${typed[3]}-${typed[2].padStart(2, '0')}-${typed[1].padStart(2, '0')}` : /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : '';
+  return !!iso && iso > `${fy ? Number(fy) + 1 : iso.slice(0, 4)}-${first ? '12-05' : '09-04'}`;
+};

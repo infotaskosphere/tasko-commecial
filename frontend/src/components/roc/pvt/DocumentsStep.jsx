@@ -12,8 +12,7 @@ import SidePanel from './SidePanel';
 import ProofPopup from './ProofPopup';
 import RelatedPopup from './RelatedPopup';
 import DownloadAll from './DownloadAll';
-import { signedLate } from './DateFields';
-import { agmYear, auditorDue, firstYear, needsMgt8, smallCompany } from './applies';
+import { agmYear, auditorDue, firstYear, needsMgt8, signedLate, smallCompany } from './applies';
 import { blobError, errMsg } from '../AnnualDocsTab';
 import { NAVY, styles } from './ui';
 import { mayRoc } from '../parts';
@@ -77,8 +76,8 @@ export default function DocumentsStep({ what = 'documents', section, company, co
   };
   const notDue = `ADT-1 is not due this year: the present auditor${since ? `, appointed at the AGM of ${since},` : ''} continues${since ? ` till the AGM of ${since + 5}` : ''}.`;
   // a Section 8 company also files the shorter AGM notice (with AOC-4) and a professional's declaration (with MGT-7);
-  // any company whose audit report is signed after 4 September needs the shorter notice too
-  const late = signedLate(form.details?.signed_on, form.fy_start);
+  // any company whose audit report is signed late needs the shorter notice too (a first AGM has till 31 December)
+  const late = signedLate(form.details?.signed_on, form.fy_start, first);
   const extra = { aoc4: companyType === 'section_8' || late ? 'agm_notice' : '', mgt: companyType === 'section_8' ? 's8_declaration' : '' };
   const tabs = TABS.map((t) => (extra[t.id] ? { ...t, docs: [...t.docs.slice(0, 1), extra[t.id], ...t.docs.slice(1)] } : t))
     .map((t) => (companyType !== 'private' && t.id === 'mgt' ? { ...t, label: 'MGT-7 documents' } : t));
@@ -268,7 +267,7 @@ export default function DocumentsStep({ what = 'documents', section, company, co
         </div>
 
         <div className={`min-h-0 overflow-auto border p-2 space-y-2 ${s.card}`}>
-          {what !== 'forms' && tab === 'aoc4' && late && note('The audit report is dated after 4 September, so a shorter notice of AGM is prepared with these papers.')}
+          {what !== 'forms' && tab === 'aoc4' && late && note(`The audit report is dated after ${first ? '5 December' : '4 September'}, so a shorter notice of AGM is prepared with these papers.`)}
           {missing.length > 0 && note(`Still needed: ${missing.join('; ')}.`)}
           {warnings.map((w) => <React.Fragment key={w}>{note(w)}</React.Fragment>)}
           <SidePanel forms={what === 'forms'} tab={tab} form={form} setForm={(f) => { onTouch(); setForm(f); }} company={company} companies={companies} annual={annual} small={small} companyType={companyType} setKind={setKind}

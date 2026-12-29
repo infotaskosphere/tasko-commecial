@@ -53,3 +53,10 @@ def test_mgt8_from_ten_crore_of_capital_or_fifty_of_turnover():
 def test_the_first_year_counts_a_company_formed_from_1_january():
     said = run("['2025-06-10', '2025-02-10', '10/02/2025', '2024-12-31', '', 'N/A'].map((d) => a.firstYear(d, 2025))")
     assert said == [True, True, True, False, False, False]
+
+
+def test_shorter_notice_after_4_september_or_5_december_for_a_first_agm():
+    late = lambda day, first=False: run(f"a.signedLate({json.dumps(day)}, 2025, {json.dumps(first)})")
+    assert [late("2026-09-04"), late("2026-09-05"), late("05/09/2026"), late("")] == [False, True, True, False]
+    assert [late("2026-09-05", True), late("2026-12-05", True), late("06/12/2026", True), late("2027-01-02", True)] == [False, False, True, True]
+
