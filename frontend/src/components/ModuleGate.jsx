@@ -102,7 +102,7 @@ const ROUTE_PAGE_PREFIXES = {
     ['can_view_roc_sphere', '/roc-sphere'],
     ['can_view_lexdraft', '/lexdraft'],
   ['can_view_docmatic', '/docmatic'],
-    ['can_view_compliance', '/databridge'],
+    ['can_view_databridge', '/databridge'],
     ['can_view_mis_report', '/mis-report'],
     ['can_view_salary_slips', '/salary-slips'],
   ],

@@ -995,8 +995,8 @@ export default function Reminders() {
   }, [fetchReminders]);
 
   useEffect(() => {
-    refreshDuplicateCount();
-  }, [refreshDuplicateCount, reminders.length]);
+    if (!loading) refreshDuplicateCount(); // once the list is in, not also while it is still empty
+  }, [refreshDuplicateCount, reminders.length, loading]);
 
   // ── Keep popup in sync: if reminder is updated, refresh popup data ─────────
   useEffect(() => {

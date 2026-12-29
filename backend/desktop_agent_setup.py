@@ -97,7 +97,7 @@ async def desktop_signin(body: SignInIn, request: Request):
     await _enforce_auth_rate_limit(request, f"desktop:{email}", limit_per_minute=10)
     raw = pairing._raw_db()
     accounts = await login_accounts.find_login_accounts(db, email)
-    matching = [a for a in accounts if login_accounts.password_matches(a, body.password)]
+    matching = await login_accounts.matching_accounts(accounts, body.password)
     if not matching:
         raise HTTPException(401, "The e-mail or password is not correct.")
     if body.user_id:

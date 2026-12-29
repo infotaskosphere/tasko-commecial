@@ -49,7 +49,7 @@ from backend.auth_password_reset import _send_otp_email, _enforce_otp_rate_limit
 # `current_user: User = Depends(get_current_user)`); it does not touch the
 # CLIENT-facing endpoints, which authenticate separately via
 # get_current_portal_client and must stay reachable by actual clients.
-from backend.governance_core import require_page
+from backend.governance_core import require_admin_page, require_page
 from backend.upload_limits import read_upload
 _client_portal_guard = require_page("taskosphere", "can_view_client_portal")
 
@@ -1395,6 +1395,30 @@ async def save_portal_settings(
 
     await db.portal_settings.update_one({}, {"$set": update}, upsert=True)
     return {"success": True, "root_drive_folder_id": normalised_root}
+
+
+class ContactDirectory(BaseModel):
+    help_desk: List[Dict[str, str]] = []
+    people_contacts: List[Dict[str, str]] = []
+
+
+# The Contact Details page. It reads and writes only the two directories, so a staff member ticked for it in the
+# Permission Matrix cannot change the other portal settings.
+@router.get("/contact-details")
+async def get_contact_details(current_user: User = Depends(require_admin_page("can_view_contact_details"))):
+    doc = await db.portal_settings.find_one({}, {"_id": 0, "help_desk": 1, "people_contacts": 1}) or {}
+    return {"help_desk": doc.get("help_desk") or DEFAULT_HELP_DESK, "people_contacts": doc.get("people_contacts") or []}
+
+
+@router.put("/contact-details")
+async def save_contact_details(
+    body: ContactDirectory,
+    current_user: User = Depends(require_admin_page("can_view_contact_details", "edit")),
+):
+    update = {**body.model_dump(), "updated_by": current_user.id,
+              "updated_at": datetime.now(timezone.utc).isoformat()}
+    await db.portal_settings.update_one({}, {"$set": update}, upsert=True)
+    return {"success": True}
 
 
 @router.get("/public-settings")

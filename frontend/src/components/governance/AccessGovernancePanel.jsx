@@ -47,6 +47,7 @@ import { GuidanceNote, LoadingState, HUB_COLORS } from '@/components/ui/PageKit'
 import { moduleNote, pageNote, actionNote, isHighRisk } from '@/lib/permissionGuidance';
 import ActivityScopePicker from '@/components/governance/ActivityScopePicker';
 import { INHERITED_PERMISSION_FLAGS } from '@/lib/commercialPermissionMatrix';
+import { startingActions } from '@/lib/pageActions';
 
 const MODULE_COLOR = {
   taskosphere: HUB_COLORS.mediumBlue,
@@ -241,10 +242,10 @@ export default function AccessGovernancePanel({
         // "default_off" pages (Activity Tracker) are never switched on this way —
         // the admin ticks them for each person on purpose.
         (mod.pages || []).forEach((p) => {
-          if (p.default_off) return;
+          if (p.default_off || p.admin_only) return;
           next[p.flag] = true;
           if (!Array.isArray(matrix[`${mod.module}.${p.flag}`])) {
-            matrix[`${mod.module}.${p.flag}`] = [...(p.actions || [])];
+            matrix[`${mod.module}.${p.flag}`] = startingActions(p);
           }
         });
       }
@@ -268,7 +269,7 @@ export default function AccessGovernancePanel({
         } else if (!Array.isArray(matrix[key])) {
           // First explicit enable gets every declared action. The user can then
           // remove individual action chips without affecting the page flag.
-          matrix[key] = [...(p.actions || [])];
+          matrix[key] = startingActions(p);
         }
       });
       next.governance_matrix = matrix;
@@ -321,10 +322,10 @@ export default function AccessGovernancePanel({
     setPermissions((prev) => {
       const next = { ...prev };
       const matrix = { ...(prev.governance_matrix || {}) };
-      pages.forEach((p) => {
+      pages.filter((p) => !p.admin_only).forEach((p) => {
         next[p.flag] = checked;
         const key = `${mod.module}.${p.flag}`;
-        if (checked) matrix[key] = [...(p.actions || [])];
+        if (checked) matrix[key] = startingActions(p);
         else delete matrix[key];
       });
       if (checked) next[mod.flag] = true;
@@ -523,9 +524,11 @@ export default function AccessGovernancePanel({
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                   <span style={TXT} className={`text-sm font-bold ${strong}`}>{mod.label}</span>
                   <Chip tone="slate">{grantedIn(mod)}/{allPages.length} pages</Chip>
-                  <Chip tone={moduleOn ? 'green' : 'amber'}>
-                    {moduleOn ? 'Module on' : 'Module off'}
-                  </Chip>
+                  {!adminModule && (
+                    <Chip tone={moduleOn ? 'green' : 'amber'}>
+                      {moduleOn ? 'Module on' : 'Module off'}
+                    </Chip>
+                  )}
                 </span>
               </button>
 
@@ -595,7 +598,8 @@ export default function AccessGovernancePanel({
                     {pages.map((page) => {
                       const risky = isHighRisk(page.flag);
                       const pid = `gov-page-${page.flag}`;
-                      const locked = readOnly || !moduleOn || lockedByAdmin;
+                      // The Admin section has no master switch: each of its grantable pages is ticked on its own.
+                      const locked = readOnly || (!moduleOn && !adminModule) || lockedByAdmin || !!page.admin_only;
                       return (
                         <div
                           key={page.flag}
@@ -603,12 +607,12 @@ export default function AccessGovernancePanel({
                             risky
                               ? isDark ? 'border-amber-500/40 bg-amber-500/5' : 'border-amber-300 bg-amber-50/60'
                               : isDark ? 'border-slate-700/80 bg-slate-900/40' : 'border-slate-200 bg-slate-50'
-                          } ${!moduleOn ? 'opacity-60' : ''}`}
+                          } ${!moduleOn && !adminModule ? 'opacity-60' : ''}`}
                         >
                           <Checkbox
                             id={pid}
                             className="mt-0.5 h-[18px] w-[18px]"
-                            checked={isOn(page.flag)}
+                            checked={page.admin_only ? lockedByAdmin : isOn(page.flag)}
                             disabled={locked}
                             onCheckedChange={(c) => togglePage(mod, page, !!c)}
                           />
@@ -619,13 +623,18 @@ export default function AccessGovernancePanel({
                                 style={TXT}
                                 className={`text-[13px] font-semibold leading-snug ${
                                   locked ? 'cursor-not-allowed' : 'cursor-pointer'
-                                } ${!moduleOn ? 'text-slate-400' : strong}`}
+                                } ${!moduleOn && !adminModule ? 'text-slate-400' : strong}`}
                               >
                                 {page.label}
                               </label>
                               {risky && (
                                 <Chip tone="amber">
                                   <ShieldAlert className="w-3 h-3" /> High risk
+                                </Chip>
+                              )}
+                              {page.admin_only && (
+                                <Chip tone="slate" title="This page opens for administrators only and cannot be given to anyone else">
+                                  Administrators only
                                 </Chip>
                               )}
                               {page.included && (

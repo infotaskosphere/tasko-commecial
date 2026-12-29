@@ -11,7 +11,9 @@ import { setDepartmentsCache, useDepartments, refreshDepartments } from '@/lib/d
 import { PageShell, PageBanner, StatRow, GuidanceNote, EmptyState } from '@/components/ui/PageKit';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import useDark from '@/hooks/useDark';
+import useDark from '@/hooks/useDark'
+import { useAuth } from '@/contexts/AuthContext.jsx'
+import { hasAdminPageTick } from '@/lib/adminPageTick';
 
 const SWATCHES = [
   ['#1E3A8A', '#EFF6FF'], ['#065F46', '#ECFDF5'], ['#7C2D12', '#FFF7ED'], ['#0F766E', '#F0FDFA'],
@@ -81,6 +83,9 @@ function SwatchPicker({ value, onChange }) {
 
 export default function Departments() {
   const isDark = useDark();
+  // Administrators can do everything; a staff member only what is ticked for them in the Permission Matrix.
+  const { user } = useAuth() || {};
+  const [canCreate, canEdit, canDelete] = ['create', 'edit', 'delete'].map((a) => hasAdminPageTick(user, 'can_view_departments', a));
   const { all, loaded } = useDepartments();
   const [busy, setBusy] = useState('');
   const [adding, setAdding] = useState(false);
@@ -189,7 +194,7 @@ export default function Departments() {
     }
     return (
       <div className={`group flex flex-wrap items-center gap-3 border rounded-xl px-4 py-3 transition ${card} ${archivedRow ? 'opacity-75' : 'hover:shadow-sm'}`}>
-        {!archivedRow && (
+        {!archivedRow && canEdit && (
           <div className="flex flex-col -my-1">
             <button type="button" aria-label={`Move ${d.name} up`} disabled={index === 0 || !!busy} onClick={() => move(index, -1)} className={`p-0.5 rounded ${muted} hover:text-slate-900 disabled:opacity-25`}><ArrowUp className="h-3.5 w-3.5" /></button>
             <button type="button" aria-label={`Move ${d.name} down`} disabled={index === active.length - 1 || !!busy} onClick={() => move(index, 1)} className={`p-0.5 rounded ${muted} hover:text-slate-900 disabled:opacity-25`}><ArrowDown className="h-3.5 w-3.5" /></button>
@@ -204,7 +209,7 @@ export default function Departments() {
           </div>
         </div>
         <div className="flex items-center gap-1.5">
-          {archivedRow ? (
+          {!canEdit ? null : archivedRow ? (
             <Button size="sm" variant="outline" disabled={rowBusy} onClick={() => setActive(d, true)} className="h-8"><ArchiveRestore className="h-3.5 w-3.5 mr-1" />Restore</Button>
           ) : (
             <>
@@ -212,7 +217,7 @@ export default function Departments() {
               <Button size="sm" variant="ghost" className="h-8 text-amber-700 hover:bg-amber-50" disabled={rowBusy || active.length <= 1} onClick={() => setActive(d, false)} title="Hide from every department list; existing records keep it"><Archive className="h-3.5 w-3.5 mr-1" />Archive</Button>
             </>
           )}
-          {!d.builtin && (
+          {canDelete && !d.builtin && (
             <Button size="sm" variant="ghost" className="h-8 text-red-600 hover:bg-red-50" disabled={rowBusy} onClick={() => remove(d)} title="Delete (only when nothing uses it)"><Trash2 className="h-3.5 w-3.5" /></Button>
           )}
           {rowBusy && <Loader2 className={`h-4 w-4 animate-spin ${muted}`} />}
@@ -242,7 +247,7 @@ export default function Departments() {
         title="Active departments"
         badge={active.length}
         description="These appear, in this order, wherever a department is picked. Use the arrows to re-order."
-        actions={!adding && <Button onClick={() => setAdding(true)} className="h-9"><Plus className="h-4 w-4 mr-1.5" />Add department</Button>}
+        actions={canCreate && !adding && <Button onClick={() => setAdding(true)} className="h-9"><Plus className="h-4 w-4 mr-1.5" />Add department</Button>}
       >
         {adding && (
           <form onSubmit={create} className={`mb-4 border rounded-xl p-4 space-y-3 ${isDark ? 'border-blue-900 bg-blue-950/30' : 'border-blue-200 bg-blue-50/50'}`}>

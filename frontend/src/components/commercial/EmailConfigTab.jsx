@@ -71,8 +71,10 @@ export default function EmailConfigTab() {
     last_tested_at: null,
     last_test_status: null,
     last_test_error: null,
+    last_test_success_at: null,
     last_email_sent_at: null,
-    last_email_failure_at: null,
+    last_email_failed_at: null,
+    last_email_error: null,
   });
 
   useEffect(() => {
@@ -140,8 +142,10 @@ export default function EmailConfigTab() {
           last_tested_at: cfg.last_tested_at,
           last_test_status: cfg.last_test_status,
           last_test_error: cfg.last_test_error,
+          last_test_success_at: cfg.last_test_success_at,
           last_email_sent_at: cfg.last_email_sent_at,
-          last_email_failure_at: cfg.last_email_failure_at,
+          last_email_failed_at: cfg.last_email_failed_at,
+          last_email_error: cfg.last_email_error,
         });
       }
       setConnected(cfg?.connected_account || null);
@@ -206,6 +210,7 @@ export default function EmailConfigTab() {
         ...prev,
         provider_connected: true,
         last_tested_at: new Date().toISOString(),
+        last_test_success_at: new Date().toISOString(),
         last_test_status: "success",
         last_test_error: null,
       }));
@@ -236,6 +241,11 @@ export default function EmailConfigTab() {
       </div>
     );
   }
+
+  // The newest thing known about delivery is a failure (a later send or test clears it).
+  const failing = !!statusInfo.last_email_error && !!statusInfo.last_email_failed_at
+    && ![statusInfo.last_email_sent_at, statusInfo.last_test_success_at]
+      .some((at) => at && new Date(at) > new Date(statusInfo.last_email_failed_at));
 
   return (
     <div className="space-y-8 max-w-5xl">
@@ -274,6 +284,22 @@ export default function EmailConfigTab() {
         </div>
       </div>
 
+      {/* The last message did not leave: say so, whatever the settings look like. */}
+      {failing && (
+        <div role="alert" className="flex items-start gap-3 rounded-2xl border border-rose-300 bg-rose-50 p-4">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0 text-rose-600" />
+          <div className="min-w-0 text-xs text-rose-800">
+            <p className="text-sm font-bold text-rose-900">Emails are not being sent</p>
+            <p className="mt-0.5">
+              The last attempt failed on {new Date(statusInfo.last_email_failed_at).toLocaleString()}. Sign-in alerts,
+              invitations and password reset emails are affected. Use “Continue with Google” (or Microsoft) under
+              Sending account.
+            </p>
+            <p className="mt-1 break-words text-rose-700">{statusInfo.last_email_error}</p>
+          </div>
+        </div>
+      )}
+
       {/* Section F: Live Status & Health Banner */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
@@ -282,7 +308,7 @@ export default function EmailConfigTab() {
             <Zap size={14} className={form.enabled ? "text-emerald-500" : "text-slate-400"} />
           </div>
           <div className="text-lg font-black text-slate-900 mt-1">
-            {form.enabled ? "Online & Routing" : "Globally Disabled"}
+            {!form.enabled ? "Globally Disabled" : failing ? "Not delivering" : "Online & Routing"}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             Provider: <strong className="text-slate-700">{PROVIDER_NAMES[form.provider_type] || form.provider_type}</strong>
@@ -327,7 +353,7 @@ export default function EmailConfigTab() {
             <CheckCircle2 size={14} className="text-emerald-500" />
           </div>
           <div className="text-lg font-black text-slate-900 mt-1">
-            {stats?.success_rate_percent ?? 100}%
+            {stats?.success_rate_percent != null ? `${stats.success_rate_percent}%` : '—'}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             {stats?.total_sent_all_time ?? 0} dispatched all-time

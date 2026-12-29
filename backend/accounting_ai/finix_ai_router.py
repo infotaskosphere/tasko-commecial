@@ -10,6 +10,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
+from backend.accounting_ai.finix_access import role_key
 from backend.dependencies import db, get_current_user
 from backend.modules.finix_ai.ai.models_finix_ai import FinixAIRequest, FinixAIPostRequest
 from backend.models import User
@@ -379,7 +380,7 @@ async def finix_ai_post(payload: FinixAIPostRequest, current_user: User = Depend
     proposal = await db.finix_ai_proposals.find_one({"id": payload.proposal_id}, {"_id": 0})
     if not proposal:
         raise HTTPException(404, "Finix proposal not found.")
-    if proposal.get("created_by") != current_user.id and str(current_user.role or "").lower() != "admin":
+    if proposal.get("created_by") != current_user.id and role_key(current_user) != "admin":
         raise HTTPException(403, "Only the proposal owner or an admin can post this proposal.")
     return await approve_proposal(proposal, current_user, "finix_ai")
 

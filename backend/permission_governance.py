@@ -615,6 +615,10 @@ ADMIN_ONLY_GRANTS = {
     "can_delete_tasks",
     "can_delete_visits",
     "can_send_reminders",
+    # Admin-menu pages are handed out by an administrator only.
+    "can_view_departments",
+    "can_view_business_partners",
+    "can_view_contact_details",
 }
 
 

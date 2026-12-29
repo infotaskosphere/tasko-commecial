@@ -16,6 +16,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from backend.accounting_ai.finix_access import role_key
 from backend.dependencies import db, get_current_user
 from backend.models import User
 from backend.accounting_ai.finix_learning import get_learning_context, record_learning
@@ -110,7 +111,7 @@ async def agent_inbox_action(payload: InboxActionRequest, current_user: User = D
     proposal = await db.finix_ai_proposals.find_one({"id": payload.proposal_id}, {"_id": 0})
     if not proposal:
         raise HTTPException(404, "Finix proposal not found.")
-    if proposal.get("created_by") != current_user.id and str(current_user.role or "").lower() != "admin":
+    if proposal.get("created_by") != current_user.id and role_key(current_user) != "admin":
         raise HTTPException(403, "Only the proposal owner or an admin can action this proposal.")
     if payload.action == "REJECT":
         await db.finix_ai_proposals.update_one({"id": proposal["id"]}, {"$set": {"status": "REJECTED", "updated_at": datetime.now(timezone.utc).isoformat()}})

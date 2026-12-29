@@ -447,6 +447,12 @@ class UserPermissions(BaseModel):
     can_send_reminders: bool = False
     can_receive_popup_reminders: bool = False
     can_view_user_page: bool = False
+    # Admin-menu pages an administrator can hand to a staff member (never on by default).
+    can_view_departments: bool = False
+    can_view_business_partners: bool = False
+    can_view_contact_details: bool = False
+    can_view_admin_dashboard: bool = False   # administrators only, never ticked for staff
+    can_view_backup_restore: bool = False    # Super Admin only, never ticked for staff
     can_view_audit_logs: bool = False
     can_view_selected_users_reports: bool = False
     can_view_todo_dashboard: bool = False
@@ -538,6 +544,18 @@ class UserPermissions(BaseModel):
     can_view_roc_s8: Optional[bool] = None
     can_view_roc_llp: Optional[bool] = None
     can_view_lexdraft: Optional[bool] = None    # None = as ROC Sphere
+    can_view_databridge: Optional[bool] = None    # as Compliance Tracker until set
+    can_view_chatpilot: Optional[bool] = None     # as WhatsApp Hub until set
+    # Pages that follow another page until an admin sets them (None).
+    can_view_tax_rules: Optional[bool] = None
+    can_view_accounting_books: Optional[bool] = None
+    can_view_meetrix_studio: Optional[bool] = None
+    can_view_meetrix_meetings: Optional[bool] = None
+    can_view_meetrix_history: Optional[bool] = None
+    can_view_meetrix_dictation: Optional[bool] = None
+    can_view_meetrix_ask: Optional[bool] = None
+    can_view_meetrix_learning: Optional[bool] = None
+    can_view_meetrix_settings: Optional[bool] = None
     can_view_docmatic: Optional[bool] = None    # None = as ROC Sphere
     can_manage_roc_sphere: bool = False
     # ── Visit-specific permissions ───────────────────────────────────────────

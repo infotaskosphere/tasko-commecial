@@ -33,7 +33,8 @@ const optionalDashboardEndpoint = (path, user) => {
   // need access to the full team list or performance ranking just to open the
   // dashboard. If a backend permission is granted, the real request is used.
   if (isAdmin(user)) return false;
-  if (path === '/users') return true;
+  // Someone ticked for the Users page gets the real list: the server checks the same tick.
+  if (path === '/users') return user?.permissions?.can_view_user_page !== true;
   if (path.startsWith('/reports/performance-rankings')) return true;
   return false;
 };

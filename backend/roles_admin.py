@@ -211,7 +211,9 @@ async def permission_surface(current_user: User = Depends(get_current_user)):
             "description": m.get("description", ""),
             "pages": [
                 {"flag": p["flag"], "label": p["label"], "actions": p.get("actions", ["view"]),
-                 **({"parent": p["parent"]} if p.get("parent") else {})}
+                 **({"parent": p["parent"]} if p.get("parent") else {}),
+                 **({"off_actions": p["off_actions"]} if p.get("off_actions") else {}),
+                 **({"admin_only": True} if p.get("admin_only") else {})}
                 for p in m["pages"]
             ],
         }

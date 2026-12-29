@@ -1802,7 +1802,8 @@ const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApp
             <div className="flex flex-wrap gap-1">{userData.departments.map(d => <DeptPill key={d} dept={d} />)}</div>
           </div>
         )}
-        <ModuleAccessBadges userData={userData} />
+        {/* permissions are not sent to people who only browse the directory: show nothing rather than "0 active" */}
+        {userData.permissions && <ModuleAccessBadges userData={userData} />}
         <div className={`mt-3.5 p-3 rounded-xl space-y-1.5 text-xs ${isPending ? 'bg-amber-50/40 dark:bg-amber-900/10' : 'bg-slate-50 dark:bg-slate-900/40'}`}>
           <div className="flex items-center gap-2 truncate text-slate-600 dark:text-slate-300"><Mail className="h-3.5 w-3.5 text-slate-400 flex-shrink-0" /><span className="truncate font-medium">{userData.email}</span></div>
           <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300"><Phone className="h-3.5 w-3.5 text-slate-400 flex-shrink-0" />{userData.phone || '—'}</div>
@@ -1816,7 +1817,7 @@ const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApp
             Joined {userData.created_at ? format(new Date(userData.created_at), 'dd MMM yyyy') : 'N/A'}
           </div>
         </div>
-        {userData.role !== 'admin' && (
+        {userData.role !== 'admin' && userData.permissions && (
           <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between">
             <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">Permissions</span>
             <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold"
@@ -3125,7 +3126,8 @@ export default function Users() {
 
   const peopleMatrixMainTabs = [
     { id: 'users', label: 'Users', icon: UsersIcon },
-    { id: 'identix', label: 'Identix', icon: Fingerprint },
+    // the attendance machine is set up by administrators only (the server refuses everyone else)
+    ...(isAdmin ? [{ id: 'identix', label: 'Identix', icon: Fingerprint }] : []),
     ...(isAdmin ? [{ id: 'password_resets', label: 'Password Resets', icon: KeyRound }] : []),
     ...(isAdmin ? [{ id: 'salary', label: 'Salary', icon: Wallet }] : []),
     ...(isAdmin ? [{ id: 'access_requests', label: 'Access Requests', icon: ShieldCheck }] : []),

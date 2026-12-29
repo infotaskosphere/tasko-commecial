@@ -1108,12 +1108,13 @@ app.add_api_route(
 # GET /api/{tm_id}, added in application_runtime). FastAPI 0.141 includes
 # routers lazily (a live view), which let that catch-all shadow /api/companies,
 # /api/quotations and /api/recruitment. A snapshot restores the old order;
-# server.py still mounts the complete api_router afterwards.
+# server.py mounts the rest of api_router afterwards.
 from fastapi import APIRouter as _APIRouter
 
 _api_router_snapshot = _APIRouter()
 _api_router_snapshot.routes.extend(list(api_router.routes))
 app.include_router(_api_router_snapshot)
+app.state.early_api_routes = list(_api_router_snapshot.routes)   # server.py mounts only what is added after these
 
 # ── Recruitment direct API mount ─────────────────────────────────────────────
 # EXPLICIT ROUTE SAFETY FIX:
@@ -1181,9 +1182,7 @@ for _path, _handler in (
     app.add_api_route(f"{_path}.aspx", _handler, methods=["GET", "POST"])
 app.include_router(whatsapp_hub_router, prefix="/api")
 
-# ── Commercial Console Control Center Router ──────────────────────────────────
-from backend.commercial_console_api import router as commercial_console_router
-app.include_router(commercial_console_router)
+# (Commercial Console Control Center: plugged in by backend/server.py when the app is created.)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

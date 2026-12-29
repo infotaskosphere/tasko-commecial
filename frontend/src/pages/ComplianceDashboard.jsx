@@ -45,7 +45,7 @@ const MODULES = [
   {
     path: '/databridge', icon: Waypoints, label: 'Databridge',
     description: 'Turn purchase and sales invoices and bank statements into Tally files or Finix entries, read on your own server with no paid APIs.',
-    color: '#1F6FB2', permission: 'can_view_compliance',
+    color: '#1F6FB2', permission: 'can_view_databridge',
   },
   {
     path: '/mis-report', icon: FileBarChart2, label: 'MIS Report',
@@ -116,14 +116,6 @@ export default function ComplianceDashboard() {
 
       const next = {};
 
-      if (summary) {
-        next['/compliance'] = [
-          { label: 'Assignments', value: summary.total_assignments ?? 0 },
-          { label: 'Filed', value: summary.completed_or_filed ?? 0 },
-          { label: 'Overdue', value: summary.overdue ?? 0 },
-        ];
-      }
-
       if (gst.status === 'fulfilled' && gst.value?.data) {
         const d = gst.value.data;
         next['/gst-reconciliation'] = [
@@ -167,9 +159,18 @@ export default function ComplianceDashboard() {
       setModuleStatsLoading(false);
     })();
     return () => { cancelled = true; };
-    // Re-run once `summary` (the Compliance Tracker's own numbers) lands too,
-    // so its card's stats strip fills in alongside the others.
-  }, [summary, user?.id, user?.role]);
+  }, [user?.id, user?.role]);
+
+  // The Compliance Tracker's numbers come from the summary above, added when they arrive. (Fetching the other
+  // modules again for that would ask the server for each of them twice.)
+  const cardStats = summary ? {
+    ...moduleStats,
+    '/compliance': [
+      { label: 'Assignments', value: summary.total_assignments ?? 0 },
+      { label: 'Filed', value: summary.completed_or_filed ?? 0 },
+      { label: 'Overdue', value: summary.overdue ?? 0 },
+    ],
+  } : moduleStats;
 
   const canSee = (m) => {
     if (!m.permission) return true;
@@ -218,8 +219,8 @@ export default function ComplianceDashboard() {
               key={m.path}
               {...m}
               isDark={isDark}
-              stats={moduleStats[m.path]}
-              statsLoading={moduleStatsLoading && !moduleStats[m.path]}
+              stats={cardStats[m.path]}
+              statsLoading={moduleStatsLoading && !cardStats[m.path]}
             />
           ))}
         </div>

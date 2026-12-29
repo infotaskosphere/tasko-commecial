@@ -5,6 +5,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Search, Minus } from 'lucide-react';
 import { isHighRisk, actionNote } from '@/lib/permissionGuidance';
+import { startingActions } from '@/lib/pageActions';
 
 export const ACTION_COLUMNS = ['view', 'create', 'edit', 'delete', 'export', 'print', 'share', 'approve'];
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -61,7 +62,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
   const actionsOf = (mod, page) => {
     const explicit = matrix[keyOf(mod, page)];
     if (Array.isArray(explicit)) return new Set(explicit);
-    return perms[page.flag] ? new Set(page.actions || []) : new Set();
+    return perms[page.flag] ? new Set(page.actions || []) : new Set();   // no row saved: nothing is held back
   };
 
   // A page's parts (ROC Sphere's annual compliance) go on and off with it; a part switched on needs its page.
@@ -76,7 +77,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
     });
     setMatrix((prev) => {
       const next = { ...prev };
-      pages.forEach((p) => { if (on) next[keyOf(mod, p)] = [...(p.actions || [])]; else delete next[keyOf(mod, p)]; });
+      pages.forEach((p) => { if (on) next[keyOf(mod, p)] = startingActions(p); else delete next[keyOf(mod, p)]; });
       return next;
     });
   };
@@ -99,12 +100,12 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
   const setAll = (mod, on) => {
     setPerms((prev) => {
       const next = { ...prev, [mod.flag]: on || prev[mod.flag] };
-      mod.pages.forEach((p) => { next[p.flag] = on; });
+      mod.pages.filter((p) => !p.admin_only).forEach((p) => { next[p.flag] = on; });
       return next;
     });
     setMatrix((prev) => {
       const next = { ...prev };
-      mod.pages.forEach((p) => { if (on) next[keyOf(mod, p)] = [...(p.actions || [])]; else delete next[keyOf(mod, p)]; });
+      mod.pages.forEach((p) => { if (on) next[keyOf(mod, p)] = startingActions(p); else delete next[keyOf(mod, p)]; });
       return next;
     });
   };
@@ -199,8 +200,8 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
                 <th style={{ width: 210 }} className="px-5 py-2.5 text-left text-[10.5px] font-bold uppercase tracking-wider text-slate-500">Page</th>
                 <th className="px-2 py-2.5 text-center text-[10.5px] font-bold uppercase tracking-wider text-slate-500">On</th>
                 {usedColumns.map((a) => (
-                  <th key={a} className="px-2 py-2.5 text-center text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
-                    <button type="button" disabled={locked} onClick={() => toggleColumn(current, a)} title={`${actionNote(a)} Click to switch “${cap(a)}” on or off for every page here.`} className="uppercase tracking-wider hover:text-slate-800 disabled:cursor-default">{cap(a)}</button>
+                  <th key={a} className="px-1 py-2.5 text-center text-[10.5px] font-bold uppercase text-slate-500">
+                    <button type="button" disabled={locked} onClick={() => toggleColumn(current, a)} title={`${actionNote(a)} Click to switch “${cap(a)}” on or off for every page here.`} className="whitespace-nowrap uppercase hover:text-slate-800 disabled:cursor-default">{cap(a)}</button>
                   </th>
                 ))}
               </tr>
@@ -215,6 +216,9 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
                       <span className={`font-semibold ${pageOn ? '' : 'text-slate-400'}`}>{p.label}</span>
                       {isHighRisk(p.flag) && <span className="ml-2 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">High risk</span>}
                     </td>
+                    {p.admin_only ? (
+                      <td colSpan={usedColumns.length + 1} className="px-2 py-2.5 text-left text-[11px] text-slate-400">Administrators only. It cannot be given to other people.</td>
+                    ) : (<>
                     <td className="px-2 py-2.5 text-center"><Switch checked={pageOn} disabled={locked} onChange={(v) => setPageOn(current, p, v)} label={`${pageOn ? 'Turn off' : 'Turn on'} ${p.label}`} /></td>
                     {usedColumns.map((a) => (
                       <td key={a} className="px-2 py-2.5 text-center">
@@ -223,6 +227,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
                           : <Minus className="mx-auto h-3.5 w-3.5 text-slate-300" />}
                       </td>
                     ))}
+                    </>)}
                   </tr>
                 );
               })}

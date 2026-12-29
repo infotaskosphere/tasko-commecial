@@ -1,3 +1,4 @@
+import WaitingPraise, { CLIENT_PRAISE } from "@/components/ui/WaitingPraise.jsx";
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
@@ -14,7 +15,7 @@ function extractErrorMessage(err, fallback) {
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) return detail.map((d) => d.msg || JSON.stringify(d)).join(" | ");
   if (detail) return JSON.stringify(detail);
-  if (!err?.response) return "Server is starting up — please wait ~30 seconds and try again.";
+  if (!err?.response) return "Could not reach OneNexa just now. Please try again in a moment.";
   if (err?.response?.status === 503) return "Server is temporarily unavailable. Please wait ~30 seconds and try again.";
   return fallback;
 }
@@ -210,7 +211,7 @@ export default function ClientPortalLogin() {
   const [form, setForm] = useState({ username: "", password: "" });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [serverWaking, setServerWaking] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [view, setView] = useState("login"); // "login" | "forgot"
   const [successNotice, setSuccessNotice] = useState("");
 
@@ -249,7 +250,7 @@ export default function ClientPortalLogin() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Retry login up to 3 times with increasing delay — handles Render cold starts
+  // Retry login up to 3 times with increasing delay — covers a short outage or restart
   const loginWithRetry = async (retries = 3, retryDelay = 3000) => {
     for (let i = 0; i < retries; i++) {
       try {
@@ -266,7 +267,7 @@ export default function ClientPortalLogin() {
         }
         // Last attempt — throw so the caller handles the error
         if (i === retries - 1) throw err;
-        // Wait before retrying (network error or 503 cold start)
+        // Wait before retrying (network error or 503)
         await new Promise((r) => setTimeout(r, retryDelay));
       }
     }
@@ -276,19 +277,19 @@ export default function ClientPortalLogin() {
     e.preventDefault();
     setError("");
     setLoading(true);
-    setServerWaking(false);
+    setSlow(false);
 
     // Ping the backend to help wake it up from Render's free-tier sleep
     fetch(`${BACKEND_URL}/health`).catch(() => {});
 
-    // Show "server is waking up" hint after 3 seconds so users don't panic
-    const wakingTimer = setTimeout(() => setServerWaking(true), 3000);
+    // After 3 seconds, say what the portal does while the person waits
+    const slowTimer = setTimeout(() => setSlow(true), 3000);
 
     try {
       const res = await loginWithRetry();
 
-      clearTimeout(wakingTimer);
-      setServerWaking(false);
+      clearTimeout(slowTimer);
+      setSlow(false);
 
       const data = res?.data;
       const access_token = data?.access_token;
@@ -306,15 +307,15 @@ export default function ClientPortalLogin() {
       );
       navigate("/client-portal/dashboard");
     } catch (err) {
-      clearTimeout(wakingTimer);
-      setServerWaking(false);
+      clearTimeout(slowTimer);
+      setSlow(false);
 
       const detail = err?.response?.data?.detail;
       let msg = "Invalid credentials. Please try again.";
       if (typeof detail === "string") msg = detail;
       else if (Array.isArray(detail)) msg = detail.map((d) => d.msg || JSON.stringify(d)).join(" | ");
       else if (detail) msg = JSON.stringify(detail);
-      else if (!err?.response) msg = "Server is starting up — please wait ~30 seconds and try again.";
+      else if (!err?.response) msg = "Could not reach OneNexa just now. Please try again in a moment.";
       else if (err?.response?.status === 503) msg = "Server is temporarily unavailable. Please wait ~30 seconds and try again.";
       setError(msg);
     } finally {
@@ -446,14 +447,7 @@ export default function ClientPortalLogin() {
                 </div>
               )}
 
-              {serverWaking && !error && (
-                <div className="bg-amber-50 border border-amber-200 text-amber-700 text-sm rounded-lg px-4 py-3 flex items-start gap-2">
-                  <svg className="w-4 h-4 mt-0.5 shrink-0 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                  </svg>
-                  <span>Server is waking up — this may take up to 30 seconds on first sign-in…</span>
-                </div>
-              )}
+              {slow && !error && <WaitingPraise messages={CLIENT_PRAISE} />}
 
               {error && (
                 <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3">

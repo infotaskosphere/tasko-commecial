@@ -13,7 +13,6 @@ Context rules
                                              visible.
 """
 
-import inspect
 
 from backend import tenant_runtime
 
@@ -32,8 +31,7 @@ def _in_commercial_control_context() -> bool:
     """
     if tenant_runtime.in_system_context():
         return True
-    for frame_info in inspect.stack(context=0):
-        module_name = str(frame_info.frame.f_globals.get("__name__") or "")
+    for module_name, _function in tenant_runtime.caller_frames():
         if module_name == _SELF or module_name in tenant_runtime.ISOLATION_PLUMBING_MODULES:
             continue
         if (

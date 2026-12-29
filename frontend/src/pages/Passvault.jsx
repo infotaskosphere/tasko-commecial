@@ -96,9 +96,9 @@ function errorMessage(err) {
   if (status === 403) return '[403] You do not have permission to view passwords.';
   if (status === 404) return '[404] Password API endpoint not found. Check backend.';
   if (status === 500) return '[500] Server error — check backend logs.';
-  if (status === 503) return '[503] Backend is starting up. Please wait and retry.';
+  if (status === 503) return '[503] Not available just now. Please try again in a moment.';
   if (err.code === 'ERR_NETWORK' || err.message?.includes('Network'))
-    return 'Network error — backend may be sleeping. Wait ~30 s and retry.';
+    return 'Could not reach OneNexa. Check the internet connection and try again.';
   return err.message || 'Unknown error';
 }
 

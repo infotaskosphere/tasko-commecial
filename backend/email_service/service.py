@@ -28,7 +28,9 @@ class CentralEmailService:
     async def get_raw_config(self) -> Dict[str, Any]:
         """Loads email configuration from DB, falling back to environment variables."""
         doc = await db.email_system_settings.find_one({"type": "central_email_config"}, {"_id": 0})
-        if not doc:
+        # The stored record can hold nothing but "last failed at" (a failed send creates it), so it is laid over
+        # the environment's settings instead of replacing them.
+        if not doc or "provider_type" not in doc:
             # Fallback to legacy email_sender_settings or env
             legacy_sender = await db.email_sender_settings.find_one({"type": "active_sender"}, {"_id": 0})
             from_email = (
@@ -79,6 +81,7 @@ class CentralEmailService:
                 "last_email_sent_at": None,
                 "last_email_failed_at": None,
                 "last_email_error": None,
+                **(doc or {}),
             }
         return doc
 
@@ -739,8 +742,13 @@ class CentralEmailService:
         unverified_users = total_users - verified_users
 
         cfg = await self.get_raw_config()
+        sent_all_time = await db.email_delivery_logs.count_documents({"status": "SENT"})
+        attempted = await db.email_delivery_logs.count_documents(
+            {"status": {"$in": ["SENT", "FAILED", "RETRYING"]}})
 
         return {
+            "total_sent_all_time": sent_all_time,
+            "success_rate_percent": round(100 * sent_all_time / attempted) if attempted else None,   # nothing tried yet
             "sent_today": sent_today,
             "failed_today": failed_today,
             "pending_queue": pending_queue,

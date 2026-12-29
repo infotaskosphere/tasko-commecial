@@ -23,6 +23,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
+import anyio
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
@@ -129,6 +130,12 @@ def password_matches(user: dict, password: str) -> bool:
         return bool(verify_password(password, hashed))
     except Exception:
         return False
+
+
+async def matching_accounts(accounts: list, password: str) -> list:
+    """The accounts this password opens. Checking a password is slow on purpose, so it is done on a side thread
+    and other people's requests carry on meanwhile."""
+    return await anyio.to_thread.run_sync(lambda: [a for a in accounts if password_matches(a, password)])
 
 
 async def emails_of(user: dict) -> list[str]:

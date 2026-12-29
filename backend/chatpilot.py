@@ -1539,6 +1539,12 @@ def _role(user) -> str:
 def _can_view(user) -> bool:
     from backend.engagex.common import has_page
 
+    permissions = getattr(user, "permissions", None)
+    if hasattr(permissions, "model_dump"):
+        permissions = permissions.model_dump()
+    own = (permissions or {}).get("can_view_chatpilot")
+    if own is False:                                       # unticked in the Permission Matrix
+        return has_page(user, "can_view_chatpilot")        # administrators and the owner still pass
     return has_page(user, PAGE_FLAG)
 
 

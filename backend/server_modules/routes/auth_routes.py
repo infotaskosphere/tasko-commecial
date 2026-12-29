@@ -33,6 +33,7 @@ from fastapi import Query
 from fastapi import Request
 from pydantic import BaseModel
 from typing import Optional
+import anyio
 import hashlib
 import hmac
 import os
@@ -154,6 +155,12 @@ async def _sync_saas_bootstrap_password() -> None:
     # Only accounts explicitly managed as bootstrap admins may be changed by
     # the bootstrap environment variables. Never overwrite a normal user.
     if existing.get("role") != "admin" and existing.get("bootstrap_managed") is not True:
+        return
+
+    # Already as the settings say: write nothing. A write on every sign-in made the server forget the sign-ins it
+    # had just read, for everybody.
+    if (existing.get("role") == "admin" and existing.get("status") == "active" and existing.get("bootstrap_managed") is True
+            and await anyio.to_thread.run_sync(_verify_saas_password, bootstrap_password, existing)):
         return
 
     password_hash, password_salt = _make_saas_password_record(bootstrap_password)
@@ -768,7 +775,7 @@ async def login(credentials: UserLogin, request: Request):
     from backend import login_accounts
 
     accounts = await login_accounts.find_login_accounts(db, normalized_email)
-    matching = [a for a in accounts if login_accounts.password_matches(a, credentials.password)]
+    matching = await login_accounts.matching_accounts(accounts, credentials.password)
     if len(matching) > 1:
         return await login_accounts.issue_choice(
             db, matching, email=normalized_email, client_ip=client_ip,
@@ -811,13 +818,13 @@ async def switch_account_options(body: _SwitchAccountIn, request: Request,
 
     await _enforce_auth_rate_limit(request, f"switch:{current_user.id}", limit_per_minute=10)
     me = await db.users.find_one({"id": current_user.id}) or {}
-    if not login_accounts.password_matches(me, body.password):
+    if not await login_accounts.matching_accounts([me], body.password):
         raise HTTPException(status_code=401, detail="Password is not correct.")
     found: dict = {}
     for email in await login_accounts.emails_of(me):
         for account in await login_accounts.find_login_accounts(db, email):
             found.setdefault(str(account.get("id")), account)
-    matching = [a for a in found.values() if login_accounts.password_matches(a, body.password)]
+    matching = await login_accounts.matching_accounts(list(found.values()), body.password)
     client_ip = request.client.host if request and request.client else "unknown"
     return await login_accounts.issue_choice(
         db, matching, email=str(me.get("email") or ""), client_ip=client_ip,
@@ -876,7 +883,7 @@ async def _sign_in_account(user, password: str, request: Request, normalized_ema
 
     # ── Commercial SaaS account path ────────────────────────────────────────
     if user and user.get("password_hash") and user.get("password_salt"):
-        if not password_verified and not _verify_saas_password(credentials.password, user):
+        if not password_verified and not await anyio.to_thread.run_sync(_verify_saas_password, credentials.password, user):
             try:
                 await AuditSecurity.log_security_event(
                     event_type="login_failed",
@@ -926,8 +933,8 @@ async def _sign_in_account(user, password: str, request: Request, normalized_ema
         }
 
     # ── Existing legacy account path ────────────────────────────────────────
-    if not user or not user.get("password") or (not password_verified and not verify_password(
-        credentials.password, user["password"]
+    if not user or not user.get("password") or (not password_verified and not await anyio.to_thread.run_sync(
+        verify_password, credentials.password, user["password"]
     )):
         try:
             await AuditSecurity.log_security_event(

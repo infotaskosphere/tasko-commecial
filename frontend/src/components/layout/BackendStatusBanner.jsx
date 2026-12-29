@@ -36,8 +36,8 @@ export default function BackendStatusBanner() {
         boxShadow: "0 2px 6px rgba(0,0,0,0.15)",
       }}
     >
-      Can't reach the Taskosphere server right now. It may be starting up or
-      temporarily unavailable — this will clear automatically once it's back.
+      Can't reach OneNexa right now. Please check your internet connection — this
+      clears by itself as soon as OneNexa answers again.
     </div>
   );
 }

@@ -17,12 +17,12 @@ the collection methods used by the application runtime.
 
 from __future__ import annotations
 
-import inspect
 from typing import Any
 
 from fastapi import HTTPException, status
 
 from backend.platform_owner import platform_owner_emails
+from backend import tenant_runtime
 from backend.tenant_runtime import TenantAwareCollection, authenticated_company_id, in_platform_owner_context
 from backend.commercial_tenant_scope import authenticated_customer_id
 
@@ -69,24 +69,21 @@ _TRUSTED_SERVER_MODULES = frozenset({
 
 def _caller_matches(function_names: frozenset[str]) -> bool:
     """Return True only for named internal functions of the auth/startup code."""
-    for frame_info in inspect.stack(context=0):
-        if frame_info.function in function_names:
-            module_name = str(frame_info.frame.f_globals.get("__name__") or "")
-            if module_name in _TRUSTED_SERVER_MODULES:
-                return True
+    for module_name, function in tenant_runtime.caller_frames():
+        if function in function_names and module_name in _TRUSTED_SERVER_MODULES:
+            return True
     return False
 
 
 def _is_commercial_control_context() -> bool:
     """Return True for commercial control-plane and licensing operations."""
-    for frame_info in inspect.stack(context=0):
-        module_name = str(frame_info.frame.f_globals.get("__name__") or "")
+    for module_name, function in tenant_runtime.caller_frames():
         if (
             module_name != __name__
             and (
                 module_name.startswith("backend.commercial_")
                 or module_name.startswith("backend.licensing_")
-                or (module_name == "backend.invoicing" and frame_info.function in {"create_invoice", "_next_invoice_no", "recalculate_invoice_accounting"})
+                or (module_name == "backend.invoicing" and function in {"create_invoice", "_next_invoice_no", "recalculate_invoice_accounting"})
             )
         ):
             return True
@@ -108,11 +105,9 @@ def _is_internal_commercial_doc(document: Any) -> bool:
 
 def _is_platform_customer_user_control_context() -> bool:
     """Allow only explicit Platform Owner customer-user control-plane routes to cross tenant scope."""
-    for frame_info in inspect.stack(context=0):
-        if frame_info.function in _PLATFORM_CUSTOMER_USER_CONTROL_CALLERS:
-            module_name = str(frame_info.frame.f_globals.get("__name__") or "")
-            if module_name == "backend.commercial_master_data":
-                return True
+    for module_name, function in tenant_runtime.caller_frames():
+        if function in _PLATFORM_CUSTOMER_USER_CONTROL_CALLERS and module_name == "backend.commercial_master_data":
+            return True
     return False
 
 

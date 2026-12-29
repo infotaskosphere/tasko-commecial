@@ -51,6 +51,8 @@ def can_use(user: Any) -> bool:
     if is_admin_role(user):
         return True
     p = permissions_dict(user)
+    if p.get("can_view_databridge") is not None:       # ticked or unticked in the Permission Matrix
+        return bool(p.get("can_view_databridge"))
     return bool(p.get("can_view_compliance") or p.get("can_view_compliance_dashboard"))
 
 

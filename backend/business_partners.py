@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.governance_core import has_admin_page_tick
 from backend.dependencies import db, get_current_user
 from backend.models import User
 
@@ -417,7 +418,8 @@ async def get_partner(pid: str, current_user: User = Depends(get_current_user)):
 
 @router.post("")
 async def create_partner(body: Dict[str, Any], current_user: User = Depends(get_current_user)):
-    """Anyone may add a partner (the client and lead forms add names on the fly); details are admin-only."""
+    """Anyone may add a partner (the client and lead forms add names on the fly). The details are kept only from an
+    administrator or someone ticked for the Business Partners page."""
     name = _clean_name(body.get("name"))
     if not name:
         raise HTTPException(400, "Partner name is required.")
@@ -433,8 +435,8 @@ async def create_partner(body: Dict[str, Any], current_user: User = Depends(get_
             "roles": roles, "dismissed_roles": dismissed, "deleted": False, "updated_at": _now()}})
         existing.update(roles=roles, dismissed_roles=dismissed, deleted=False)
         return existing
-    is_admin = getattr(current_user, "role", None) == "admin"
-    details = {k: (data.get(k) if is_admin else ("" if k != "commission_value" else None))
+    may_fill = has_admin_page_tick(current_user, "can_view_business_partners", "create")
+    details = {k: (data.get(k) if may_fill else ("" if k != "commission_value" else None))
                for k in DETAIL_FIELDS}
     for k in DETAIL_FIELDS:
         if details[k] is None and k != "commission_value":
@@ -449,7 +451,8 @@ async def create_partner(body: Dict[str, Any], current_user: User = Depends(get_
 
 @router.put("/{pid}")
 async def update_partner(pid: str, body: Dict[str, Any], current_user: User = Depends(get_current_user)):
-    _require_admin(current_user)
+    if not has_admin_page_tick(current_user, "can_view_business_partners", "edit"):
+        raise HTTPException(403, "Only an admin, or someone ticked to edit Business Partners, can change these details.")
     p = await _get(pid)
     data = _normalise(body)
     new_name = _clean_name(body.get("name")) if "name" in body else p["name"]

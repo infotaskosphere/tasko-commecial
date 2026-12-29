@@ -74,6 +74,10 @@ def _allowed_channels(current_user) -> set:
         allowed.add("whatsapp")
     if perms.get("can_approve_email_wishes"):
         allowed.add("email")
+    # The Permission Matrix's "Automation Approvals" page with its Approve box (on with the page unless unticked).
+    actions = (perms.get("governance_matrix") or {}).get("records.can_view_automation_approvals")
+    if perms.get("can_view_automation_approvals") and (not isinstance(actions, list) or "approve" in actions):
+        allowed |= {"whatsapp", "email"}
     return allowed
 
 

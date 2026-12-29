@@ -64,6 +64,9 @@ def _need_view(user: User) -> None:
 
 
 def _need_post(user: User) -> None:
+    # Posting here also needs the Books & Vouchers page (it follows Extended Accounts Reports until unticked).
+    if user.role != "admin" and _perms(user).get("can_view_accounting_books") is False:
+        raise HTTPException(403, "Books & Vouchers is not enabled for your account.")
     if not _can_post(user):
         raise HTTPException(403, "Access denied. Request access from your admin in Permission Governance.")
 

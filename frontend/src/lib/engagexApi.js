@@ -24,7 +24,7 @@ const clean = (params = {}) =>
 export function engagexError(error) {
   const detail = error?.response?.data?.detail;
   if (detail && typeof detail === 'object' && !Array.isArray(detail) && detail.message) return String(detail.message);
-  if (error?.code === 'ECONNABORTED') return 'The server is taking too long to respond. It may be starting up — please retry in a moment.';
+  if (error?.code === 'ECONNABORTED') return 'This is taking longer than usual. Please try again in a moment.';
   return getErrorMessage(error);
 }
 

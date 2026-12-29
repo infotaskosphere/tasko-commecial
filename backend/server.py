@@ -300,19 +300,16 @@ for _register_phase2_routes in _PHASE2_ROUTE_MODULES:
 
 register_application_runtime(globals())
 
-# Mount the completed API router.
+from backend.legacy_router_mounts import include_once, include_the_rest
 
-app.include_router(api_router)
+# Mount the completed API router.
+include_the_rest(app, api_router)
 app.include_router(activity_log_router, prefix="/api")
 
 from backend.website_config import router as website_config_router
 from backend.hr_core import ALL_HR_CORE_ROUTERS
 
-app.include_router(notification_router, prefix="/api")
-app.include_router(visits_router, prefix="/api")
-app.include_router(email_router, prefix="/api")
-app.include_router(website_config_router, prefix="/api")
-app.include_router(client_portal_router, prefix="/api")
+include_once(app, (notification_router, visits_router, email_router, website_config_router, client_portal_router), "/api")
 app.include_router(roc_forms_dump_router, prefix="/api/roc-sphere")
 for _hr_router in ALL_HR_CORE_ROUTERS:
     app.include_router(_hr_router, prefix="/api")

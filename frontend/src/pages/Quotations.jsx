@@ -1,3 +1,4 @@
+import WaitingPraise from '@/components/ui/WaitingPraise.jsx';
 import ModuleDataTransfer from '@/components/ModuleDataTransfer';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -1424,8 +1425,8 @@ export default function Quotations() {
 
   useEffect(() => { setPendingPage(1); setClosedPage(1); }, [filterStatus, filterService]);
 
-  // Shows a non-blocking "server is waking up" hint while api.js is still
-  // retrying a cold-started backend, instead of the page just silently
+  // Shows a non-blocking "still loading" note while api.js is still
+  // retrying, instead of the page just silently
   // rendering "0 quotations" / "0 companies" with no explanation. Clears
   // itself the moment a real (non-degraded) response comes back.
   const [reconnecting, setReconnecting] = useState(false);
@@ -1820,12 +1821,7 @@ export default function Quotations() {
           (see lib/api.js). Replaces silent "0 quotations / 0 companies"
           with an explanation, and the page auto-refreshes once the
           server responds for real — no manual reload needed. ────────── */}
-      {reconnecting && (
-        <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-sm text-blue-800 flex items-center gap-2 dark:bg-blue-900/20 dark:border-blue-700/50 dark:text-blue-300">
-          <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin" />
-          <span>Waking up the server — this can take up to a minute on first load. Data will refresh automatically.</span>
-        </div>
-      )}
+      {reconnecting && <WaitingPraise title="Still loading your quotations; the page refreshes by itself" />}
 
       {/* ── COMPANY MISSING WARNING ───────────────────────────────────────── */}
       {!reconnecting && companies.length === 0 && (

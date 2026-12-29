@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import api from '@/lib/api';
 import { useDark } from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext';
+import { HubBanner } from '@/components/SectionHub.jsx';
 
 const KIND_ICON = { birthday: Cake, festival: Sparkles };
 const CHANNEL_ICON = { whatsapp: MessageSquare, email: Mail };
@@ -20,10 +21,12 @@ export default function PendingApprovalsPanel(props) {
   const [loading, setLoading] = useState(true);
   const [actingId, setActingId] = useState(null);
 
-  // Admins always have full access. Non-admins need at least one of the
-  // two delegated rights (granted per-user in the Permission Matrix,
-  // Records module → "Automation — approve WhatsApp/Email wishes").
-  const hasAnyAccess = currentUserRole === 'admin' || canApproveWhatsapp || canApproveEmail;
+  // Admins always have full access. Others need the "Automation Approvals" page with its Approve box, or one of
+  // the two delegated rights (approve WhatsApp / email wishes). The server applies the same rule.
+  const pageActions = user?.permissions?.governance_matrix?.['records.can_view_automation_approvals'];
+  const byPageTick = !!user?.permissions?.can_view_automation_approvals
+    && (!Array.isArray(pageActions) || pageActions.includes('approve'));
+  const hasAnyAccess = currentUserRole === 'admin' || canApproveWhatsapp || canApproveEmail || byPageTick;
 
   const load = async () => {
     setLoading(true);
@@ -55,10 +58,24 @@ export default function PendingApprovalsPanel(props) {
   const border = isDark ? 'border-slate-700' : 'border-slate-200';
   const cardBg = isDark ? 'bg-slate-800' : 'bg-white';
 
+  const page = (content) => (
+    <div>
+      <HubBanner
+        icon={Check}
+        eyebrow="Admin"
+        title="Automation Approvals"
+        subtitle="Birthday and festival wishes wait here until someone approves them."
+        isDark={isDark}
+        stats={[{ label: 'Waiting', value: items.length, loading }]}
+      />
+      {content}
+    </div>
+  );
+
   // Frontend gate mirrors the backend's require_approval_access — UX only,
   // the API itself enforces this (and filters by channel) regardless.
   if (!hasAnyAccess) {
-    return (
+    return page(
       <div className="text-center py-10">
         <p className="text-sm font-semibold text-slate-500">No approval rights granted</p>
         <p className="text-xs text-slate-400 mt-1">Ask an admin to grant WhatsApp/Email approval rights in the Permission Matrix.</p>
@@ -67,18 +84,18 @@ export default function PendingApprovalsPanel(props) {
   }
 
   if (loading) {
-    return <div className="flex items-center justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>;
+    return page(<div className="flex items-center justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>);
   }
 
   if (items.length === 0) {
-    return (
+    return page(
       <div className="text-center py-10 text-sm text-slate-400">
         No wishes waiting for approval right now.
       </div>
     );
   }
 
-  return (
+  return page(
     <div className="space-y-2">
       {items.map(item => {
         const KIcon = KIND_ICON[item.kind] || Sparkles;

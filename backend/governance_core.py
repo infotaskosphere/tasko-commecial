@@ -14,6 +14,7 @@ from fastapi import Depends, HTTPException
 
 from backend.dependencies import get_current_user, get_user_permissions
 from backend.models import User
+from backend.platform_owner import is_platform_owner_admin
 from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY
 
 _MODULE_FLAGS = {
@@ -29,6 +30,9 @@ def _is_commercial_admin(user: User) -> bool:
 
 def _admin_bypass(user: User) -> bool:
     """Only internal/platform admins bypass per-page governance."""
+    # The platform owner is outside licence enforcement, also while tied to one of their companies.
+    if is_platform_owner_admin(user):
+        return True
     return str(getattr(user, "role", "")).lower() == "admin" and not _is_commercial_admin(user)
 
 _LICENSE_MODULE_ALIASES = {
@@ -236,6 +240,30 @@ def has_visibility_access(
     if scope == "selected_roles":
         return role in scope_info["selected"]
     return owner_id == user.id
+
+
+# =============================================================================
+# ADMIN-MENU PAGES AN ADMINISTRATOR CAN HAND TO A STAFF MEMBER
+# =============================================================================
+
+def has_admin_page_tick(user: User, page_flag: str, action: str = "view") -> bool:
+    """Administrators pass. Anyone else needs the page's tick and, where action boxes are saved, that box."""
+    role = getattr(user, "role", "")
+    if str(getattr(role, "value", role)).lower() == "admin":      # str() of the enum is "UserRole.admin"
+        return True
+    perms = get_user_permissions(user)
+    if perms.get(page_flag) is not True:
+        return False
+    actions = (perms.get("governance_matrix") or {}).get(f"admin.{page_flag}")
+    return not isinstance(actions, list) or action in actions
+
+
+def require_admin_page(page_flag: str, action: str = "view"):
+    async def _guard(current_user: User = Depends(get_current_user)):
+        if not has_admin_page_tick(current_user, page_flag, action):
+            raise HTTPException(status_code=403, detail="Ask an administrator to tick this in the Permission Matrix.")
+        return current_user
+    return _guard
 
 
 # =============================================================================

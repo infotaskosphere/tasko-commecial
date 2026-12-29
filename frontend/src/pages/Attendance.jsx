@@ -2459,7 +2459,7 @@ export default function Attendance() {
       if (todayRes.data !== null && todayRes.data !== undefined) {
         setTodayAttendance(todayRes.data); setDataError(null);
       } else {
-        setDataError('Backend unreachable — it may be waking up. Please wait and retry.');
+        setDataError('Could not load attendance just now. Please try again in a moment.');
       }
 
       const safeHistory = Array.isArray(history) ? history : [];
@@ -3431,6 +3431,8 @@ Taskosphere HR Management System · Confidential
   const summaryUserId = isEveryoneView ? null : (isViewingOther ? selectedUserId : user?.id);
   const summaryKey = summaryUserId ? `${summaryUserId}|${summaryMonthKey}` : null;
   const [monthSummaryState, setMonthSummaryState] = useState(null);
+  // Ask again only when the records or holidays really differ: the page reloads the same lists more than once.
+  const summaryStamp = useMemo(() => JSON.stringify([attendanceHistory, holidays]), [attendanceHistory, holidays]);
   useEffect(() => {
     if (!summaryKey) return undefined;
     let cancelled = false;
@@ -3438,7 +3440,7 @@ Taskosphere HR Management System · Confidential
       .then(res => { if (!cancelled) setMonthSummaryState({ key: summaryKey, data: res.data || null }); })
       .catch(() => { if (!cancelled) setMonthSummaryState({ key: summaryKey, data: null }); });
     return () => { cancelled = true; };
-  }, [summaryKey, summaryUserId, summaryMonthKey, attendanceHistory, holidays]);
+  }, [summaryKey, summaryUserId, summaryMonthKey, summaryStamp]);
   const monthSummary = monthSummaryState?.key === summaryKey ? monthSummaryState.data : null;
   const summaryDays = useMemo(() => {
     const map = {};

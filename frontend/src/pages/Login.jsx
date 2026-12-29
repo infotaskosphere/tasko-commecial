@@ -1,3 +1,4 @@
+import WaitingPraise from "@/components/ui/WaitingPraise.jsx";
 import React, { useEffect, useState } from "react";
 import { desktopAppNeeded, WELCOME_AFTER_GATE_KEY } from "@/components/DesktopAppGate";
 import { ArrowRight, BarChart3, Bot, CalendarDays, CheckCircle2, CheckSquare2, Eye, EyeOff, FileText, FolderOpen, Globe2, KeyRound, LockKeyhole, Receipt, ShieldCheck, Sparkles, Building2, UserPlus, UsersRound } from "lucide-react";
@@ -74,8 +75,7 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [keepSignedIn, setKeepSignedIn] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [serverWaking, setServerWaking] = useState(false);
-  const [wakingDots, setWakingDots] = useState("");
+  const [slow, setSlow] = useState(false);
   const [companyName, setCompanyName] = useState("");
   const [licenseKey, setLicenseKey] = useState("");
   const [licensedCustomer, setLicensedCustomer] = useState(null);
@@ -93,12 +93,6 @@ export default function Login() {
     if (searchParams.get("license")) setLicenseKey(String(searchParams.get("license")).toUpperCase());
   }, [searchParams]);
   useEffect(() => { getPublicWebsiteConfig().then(setConfig).catch(() => setConfig(null)); }, []);
-  useEffect(() => {
-    if (!serverWaking) return;
-    const timer = setInterval(() => setWakingDots((value) => value.length >= 3 ? "" : `${value}.`), 450);
-    return () => clearInterval(timer);
-  }, [serverWaking]);
-
   const siteName = config?.branding?.site_name || config?.site_name || import.meta.env.VITE_APP_NAME || "Taskosphere";
   const logo = config?.branding?.logo || config?.logo || "/logo-transparent.png";
 
@@ -125,11 +119,11 @@ export default function Login() {
     event?.preventDefault();
     if (!email || !password) { toast.error("Please enter your email and password."); return; }
     setLoading(true);
-    const wakingTimer = setTimeout(() => setServerWaking(true), 2500);
+    const slowTimer = setTimeout(() => setSlow(true), 2500);
     try {
       const response = await loginWithRetry();
-      clearTimeout(wakingTimer);
-      setServerWaking(false);
+      clearTimeout(slowTimer);
+      setSlow(false);
       if (keepSignedIn) localStorage.setItem("taskosphere_keep_signed_in", "true"); else localStorage.removeItem("taskosphere_keep_signed_in");
       if (response.data?.requires_account_choice) {
         // This email signs in to several accounts: let the person pick one.
@@ -138,7 +132,7 @@ export default function Login() {
       }
       await finishLogin(response.data);
     } catch (error) {
-      clearTimeout(wakingTimer); setServerWaking(false);
+      clearTimeout(slowTimer); setSlow(false);
       toast.error(await describeLoginFailure(error));
     } finally { setLoading(false); }
   };
@@ -280,6 +274,7 @@ export default function Login() {
                 <button type="button" onClick={() => navigate("/onboard")} className="relative flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-[#102f62]" title="New customer? Apply for your workspace">Onboarding</button>
               </div>
               {mode === "signin" ? <>
+                <AnimatePresence>{slow && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="mb-5 overflow-hidden"><WaitingPraise /></motion.div>}</AnimatePresence>
                 <form onSubmit={handleSubmit} className="space-y-5">
                   <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-[.08em] text-slate-500">Email address</span><Input autoComplete="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" className="h-12 rounded-none border-slate-200 bg-slate-50 px-4 text-sm" /></label>
                   <label className="block"><span className="mb-2 block text-xs font-bold uppercase tracking-[.08em] text-slate-500">Password</span><div className="relative"><Input autoComplete="current-password" type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password" className="h-12 rounded-none border-slate-200 bg-slate-50 px-4 pr-11 text-sm" /><button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-3 text-slate-400 hover:text-slate-700">{showPassword ? <EyeOff size={19} /> : <Eye size={19} />}</button></div></label>
@@ -300,7 +295,6 @@ export default function Login() {
                   </div>
                   <motion.button type="submit" disabled={loading} whileTap={{ scale: .985 }} className="flex h-12 w-full items-center justify-center gap-2 bg-[#102f62] text-sm font-bold text-white transition hover:bg-[#0b2855] disabled:opacity-60">{loading ? "Signing in…" : <>Sign in <ArrowRight size={17} /></>}</motion.button>
                 </form>
-                <AnimatePresence>{serverWaking && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="mt-4 overflow-hidden"><div className="border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">Server is waking up{wakingDots}. This may take a few seconds.</div></motion.div>}</AnimatePresence>
                 <div className="mt-8 border-t border-slate-200 pt-5"><div className="flex items-start gap-3"><ShieldCheck size={17} className="mt-0.5 shrink-0 text-emerald-600" /><div><p className="text-xs font-bold text-slate-800">Secure workspace access</p><p className="mt-1 text-xs leading-5 text-slate-500">{config?.login_card_note || "Access is protected by the permissions assigned to your account."}</p></div></div></div>
                 <p className="mt-6 text-center text-xs text-slate-500">New to ONENEXA? <button type="button" onClick={() => setDemoOpen(true)} className="font-bold text-[#1769ff]">Request a demo</button></p>
               </> : <>

@@ -14,7 +14,7 @@ MODULE_HIERARCHY = {
             {"flag": "can_view_dashboard", "label": "Dashboard", "actions": ["view"]},
             {"flag": "can_view_tasks", "label": "Tasks", "actions": ["view", "create", "edit", "delete"]},
             {"flag": "can_view_todo_dashboard", "label": "To Do", "actions": ["view", "create", "edit", "delete"]},
-            {"flag": "can_view_attendance", "label": "Attendance", "actions": ["view", "edit"]},
+            {"flag": "can_view_attendance", "label": "Attendance", "actions": ["view", "create", "edit"]},
             {"flag": "can_view_reminders", "label": "Reminders", "actions": ["view", "create", "edit", "delete"]},
             {"flag": "can_view_action_center", "label": "Action Center", "actions": ["view"]},
             {"flag": "can_view_client_visits", "label": "Client Visits", "actions": ["view", "create", "edit", "delete"]},
@@ -40,11 +40,17 @@ MODULE_HIERARCHY = {
             {"flag": "can_view_purchase", "label": "Purchase", "actions": ["view", "create", "edit", "delete", "export", "print"]},
             {"flag": "can_view_bank", "label": "Bank Accounts", "actions": ["view", "create", "edit", "delete", "export"]},
             {"flag": "can_view_journal_entries", "label": "Journal Entries", "actions": ["view", "create", "edit", "delete", "export", "print"]},
-            {"flag": "can_view_zero_touch_entries", "label": "Zero Touch Entries", "actions": ["view", "create", "edit", "delete"]},
+            {"flag": "can_view_zero_touch_entries", "label": "Zero Touch Entries", "actions": ["view", "create", "edit", "delete", "approve"], "off_actions": ["approve"]},
             {"flag": "can_view_accounting_reports", "label": "Accounting Reports", "actions": ["view", "edit", "export", "print"]},
-            {"flag": "can_view_extended_accounts_reports", "label": "Extended Accounts Reports", "actions": ["view", "edit", "export", "print"]},
-            {"flag": "can_view_gst_portal_sync", "label": "Live GST Portal Sync", "actions": ["view", "edit", "delete", "export"]},
-            {"flag": "can_view_accounting_integrity", "label": "Accounting Integrity", "actions": ["view", "edit", "approve"]},
+            # Comes with Accounting Reports and follows it until unticked.
+            {"flag": "can_view_tax_rules", "label": "Tax Rules & Law Updates", "actions": ["view"],
+             "included": True, "parent": "can_view_accounting_reports"},
+            {"flag": "can_view_extended_accounts_reports", "label": "Extended Accounts Reports", "actions": ["view", "create", "edit", "delete", "export", "print"], "off_actions": ["delete"]},
+            # Comes with Extended Accounts Reports and follows it until unticked.
+            {"flag": "can_view_accounting_books", "label": "Books & Vouchers", "actions": ["view"],
+             "included": True, "parent": "can_view_extended_accounts_reports"},
+            {"flag": "can_view_gst_portal_sync", "label": "Live GST Portal Sync", "actions": ["view", "create", "edit", "delete", "export"]},
+            {"flag": "can_view_accounting_integrity", "label": "Accounting Integrity", "actions": ["view", "create", "edit", "approve"]},
             {"flag": "can_view_chart_of_accounts", "label": "Charts of Accounts", "actions": ["view", "create", "edit", "delete", "export"]},
         ],
     },
@@ -52,7 +58,7 @@ MODULE_HIERARCHY = {
         "flag": "can_access_aiweave",
         "label": "AIWeave",
         "description": "AI document intelligence and analysis workspace.",
-        "pages": [{"flag": "can_view_aiweave", "label": "AIWeave", "actions": ["view", "create"]}],
+        "pages": [{"flag": "can_view_aiweave", "label": "AIWeave", "actions": ["view", "create", "edit", "delete"], "off_actions": ["delete"]}],
     },
     "compliance": {
         "flag": "can_access_compliance",
@@ -61,8 +67,12 @@ MODULE_HIERARCHY = {
         "pages": [
             {"flag": "can_view_compliance_dashboard", "label": "Compliance Dashboard", "actions": ["view"]},
             {"flag": "can_view_compliance", "label": "Compliance Tracker", "actions": ["view", "create", "edit", "delete", "approve", "export", "print"]},
-            {"flag": "can_view_gst_reconciliation", "label": "GST Sphere", "actions": ["view", "export"]},
-            {"flag": "can_view_trademark_sphere", "label": "Trademark Sphere", "actions": ["view", "create", "edit", "export", "print"]},
+            # Invoices and bank statements into Tally or Finix. Comes with the Compliance Tracker and follows it
+            # until an admin unticks it.
+            {"flag": "can_view_databridge", "label": "Databridge", "actions": ["view", "create", "edit", "delete"], "off_actions": ["delete"],
+             "included": True, "parent": "can_view_compliance"},
+            {"flag": "can_view_gst_reconciliation", "label": "GST Sphere", "actions": ["view", "create", "edit", "delete", "export"], "off_actions": ["delete"]},
+            {"flag": "can_view_trademark_sphere", "label": "Trademark Sphere", "actions": ["view", "create", "edit", "delete", "export", "approve", "print"], "off_actions": ["delete", "approve"]},
             # Affidavit and Power of Attorney documents (the "Trademark Document" tab). Comes with the Trademark Sphere
             # licence and stays off for a user until their admin ticks it. Actions: view = open and preview,
             # edit = save the firm's agent details, export = download Word / PDF, print = print.
@@ -72,7 +82,7 @@ MODULE_HIERARCHY = {
             # sync portfolios, upload application lists and run look-alike / journal checks.
             {"flag": "can_manage_tm_agents", "label": "Trademark Sphere — Agent codes and syncs",
              "actions": ["create", "edit", "delete"], "included": True, "default_off": True},
-            {"flag": "can_view_roc_sphere", "label": "ROC Sphere", "actions": ["view", "create", "edit", "delete", "export", "print"]},
+            {"flag": "can_view_roc_sphere", "label": "ROC Sphere", "actions": ["view", "create", "edit", "delete", "export", "approve", "print"], "off_actions": ["approve"]},
             # ROC Sphere's three annual compliance parts. They come with ROC Sphere ("parent") and follow it for a
             # user until an admin unticks one.
             *({"flag": flag, "label": f"ROC Sphere — {label}", "actions": ["view", "edit", "export", "print"],
@@ -80,10 +90,10 @@ MODULE_HIERARCHY = {
                 ("can_view_roc_pvt", "Pvt | Public Ltd Annual Compliance"),
                 ("can_view_roc_s8", "Section 8 Annual Compliance"), ("can_view_roc_llp", "LLP Compliance"))),
             # Agreements and deeds outside company law. It comes with ROC Sphere and follows it until unticked.
-            {"flag": "can_view_lexdraft", "label": "LexDraft", "actions": ["view", "export"],
+            {"flag": "can_view_lexdraft", "label": "LexDraft", "actions": ["view", "create", "export"],
              "included": True, "parent": "can_view_roc_sphere"},
             # PDF and Office tools. It comes with ROC Sphere and follows it until unticked.
-            {"flag": "can_view_docmatic", "label": "DocMatic", "actions": ["view", "export"],
+            {"flag": "can_view_docmatic", "label": "DocMatic", "actions": ["view", "create", "export"],
              "included": True, "parent": "can_view_roc_sphere"},
             {"flag": "can_view_mis_report", "label": "MIS Report", "actions": ["view", "create", "edit", "delete", "export", "print"]},
             {"flag": "can_view_salary_slips", "label": "Salary Slip Generator", "actions": ["view", "create", "edit", "delete", "export", "print"]},
@@ -95,10 +105,10 @@ MODULE_HIERARCHY = {
         "description": "ClientSync Dashboard, DSC Register, Document Register, Clients, Password Vault, Client Approvals, WhatsApp Hub and Automation Approvals.",
         "pages": [
             {"flag": "can_view_records_dashboard", "label": "ClientSync Dashboard", "actions": ["view"]},
-            {"flag": "can_view_all_dsc", "label": "DSC Register", "actions": ["view", "export"]},
-            {"flag": "can_view_documents", "label": "Document Register", "actions": ["view", "export"]},
-            {"flag": "can_view_documents_depot", "label": "Documents Depot", "actions": ["view"]},
-            {"flag": "can_view_clients_page", "label": "Clients", "actions": ["view", "create", "edit", "delete", "export"]},
+            {"flag": "can_view_all_dsc", "label": "DSC Register", "actions": ["view", "create", "edit", "delete", "export"], "off_actions": ["delete"]},
+            {"flag": "can_view_documents", "label": "Document Register", "actions": ["view", "create", "edit", "delete", "export"], "off_actions": ["delete"]},
+            {"flag": "can_view_documents_depot", "label": "Documents Depot", "actions": ["view", "create", "edit", "delete"], "off_actions": ["delete"]},
+            {"flag": "can_view_clients_page", "label": "Clients", "actions": ["view", "create", "edit", "delete", "export", "approve"], "off_actions": ["approve"]},
             {"flag": "can_view_passwords", "label": "Password Vault", "actions": ["view", "create", "edit", "delete"]},
             {"flag": "can_view_client_approvals", "label": "Client Approvals", "actions": ["view", "approve", "reject"]},
             {"flag": "can_access_whatsapp_hub", "label": "WhatsApp Hub", "actions": ["view", "create", "edit", "delete"]},
@@ -122,12 +132,12 @@ MODULE_HIERARCHY = {
         "label": "People Matrix",
         "description": "People Matrix Dashboard, Leave, Payroll, HR and Recruitment. Users remains a tenant-administration control-plane page.",
         "pages": [
-            {"flag": "can_view_people_matrix_dashboard", "label": "People Matrix Dashboard", "actions": ["view"]},
+            {"flag": "can_view_people_matrix_dashboard", "label": "People Matrix Dashboard", "actions": ["view", "create", "edit", "delete"], "off_actions": ["delete"]},
             {"flag": "can_view_leave", "label": "Leave", "actions": ["view", "create", "edit", "delete", "approve"]},
-            {"flag": "can_view_payroll", "label": "Payroll", "actions": ["view", "create", "edit", "export"]},
+            {"flag": "can_view_payroll", "label": "Payroll", "actions": ["view", "create", "edit", "delete", "export"], "off_actions": ["delete"]},
             {"flag": "can_view_hr", "label": "HR", "actions": ["view", "create", "edit", "delete"]},
             {"flag": "can_view_recruitment", "label": "Recruitment", "actions": ["view", "create", "edit", "delete", "export"]},
-            {"flag": "can_view_performance", "label": "Performance", "actions": ["view", "create", "edit", "export"]},
+            {"flag": "can_view_performance", "label": "Performance", "actions": ["view", "create", "edit", "delete", "export"], "off_actions": ["delete"]},
         ],
     },
     "engagex": {
@@ -135,9 +145,12 @@ MODULE_HIERARCHY = {
         "label": "EngageX",
         "description": "EngageX Dashboard, WhatsApp Hub and MailMaster for tenant-scoped marketing communications.",
         "pages": [
-            {"flag": "can_view_engagex_dashboard", "label": "EngageX Dashboard", "actions": ["view"]},
-            {"flag": "can_view_engagex_whatsapp", "label": "WhatsApp Hub", "actions": ["view", "create", "edit"]},
-            {"flag": "can_view_engagex_mailmaster", "label": "MailMaster", "actions": ["view", "create", "edit"]},
+            {"flag": "can_view_engagex_dashboard", "label": "EngageX Dashboard", "actions": ["view", "create", "export"]},
+            {"flag": "can_view_engagex_whatsapp", "label": "WhatsApp Hub", "actions": ["view", "create", "edit", "delete"], "off_actions": ["delete"]},
+            # Comes with the WhatsApp Hub and follows it until an admin unticks it.
+            {"flag": "can_view_chatpilot", "label": "ChatPilot", "actions": ["view"],
+             "included": True, "parent": "can_view_engagex_whatsapp"},
+            {"flag": "can_view_engagex_mailmaster", "label": "MailMaster", "actions": ["view", "create", "edit", "delete"], "off_actions": ["delete"]},
         ],
     },
     "meetrix": {
@@ -145,7 +158,15 @@ MODULE_HIERARCHY = {
         "label": "Meetrix",
         "description": "Voice dictation, meeting minutes, tasks and leads from speech, Ask Meetrix and self-learning vocabulary.",
         "pages": [
-            {"flag": "can_view_meetrix", "label": "Meetrix", "actions": ["view", "create", "edit", "delete"]},
+            {"flag": "can_view_meetrix", "label": "Meetrix Dashboard (and Meetrix itself)",
+             "actions": ["view", "create", "edit", "delete"]},
+            # Meetrix's other pages. They come with Meetrix and follow it until an admin unticks one.
+            *[{"flag": flag, "label": label, "actions": ["view"], "included": True, "parent": "can_view_meetrix"}
+              for flag, label in (
+                  ("can_view_meetrix_studio", "Live Studio"), ("can_view_meetrix_meetings", "Meetings & Minutes"),
+                  ("can_view_meetrix_history", "History"), ("can_view_meetrix_dictation", "Voice Notes & Dictation"),
+                  ("can_view_meetrix_ask", "Ask Meetrix"), ("can_view_meetrix_learning", "Learning & Vocabulary"),
+                  ("can_view_meetrix_settings", "Meetrix Settings"))],
         ],
     },
     "admin": {
@@ -154,13 +175,23 @@ MODULE_HIERARCHY = {
         "description": "Tenant administration — Users, Permission Matrix, Settings, Master Data and Roles.",
         "pages": [
             {"flag": "can_view_user_page", "label": "Users", "actions": ["view", "create", "edit", "delete"]},
-            {"flag": "can_view_audit_logs", "label": "Audit Logs", "actions": ["view"]},
-            {"flag": "can_manage_permissions", "label": "Permission Matrix", "actions": ["view", "edit", "approve"]},
-            {"flag": "can_manage_settings", "label": "Settings", "actions": ["view", "edit"]},
-            {"flag": "can_view_master_data", "label": "Master Data (view)", "actions": ["view"]},
-            {"flag": "can_manage_master_data", "label": "Master Data (manage)", "actions": ["create", "edit", "delete"]},
-            {"flag": "can_view_roles", "label": "Roles (view)", "actions": ["view"]},
-            {"flag": "can_manage_roles", "label": "Roles (manage)", "actions": ["create", "edit", "delete"]},
+            # Admin-menu pages a staff member can be given. Off until ticked for that person.
+            {"flag": "can_view_departments", "label": "Departments", "actions": ["view", "create", "edit", "delete"],
+             "default_off": True},
+            {"flag": "can_view_business_partners", "label": "Business Partners", "actions": ["view", "create", "edit"],
+             "default_off": True},
+            {"flag": "can_view_contact_details", "label": "Contact Details", "actions": ["view", "edit"],
+             "default_off": True},
+            {"flag": "can_view_admin_dashboard", "label": "Admin Dashboard", "actions": ["view"], "admin_only": True},
+            {"flag": "can_view_backup_restore", "label": "Backup & Restore (Super Admin only)", "actions": ["view"],
+             "admin_only": True},
+            {"flag": "can_view_audit_logs", "label": "Audit Logs", "actions": ["view"], "admin_only": True},
+            {"flag": "can_manage_permissions", "label": "Permission Matrix", "actions": ["view", "edit", "approve"], "admin_only": True},
+            {"flag": "can_manage_settings", "label": "Settings", "actions": ["view", "edit"], "admin_only": True},
+            {"flag": "can_view_master_data", "label": "Master Data (view)", "actions": ["view"], "admin_only": True},
+            {"flag": "can_manage_master_data", "label": "Master Data (manage)", "actions": ["create", "edit", "delete"], "admin_only": True},
+            {"flag": "can_view_roles", "label": "Roles (view)", "actions": ["view"], "admin_only": True},
+            {"flag": "can_manage_roles", "label": "Roles (manage)", "actions": ["create", "edit", "delete"], "admin_only": True},
         ],
     },
 }
@@ -181,7 +212,17 @@ LEGACY_PAGE_SELECTION_ALIASES = {
 INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents", "can_view_document_checklist": "can_view_quotations",
                               "can_view_roc_pvt": "can_view_roc_sphere", "can_view_roc_s8": "can_view_roc_sphere",
                               "can_view_roc_llp": "can_view_roc_sphere",
-                              "can_view_lexdraft": "can_view_roc_sphere", "can_view_docmatic": "can_view_roc_sphere"}
+                              "can_view_lexdraft": "can_view_roc_sphere", "can_view_docmatic": "can_view_roc_sphere",
+                              "can_view_databridge": "can_view_compliance", "can_view_chatpilot": "can_view_engagex_whatsapp",
+                              "can_view_tax_rules": "can_view_accounting_reports",
+                              "can_view_accounting_books": "can_view_extended_accounts_reports",
+                              "can_view_meetrix_studio": "can_view_meetrix",
+                              "can_view_meetrix_meetings": "can_view_meetrix",
+                              "can_view_meetrix_history": "can_view_meetrix",
+                              "can_view_meetrix_dictation": "can_view_meetrix",
+                              "can_view_meetrix_ask": "can_view_meetrix",
+                              "can_view_meetrix_learning": "can_view_meetrix",
+                              "can_view_meetrix_settings": "can_view_meetrix"}
 # Licences saved before such a page existed keep it when they had the page it came from.
 # A licence saved after (marked with SPLIT_PAGE_MARKER) chooses the page explicitly.
 SPLIT_OUT_LICENSE_PAGES = {"records": {"can_view_documents_depot": "can_view_documents"}, "proposals": {"can_view_document_checklist": "can_view_quotations"}}

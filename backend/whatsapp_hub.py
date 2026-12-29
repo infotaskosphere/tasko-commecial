@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from backend.tenant_runtime import shared_whatsapp
 from backend.bounded_gather import chunks, gather_limited
-from backend.dependencies import get_current_user, require_admin
+from backend.dependencies import get_current_user, get_user_permissions, require_admin
 from backend.models import User
 from backend.commercial_user_company_scope import _scope_user_query
 from backend.platform_owner import is_platform_owner as _is_platform_owner
@@ -43,6 +43,16 @@ router = APIRouter(prefix="/whatsapp/hub", tags=["whatsapp-hub"])
 # WhatsApp message/inbox behavior. It runs in a background task after the
 # incoming message has already been stored successfully.
 WHATSAPP_LEAD_AI_MIN_CONFIDENCE = 0.75
+# Every group message used to go to the AI, so ordinary chatter used up the free daily limit (which other AI features
+# share). Messages too short to ask for anything are skipped, and after a "limit used up" answer nothing more is sent
+# for a while.
+_LEAD_AI_MIN_LETTERS = 12
+_LEAD_AI_PAUSE_SECONDS = 15 * 60
+_lead_ai_paused_until = 0.0
+
+
+def _worth_reading_for_leads(message: str) -> bool:
+    return sum(ch.isalnum() for ch in message or "") >= _LEAD_AI_MIN_LETTERS
 
 
 async def _process_whatsapp_lead_in_background(
@@ -61,10 +71,22 @@ async def _process_whatsapp_lead_in_background(
     This is deliberately best-effort: a failure here must NEVER make the
     existing WhatsApp webhook fail or affect message storage/SSE.
     """
+    global _lead_ai_paused_until
+    if not _worth_reading_for_leads(message) or time.monotonic() < _lead_ai_paused_until:
+        return
     try:
         from backend.whatsapp_lead_ai import detect_and_extract_whatsapp_lead
 
-        result = await detect_and_extract_whatsapp_lead(message)
+        try:
+            result = await detect_and_extract_whatsapp_lead(message)
+        except HTTPException as exc:
+            if exc.status_code != 429:
+                raise
+            if time.monotonic() >= _lead_ai_paused_until:
+                logger.warning("WhatsApp lead reading paused for %d minutes: the AI service's limit is used up",
+                               _LEAD_AI_PAUSE_SECONDS // 60)
+            _lead_ai_paused_until = time.monotonic() + _LEAD_AI_PAUSE_SECONDS
+            return
         if not result.get("is_lead"):
             return
 
@@ -467,8 +489,17 @@ async def _resolve_contact_name(
     return _better_name(candidate, existing_name, phone) or phone
 
 
-async def _has_hub_access(user: User) -> bool:
-    if user.role == "admin":
+def _matrix_allows_hub(user: User, action: str) -> bool:
+    """The Permission Matrix's "WhatsApp Hub" tick and its View / Create / Edit / Delete boxes."""
+    permissions = get_user_permissions(user) or {}
+    if not permissions.get("can_access_whatsapp_hub"):
+        return False
+    actions = (permissions.get("governance_matrix") or {}).get("records.can_access_whatsapp_hub")
+    return not isinstance(actions, list) or action in actions
+
+
+async def _has_hub_access(user: User, action: str = "view") -> bool:
+    if user.role == "admin" or _matrix_allows_hub(user, action):
         return True
     # Users are stored with a UUID string in the "id" field, not MongoDB's "_id".
     # Querying by "_id" (ObjectId) against a UUID string always returns None →
@@ -1937,7 +1968,7 @@ async def hub_conversation(
 
 @router.post("/reply")
 async def hub_reply(body: HubReply, current_user: User = Depends(get_current_user)):
-    if not await _has_hub_access(current_user):
+    if not await _has_hub_access(current_user, "create"):
         raise HTTPException(403, "No access")
     from backend.whatsapp_integration import _bridge_post, _bridge_post_large, resolve_sendable_session
 
@@ -2013,7 +2044,7 @@ async def hub_reply(body: HubReply, current_user: User = Depends(get_current_use
 
 @router.post("/reply-media")
 async def hub_reply_media(body: HubReplyMedia, current_user: User = Depends(get_current_user)):
-    if not await _has_hub_access(current_user):
+    if not await _has_hub_access(current_user, "create"):
         raise HTTPException(403, "No access")
     from backend.whatsapp_integration import _bridge_post, resolve_sendable_session
 
@@ -2107,7 +2138,7 @@ async def hub_unread_count(current_user: User = Depends(get_current_user)):
 
 @router.delete("/conversations/{contact_jid:path}")
 async def hub_delete_conversation(contact_jid: str, current_user: User = Depends(get_current_user)):
-    if not await _has_hub_access(current_user):
+    if not await _has_hub_access(current_user, "delete"):
         raise HTTPException(403, "No access")
     db = _db()
     await db["whatsapp_hub_messages"].delete_many({"jid": contact_jid})

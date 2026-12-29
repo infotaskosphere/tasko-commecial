@@ -3,6 +3,42 @@
 This module contains the unchanged compatibility mount behavior extracted from
 backend.server so the server remains a thin composition layer.
 """
+from fastapi import APIRouter
+
+
+def already_plugged_in(app, router, prefix):
+    """Whether this router already answers under this prefix, on its own or inside another group. A second copy is
+    never reached (the first one answers), but every request would still have to be checked against it."""
+    def inside(routes, before):
+        for route in routes:
+            inner = getattr(route, "original_router", None)
+            if inner is None:
+                continue
+            here = before + (getattr(getattr(route, "include_context", None), "prefix", "") or "")
+            if (inner is router and here == prefix) or inside(inner.routes, here):
+                return True
+        return False
+
+    return inside(app.routes, "")
+
+
+def include_once(app, routers, prefix):
+    for router in routers:
+        if not already_plugged_in(app, router, prefix):
+            app.include_router(router, prefix=prefix)
+
+
+def include_the_rest(app, api_router):
+    """Mount what api_router gained since the early copy made in holiday_trademark_misc. That copy keeps answering its
+    addresses; mounting the whole router again would list every one of them a second time."""
+    answering = {id(route) for route in getattr(app.state, "early_api_routes", [])}
+    later = APIRouter()
+    later.routes.extend(
+        route for route in api_router.routes
+        if id(route) not in answering
+        and not (getattr(route, "original_router", None) is not None
+                 and already_plugged_in(app, route.original_router, route.include_context.prefix)))
+    app.include_router(later)
 
 
 def register_legacy_router_mounts(app, api_routers, root_routers):
@@ -24,6 +60,8 @@ def register_legacy_router_mounts(app, api_routers, root_routers):
 
     # Routers that historically lived under the /api parent router.
     for _legacy_router in api_routers:
+        if already_plugged_in(app, _legacy_router, "/api"):
+            continue
         app.include_router(
             _legacy_router,
             prefix="/api",
@@ -32,6 +70,8 @@ def register_legacy_router_mounts(app, api_routers, root_routers):
 
     # Routers that already carry their own /api/... prefix.
     for _legacy_root_router in root_routers:
+        if already_plugged_in(app, _legacy_root_router, ""):
+            continue
         app.include_router(
             _legacy_root_router,
             include_in_schema=False,

@@ -17,7 +17,7 @@ from backend.request_speed import aside
 
 from . import ai, lexicon
 from .common import (PREFS, SESSIONS, VOCAB, apply_vocab, clean, company_id_of, is_admin, iso, new_id, raw_db,
-                     require_access, scoped, tenant_db, utcnow)
+                     require_access, require_page, scoped, tenant_db, utcnow)
 
 router = APIRouter(prefix="/meetrix", tags=["meetrix"])
 USAGE = "meetrix_usage"
@@ -198,6 +198,7 @@ def _is_empty(d: dict) -> bool:
 async def folders(all: bool = False, user: User = Depends(get_current_user)):
     """Company folders (from ClientSync) with meeting-type sub-folders, plus meetings not yet filed and empty recordings."""
     cid, uid = _ctx(user)
+    require_page(user, "can_view_meetrix_meetings")
     query = scoped(cid, {"type": "meeting"})
     if not (all and is_admin(user)):
         query["owner_id"] = uid
@@ -229,6 +230,7 @@ async def folders(all: bool = False, user: User = Depends(get_current_user)):
 async def file_sessions(body: FileIn, user: User = Depends(get_current_user)):
     """File one or more meetings under a company and meeting type (and give them the title "<Type> of <Company>")."""
     cid, uid = _ctx(user)
+    require_page(user, "can_view_meetrix_meetings")
     client_name = clean(body.client_name, 200)
     mtype = clean(body.meeting_type, 60)
     q = scoped(cid, {"id": {"$in": body.ids}, "type": "meeting"})
@@ -248,6 +250,7 @@ async def file_sessions(body: FileIn, user: User = Depends(get_current_user)):
 async def purge_empty(all: bool = False, user: User = Depends(get_current_user)):
     """Delete meetings that recorded nothing (0 seconds and no text)."""
     cid, uid = _ctx(user)
+    require_page(user, "can_view_meetrix_meetings")
     q = scoped(cid, {"type": "meeting", "duration_sec": {"$lte": 0}, "transcript": ""})
     if not (all and is_admin(user)):
         q["owner_id"] = uid
@@ -457,6 +460,7 @@ async def get_vocab(user: User = Depends(get_current_user)):
 @router.post("/vocab")
 async def add_vocab(body: VocabIn, user: User = Depends(get_current_user)):
     cid, uid = _ctx(user)
+    require_page(user, "can_view_meetrix_learning")
     term, heard = clean(body.term, 80), clean(body.heard_as, 80)
     if await raw_db()[VOCAB].count_documents(scoped(cid, {"user_id": uid})) >= 1000:
         raise HTTPException(status_code=400, detail="Vocabulary limit (1,000) reached.")
@@ -469,6 +473,7 @@ async def add_vocab(body: VocabIn, user: User = Depends(get_current_user)):
 @router.delete("/vocab/{vid}")
 async def del_vocab(vid: str, user: User = Depends(get_current_user)):
     cid, uid = _ctx(user)
+    require_page(user, "can_view_meetrix_learning")
     await raw_db()[VOCAB].delete_one(scoped(cid, {"user_id": uid, "id": vid}))
     return await _vocab(cid, uid)
 
@@ -476,6 +481,7 @@ async def del_vocab(vid: str, user: User = Depends(get_current_user)):
 @router.delete("/vocab")
 async def reset_vocab(user: User = Depends(get_current_user)):
     cid, uid = _ctx(user)
+    require_page(user, "can_view_meetrix_learning")
     await raw_db()[VOCAB].delete_many(scoped(cid, {"user_id": uid}))
     return await _vocab(cid, uid)
 
@@ -514,6 +520,7 @@ class AskIn(BaseModel):
 @router.post("/ask")
 async def ask(body: AskIn, user: User = Depends(get_current_user)):
     cid, uid = _ctx(user)
+    require_page(user, "can_view_meetrix_ask")
     words = {w.lower() for w in re.findall(r"\w{4,}", body.question)}
     docs = [_strip(d) async for d in raw_db()[SESSIONS].find(scoped(cid, {"owner_id": uid, "type": "meeting"})).sort("created_at", -1).limit(60)]
 

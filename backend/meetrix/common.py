@@ -79,6 +79,18 @@ def require_access(user: Any) -> None:
         raise HTTPException(status_code=403, detail="Meetrix is not enabled for your account.")
 
 
+def require_page(user: Any, page_flag: str) -> None:
+    """One Meetrix page. Until an admin ticks or unticks it, it follows Meetrix itself."""
+    require_access(user)
+    if is_admin(user):
+        return
+    permissions = getattr(user, "permissions", None)
+    if hasattr(permissions, "model_dump"):
+        permissions = permissions.model_dump()
+    if (permissions or {}).get(page_flag) is False:
+        raise HTTPException(status_code=403, detail="This Meetrix page is not enabled for your account.")
+
+
 _WS = re.compile(r"\s+")
 
 

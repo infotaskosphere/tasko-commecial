@@ -22,6 +22,7 @@ import { fetchCompanies } from '@/lib/companies';
 import { toast } from 'sonner';
 import { useDepartments } from '@/lib/departments';
 import { useDark } from '@/hooks/useDark';
+import { useAuth } from '@/contexts/AuthContext';
 import { HubBanner } from '@/components/SectionHub.jsx';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -50,6 +51,7 @@ export default function ContactDetails() {
   const departments = useDepartments();
   const isDark = useDark();
   const navigate = useNavigate();
+  const isAdmin = useAuth().user?.role === 'admin';   // Master Data is for administrators only
 
   // ── Companies (read-only here — edited at Master Data / Company Profiles) ──
   const [companies, setCompanies] = useState([]);
@@ -74,7 +76,7 @@ export default function ContactDetails() {
   const loadHelpDesk = useCallback(async () => {
     setLoadingHelpDesk(true);
     try {
-      const res = await api.get('/client-portal/settings');
+      const res = await api.get('/client-portal/contact-details');
       const d = res.data || {};
       setHelpDesk(Array.isArray(d.help_desk) && d.help_desk.length ? d.help_desk : [emptyRow()]);
       setPeopleContacts(Array.isArray(d.people_contacts) && d.people_contacts.length ? d.people_contacts : [emptyPersonRow()]);
@@ -108,20 +110,12 @@ export default function ContactDetails() {
   const save = async () => {
     setSaving(true);
     try {
-      // The backend PortalSettings model covers more than help_desk (portal
-      // branding, Drive root folder, etc.) — fetch the current doc first so
-      // saving the helpline directory here doesn't clobber those fields.
-      const current = await api.get('/client-portal/settings');
       const cleaned = helpDesk.filter(r => (r.department || '').trim() || (r.phone || '').trim());
       const cleanedPeople = peopleContacts
         .map(r => ({ name: (r.name || '').trim(), position: (r.position || '').trim(), phone: (r.phone || '').trim(), email: (r.email || '').trim() }))
         .filter(r => r.name || r.position || r.phone || r.email);
-      const payload = {
-        ...current.data,
-        help_desk: cleaned,
-        people_contacts: cleanedPeople,
-      };
-      const savedResponse = await api.put('/client-portal/settings', payload);
+      // Only the two directories are sent: the rest of the portal's settings stay as they are.
+      const savedResponse = await api.put('/client-portal/contact-details', { help_desk: cleaned, people_contacts: cleanedPeople });
       if (!savedResponse?.data?.success) throw new Error('The server did not confirm the settings update.');
       setHelpDesk(cleaned.length ? cleaned : [emptyRow()]);
       setPeopleContacts(cleanedPeople.length ? cleanedPeople : [emptyPersonRow()]);
@@ -156,13 +150,11 @@ export default function ContactDetails() {
               <p className="text-xs text-slate-400">Every registered company/firm and its contact information.</p>
             </div>
           </div>
-          <Button
-            variant="outline"
-            onClick={() => navigate('/master-data')}
-            className="text-xs gap-1.5"
-          >
-            Manage Companies <ExternalLink className="h-3 w-3" />
-          </Button>
+          {isAdmin && (
+            <Button variant="outline" onClick={() => navigate('/master-data')} className="text-xs gap-1.5">
+              Manage Companies <ExternalLink className="h-3 w-3" />
+            </Button>
+          )}
         </div>
         <div className="p-5">
           {loadingCompanies ? (
@@ -171,8 +163,8 @@ export default function ContactDetails() {
             </div>
           ) : companies.length === 0 ? (
             <div className="text-center py-8 text-sm text-slate-400">
-              No companies added yet. Add one from{' '}
-              <button onClick={() => navigate('/master-data')} className="text-blue-600 hover:underline font-medium">Master Data</button>.
+              No companies added yet.{' '}
+              {isAdmin && <button onClick={() => navigate('/master-data')} className="text-blue-600 hover:underline font-medium">Add one in Master Data.</button>}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

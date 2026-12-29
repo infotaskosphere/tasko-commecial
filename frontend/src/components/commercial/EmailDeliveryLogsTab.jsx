@@ -102,7 +102,7 @@ export default function EmailDeliveryLogsTab() {
           </div>
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">Success Rate</span>
-            <span className="text-lg font-black text-blue-900 mt-0.5 block">{stats.success_rate_percent ?? 100}%</span>
+            <span className="text-lg font-black text-blue-900 mt-0.5 block">{stats.success_rate_percent != null ? `${stats.success_rate_percent}%` : '—'}</span>
           </div>
         </div>
       )}

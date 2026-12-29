@@ -23,7 +23,8 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.dependencies import db, get_current_user, require_admin
+from backend.governance_core import require_admin_page
+from backend.dependencies import db, get_current_user
 from backend.models import User
 
 BUILTIN_DEPARTMENTS: list[dict[str, Any]] = [
@@ -193,13 +194,13 @@ async def list_departments(include_archived: bool = True, current_user: User = D
 
 
 @router.get("/{code}/usage")
-async def department_usage(code: str, current_user: User = Depends(require_admin())):
+async def department_usage(code: str, current_user: User = Depends(require_admin_page("can_view_departments", "delete"))):
     dept = _find(await load_departments(), code)
     return {"code": dept["code"], "usage": await _usage(dept)}
 
 
 @router.post("", status_code=201)
-async def create_department(payload: DepartmentCreate, current_user: User = Depends(require_admin())):
+async def create_department(payload: DepartmentCreate, current_user: User = Depends(require_admin_page("can_view_departments", "create"))):
     name = payload.name.strip()
     base = _slug(name).upper()[:16]
     if not base:
@@ -232,7 +233,7 @@ async def create_department(payload: DepartmentCreate, current_user: User = Depe
 
 
 @router.patch("/{code}")
-async def update_department(code: str, payload: DepartmentPatch, current_user: User = Depends(require_admin())):
+async def update_department(code: str, payload: DepartmentPatch, current_user: User = Depends(require_admin_page("can_view_departments", "edit"))):
     rows = await load_departments()
     dept = _find(rows, code)
     updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
@@ -268,7 +269,7 @@ async def update_department(code: str, payload: DepartmentPatch, current_user: U
 
 
 @router.delete("/{code}")
-async def delete_department(code: str, current_user: User = Depends(require_admin())):
+async def delete_department(code: str, current_user: User = Depends(require_admin_page("can_view_departments", "delete"))):
     dept = _find(await load_departments(), code)
     if dept.get("builtin"):
         raise HTTPException(status_code=400, detail="Built-in departments can be archived, not deleted.")

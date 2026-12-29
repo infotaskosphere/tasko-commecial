@@ -403,7 +403,8 @@ async def detect_and_extract_whatsapp_lead(message: str) -> Dict[str, Any]:
             else:
                 raise
         except Exception:
-            logger.exception("WhatsApp lead AI provider call failed")
+            if getattr(first_error, "status_code", None) != 429:     # "limit used up" is reported by the caller
+                logger.exception("WhatsApp lead AI provider call failed")
             raise first_error
 
     try:

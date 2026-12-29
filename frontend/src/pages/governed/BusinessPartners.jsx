@@ -16,7 +16,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/AuthContext.jsx';
-import useDark from '@/hooks/useDark';
+import useDark from '@/hooks/useDark'
+import { hasAdminPageTick } from '@/lib/adminPageTick';
 
 const ROLE_META = {
   referrer: { label: 'Referrer', color: '#7C3AED', bg: '#F5F3FF', darkBg: 'rgba(124,58,237,0.16)' },
@@ -104,6 +105,8 @@ export default function BusinessPartners() {
   const isDark = useDark();
   const { user } = useAuth() || {};
   const isAdmin = user?.role === 'admin';
+  const canAdd = hasAdminPageTick(user, 'can_view_business_partners', 'create');
+  const canEdit = hasAdminPageTick(user, 'can_view_business_partners', 'edit');
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -216,7 +219,7 @@ export default function BusinessPartners() {
       } else {
         const { data } = await api.post('/business-partners', body);
         // a name that already existed comes back as that partner: save the details onto it
-        if (data?.id && isAdmin) await api.put(`/business-partners/${data.id}`, { ...body, name: data.name, roles: data.roles });
+        if (data?.id && canEdit) await api.put(`/business-partners/${data.id}`, { ...body, name: data.name, roles: data.roles });
         toast.success(`${data?.name || body.name} added to the ${rolesOf(form).map((r) => ROLE_META[r].label).join(' and ')} list${form.roles.length > 1 ? 's' : ''}.`);
       }
       setForm(null);
@@ -389,7 +392,7 @@ export default function BusinessPartners() {
             </label>
             <div className="flex-1" />
             <Button variant="outline" className="h-9" disabled={!shown.length} onClick={() => downloadCsv(shown)}><Download className="h-4 w-4 mr-1.5" />Export</Button>
-            {isAdmin && <Button onClick={openNew} className="h-9"><Plus className="h-4 w-4 mr-1.5" />Add partner</Button>}
+            {canAdd && <Button onClick={openNew} className="h-9"><Plus className="h-4 w-4 mr-1.5" />Add partner</Button>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {[['all', 'All', counts.all], ['referrer', 'Referrers', counts.referrer], ['auditor', 'Auditors', counts.auditor],
@@ -416,7 +419,7 @@ export default function BusinessPartners() {
           ) : (
             <div className={`rounded-xl border overflow-hidden ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
               <div className={`hidden lg:grid grid-cols-[minmax(0,2.2fr)_minmax(0,1.6fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_auto] gap-3 px-4 py-2 text-[10px] font-bold uppercase tracking-wider ${muted} ${isDark ? 'bg-slate-900/40' : 'bg-slate-50'}`}>
-                <span>Partner</span><span>Contact</span><span>Credentials · commission</span><span>Clients · leads</span><span className="w-[140px] text-right">{isAdmin ? 'Actions' : ''}</span>
+                <span>Partner</span><span>Contact</span><span>Credentials · commission</span><span>Clients · leads</span><span className="w-[140px] text-right">{canEdit ? 'Actions' : ''}</span>
               </div>
               {shown.map((p, i) => (
                 <div key={p.id}
@@ -456,15 +459,15 @@ export default function BusinessPartners() {
                     {(p.roles || []).includes('auditor') && <UsePill n={p.usage?.clients_audited || 0} label="audited" color="#0F766E" onClick={() => openDetail(p, 'clients_audited')} />}
                   </div>
                   <div className="flex items-center justify-end gap-0.5 w-full lg:w-[140px]">
-                    {isAdmin && (
+                    {canEdit && (
                       <>
                         <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => openEdit(p)} title="Edit"><Pencil className="h-3.5 w-3.5" /></Button>
-                        <Button size="icon" variant="ghost" className="h-8 w-8 text-indigo-600 hover:bg-indigo-50" onClick={() => openMerge([p])} title="Merge with another partner"><GitMerge className="h-3.5 w-3.5" /></Button>
+                        {isAdmin && <Button size="icon" variant="ghost" className="h-8 w-8 text-indigo-600 hover:bg-indigo-50" onClick={() => openMerge([p])} title="Merge with another partner"><GitMerge className="h-3.5 w-3.5" /></Button>}
                         <Button size="icon" variant="ghost" className="h-8 w-8 text-amber-700 hover:bg-amber-50" onClick={() => setActive(p, p.active === false)}
                           title={p.active === false ? 'Show in the dropdowns again' : 'Hide from the dropdowns'}>
                           {p.active === false ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                         </Button>
-                        <Button size="icon" variant="ghost" className="h-8 w-8 text-red-600 hover:bg-red-50" onClick={() => remove(p)} title="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>
+                        {isAdmin && <Button size="icon" variant="ghost" className="h-8 w-8 text-red-600 hover:bg-red-50" onClick={() => remove(p)} title="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </>
                     )}
                   </div>
@@ -777,11 +780,11 @@ export default function BusinessPartners() {
                         {detail.active === false && <span className="text-[10px] font-bold px-1.5 py-px rounded bg-slate-200 text-slate-600">Hidden</span>}
                       </div>
                     </div>
-                    {isAdmin && !detail.loading && (
+                    {canEdit && !detail.loading && (
                       <div className="ml-auto mr-6 flex gap-1.5">
-                        <Button size="sm" variant="outline" onClick={() => { const d = detail; setDetail(null); openMerge([rows.find((x) => x.id === d.id) || d]); }}><GitMerge className="h-3.5 w-3.5 mr-1" />Merge</Button>
+                        {isAdmin && <Button size="sm" variant="outline" onClick={() => { const d = detail; setDetail(null); openMerge([rows.find((x) => x.id === d.id) || d]); }}><GitMerge className="h-3.5 w-3.5 mr-1" />Merge</Button>}
                         <Button size="sm" variant="outline" onClick={() => openEdit(detail)}><Pencil className="h-3.5 w-3.5 mr-1" />Edit</Button>
-                        <Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" onClick={() => { const d = detail; setDetail(null); remove(d); }}><Trash2 className="h-3.5 w-3.5 mr-1" />Delete</Button>
+                        {isAdmin && <Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" onClick={() => { const d = detail; setDetail(null); remove(d); }}><Trash2 className="h-3.5 w-3.5 mr-1" />Delete</Button>}
                       </div>
                     )}
                   </div>
@@ -801,7 +804,7 @@ export default function BusinessPartners() {
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                    <AlertTriangle className="h-3.5 w-3.5" />No details yet.{isAdmin ? ' Use Edit to add contact details and credentials.' : ''}
+                    <AlertTriangle className="h-3.5 w-3.5" />No details yet.{canEdit ? ' Use Edit to add contact details and credentials.' : ''}
                   </div>
                 )}
 

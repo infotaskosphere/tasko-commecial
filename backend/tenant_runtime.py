@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import inspect
 import logging
 import os
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Mapping
@@ -488,12 +488,23 @@ ISOLATION_PLUMBING_MODULES = frozenset({
 })
 
 
+def caller_frames():
+    """(module name, function name) of every function on the call stack, nearest first.
+
+    inspect.stack() gives the same, but it also looks up the source file of every frame. That cost more than the
+    database call being guarded, and these checks run on most requests.
+    """
+    frame = sys._getframe(1)
+    while frame is not None:
+        yield str(frame.f_globals.get("__name__") or ""), frame.f_code.co_name
+        frame = frame.f_back
+
+
 def _is_commercial_control_context() -> bool:
     """Return True for commercial control-plane, licensing, and system setup operations."""
     if in_system_context():
         return True
-    for frame_info in inspect.stack(context=0):
-        module_name = str(frame_info.frame.f_globals.get("__name__") or "")
+    for module_name, _function in caller_frames():
         if module_name in ISOLATION_PLUMBING_MODULES:
             continue
         if (

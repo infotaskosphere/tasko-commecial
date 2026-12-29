@@ -3,7 +3,7 @@ import { isSuperAdminUser, isPlatformOwnerUser } from '@/lib/userIdentity';
 import { lazyWithRetry as lazy } from '@/lib/lazyWithRetry.js';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext.jsx';
-import { canAccessPath, firstAccessiblePath, hasModuleAccess, isCommercialTenant } from '@/lib/commercialPermissionMatrix';
+import { canAccessPath, firstAccessiblePath, hasEffectivePermission, hasModuleAccess, hasPageLicense, isCommercialTenant } from '@/lib/commercialPermissionMatrix';
 import DashboardLayout from '@/components/layout/DashboardLayout.jsx';
 import ModuleGate from '@/components/ModuleGate.jsx';
 import NoModuleAccess from '@/components/NoModuleAccess.jsx';
@@ -139,6 +139,12 @@ function LicensedDashboardHome() {
   if (loading) return <AuthLoading />;
   const isInternalAdmin = user?.role?.toLowerCase() === 'admin' && !user?.company_id;
   const canAccessTaskosphere = Boolean(isPlatformOwner) || Boolean(hasPermission?.('can_access_taskosphere')) || user?.permissions?.can_access_taskosphere === true;
+  // An admin who unticks "Dashboard" for someone sends them to their first page instead.
+  if (isCommercialTenant(user) && user?.role?.toLowerCase() !== 'admin' && user?.permissions?.can_view_dashboard === false
+      && hasPageLicense(user, 'can_view_dashboard', 'taskosphere')) {
+    const first = firstAccessiblePath(user, 'taskosphere');
+    return first && first !== '/dashboard' && first !== '/login' ? <Navigate to={first} replace /> : <NoModuleAccess />;
+  }
   if (isInternalAdmin || canAccessTaskosphere) return <Dashboard />;
 
   const peopleMatrixPath = peopleMatrixLanding(user);
@@ -205,6 +211,17 @@ function AdminOnly({ children }) {
   const { user } = useAuth();
   if (user?.role?.toLowerCase() !== 'admin') return <Navigate to="/dashboard" replace />;
   return children;
+}
+
+// Admin-menu pages an admin can also give to a staff member with a tick in the Permission Matrix. The server checks
+// the same tick on every request behind these pages.
+function AdminOrGranted({ flag, children }) {
+  const { user, loading } = useAuth();
+  if (loading) return <AuthLoading />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role?.toLowerCase() === 'admin') return children;
+  const granted = isCommercialTenant(user) ? hasEffectivePermission(user, flag) : user.permissions?.[flag] === true;
+  return granted ? children : <Navigate to="/dashboard" replace />;
 }
 
 // Organisation Email now lives in Settings → Email Accounts (admins); staff
@@ -376,9 +393,9 @@ export default function AppRoutes() {
           <Route path="/activity-tracker" element={<ActivityTrackerGate><ActivityTracker /></ActivityTrackerGate>} />
           <Route path="/reports" element={<Navigate to="/activity-tracker?tab=reports" replace />} />
           <Route path="/task-audit" element={<AdminOnly><LinkedAdminPageGate module="taskosphere" page="can_view_audit_logs"><TaskAudit /></LinkedAdminPageGate></AdminOnly>} />
-          <Route path="/users" element={<AdminOnly><PeopleMatrixPageFrame page="users"><Users /></PeopleMatrixPageFrame></AdminOnly>} />
+          <Route path="/users" element={<AdminOrGranted flag="can_view_user_page"><PeopleMatrixPageFrame page="users"><Users /></PeopleMatrixPageFrame></AdminOrGranted>} />
           <Route path="/staff-activity" element={<Navigate to="/activity-tracker?tab=team" replace />} />
-          <Route path="/whatsapp-hub" element={<AdminOnly><LinkedAdminPageGate module="records" page="can_access_whatsapp_hub"><WhatsAppHub /></LinkedAdminPageGate></AdminOnly>} />
+          <Route path="/whatsapp-hub" element={<AdminOrGranted flag="can_access_whatsapp_hub"><LinkedAdminPageGate module="records" page="can_access_whatsapp_hub"><WhatsAppHub /></LinkedAdminPageGate></AdminOrGranted>} />
           <Route path="/leave" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_leave"><PeopleMatrixPageFrame page="leave"><Leave /></PeopleMatrixPageFrame></PageGuard></ModuleGate>} />
           <Route path="/payroll" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_payroll"><PeopleMatrixPageFrame page="payroll"><Payroll /></PeopleMatrixPageFrame></PageGuard></ModuleGate>} />
           <Route path="/hr" element={<ModuleGate module="peopleMatrix"><PageGuard module="people_matrix" page="can_view_hr"><PeopleMatrixPageFrame page="hr"><HR /></PeopleMatrixPageFrame></PageGuard></ModuleGate>} />
@@ -404,9 +421,9 @@ export default function AppRoutes() {
           <Route path="/master-data" element={<AdminOnly><PageGuard module="admin" page="can_view_master_data"><MasterData /></PageGuard></AdminOnly>} />
           <Route path="/admin/users" element={<AdminOnly><PeopleMatrixPageFrame page="users"><Users /></PeopleMatrixPageFrame></AdminOnly>} />
           <Route path="/roles" element={<AdminOnly><PageGuard module="admin" page="can_view_roles"><Roles /></PageGuard></AdminOnly>} />
-          <Route path="/contact-details" element={<AdminOnly><ContactDetails /></AdminOnly>} />
-          <Route path="/departments" element={<AdminOnly><Departments /></AdminOnly>} />
-          <Route path="/admin/business-partners" element={<AdminOnly><BusinessPartners /></AdminOnly>} />
+          <Route path="/contact-details" element={<AdminOrGranted flag="can_view_contact_details"><ContactDetails /></AdminOrGranted>} />
+          <Route path="/departments" element={<AdminOrGranted flag="can_view_departments"><Departments /></AdminOrGranted>} />
+          <Route path="/admin/business-partners" element={<AdminOrGranted flag="can_view_business_partners"><BusinessPartners /></AdminOrGranted>} />
           <Route path="/master-console" element={<PlatformOwnerOnly><MasterConsole /></PlatformOwnerOnly>} />
           <Route path="/master-console/website" element={<PlatformOwnerOnly><WebsiteBuilder /></PlatformOwnerOnly>} />
           <Route path="/website-studio" element={<PlatformOwnerOnly><WebsiteBuilder /></PlatformOwnerOnly>} />
@@ -423,7 +440,7 @@ export default function AppRoutes() {
           <Route path="/settings/email" element={<SettingsAdminGate><EmailSettings /></SettingsAdminGate>} />
           <Route path="/settings/whatsapp" element={<SettingsAdminGate><WhatsAppSettings /></SettingsAdminGate>} />
           <Route path="/settings/automation" element={<Navigate to="/settings/whatsapp" replace />} />
-          <Route path="/automation/approvals" element={<AdminOnly><LinkedAdminPageGate module="records" page="can_view_automation_approvals"><PendingApprovals /></LinkedAdminPageGate></AdminOnly>} />
+          <Route path="/automation/approvals" element={<AdminOrGranted flag="can_view_automation_approvals"><LinkedAdminPageGate module="records" page="can_view_automation_approvals"><PendingApprovals /></LinkedAdminPageGate></AdminOrGranted>} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
