@@ -87,6 +87,7 @@ class PageBreak:
 @dataclass
 class Cell:
     blocks: List[Any] = field(default_factory=list)
+    bg: str = ""               # RRGGBB fill, read only in a table marked data-shade
 
 
 @dataclass
@@ -98,6 +99,7 @@ class Table:
     after: float = 0.0
     keep_next: bool = False
     keep_tail: bool = False    # the last rows go with what follows (a signature block is never left alone)
+    line_color: str = ""       # RRGGBB of the grid, in a table marked data-shade ("" = black)
 
 
 @dataclass
@@ -500,6 +502,10 @@ def _table(tag: Tag, ctx: Ctx, depth: int) -> Table:
         if first_cell is not None:
             cc = parse_style(first_cell.get("style"))
             border = cc.get("border", "").strip().lower() not in ("", "none", "0")
+    shaded = bool(tag.get("data-shade"))
+    line_color = ""
+    if shaded and border:
+        line_color = read_color((css.get("border", "").split() or [""])[-1])
     rows: List[List[Cell]] = []
     widths: List[Optional[float]] = []
     for tr in tag.find_all("tr"):
@@ -509,7 +515,11 @@ def _table(tag: Tag, ctx: Ctx, depth: int) -> Table:
             inner = Ctx(align=parse_style(td.get("style")).get("text-align", "").lower(), left=0.0,
                         st=_apply_inline(RunStyle(bold=td.name == "th"), td), list_depth=0)
             _blocks(td, inner, blocks, depth + 1)
-            cells.append(Cell(blocks=blocks or [Para()]))
+            fill = ""
+            if shaded:
+                own = parse_style(td.get("style"))
+                fill = read_background(own.get("background-color") or own.get("background") or "")
+            cells.append(Cell(blocks=blocks or [Para()], bg=fill))
             if len(rows) == 0:
                 w = parse_style(td.get("style")).get("width", "") or str(td.get("width", ""))
                 widths.append(float(w.rstrip("% ")) / 100 if w.strip().endswith("%") and w.rstrip("% ").replace(".", "").isdigit() else None)
@@ -530,7 +540,7 @@ def _table(tag: Tag, ctx: Ctx, depth: int) -> Table:
             break
         head_rows += 1
     margin = read_box(css["margin"])[2] if css.get("margin") else (read_length(css.get("margin-bottom", "")) or 0.0)
-    return Table(rows=rows, widths=[x / total for x in share], border=border, head_rows=head_rows, after=margin)
+    return Table(rows=rows, widths=[x / total for x in share], border=border, head_rows=head_rows, after=margin, line_color=line_color)
 
 
 def parse_html(html: str) -> List[Any]:
@@ -614,6 +624,8 @@ class PageOptions:
     frame: bool = False        # a box round every page and "Page N of M" under it (the MCA forms)
     stamp: str = ""            # a line in the top margin of every page, such as that this is a draft
     page_no: Tuple[float, float] = (531.0, 774.8)    # where "Page N of M" starts on a framed form, from the top left
+    top_cm: float = 0.0        # set by the server only: room kept for a letterhead stamped on afterwards
+    bottom_cm: float = 0.0     # ... and for a footer; 0 = the margin setting
 
     @classmethod
     def read(cls, raw: Optional[Dict[str, Any]]) -> "PageOptions":
@@ -635,6 +647,10 @@ class PageOptions:
 
     def margin_cm(self) -> Tuple[float, float]:
         return MARGINS[self.margins]
+
+    def top_bottom_cm(self) -> Tuple[float, float]:
+        both = self.margin_cm()[1]
+        return self.top_cm or both, self.bottom_cm or both
 
 
 # ── Word ───────────────────────────────────────────────────────────────────────
@@ -662,7 +678,8 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
             section.orientation = WD_ORIENT.LANDSCAPE if o.landscape else WD_ORIENT.PORTRAIT
         section.page_width, section.page_height = Cm(w), Cm(h)
         section.left_margin = section.right_margin = Cm(mlr)
-        section.top_margin = section.bottom_margin = Cm(mtb)
+        top, bottom = o.top_bottom_cm()
+        section.top_margin, section.bottom_margin = Cm(top), Cm(bottom)
         return w - 2 * mlr
 
     sec = doc.sections[0]
@@ -829,6 +846,19 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
                     t.style = "Table Grid"
                 t.alignment = WD_TABLE_ALIGNMENT.CENTER
                 set_widths(t, [width_cm * share for share in it.widths], borderless=not it.border)
+                if it.border and it.line_color:
+                    edges = OxmlElement("w:tblBorders")
+                    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+                        e = OxmlElement(f"w:{side}")
+                        for k, v in (("val", "single"), ("sz", "4"), ("space", "0"), ("color", it.line_color)):
+                            e.set(qn(f"w:{k}"), v)
+                        edges.append(e)
+                    later = next((t._tbl.tblPr.find(qn(f"w:{x}")) for x in ("shd", "tblLayout", "tblCellMar", "tblLook")
+                                  if t._tbl.tblPr.find(qn(f"w:{x}")) is not None), None)
+                    if later is not None:          # Word refuses table properties out of their order
+                        later.addprevious(edges)
+                    else:
+                        t._tbl.tblPr.append(edges)
                 for ri, row in enumerate(it.rows):
                     for ci, cell in enumerate(row):
                         c = t.rows[ri].cells[ci]
@@ -836,6 +866,8 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
                         write_flow(c, cell.blocks, width_cm * it.widths[ci])
                         if not c.paragraphs:
                             c.add_paragraph()
+                        if cell.bg:
+                            shade(c._tc.get_or_add_tcPr(), cell.bg)
                 rows_whole(t, it.head_rows)
                 if len(it.rows) <= SHORT_TABLE:
                     for row in t.rows[:-1]:
@@ -1075,6 +1107,7 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
 
     w, h = opt.size_cm()
     mlr, mtb = opt.margin_cm()
+    mt, mb = opt.top_bottom_cm()
     head_top = min(1.27, mtb / 2) * cm
     frame_w = (w - 2 * mlr) * cm
     AL = {"left": TA_LEFT, "center": TA_CENTER, "right": TA_RIGHT, "justify": TA_JUSTIFY}
@@ -1160,9 +1193,11 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
                         ("RIGHTPADDING", (0, 0), (-1, -1), 4 if it.border else 0), ("TOPPADDING", (0, 0), (-1, -1), 2 if it.border else 0),
                         ("BOTTOMPADDING", (0, 0), (-1, -1), 2 if it.border else 0)]
                 if it.border:
-                    cmds.append(("GRID", (0, 0), (-1, -1), 0.5, HexColor("#000000")))
+                    cmds.append(("GRID", (0, 0), (-1, -1), 0.5, HexColor("#" + (it.line_color or "000000"))))
+                cmds.extend(("BACKGROUND", (ci, ri), (ci, ri), HexColor("#" + c.bg))
+                            for ri, row in enumerate(it.rows) for ci, c in enumerate(row) if c.bg)
                 t.setStyle(TableStyle(cmds))
-                if len(it.rows) <= SHORT_TABLE and t.wrap(avail, h * cm)[1] < (h - 2 * mtb) * cm * 0.5:
+                if len(it.rows) <= SHORT_TABLE and t.wrap(avail, h * cm)[1] < (h - mt - mb) * cm * 0.5:
                     t.splitByRow = 0                      # a short table moves to the next page whole
                 add(t, it.keep_next)
                 add(Spacer(1, max(it.after, 2)), it.keep_next)
@@ -1220,9 +1255,9 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
         items, tall = head_of(head_blocks) if head_blocks else ([], 0.0)
         if tall > h * cm * 0.4:          # not a letterhead any more: leave it in the text
             items, tall = [], 0.0
-        top = min((h - mtb) * cm, h * cm - head_top - tall) if tall else (h - mtb) * cm
+        top = min((h - mt) * cm, h * cm - head_top - tall) if tall else (h - mt) * cm
         name = f"d{len(templates)}"
-        frame = Frame(mlr * cm, mtb * cm, frame_w, top - mtb * cm, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+        frame = Frame(mlr * cm, mb * cm, frame_w, top - mb * cm, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
         templates.append(PageTemplate(id=name, frames=[frame], onPage=painter(items)))
         return name
 
@@ -1244,7 +1279,7 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
     while story and isinstance(story[-1], RLBreak):
         story.pop()
     buf = io.BytesIO()
-    pdf = BaseDocTemplate(buf, pagesize=(w * cm, h * cm), leftMargin=mlr * cm, rightMargin=mlr * cm, topMargin=mtb * cm,
-                          bottomMargin=mtb * cm, title=title, author="", pageTemplates=templates)
+    pdf = BaseDocTemplate(buf, pagesize=(w * cm, h * cm), leftMargin=mlr * cm, rightMargin=mlr * cm, topMargin=mt * cm,
+                          bottomMargin=mb * cm, title=title, author="", pageTemplates=templates)
     pdf.build(story or [Spacer(1, 1)], **({"canvasmaker": _numbered_canvas(h * cm, opt.page_no)} if opt.frame else {}))
     return buf.getvalue()

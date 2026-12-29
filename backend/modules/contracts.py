@@ -165,6 +165,7 @@ TRADEMARK = _contract(
         "trademark_sphere",
         "trademark_qc_reports",
         "trademark_qc_branding",
+        "trademark_report_branding",
         "trademark_sphere_reminders",
     ),
     consumes=("users",),
@@ -172,6 +173,7 @@ TRADEMARK = _contract(
         "backend/trademark_sphere.py",
         "backend/trademark_portals_router.py",
         "backend/quickcompany_trademark_router.py",
+        "backend/trademark_study_router.py",
         "backend/trademark_bulk.py",
     ),
 )

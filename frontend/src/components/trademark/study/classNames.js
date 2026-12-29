@@ -1,0 +1,20 @@
+// Short names of the 45 classes of goods and services.
+export const CLASS_NAMES = {
+  1: "Chemicals", 2: "Paints", 3: "Cosmetics & cleaning", 4: "Oils & fuels",
+  5: "Pharmaceuticals", 6: "Metals", 7: "Machinery", 8: "Hand tools",
+  9: "Electronics, computers, software", 10: "Medical devices",
+  11: "Lighting & heating", 12: "Vehicles", 13: "Firearms", 14: "Jewellery",
+  15: "Musical instruments", 16: "Paper & stationery", 17: "Rubber & plastics",
+  18: "Leather goods", 19: "Building materials", 20: "Furniture",
+  21: "Household utensils", 22: "Ropes & fibres", 23: "Yarns & threads",
+  24: "Textiles & fabrics", 25: "Clothing, footwear, apparel",
+  26: "Lace & buttons", 27: "Carpets", 28: "Games & toys",
+  29: "Meat & preserved foods", 30: "Coffee, tea & spices",
+  31: "Agricultural products", 32: "Beverages", 33: "Alcoholic beverages",
+  34: "Tobacco", 35: "Advertising, business, retail services",
+  36: "Finance & insurance", 37: "Construction & repair",
+  38: "Telecommunications", 39: "Transport & travel",
+  40: "Treatment of materials", 41: "Education, training, entertainment",
+  42: "Scientific, technological, software services", 43: "Restaurants, hospitality",
+  44: "Medical, healthcare", 45: "Legal services",
+};

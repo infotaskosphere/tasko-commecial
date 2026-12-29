@@ -1107,18 +1107,20 @@ async def qc_bulk_export(
 
 @router.get("/searches")
 async def qc_list_searches(limit: int = 25, user: User = Depends(get_current_user)):
-    """List the user's past trademark availability searches."""
+    """The user's past trademark searches: what the list shows, not the whole of every report."""
     user_id = str(getattr(user, "id", None) or user.get("_id", ""))
+    shown = ("query", "overall_status", "risk_score", "class_filter", "class_filters", "client_name")
     cursor = db.trademark_qc_reports.find(
         {"user_id": user_id},
+        {"created_at": 1, **{f"report.{key}": 1 for key in shown}, "report.study.classes": 1},
         sort=[("created_at", -1)],
-        limit=limit,
+        limit=max(1, min(limit, 100)),
     )
     items = []
     async for doc in cursor:
-        doc["id"] = str(doc.get("_id", doc.get("id", "")))
-        doc.pop("_id", None)
-        items.append(doc)
+        report = doc.get("report") or {}
+        items.append({"id": str(doc.get("_id", doc.get("id", ""))), "created_at": doc.get("created_at"),
+                      **{key: report.get(key) for key in shown}, "has_study": bool(report.get("study"))})
     return {"items": items, "count": len(items)}
 
 
@@ -1745,3 +1747,9 @@ async def generate_combined_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": "attachment; filename=bulk_trademark_report.pdf"},
     )
+
+
+# The four-step search report has its own module; it is served under this router's prefix.
+from backend.trademark_study_router import router as _study_router  # noqa: E402
+
+router.include_router(_study_router, prefix="/study")

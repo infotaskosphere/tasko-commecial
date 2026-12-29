@@ -2,6 +2,8 @@ import TradeMarxAttribution from '@/components/trademark/TradeMarxAttribution.js
 import { PageHeader } from '@/components/layout/PageHeader';
 import { HubBanner } from '@/components/SectionHub.jsx';
 import { guessType, useApplicants } from '@/components/trademark/applicants';
+import StudyTab from '@/components/trademark/study/StudyTab';
+import useStudy from '@/components/trademark/study/useStudy';
 import { useSearchParams } from 'react-router-dom';
 import TrademarkWorkspace, { TM_TABS, TM_PAGES } from '@/components/trademark/TrademarkWorkspace';
 /**
@@ -9,7 +11,7 @@ import TrademarkWorkspace, { TM_TABS, TM_PAGES } from '@/components/trademark/Tr
  *
  * Changes vs v2:
  *  1. Design aligned with Dashboard metric cards (Tailwind classes, same card style)
- *  2. BrandingPanel: "Save as Default" persists company to localStorage + backend user prefs
+ *  2. Firm branding (components/trademark/study/BrandingCard): "Set as default" persists the company
  *  3. On load: auto-fill branding from saved default company
  *  4. Re-brand old reports: history items now have a "Re-brand PDF" button that
  *     calls /api/trademark-qc/searches/{id}/pdf with branding query params
@@ -17,7 +19,7 @@ import TrademarkWorkspace, { TM_TABS, TM_PAGES } from '@/components/trademark/Tr
  *  6. Minor layout alignment with Dashboard: page header matches DashboardLayout style
  */
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
@@ -25,7 +27,7 @@ import { useDark } from "@/hooks/useDark";
 import api from "@/lib/api";
 import { normalizeCompanies } from "@/lib/companies";
 import {
-  generateReport, listHistory, getReport, bulkReports, bulkExport,
+  listHistory, getReport, bulkReports, bulkExport,
   findClasses, pdfDownloadUrl, deleteReport,
 } from "@/lib/trademark-qc-api";
 
@@ -34,13 +36,9 @@ const shareLinkFor = (reportId) =>
   `${window.location.origin}/trademark-sphere?report=${reportId}`;
 
 import {
-  Shield, Search, Upload, X, ChevronDown, ChevronRight,
-  FileText, AlertTriangle, CheckCircle2, Clock, Building2,
-  Download, Link2, Layers, Compass, BarChart3, Users,
-  Sparkles, RefreshCw, Eye, ArrowUpRight, Copy, Check,
-  ImageIcon, Type, Stamp, Tag, Hash, Zap, TrendingUp,
-  Info, Filter, SlidersHorizontal, Plus, Trash2, Star,
-  BookmarkCheck, Paintbrush, RotateCcw, Code,
+  Shield, Search, ChevronDown, FileText, AlertTriangle, Clock, Download,
+  Link2, Layers, Compass, BarChart3, Sparkles, RefreshCw, ArrowUpRight,
+  Check, Tag, Trash2, Paintbrush, Code,
 } from "lucide-react";
 import ApiDeveloperPanel from "@/components/trademark/ApiDeveloperPanel.jsx";
 
@@ -312,563 +310,6 @@ function Collapsible({ title, icon: Icon, iconColor, badge, defaultOpen = false,
 const Skeleton = ({ h = 20, w = "100%", r = 8, mb = 0, T }) => (
   <div style={{ height: h, width: w, borderRadius: r, background: `linear-gradient(90deg, ${T.raised} 25%, ${T.border} 50%, ${T.raised} 75%)`, backgroundSize: "200% 100%", animation: "shimmer 1.4s infinite", marginBottom: mb }} />
 );
-
-// ─── Report Branding Panel — v3 with Save as Default ─────────────────────────
-function BrandingPanel({ branding, onChange, companies, T, preparedBy, onPreparedByChange, trademarkUsers }) {
-  const fileRef = useRef();
-  const [selectedCompanyId, setSelectedCompanyId] = useState(branding.defaultCompanyId || "");
-  const [saving, setSaving] = useState(false);
-
-  // Sync dropdown to branding.defaultCompanyId when it changes externally
-  useEffect(() => {
-    if (branding.defaultCompanyId) setSelectedCompanyId(branding.defaultCompanyId);
-  }, [branding.defaultCompanyId]);
-
-  const handleLogo = (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    if (f.size > 500_000) return toast.error("Logo must be under 500 KB");
-    const reader = new FileReader();
-    reader.onload = () => onChange({ ...branding, logo: reader.result, logoName: f.name });
-    reader.readAsDataURL(f);
-  };
-
-  const handleCompanySelect = (e) => {
-    const id = e.target.value;
-    setSelectedCompanyId(id);
-    if (!id) { onChange({ ...branding, logo: null, logoName: null, footer: "", tagline: "", defaultCompanyId: null, defaultCompanyName: null }); return; }
-    const co = companies.find(c => String(c.id) === id);
-    if (!co) return;
-    onChange({
-      ...branding,
-      logo: co.tm_logo_base64 || co.logo_base64 || branding.logo,
-      logoName: (co.tm_logo_base64 || co.logo_base64) ? co.name : branding.logoName,
-      footer: `Prepared by ${co.name}${co.gstin ? ` · GSTIN: ${co.gstin}` : ""}`,
-      tagline: branding.tagline || "Trademark Availability Report",
-      defaultCompanyId: null, // not yet saved as default
-      defaultCompanyName: null,
-    });
-  };
-
-  const handleSaveAsDefault = async () => {
-    if (!selectedCompanyId) return toast.error("Select a company first");
-    setSaving(true);
-    try {
-      const co = companies.find(c => String(c.id) === selectedCompanyId);
-      const updated = { ...branding, defaultCompanyId: selectedCompanyId, defaultCompanyName: co?.name || "" };
-      onChange(updated);
-      saveBrandingToStorage(updated);
-      // Also persist to backend for cross-device sync
-      await api.post("/trademark-qc/branding-preference", {
-        default_company_id:   selectedCompanyId,
-        default_company_name: co?.name || "",
-        footer:   branding.footer,
-        tagline:  branding.tagline,
-        watermark: branding.watermark,
-      }).catch(() => {}); // graceful if endpoint not yet wired
-      toast.success(`"${co?.name}" saved as default reporting company`);
-    } finally { setSaving(false); }
-  };
-
-  const handleClearDefault = () => {
-    const updated = { ...branding, defaultCompanyId: null, defaultCompanyName: null };
-    onChange(updated);
-    saveBrandingToStorage(updated);
-    toast("Default company cleared");
-  };
-
-  const WATERMARKS = ["", "CONFIDENTIAL", "DRAFT", "FOR REVIEW", "PRIVILEGED", "CUSTOM"];
-  const isDefault = !!branding.defaultCompanyId && branding.defaultCompanyId === selectedCompanyId;
-
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 16 }}>
-
-      {/* Company selector — full width */}
-      <div style={{ gridColumn: "1 / -1" }}>
-        <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>
-          Report Under Company
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <div style={{ flex: 1, position: "relative" }}>
-            <Building2 size={14} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: T.dimmer, pointerEvents: "none" }} />
-            <select value={selectedCompanyId} onChange={handleCompanySelect}
-              style={{ background: T.raised, border: `1px solid ${isDefault ? COLORS.emeraldGreen : T.border}`, borderRadius: 10, color: selectedCompanyId ? T.text : T.dimmer, padding: "10px 14px 10px 34px", fontSize: 13, width: "100%", outline: "none", fontFamily: "inherit", appearance: "none", cursor: "pointer" }}>
-              <option value="">Select company (optional)</option>
-              {companies.map(co => (
-                <option key={co.id} value={String(co.id)}>
-                  {co.name}{co.gstin ? ` — ${co.gstin}` : ""}{String(co.id) === branding.defaultCompanyId ? " ★ Default" : ""}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", color: T.dimmer, pointerEvents: "none" }} />
-          </div>
-
-          {/* Save as Default button */}
-          {selectedCompanyId && !isDefault && (
-            <Btn variant="save" T={T} onClick={handleSaveAsDefault} disabled={saving} style={{ whiteSpace: "nowrap", padding: "9px 14px", fontSize: 12 }}>
-              <BookmarkCheck size={13} /> {saving ? "Saving…" : "Set Default"}
-            </Btn>
-          )}
-          {isDefault && (
-            <Btn variant="ghost" T={T} onClick={handleClearDefault} style={{ whiteSpace: "nowrap", padding: "9px 14px", fontSize: 12 }}>
-              <X size={13} /> Clear Default
-            </Btn>
-          )}
-        </div>
-
-        {/* Company info chip */}
-        {selectedCompanyId && (() => {
-          const co = companies.find(c => String(c.id) === selectedCompanyId);
-          const logoSrc = co?.tm_logo_base64 || co?.logo_base64;
-          return co ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, padding: "8px 12px", background: isDefault ? `${COLORS.emeraldGreen}14` : `${COLORS.mediumBlue}14`, border: `1px solid ${isDefault ? COLORS.emeraldGreen : COLORS.mediumBlue}33`, borderRadius: 8 }}>
-              {logoSrc
-                ? <img src={logoSrc} alt="logo" style={{ height: 22, maxWidth: 80, objectFit: "contain", borderRadius: 4, background: "#fff", padding: 2 }} />
-                : <Building2 size={14} style={{ color: T.blueL }} />}
-              <span style={{ fontSize: 12, color: isDefault ? COLORS.emeraldGreen : T.blueL, fontWeight: 600 }}>{co.name}</span>
-              {isDefault
-                ? <span style={{ fontSize: 11, color: COLORS.emeraldGreen }}>★ Default company — auto-loads on next visit</span>
-                : logoSrc
-                  ? <span style={{ fontSize: 11, color: T.dimmer }}>· logo auto-filled</span>
-                  : null}
-            </div>
-          ) : null;
-        })()}
-      </div>
-
-      {/* Logo upload */}
-      <div>
-        <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>Company Logo (Header)</div>
-        <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handleLogo} />
-        {branding.logo ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.raised, borderRadius: 10, padding: "10px 14px", border: `1px solid ${T.border}` }}>
-            <img src={branding.logo} alt="logo" style={{ height: 36, width: 36, objectFit: "contain", borderRadius: 6, background: "#fff", padding: 3 }} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 12, color: T.text, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{branding.logoName}</div>
-              <div style={{ fontSize: 11, color: T.dimmer }}>Logo uploaded</div>
-            </div>
-            <button onClick={() => onChange({ ...branding, logo: null, logoName: null })} style={{ background: "none", border: "none", color: T.dimmer, cursor: "pointer", padding: 4 }}><X size={14} /></button>
-          </div>
-        ) : (
-          <Btn variant="ghost" T={T} onClick={() => fileRef.current?.click()} style={{ width: "100%", justifyContent: "center" }}>
-            <ImageIcon size={14} /> Upload Logo
-          </Btn>
-        )}
-      </div>
-
-      {/* Watermark */}
-      <div>
-        <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>Watermark</div>
-        <select value={branding.watermark} onChange={e => onChange({ ...branding, watermark: e.target.value, customWatermark: e.target.value === "CUSTOM" ? branding.customWatermark : "" })}
-          style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, color: T.text, padding: "10px 14px", fontSize: 13, width: "100%", outline: "none", fontFamily: "inherit" }}>
-          {WATERMARKS.map(w => <option key={w} value={w}>{w || "No watermark"}</option>)}
-        </select>
-        {branding.watermark === "CUSTOM" && (
-          <Input T={T} placeholder="Enter custom watermark text…" value={branding.customWatermark || ""} onChange={e => onChange({ ...branding, customWatermark: e.target.value })} style={{ marginTop: 8 }} />
-        )}
-      </div>
-
-      {/* Prepared By */}
-      <div>
-        <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>Prepared By</div>
-        <select
-          value={preparedBy || ""}
-          onChange={e => onPreparedByChange && onPreparedByChange(e.target.value)}
-          style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, color: (preparedBy || "") ? T.text : T.dimmer, padding: "10px 14px", fontSize: 13, width: "100%", outline: "none", fontFamily: "inherit" }}
-        >
-          <option value="">Select person (optional)</option>
-          {(trademarkUsers || []).map(u => (
-            <option key={u.id} value={u.full_name}>{u.full_name}</option>
-          ))}
-        </select>
-      </div>
-
-      {/* Footer text */}
-      <div style={{ gridColumn: "1 / 3" }}>
-        <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>Footer Text</div>
-        <Textarea T={T} rows={2} placeholder="e.g. Prepared by Shree Hanuma & Associates · Confidential · For client use only" value={branding.footer || ""} onChange={e => onChange({ ...branding, footer: e.target.value })} />
-      </div>
-
-      {/* Header tagline */}
-      <div style={{ gridColumn: "3 / 4" }}>
-        <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>Header Tagline (below logo)</div>
-        <Input T={T} placeholder="e.g. Trademark Availability Report" value={branding.tagline || ""} onChange={e => onChange({ ...branding, tagline: e.target.value })} />
-      </div>
-
-      {/* Save branding settings note */}
-      {(branding.footer || branding.tagline || branding.watermark) && !branding.defaultCompanyId && (
-        <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "flex-start", gap: 8, padding: "10px 12px", background: `${COLORS.amber}12`, border: `1px solid ${COLORS.amber}33`, borderRadius: 8 }}>
-          <Info size={13} style={{ color: COLORS.amber, marginTop: 1, flexShrink: 0 }} />
-          <span style={{ fontSize: 12, color: T.muted }}>Select a company and click <strong style={{ color: T.text }}>Set Default</strong> to auto-load these branding settings on future visits.</span>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Client selector ──────────────────────────────────────────────────────────
-function ClientSelector({ value, onChange, T }) {
-  const [q, setQ] = useState("");
-  const [results, setResults] = useState([]);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [mode, setMode] = useState("search"); // "search" | "add-perm" | "add-temp"
-  const [addForm, setAddForm] = useState({ company_name: "", phone: "", gstin: "" });
-  const [addLoading, setAddLoading] = useState(false);
-  const ref = useRef();
-
-  useEffect(() => {
-    const handler = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) {
-        setOpen(false);
-        setMode("search");
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
-
-  const search = useCallback(async (query) => {
-    setLoading(true);
-    try { const { data } = await api.get("/clients/search", { params: { q: query, limit: 20 } }); setResults(data); }
-    catch { setResults([]); }
-    finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { if (open && mode === "search") search(q); }, [q, open, mode, search]);
-
-  const handleAddPermanent = async () => {
-    if (!addForm.company_name.trim()) return toast.error("Client name is required");
-    setAddLoading(true);
-    try {
-      const { data } = await api.post("/clients", {
-        company_name: addForm.company_name.trim(),
-        phone: addForm.phone.trim(),
-        gstin: addForm.gstin.trim(),
-      });
-      onChange(data);
-      setOpen(false);
-      setMode("search");
-      setAddForm({ company_name: "", phone: "", gstin: "" });
-      toast.success(`Client "${data.company_name}" added and selected`);
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Failed to add client");
-    } finally { setAddLoading(false); }
-  };
-
-  const handleAddTemp = () => {
-    if (!addForm.company_name.trim()) return toast.error("Client name is required");
-    onChange({
-      id: `temp_${Date.now()}`,
-      company_name: addForm.company_name.trim(),
-      phone: addForm.phone.trim(),
-      is_temporary: true,
-    });
-    setOpen(false);
-    setMode("search");
-    setAddForm({ company_name: "", phone: "", gstin: "" });
-    toast.success("Temporary client set — won't be saved to client list");
-  };
-
-  const inlineForm = (isTmp) => (
-    <div style={{ padding: "14px 16px" }}>
-      <div style={{ fontSize: 12, fontWeight: 700, color: T.text, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
-        {isTmp
-          ? <><Clock size={12} style={{ color: COLORS.amber }} /> Temporary Client</>
-          : <><Plus size={12} style={{ color: COLORS.emeraldGreen }} /> Add New Client</>}
-      </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <input
-          value={addForm.company_name}
-          onChange={e => setAddForm(f => ({ ...f, company_name: e.target.value }))}
-          placeholder="Client / company name *"
-          autoFocus
-          style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 13, color: T.text, outline: "none", fontFamily: "inherit", width: "100%" }}
-        />
-        <input
-          value={addForm.phone}
-          onChange={e => setAddForm(f => ({ ...f, phone: e.target.value }))}
-          placeholder="Mobile number"
-          style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 13, color: T.text, outline: "none", fontFamily: "inherit", width: "100%" }}
-        />
-        {!isTmp && (
-          <input
-            value={addForm.gstin}
-            onChange={e => setAddForm(f => ({ ...f, gstin: e.target.value }))}
-            placeholder="GSTIN (optional)"
-            style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 13, color: T.text, outline: "none", fontFamily: "inherit", width: "100%" }}
-          />
-        )}
-        {isTmp && (
-          <p style={{ fontSize: 11, color: T.dimmer, margin: 0, lineHeight: 1.5 }}>
-            Appears on this PDF only — not saved to your client list.
-          </p>
-        )}
-        <div style={{ display: "flex", gap: 8 }}>
-          <Btn T={T} variant={isTmp ? "ghost" : "primary"} onClick={isTmp ? handleAddTemp : handleAddPermanent} disabled={addLoading}
-            style={{ flex: 1, justifyContent: "center", padding: "7px 12px", fontSize: 12, border: isTmp ? `1px solid ${COLORS.amber}` : undefined, color: isTmp ? COLORS.amber : undefined, background: isTmp ? `${COLORS.amber}12` : undefined }}>
-            {addLoading ? "Saving…" : isTmp ? "Use for This Report" : "Save & Select"}
-          </Btn>
-          <Btn T={T} variant="ghost" onClick={() => { setMode("search"); setAddForm({ company_name: "", phone: "", gstin: "" }); }}
-            style={{ padding: "7px 12px", fontSize: 12 }}>
-            Cancel
-          </Btn>
-        </div>
-      </div>
-    </div>
-  );
-
-  return (
-    <div ref={ref} style={{ position: "relative" }}>
-      <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>Search Under Client</div>
-      <button onClick={() => setOpen(v => !v)} style={{ width: "100%", background: T.raised, border: `1px solid ${value ? COLORS.blueLight : T.border}`, borderRadius: 10, padding: "10px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", color: value ? T.text : T.dimmer, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Building2 size={14} style={{ color: value ? COLORS.blueLight : T.dimmer }} />
-          {value
-            ? <>
-                <span>{value.company_name}</span>
-                {value.is_temporary && (
-                  <span style={{ fontSize: 10, color: COLORS.amber, fontWeight: 700, background: `${COLORS.amber}18`, border: `1px solid ${COLORS.amber}44`, borderRadius: 4, padding: "1px 6px" }}>TEMP</span>
-                )}
-              </>
-            : "Select a client (optional)"}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {value && <button onClick={e => { e.stopPropagation(); onChange(null); }} style={{ background: "none", border: "none", color: T.dimmer, cursor: "pointer", lineHeight: 1, padding: 0 }}><X size={12} /></button>}
-          <ChevronDown size={14} style={{ color: T.dimmer, transform: open ? "rotate(180deg)" : "none", transition: "transform 0.2s" }} />
-        </div>
-      </button>
-
-      <AnimatePresence>
-        {open && (
-          <motion.div initial={{ opacity: 0, y: -8, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -8, scale: 0.97 }} transition={{ duration: 0.15 }}
-            style={{ position: "absolute", top: "calc(100% + 6px)", left: 0, right: 0, background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, zIndex: 50, boxShadow: "0 16px 40px rgba(0,0,0,0.2)", overflow: "hidden" }}>
-
-            {mode === "add-perm" ? inlineForm(false)
-            : mode === "add-temp" ? inlineForm(true)
-            : (
-              <>
-                <div style={{ padding: "10px 12px", borderBottom: `1px solid ${T.border}` }}>
-                  <div style={{ position: "relative" }}>
-                    <Search size={13} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: T.dimmer }} />
-                    <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search clients…" autoFocus
-                      style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 8, padding: "7px 10px 7px 30px", fontSize: 13, color: T.text, width: "100%", outline: "none", fontFamily: "inherit" }} />
-                  </div>
-                </div>
-                <div style={{ maxHeight: 180, overflowY: "auto" }}>
-                  {loading && <div style={{ padding: "14px 16px", color: T.dimmer, fontSize: 13 }}>Searching…</div>}
-                  {!loading && results.length === 0 && <div style={{ padding: "14px 16px", color: T.dimmer, fontSize: 13 }}>No clients found</div>}
-                  {results.map(c => (
-                    <button key={c.id} onClick={() => { onChange(c); setOpen(false); setQ(""); }} style={{ width: "100%", background: "none", border: "none", padding: "10px 16px", display: "flex", alignItems: "center", gap: 10, cursor: "pointer", borderBottom: `1px solid ${T.border}`, color: T.text, fontFamily: "inherit", textAlign: "left" }}>
-                      <div style={{ width: 30, height: 30, borderRadius: 8, background: T.raised, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                        <Building2 size={14} style={{ color: T.blueL }} />
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 13, fontWeight: 600 }}>{c.company_name}</div>
-                        {c.gstin && <div style={{ fontSize: 11, color: T.dimmer }}>GSTIN: {c.gstin}</div>}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-                {/* Footer — Add New Client / Temp Client actions */}
-                <div style={{ display: "flex", borderTop: `1px solid ${T.border}` }}>
-                  <button
-                    onClick={() => { setMode("add-perm"); setAddForm(f => ({ ...f, company_name: q })); }}
-                    style={{ flex: 1, background: "none", border: "none", borderRight: `1px solid ${T.border}`, padding: "10px 14px", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 12, fontWeight: 600, color: COLORS.emeraldGreen, cursor: "pointer", fontFamily: "inherit" }}>
-                    <Plus size={13} /> Add New Client
-                  </button>
-                  <button
-                    onClick={() => { setMode("add-temp"); setAddForm(f => ({ ...f, company_name: q })); }}
-                    style={{ flex: 1, background: "none", border: "none", padding: "10px 14px", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 12, fontWeight: 600, color: COLORS.amber, cursor: "pointer", fontFamily: "inherit" }}>
-                    <Clock size={13} /> Temp Client
-                  </button>
-                </div>
-              </>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {value && (
-        <div style={{ marginTop: 8, background: value.is_temporary ? `${COLORS.amber}12` : `${COLORS.mediumBlue}12`, border: `1px solid ${value.is_temporary ? COLORS.amber : COLORS.mediumBlue}33`, borderRadius: 8, padding: "8px 12px", display: "flex", alignItems: "center", gap: 8 }}>
-          <Info size={12} style={{ color: value.is_temporary ? COLORS.amber : T.blueL, flexShrink: 0 }} />
-          <span style={{ fontSize: 12, color: T.muted }}>
-            {value.is_temporary ? "Temp client for this report:" : "Report filed under"}
-            {" "}<strong style={{ color: T.text }}>{value.company_name}</strong>
-            {value.is_temporary && value.phone && <span style={{ color: T.dimmer }}> · {value.phone}</span>}
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Main Search Bar ──────────────────────────────────────────────────────────
-function SearchBar({ onSubmit, loading, defaultClass, client, T }) {
-  const [name, setName]               = useState("");
-  const [klass, setKlass]             = useState(defaultClass || "");
-  const [multiClasses, setMultiClasses] = useState([]);    // array of class numbers for multi-class mode
-  const [multiMode, setMultiMode]     = useState(false);
-  const [deviceOnly, setDeviceOnly]   = useState(false);
-  const [logoDataUrl, setLogoDataUrl] = useState(null);
-  const [logoName, setLogoName]       = useState(null);
-  const [classDropOpen, setClassDropOpen] = useState(false);
-  const fileRef = useRef();
-  const dropRef = useRef();
-
-  useEffect(() => { if (defaultClass !== undefined) setKlass(String(defaultClass || "")); }, [defaultClass]);
-  useEffect(() => { if (client?.company_name && !name) setName(client.company_name); }, [client]);
-
-  // Close dropdown on outside click
-  useEffect(() => {
-    const handler = (e) => { if (dropRef.current && !dropRef.current.contains(e.target)) setClassDropOpen(false); };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
-
-  const handleFile = async (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return toast.error("Please upload an image file");
-    if (!/^image\//.test(f.type)) return toast.error("Please upload an image file");
-    if (f.size > 350_000) return toast.error("Logo must be under 350 KB");
-    const reader = new FileReader();
-    reader.onload = () => { setLogoDataUrl(reader.result); setLogoName(f.name); setDeviceOnly(true); };
-    reader.readAsDataURL(f);
-  };
-
-  const toggleMultiClass = (num) => {
-    setMultiClasses(prev => prev.includes(num) ? prev.filter(c => c !== num) : [...prev, num].sort((a,b) => a-b));
-  };
-
-  const submit = (e) => {
-    e.preventDefault();
-    if (!name.trim() || loading) return;
-    if (multiMode && multiClasses.length > 0) {
-      // Single call with ALL selected classes — backend scrapes each class-specific URL
-      // This is more efficient than N separate calls and guarantees consistent data
-      onSubmit(name.trim(), {
-        class_filter: multiClasses[0],       // primary class for verdict focus
-        class_filters: multiClasses,         // all classes for comprehensive scraping
-        device_only: deviceOnly,
-        logo_data_url: logoDataUrl,
-        _multiClass: true,
-        _multiTotal: multiClasses.length,
-      });
-      toast.info(`Running report for "${name.trim()}" across ${multiClasses.length} classes…`);
-    } else {
-      onSubmit(name.trim(), { class_filter: klass ? Number(klass) : null, device_only: deviceOnly, logo_data_url: logoDataUrl });
-    }
-  };
-
-  const allClasses = Array.from({ length: 45 }, (_, i) => i + 1);
-
-  return (
-    <Card style={{ padding: 24 }}>
-      <form onSubmit={submit}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr auto auto", gap: 10, marginBottom: 14 }}>
-          {/* Brand name input */}
-          <div style={{ position: "relative" }}>
-            <Search size={15} style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", color: T.dimmer }} />
-            <input data-testid="search-input" type="text" value={name} onChange={e => setName(e.target.value)}
-              placeholder={client ? `Search "${client.company_name}"…` : "Enter brand name e.g. Zorbixsynth"}
-              style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, color: T.text, padding: "11px 14px 11px 40px", fontSize: 14, outline: "none", width: "100%", fontFamily: "inherit" }} />
-          </div>
-
-          {/* Class selector — single or multi */}
-          {!multiMode ? (
-            <select value={klass} onChange={e => setKlass(e.target.value)}
-              style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, color: klass ? T.text : T.dimmer, padding: "11px 14px", fontSize: 13, outline: "none", fontFamily: "inherit", minWidth: 160 }}>
-              <option value="">All classes</option>
-              {allClasses.map(c => <option key={c} value={c}>Class {c}</option>)}
-            </select>
-          ) : (
-            /* Multi-class dropdown */
-            <div ref={dropRef} style={{ position: "relative", minWidth: 220 }}>
-              <button type="button" onClick={() => setClassDropOpen(o => !o)}
-                style={{ background: T.raised, border: `1px solid ${multiClasses.length ? T.blueL : T.border}`, borderRadius: 10, color: multiClasses.length ? T.text : T.dimmer, padding: "11px 14px", fontSize: 13, outline: "none", fontFamily: "inherit", width: "100%", textAlign: "left", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {multiClasses.length === 0 ? "Pick classes…" : multiClasses.map(c => `CL${c}`).join(", ")}
-                </span>
-                <span style={{ fontSize: 10, background: multiClasses.length ? T.blueL : T.border, color: multiClasses.length ? "#fff" : T.muted, borderRadius: 99, padding: "1px 7px", flexShrink: 0 }}>
-                  {multiClasses.length || "0"}
-                </span>
-              </button>
-              {classDropOpen && (
-                <div style={{ position: "absolute", top: "calc(100% + 6px)", left: 0, right: 0, background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, boxShadow: "0 8px 32px rgba(0,0,0,0.18)", zIndex: 999, maxHeight: 320, overflowY: "auto", padding: 10 }}>
-                  <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-                    <button type="button" onClick={() => setMultiClasses(allClasses)}
-                      style={{ fontSize: 11, background: `${T.blueL}18`, border: `1px solid ${T.blueL}44`, color: T.blueL, borderRadius: 7, padding: "4px 10px", cursor: "pointer", fontFamily: "inherit" }}>All</button>
-                    <button type="button" onClick={() => setMultiClasses([])}
-                      style={{ fontSize: 11, background: T.raised, border: `1px solid ${T.border}`, color: T.muted, borderRadius: 7, padding: "4px 10px", cursor: "pointer", fontFamily: "inherit" }}>Clear</button>
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 4 }}>
-                    {allClasses.map(c => {
-                      const sel = multiClasses.includes(c);
-                      return (
-                        <button key={c} type="button" onClick={() => toggleMultiClass(c)}
-                          style={{ background: sel ? T.blueL : T.raised, border: `1px solid ${sel ? T.blueL : T.border}`, color: sel ? "#fff" : T.muted, borderRadius: 7, padding: "5px 4px", fontSize: 11, fontWeight: sel ? 700 : 400, cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", transition: "all 0.12s" }}>
-                          {c}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <Btn T={T} type="submit" disabled={loading || !name.trim() || (multiMode && multiClasses.length === 0)} style={{ padding: "11px 24px", fontSize: 14, whiteSpace: "nowrap" }}>
-            {loading
-              ? <><RefreshCw size={14} style={{ animation: "spin 1s linear infinite" }} /> Analysing…</>
-              : multiMode && multiClasses.length > 0
-                ? <><Layers size={14} /> Run {multiClasses.length} Class{multiClasses.length > 1 ? "es" : ""}</>
-                : <><Zap size={14} /> Run Report</>
-            }
-          </Btn>
-        </div>
-
-        {/* Options row */}
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 16, paddingTop: 12, borderTop: `1px solid ${T.border}` }}>
-          {/* Multi-class toggle */}
-          <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-            <input type="checkbox" checked={multiMode} onChange={e => { setMultiMode(e.target.checked); if (!e.target.checked) setMultiClasses([]); }}
-              style={{ accentColor: T.blueL, width: 15, height: 15 }} />
-            <span style={{ fontSize: 13, color: T.muted, fontWeight: multiMode ? 700 : 400 }}>Multi-class search</span>
-            {multiMode && <span style={{ fontSize: 11, color: T.dimmer }}>(generates one report per class)</span>}
-          </label>
-
-          <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-            <input type="checkbox" checked={deviceOnly} onChange={e => setDeviceOnly(e.target.checked)} style={{ accentColor: T.blueL, width: 15, height: 15 }} />
-            <span style={{ fontSize: 13, color: T.muted }}>Device / logo marks only</span>
-          </label>
-
-          <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handleFile} />
-          <Btn T={T} type="button" variant="ghost" onClick={() => fileRef.current?.click()} style={{ padding: "6px 14px" }}>
-            <ImageIcon size={13} /> {logoDataUrl ? "Replace logo" : "Upload logo (optional)"}
-          </Btn>
-          {logoDataUrl && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <img src={logoDataUrl} alt="preview" style={{ height: 28, width: 28, objectFit: "contain", borderRadius: 6, background: T.raised, border: `1px solid ${T.border}`, padding: 3 }} />
-              <span style={{ fontSize: 12, color: T.muted }}>{logoName}</span>
-              <button type="button" onClick={() => { setLogoDataUrl(null); setLogoName(null); }} style={{ background: "none", border: "none", color: T.red, cursor: "pointer", fontSize: 11, display: "flex", alignItems: "center", gap: 3 }}><X size={12} /> Remove</button>
-            </div>
-          )}
-
-          {/* Multi-class pill summary */}
-          {multiMode && multiClasses.length > 0 && (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginLeft: "auto" }}>
-              {multiClasses.map(c => (
-                <span key={c} onClick={() => toggleMultiClass(c)} style={{ background: `${T.blueL}18`, color: T.blueL, border: `1px solid ${T.blueL}44`, borderRadius: 99, padding: "2px 9px", fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: "'JetBrains Mono', monospace" }} title="Click to remove">
-                  CL{c} ×
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      </form>
-    </Card>
-  );
-}
 
 // ─── Verdict panel ────────────────────────────────────────────────────────────
 function VerdictPanel({ report, T }) {
@@ -1844,24 +1285,6 @@ function ClassFinderPanel({ onPickClass, T }) {
   );
 }
 
-// ─── Empty state ──────────────────────────────────────────────────────────────
-function EmptyState({ onScroll, T }) {
-  return (
-    <motion.div variants={fadeUp} initial="hidden" animate="visible">
-      <Card style={{ padding: "60px 40px", textAlign: "center" }}>
-        <div style={{ width: 72, height: 72, borderRadius: 20, background: `${COLORS.mediumBlue}18`, border: `1px solid ${COLORS.mediumBlue}33`, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 20px" }}>
-          <Shield size={32} style={{ color: COLORS.mediumBlue }} />
-        </div>
-        <h3 style={{ fontSize: 20, fontWeight: 700, color: T.text, margin: "0 0 10px" }}>Enter a brand name to generate your report</h3>
-        <p style={{ fontSize: 14, color: T.muted, maxWidth: 440, margin: "0 auto 24px", lineHeight: 1.6 }}>
-          Every search produces a verdict, risk score, conflicting filings, class breakdown, and alternative name suggestions — saved automatically to your docket.
-        </p>
-        <Btn T={T} onClick={onScroll}><Search size={14} /> Start a Search</Btn>
-      </Card>
-    </motion.div>
-  );
-}
-
 // ─── Skeleton ─────────────────────────────────────────────────────────────────
 function ReportSkeleton({ T }) {
   return (
@@ -1888,7 +1311,8 @@ export default function TrademarkSphere() {
   const tsTab = (TM_TABS.some((t) => t.id === tmParams.get('tab')) || TM_PAGES.includes(tmParams.get('tab')) || ['search', ...(canDocument ? ['document'] : [])].includes(tmParams.get('tab'))) ? tmParams.get('tab') : (tmParams.get('report') ? 'search' : 'portfolio');
   const setTsTab = (id) => setTmParams((p) => { const n = new URLSearchParams(p); n.set('tab', id); return n; }, { replace: true });
   const isDark = useDark();
-  const applicants = useApplicants(tsTab === 'document' && canDocument);
+  const applicants = useApplicants((tsTab === 'document' && canDocument) || tsTab === 'search');
+  const study = useStudy();
   const T = useTokens(isDark);
 
   const [report, setReport]             = useState(null);
@@ -1896,19 +1320,11 @@ export default function TrademarkSphere() {
   const [loading, setLoading]           = useState(false);
   const [history, setHistory]           = useState([]);
   const [error, setError]               = useState(null);
-  const [lastClassFilter, setLastClassFilter] = useState(null);
-  const [pinnedClass, setPinnedClass]   = useState("");
-  const [searchQuery, setSearchQuery]   = useState("");
-  const [selectedClient, setSelectedClient] = useState(null);
-  const [reportDate, setReportDate]     = useState(() => new Date().toISOString().slice(0, 10));
   const [companies, setCompanies]       = useState([]);
   const [trademarkUsers, setTrademarkUsers] = useState([]);
-  const [preparedBy, setPreparedBy]     = useState("");
 
   // Branding — load saved on mount
   const [branding, setBranding] = useState(loadSavedBranding);
-
-  const searchRef = useRef();
 
   // Load companies and auto-apply default if saved
   useEffect(() => {
@@ -1956,38 +1372,6 @@ export default function TrademarkSphere() {
     }
   }, [refreshHistory]);
 
-  const handleSearch = async (name, opts = {}) => {
-    setLoading(true); setError(null); setReport(null); setActiveId(null);
-    setLastClassFilter(opts.class_filter ?? null);
-    setSearchQuery(name);
-    try {
-      const effectiveLogo = opts.logo_data_url || branding.logo || null;
-      const effectiveWm = branding.watermark === "CUSTOM" ? branding.customWatermark : branding.watermark;
-      const data = await generateReport(name, {
-        ...opts,
-        logo_data_url:    effectiveLogo,
-        footer:           branding.footer || "",
-        tagline:          branding.tagline || "Trademark Availability Report",
-        watermark:        effectiveWm || "",
-        custom_watermark: branding.customWatermark || "",
-        client_name:      selectedClient?.company_name || "",
-        client_mobile:    selectedClient?.phone || "",
-        report_date:      reportDate || "",
-        prepared_by:      preparedBy || "",
-      });
-      setReport(data.report);
-      setActiveId(data.id);
-      const classInfo = opts.class_filters?.length > 1
-        ? ` (${opts.class_filters.length} classes, ${data.report.summary_counts?.total_all_classes ?? data.report.summary_counts?.total_results ?? "?"} total matches)`
-        : "";
-      toast.success(`Report ready — ${data.report.overall_status}${classInfo}`);
-      refreshHistory();
-    } catch (e) {
-      const msg = e?.response?.data?.detail || e.message || "Failed to generate report";
-      setError(msg); toast.error(msg);
-    } finally { setLoading(false); }
-  };
-
   const handleDeleteReport = async (reportId) => {
     try {
       await deleteReport(reportId);
@@ -2013,19 +1397,22 @@ export default function TrademarkSphere() {
 
   const handleHistorySelect = async (item) => {
     setLoading(true); setError(null); setReport(null);
-    setLastClassFilter(item.class_filter || null);
     try {
       const d = await getReport(item.id);
       setReport(d.report); setActiveId(d.id);
-      window.scrollTo({ top: 320, behavior: "smooth" });
     } catch { toast.error("Could not load report"); }
     finally { setLoading(false); }
   };
 
-  const scrollToSearch = () => {
-    searchRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-    searchRef.current?.querySelector('input[data-testid="search-input"]')?.focus();
-  };
+  const closeSaved = () => { setReport(null); setActiveId(null); setError(null); };
+
+  // who a saved report was made for, else who is filled in step 1 now
+  const clientInfoOf = (r) => ({
+    client_name:   r?.client_name || study.who.client_name || "",
+    client_mobile: r?.client_mobile || study.who.client_mobile || "",
+    report_date:   r?.report_date || study.who.report_date || "",
+    prepared_by:   r?.prepared_by || study.who.prepared_by || "",
+  });
 
   const handleBrandingChange = (updated) => {
     setBranding(updated);
@@ -2065,92 +1452,50 @@ export default function TrademarkSphere() {
           )}
           <TrademarkWorkspace tab={tsTab} onTab={setTsTab} canDocument={canDocument} applicants={applicants}>
           <>
-          {report && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
-              <VerdictBadge status={report.overall_status} large />
-              <div style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, padding: "6px 14px", display: "flex", alignItems: "center", gap: 6 }}>
-                <BarChart3 size={13} style={{ color: T.blueL }} />
-                <span style={{ fontSize: 12, fontWeight: 700, color: T.text, fontFamily: "'JetBrains Mono', monospace" }}>Risk {report.risk_score}/100</span>
-              </div>
-            </div>
-          )}
-
-          {/* ── Configuration row: client + branding ── */}
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(260px, 360px) 1fr", gap: 16, marginBottom: 16, alignItems: "stretch" }}>
-            {/* Client selector card */}
-            <Card style={{ padding: "18px 20px" }}>
-              <ClientSelector T={T} value={selectedClient} onChange={setSelectedClient} />
-              {/* Report Date */}
-              <div style={{ marginTop: 14, paddingTop: 14, borderTop: `1px solid ${T.border}` }}>
-                <div style={{ fontSize: 11, color: T.dimmer, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>
-                  Report Date
-                </div>
-                <input
-                  type="date"
-                  value={reportDate}
-                  onChange={e => setReportDate(e.target.value)}
-                  style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, color: T.text, padding: "9px 14px", fontSize: 13, outline: "none", width: "100%", fontFamily: "inherit", cursor: "pointer" }}
-                />
-              </div>
-            </Card>
-
-            {/* Branding panel — always expanded, no collapsible */}
-            <Card style={{ padding: "18px 22px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
-                <div style={{ background: `${COLORS.amber}20`, borderRadius: 8, width: 32, height: 32, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <Stamp size={15} style={{ color: COLORS.amber }} />
-                </div>
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: T.text }}>Report Branding</div>
-                  <div style={{ fontSize: 11, color: T.dimmer }}>Logo · watermark · footer — applied to every generated PDF</div>
-                </div>
-              </div>
-              <BrandingPanel T={T} branding={branding} onChange={handleBrandingChange} companies={companies} preparedBy={preparedBy} onPreparedByChange={setPreparedBy} trademarkUsers={trademarkUsers} />
-            </Card>
-          </div>
-
-          {/* ── Search bar ── */}
-          <div ref={searchRef} style={{ marginBottom: 14 }}>
-            <SearchBar T={T} onSubmit={handleSearch} loading={loading} defaultClass={pinnedClass} client={selectedClient} />
-          </div>
-
-          {/* ── Tools row: bulk search first, then class finder ── */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 24 }}>
-            <BulkPanel T={T} branding={branding} clientInfo={{
-              client_name:   selectedClient?.company_name || "",
-              client_mobile: selectedClient?.phone || "",
-              report_date:   reportDate || "",
-              prepared_by:   preparedBy || "",
-            }} onPickReport={async (id) => {
-              const item = history.find(h => h.id === id);
-              if (item) handleHistorySelect(item);
-              else { try { const d = await getReport(id); setReport(d.report); setActiveId(d.id); refreshHistory(); } catch {} }
-            }} />
-            <ClassFinderPanel T={T} onPickClass={(cls) => { setPinnedClass(String(cls)); toast.success(`Class ${cls} pinned`); scrollToSearch(); }} />
-            <Collapsible T={T} title="Developer API & Embed" icon={Code} iconColor={COLORS.violet} badge="cURL & JS REST API">
-              <ApiDeveloperPanel query={report?.query || ""} classFilter={pinnedClass || report?.class_filter || ""} />
-            </Collapsible>
-          </div>
-
-          {/* ── Report section (full width) ── */}
-            <div>
+          <StudyTab
+            isDark={isDark} study={study} applicants={applicants} companies={companies} users={trademarkUsers}
+            branding={branding} onBrandingChange={handleBrandingChange} history={history} onSearched={refreshHistory}
+            onCloseSaved={closeSaved}
+            historyPanel={(onOpen) => (
+              <HistoryRail T={T} items={history} activeId={activeId} branding={branding} onDelete={handleDeleteReport} onClearAll={handleClearAll}
+                onSelect={(item) => { onOpen(item); if (!item.has_study) handleHistorySelect(item); }} />
+            )}
+            tools={<>
+              <BulkPanel T={T} branding={branding} clientInfo={clientInfoOf(null)} onPickReport={async (id) => {
+                try { const d = await getReport(id); setReport(d.report); setActiveId(d.id); refreshHistory(); }
+                catch { toast.error("Could not load report"); }
+              }} />
+              <ClassFinderPanel T={T} onPickClass={(cls) => {
+                study.setClasses((list) => (list.includes(Number(cls)) || list.length >= 10 ? list : [...list, Number(cls)].sort((x, y) => x - y)));
+                toast.success(`Class ${cls} added`);
+              }} />
+              <Collapsible T={T} title="Developer API & Embed" icon={Code} iconColor={COLORS.violet} badge="cURL & JS REST API">
+                <ApiDeveloperPanel query={report?.query || study.names[0] || ""} classFilter={study.classes[0] || report?.class_filter || ""} />
+              </Collapsible>
+            </>}
+            saved={(loading || error || report) ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-
                 {loading && <ReportSkeleton T={T} />}
 
                 {!loading && error && (
                   <Card style={{ padding: "28px", borderColor: "rgba(239,68,68,0.3)", background: "rgba(239,68,68,0.05)" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
                       <AlertTriangle size={18} style={{ color: T.red }} />
-                      <span style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 700, color: T.red }}>Search Error</span>
+                      <span style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 700, color: T.red }}>Report Error</span>
                     </div>
                     <p style={{ margin: 0, color: "#fca5a5", fontSize: 14 }}>{error}</p>
-                    <p style={{ margin: "8px 0 0", fontSize: 12, color: T.dimmer }}>QuickCompany source may be temporarily unreachable. Please retry.</p>
                   </Card>
                 )}
 
                 {!loading && !error && report && (
                   <motion.div variants={stagger} initial="hidden" animate="visible" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <VerdictBadge status={report.overall_status} large />
+                      <div style={{ background: T.raised, border: `1px solid ${T.border}`, borderRadius: 10, padding: "6px 14px", display: "flex", alignItems: "center", gap: 6 }}>
+                        <BarChart3 size={13} style={{ color: T.blueL }} />
+                        <span style={{ fontSize: 12, fontWeight: 700, color: T.text, fontFamily: "'JetBrains Mono', monospace" }}>Risk {report.risk_score}/100</span>
+                      </div>
+                    </div>
                     <VerdictPanel T={T} report={report} />
                     <StatGrid T={T} report={report} />
 
@@ -2172,38 +1517,22 @@ export default function TrademarkSphere() {
                       </Card>
                     )}
 
-                    <ReportActions T={T} reportId={activeId} branding={branding} brandName={searchQuery} clientInfo={{
-                        client_name:   selectedClient?.company_name || "",
-                        client_mobile: selectedClient?.phone || "",
-                        report_date:   reportDate || "",
-                        prepared_by:   preparedBy || "",
-                      }} />
+                    <ReportActions T={T} reportId={activeId} branding={branding} brandName={report.query || ""} clientInfo={clientInfoOf(report)} />
 
-                    {/* ── 3-col row: Recommendations + Alternative Names + Recent Reports ── */}
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 16, alignItems: "stretch" }}>
+                    <div className="grid gap-4 xl:grid-cols-2" style={{ alignItems: "stretch" }}>
                       <RecommendationsPanel T={T} recommendations={report.recommendations ?? []} />
                       <AlternativesPanel T={T} alternatives={report.alternative_name_suggestions ?? []} />
-                      <HistoryRail T={T} items={history} onSelect={handleHistorySelect} activeId={activeId} branding={branding} onDelete={handleDeleteReport} onClearAll={handleClearAll} />
                     </div>
 
-                    {/* ── Full-width: All Recorded Matches ── */}
                     <MatchesTable T={T} rows={report.all_results ?? []} />
-
-                    {/* ── Full-width: Class Breakdown ── */}
                     <ClassBreakdown T={T} rows={report.class_breakdown ?? []} />
                   </motion.div>
                 )}
-
-                {!loading && !error && !report && (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 320px", gap: 20, alignItems: "start" }}>
-                    <EmptyState T={T} onScroll={scrollToSearch} />
-                    <HistoryRail T={T} items={history} onSelect={handleHistorySelect} activeId={activeId} branding={branding} onDelete={handleDeleteReport} onClearAll={handleClearAll} />
-                  </div>
-                )}
               </div>
-            </div>
+            ) : null}
+          />
 
-          <div style={{ marginTop: 32, paddingTop: 20, borderTop: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", fontSize: 12, color: T.dimmer }}>
+          <div style={{ marginTop: 16, paddingTop: 20, borderTop: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, fontSize: 12, color: T.dimmer }}>
             <span>Data source: quickcompany.in/trademarks · <TradeMarxAttribution /></span>
             <span>For informational purposes only — not legal advice</span>
           </div>
