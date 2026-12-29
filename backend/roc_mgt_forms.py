@@ -159,7 +159,11 @@ def _capital(d: Dict[str, Any], acc: _Accounts) -> Dict[str, Any]:
         paid = shares * face
     agrees = members is not None and face is not None and paid is not None and abs(members * face - paid) < 0.5
     before = acc.balance("share_capital", 1)
-    return {"face": face, "authorised": authorised, "auth_shares": authorised / face if authorised is not None and face else None,
+    first = bool(d.get("first_year")) and not before
+    if first:                                   # a new company: nothing at the start, the subscribers' shares came in
+        before = 0.0
+    return {"first": first,
+           "face": face, "authorised": authorised, "auth_shares": authorised / face if authorised is not None and face else None,
             "paid": paid, "shares": shares, "agrees": agrees, "before": before,
             "before_shares": before / face if before is not None and face else None}
 
@@ -182,7 +186,8 @@ def _break_up(c: Dict[str, Any], full: bool = False) -> str:
     if full:
         ways = ["Public issues"] + ways[:-1] + ["GDRs/ADRs", "Others"]
     numbers = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x")
-    rows += [line(f"{numbers[n]} {x}", 0.0 if same else None, True) for n, x in enumerate(ways)]
+    rows += [line(f"{numbers[n]} {x}", rise if c["first"] and x == "Others" else (0.0 if same or c["first"] else None), True)
+             for n, x in enumerate(ways)]
     rows.append(line("<b>Decrease during the year</b>", max(-rise, 0) if rise is not None else None, same))
     rows += [line(x, 0.0 if same else None, True) for x in
              ("i Buy-back of shares", "ii Shares forfeited", "iii Reduction of share capital", "iv Others")]

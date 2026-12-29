@@ -24,7 +24,7 @@ import uuid
 from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend import roc_filed_forms
 from backend import roc_meeting_link
@@ -440,6 +440,15 @@ class Approved(BaseModel):
     update_client: bool = True                    # "Skip" on the client directory screen sends False
     fy_start: int = 0                             # the year the new papers are for
 
+    @field_validator("values", mode="before")
+    @classmethod
+    def _as_typed(cls, v):
+        """A value picked from the pop-up can arrive as the number that was read."""
+        if not isinstance(v, dict):
+            return v
+        return {k: (str(int(x)) if isinstance(x, float) and x.is_integer() else str(x))
+                if isinstance(x, (int, float)) and not isinstance(x, bool) else x for k, x in v.items()}
+
 
 async def _company_and_client(company_id: str):
     company = await roc_sphere.COMPANIES.find_one({"id": company_id})
@@ -589,6 +598,11 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
     statements = [[r["label"], review_of.in_rupees(values.get(f"row:{r['key']}", r["current"]), result["unit"]),
                    review_of.in_rupees(r["previous"], result["unit"])]
                   for r in result["balance"] + result["figures"]]
+    for b in result.get("borrowings") or []:            # the notes' split, while the line still reads what it added up to
+        row = next((r for r in result["balance"] if r["key"] == b["key"]), None)
+        if row and str(values.get(f"row:{b['key']}", row["current"])) == str(row["current"]):
+            statements.append([f"{b['key'].replace('_', ' ').capitalize()} - {b['secured']}, {b['lender']}",
+                               review_of.in_rupees(b["current"], result["unit"]), ""])
     details = {k: _cell(values.get(k)) for k in ("frn", "firm_name", "membership_no", "udin", "signed_on", "opinion",
                                                  "authorized_capital", "paid_up_capital", "pan", "auditor_role",
                                                  "date_of_incorporation")}

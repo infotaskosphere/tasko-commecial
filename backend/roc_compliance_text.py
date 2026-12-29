@@ -7,6 +7,7 @@ Each function returns editable-page HTML. A missing detail shows as a blank line
 from __future__ import annotations
 
 import html
+import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
@@ -100,9 +101,22 @@ def place_date(d: Dict[str, Any]) -> str:
     return gap() + left(b(f"PLACE: {v(d['place'])}<br>Date: {v(d['report_date'])}"))
 
 
+def auditor_heading(a: Dict[str, Any]) -> str:
+    """The auditor as a letter names them: the firm with its registration number, else the person."""
+    if a.get("firm"):
+        return f"M/s. {v(a['firm'])}<br>Chartered Accountants<br>FRN: {v(a.get('frn'))}"
+    return f"{v(a['name'])}<br>{v(a['title'])}"
+
+
+def auditor_named(a: Dict[str, Any]) -> str:
+    if a.get("firm"):
+        return f"<b>M/s. {v(a['firm'])}</b>, Chartered Accountants (FRN: {v(a.get('frn'))})"
+    return f"{b(v(a['name']) + ' (MEM NO. ' + v(a['mem_no']) + ')')}, Chartered Accountants"
+
+
 def auditor_address(d: Dict[str, Any]) -> str:
     a = d["auditor"]
-    return left(b(f"TO,<br>{v(a['name'])}<br>{v(a['title'])}<br>Add: {v(a['address'])}"), 10)
+    return left(b(f"TO,<br>{auditor_heading(a)}<br>Add: {v(a['address'])}"), 10)
 
 
 def company_to(d: Dict[str, Any]) -> str:
@@ -111,8 +125,11 @@ def company_to(d: Dict[str, Any]) -> str:
 
 def auditor_signature(d: Dict[str, Any]) -> str:
     a = d["auditor"]
-    return gap(4) + left("------------------------------------------") + left(
-        b(f"{v(a['name'])}<br>{v(a['title'])}<br>MEM NO: {v(a['mem_no'])}")) + gap() + left(
+    who = f"{v(a['name'])}<br>{v(a['title'])}<br>MEM NO: {v(a['mem_no'])}"
+    if a.get("firm"):
+        who = f"{v(a['name'])}<br>{v(a.get('role'))}<br>MEM NO: {v(a['mem_no'])}"
+    head = left(b(f"For M/s. {v(a['firm'])}<br>Chartered Accountants<br>FRN: {v(a.get('frn'))}"), 4) if a.get("firm") else ""
+    return head + gap(4) + left("------------------------------------------") + left(b(who)) + gap() + left(
         b(f"PLACE: {v(d['place'])}<br>Date: {v(d['consent_date'])}"))
 
 
@@ -130,10 +147,12 @@ def consent_request(d: Dict[str, Any]) -> str:
 
 def auditor_consent(d: Dict[str, Any]) -> str:
     a = d["auditor"]
-    return (left(b(f"{v(a['name'])}<br>{v(a['title'])}<br>{v(a['address'])}"), 0) + rule() +
+    firm = bool(a.get("firm"))
+    return (left(b(f"{auditor_heading(a)}<br>{v(a['address'])}"), 0) + rule() +
             left(f"Date: {v(d['consent_date'])}", 10) + company_to(d) +
             p("<b>Sub:</b> Consent to act as Statutory Auditor of the Company.") + p("Dear Sir,") +
-            p(f"With reference to your letter dated {v(d['request_date'])}, I hereby give my consent to be appointed as Statutory "
+            p(f"With reference to your letter dated {v(d['request_date'])}, "
+              + ("we hereby give our consent for our firm" if firm else "I hereby give my consent") + " to be appointed as Statutory "
               f"Auditor of {b(v(d['name']))} under Section 139(1) of the Companies Act, 2013, to hold office from the conclusion "
               f"of the Annual General Meeting to be held on {v(d['agm_long'])} till the conclusion of the Annual General Meeting "
               f"to be held in the year {v(d['until_year'])}, if so appointed by the members.", after=14) +
@@ -143,20 +162,23 @@ def auditor_consent(d: Dict[str, Any]) -> str:
 def auditor_certificate(d: Dict[str, Any]) -> str:
     a = d["auditor"]
     items = [
-        "I am eligible for appointment and am not disqualified for appointment under the Companies Act, 2013, the Chartered "
-        "Accountants Act, 1949 and the rules or regulations made thereunder;",
+        ("The firm is eligible for appointment and is not disqualified" if a.get("firm") else
+         "I am eligible for appointment and am not disqualified") +
+        " for appointment under the Companies Act, 2013, the Chartered Accountants Act, 1949 and the rules or regulations "
+        "made thereunder;",
         "the proposed appointment is as per the term provided under the Act;",
         "the proposed appointment is within the limits laid down by or under the authority of the Act;",
-        "the list of proceedings against me pending with respect to professional matters of conduct, as disclosed below, is true "
+        f"the list of proceedings against {'the firm or any of its partners' if a.get('firm') else 'me'} pending with respect to professional matters of conduct, as disclosed below, is true "
         "and correct.",
     ]
     lis = "".join(f'<li style="text-align:justify;margin:0 0 4pt">{t}</li>' for t in items)
-    return (left(b(f"{v(a['name'])}<br>{v(a['title'])}<br>{v(a['address'])}"), 0) + rule() +
+    return (left(b(f"{auditor_heading(a)}<br>{v(a['address'])}"), 0) + rule() +
             left(f"Date: {v(d['consent_date'])}", 10) + company_to(d) +
             center(b("CERTIFICATE"), 2) +
             center("[Pursuant to the second proviso to Section 139(1) of the Companies Act, 2013 and Rule 4(1) of the "
                    "Companies (Audit and Auditors) Rules, 2014]") +
-            p(f"With reference to the proposed appointment as Statutory Auditor of {b(v(d['name']))}, I certify that:") +
+            p(f"With reference to the proposed appointment as Statutory Auditor of {b(v(d['name']))}, "
+              f"{'we certify' if a.get('firm') else 'I certify'} that:") +
             f'<ol style="margin:0 0 10pt;padding-left:36pt">{lis}</ol>' +
             together(p(f"Pending proceedings with respect to professional matters of conduct: {v(a.get('proceedings') or 'NIL')}."),
                      auditor_signature(d)))
@@ -169,8 +191,8 @@ def resolution(d: Dict[str, Any]) -> str:
                 f"{v(d['agm_long'])}, AT {v(d['agm_time'])} AT THE REGISTERED OFFICE OF THE COMPANY SITUATED AT {v(d['office'])}"), after=2) +
             rule() +
             p("<b>“RESOLVED THAT</b> pursuant to the provisions of Section 139 and other applicable provisions, if any, of the "
-              f"Companies Act, 2013, and the Rules framed there under, as amended from time to time, {b(v(a['name']) + ' (MEM NO. ' + v(a['mem_no']) + ')')}, "
-              "Chartered Accountants, be and is hereby appointed as Auditor of the Company to hold office from the conclusion of this "
+              f"Companies Act, 2013, and the Rules framed there under, as amended from time to time, {auditor_named(a)}, "
+              "be and is hereby appointed as Auditor of the Company to hold office from the conclusion of this "
               "Annual General Meeting (AGM) till the conclusion of the AGM of the Company to be held in the year "
               f"{v(d['until_year'])}, at such remuneration as may be agreed upon between the Board of Directors and Statutory Auditor.", after=14) +
             together(left(b(f"CERTIFIED TRUE COPY OF RESOLUTION<br>{v(d['name'])}")), one_signature(d)))
@@ -180,8 +202,9 @@ def intimation(d: Dict[str, Any]) -> str:
     a = d["auditor"]
     return (letterhead(d, "Email id") + left(b(v(d["agm_long"])), 10) + auditor_address(d) +
             p("<b>Sub:</b> Intimation of the Appointment as Statutory Auditors of the Company.") + p("Dear Sir,") +
-            p(f"We are pleased to inform you that your firm i.e., {b(v(a['name']))} (MEM No- {v(a['mem_no'])}), Chartered "
-              "Accountants is appointed as Statutory Auditors of the Company in Annual General meeting of the Company, held on "
+            p("We are pleased to inform you that "
+              + (f"your firm i.e., {auditor_named(a)} is appointed" if a.get("firm") else f"you, {auditor_named(a)}, are appointed")
+              + " as Statutory Auditors of the Company in Annual General meeting of the Company, held on "
               f"{b(v(d['agm_long']))} for the {b('Financial Year ' + v(d['next_fy']) + ' to ' + v(d['last_fy']))}, on such terms and "
               "conditions and at remuneration as mutually agreed.", after=14) +
             together(left("Thanking You,<br>Yours Faithfully,", 12), left(f"For And On Behalf Of<br>{b(v(d['name']))}"), one_signature(d)))
@@ -193,6 +216,11 @@ def auditor_words(d: Dict[str, Any]) -> str:
     """The Statutory Auditor paragraph: an auditor appointed at an earlier AGM is told apart from one the Board chose."""
     a, since = d["auditor"], d.get("auditor_since")
     who = f"M/s. {v(a['name'])}. Chartered Accountants, (M. NO.: {v(a['mem_no'])})"
+    firm = str(d["details"].get("firm_name") or "").strip()
+    if firm:                                    # the appointment is of the firm, through the partner who signs
+        firm = re.sub(r"(?i)^m/s\.?\s*", "", firm)
+        who = (f"M/s. {v(firm)}, Chartered Accountants, (FRN: {v(d['details'].get('frn'))}), represented by "
+               f"{v(a['name'])} (M. NO.: {v(a['mem_no'])}),")
     agm = _year_of(d)
     if since and not d.get("first_year") and since < agm:
         start = f"{who} were appointed as Auditors of the Company at the Annual General Meeting held in {since}"

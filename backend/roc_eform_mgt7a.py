@@ -67,13 +67,16 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
     out.update({"ainc.x": ans("0"), "adec.x": ans("0")})
     for name in ("arights", "abonus", "aprivate", "aesop", "asweat", "apconv", "adconv", "aoth", "abuyback", "aforfeit",
                  "areduce", "adecoth"):
-        put(name, "s n a", [ans("0") if same else BLANK] * 3)
+        put(name, "s n a", [ans("0") if same or c["first"] else BLANK] * 3)
     for name in ("apbeg", "apissue", "apreissue", "apincoth", "apredeem", "apforfeit", "apreduce", "apdecoth"):
         put(name, "s n a", [red("0")] * 3)
     for name in ("apinc", "apdec"):
         put(name, "s n a x", [red("0.00")] * 3 + [red("0")])
     put("apend", "s n a", [red("0.00")] * 3)
-    out.update({"aoth_name": "NIL", "adecoth_name": "NIL", "apincoth_name": "NIL", "apdecoth_name": "NIL",
+    if c["first"]:
+        moved("aoth", rise, same, False)
+    out.update({"aoth_name": "Subscribers to the Memorandum" if c["first"] and rise else "NIL",
+                "adecoth_name": "NIL", "apincoth_name": "NIL", "apdecoth_name": "NIL",
                 "holders_total": ans(members) if members else BLANK})
 
     # ── meetings and attendance ──

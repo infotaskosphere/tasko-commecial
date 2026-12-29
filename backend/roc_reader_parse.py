@@ -13,7 +13,7 @@ import logging
 import re
 from collections import Counter
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -28,6 +28,7 @@ DPI = 200
 BIG_PAGE = 1300                # points: longer than A3 paper, so the page size says nothing about the print
 A4_PIXELS = 2339               # the long side of an A4 sheet at DPI
 SURE = 80                      # a word Tesseract scores below this is put to the person
+CROOKED = 0.75                 # degrees: from here a row's figure drifts a whole line from its name
 
 
 @dataclass
@@ -225,14 +226,41 @@ def _closer_reading(raw: bytes, page: Page) -> List[Line]:
             for x in _ocr_lines(image, page.number)]
 
 
-def _other_readings(raw: bytes, page: Page) -> List[List[Line]]:
-    """The same page read in other ways: each slips in different places, and the statement's arithmetic then chooses."""
+def _straight(raw: bytes, page: Page) -> tuple:
+    """(the page as drawn, the same turned about its middle until its lines lie level, degrees it was turned). The
+    page does not grow, so the boxes stay where they were."""
     from PIL import Image
-    found = [_closer_reading(raw, page)]
     image = render_page(raw, page.number, page.turned, page.size)
     angle = _skew(image)
-    if angle:                       # turned about its middle without growing, so the boxes stay where they were
-        found.append(_ocr_lines(image.rotate(angle, resample=Image.BICUBIC, fillcolor=255), page.number))
+    return image, image.rotate(angle, resample=Image.BICUBIC, fillcolor=255) if angle else image, angle
+
+
+def _spare_readings(pages: List[Page], images: list) -> List[List[Line]]:
+    """These pages as the backup reader sees them, in one run of it; an empty list for one it cannot read."""
+    if not pages:
+        return []
+    return [[Line(p.number, [Word(w[0], 75.0, tuple(w[1:])) for w in line["words"]])
+             for line in _level_with(got) if line["words"]] for p, got in zip(pages, ocr_backup.read(images))]
+
+
+def _level_with(lines: List[dict]) -> List[dict]:
+    """The backup reader gives a table cell by cell: cells level with each other are one line, left to right."""
+    rows: List[list] = []
+    for line in sorted(lines, key=lambda x: x["box"][1] + x["box"][3]):
+        _, top, _, bottom = line["box"]
+        middle = (top + bottom) / 2
+        if rows and abs(rows[-1][0] - middle) < (bottom - top) * 0.5:
+            rows[-1][1].extend(line["words"])
+        else:
+            rows.append([middle, list(line["words"]), line["box"]])
+    return [{"box": box, "words": sorted(words, key=lambda w: w[1])} for _, words, box in rows]
+
+
+def _other_readings(raw: bytes, page: Page, image, straight, angle: float) -> List[List[Line]]:
+    """The same page read in other ways: each slips in different places, and the statement's arithmetic then chooses."""
+    found = [_closer_reading(raw, page)]
+    if angle:
+        found.append(_ocr_lines(straight, page.number))
     found.append(_ocr_lines(image, page.number, evened=False))
     return found
 
@@ -250,10 +278,29 @@ def _read_statements_again(raw: bytes, pages: List[Page], say: Callable[[int], N
                 if trial["bs"] or trial["pl"]:
                     page.lines, page.alts = closer, [page.lines]
         where = statement_pages(pages)
-    for page in where["bs"] + where["pl"]:
-        if page.scanned:
-            say(page.number)
-            page.alts = page.alts + _other_readings(raw, page)
+    if expected and not (where["bs"] and where["pl"]):          # still not found: ask the backup reader, a few at a time
+        likely = [p for p in pages if p.scanned and re.search(r"balance|profit|loss|expense|revenue|particulars", p.text, re.I)]
+        for start in range(0, min(len(likely), 12), 4):
+            some = likely[start:start + 4]
+            for page, lines in zip(some, _spare_readings(some, [_straight(raw, p)[1] for p in some])):
+                say(page.number)
+                trial = statement_pages([Page(page.number, lines, True)])
+                if (trial["bs"] and not where["bs"]) or (trial["pl"] and not where["pl"]):
+                    page.lines, page.alts = lines, [page.lines] + page.alts
+            where = statement_pages(pages)
+            if where["bs"] and where["pl"]:
+                break
+    found = [p for p in where["bs"] + where["pl"] if p.scanned]
+    drawn = [_straight(raw, p) for p in found]
+    for page, picture, spare in zip(found, drawn, _spare_readings(found, [x[1] for x in drawn])):
+        say(page.number)
+        others = _other_readings(raw, page, *picture)
+        if spare and spare != page.lines:
+            others.append(spare)
+        if abs(picture[2]) >= CROOKED:          # rows run into each other on a crooked page: lead with the level one
+            page.lines, page.alts = others[1], [page.lines] + page.alts + others[:1] + others[2:]
+        else:
+            page.alts = page.alts + others
 
 
 def read_pdf(raw: bytes, progress: Optional[Callable[[int, int], None]] = None,
@@ -301,7 +348,7 @@ PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 TAN_RE = re.compile(r"\b[A-Z]{4}\d{5}[A-Z]\b")
 UDIN_RE = re.compile(r"UDIN\s*(?:No\.?)?\s*[:\-]?\s*((?:\d ?){7}\d(?: ?[A-Z0-9]){10})(?![A-Z0-9])", re.I)   # a scan may space it out
 FRN_RE = re.compile(r"(?:FRN|F\.R\.N\.?|Firm(?:'s)?\s*Reg(?:istration|n)?\.?\s*(?:No\.?|Number))\s*[:\-.]?\s*(\d{6,7}\s?[A-Z])\b", re.I)
-MEM_RE = re.compile(r"(?:MRN|M\.?\s?No\.?|Mem(?:bership)?\.?\s*(?:No\.?|Number))\s*[:\-.]?\s*(\d{6})\b", re.I)
+MEM_RE = re.compile(r"(?:MRN|M\.\s?N\.|M\.?\s?No\.?|Mem(?:bership)?\.?\s*(?:No\.?|Number))\s*[:\-.]?\s*(\d{6})\b", re.I)
 DIN_RE = re.compile(r"\bD(?:IN|in)\s*(?:No\.?)?\s*[:\-.]?\s*(\d{8})\b")
 DATE_RE = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b")
 
@@ -335,6 +382,27 @@ def words_date(day: str, month: str, year: str) -> Optional[str]:
     try:
         return date(total + chunk, m, d).strftime("%d/%m/%Y")
     except (TypeError, ValueError):
+        return None
+
+
+_MONTH_WORD = "|".join(_MONTHS)
+# a scan makes "nd" of "02nd" into all sorts of marks (02°¢, 02"4)
+_PLACE_AND_DATE = re.compile(r"\b([A-Z][A-Za-z]{2,})\s*[,:]\s*(\d{1,2})(?:st|nd|rd|th|[\"'”’°º*¢]\S{0,2})?[\s,.-]*"
+                             r"(" + _MONTH_WORD + r")[\s,.-]*(20\d\d)\b", re.I)
+
+
+_ORDINAL_MARK = r"(?:st|nd|rd|th|[\"'”’°º*¢]\S{0,2})?"
+# a signature's "Date" opens its line or has a colon; "Notification … dated June 13, 2017" in the text is neither
+_DATED = re.compile(r"(?:^\W{0,4}(?-i:Dated?|DATED?)\b\s*[:\-]?|\bDated?\s*:)\s*(?:(\d{1,2})" + _ORDINAL_MARK + r"[\s,.-]*(" + _MONTH_WORD + r")|("
+                    + _MONTH_WORD + r")[\s,.-]*(\d{1,2})" + _ORDINAL_MARK + r")[\s,.-]*(20\d\d)\b", re.I)
+_NOT_A_PLACE = {"date", "dated", "day", "the", "ended", "from", "since", "until", "till", "before", "after", "for", "was", "and"}
+
+
+def words_day(day: str, month: str, year: str) -> Optional[str]:
+    """("02", "September", "2026") -> "02/09/2026"."""
+    try:
+        return date(int(year), _MONTHS[month.lower()], int(day)).strftime("%d/%m/%Y")
+    except (KeyError, ValueError):
         return None
 
 
@@ -443,7 +511,7 @@ def parse_certificate(pages: List[Page]) -> Dict[str, Found]:
 
 # ── who signed ────────────────────────────────────────────────────────────────
 
-_NOT_A_NAME = re.compile(r"^(?:board|directors|behalf|director|managing|whole|time|proprietor|partner|chartered|accountants?|for|place|date|udin|din|dun|"
+_NOT_A_NAME = re.compile(r"^(?:cin|no|board|directors|behalf|director|managing|whole|time|proprietor|partner|chartered|accountants?|for|place|date|udin|din|dun|"
                          r"mno|frn|foundation|private|limited|ltd|company|secretary|sd|and|the)$", re.I)
 
 
@@ -606,6 +674,18 @@ def read_udin_closely(raw: bytes, pages: List[Page], first: Optional[Found] = No
 
 # ── auditor's report ──────────────────────────────────────────────────────────
 
+def short_udin(pages: List[Page]) -> str:
+    """A UDIN typed into the report with characters missing or to spare (it has 18). Printed text only: a scan's
+    misreading is a different matter."""
+    for page in pages:
+        if page.scanned:
+            continue
+        m = re.search(r"UDIN\s*(?:No\.?)?\s*[:\-]?\s*(\d{8}[A-Z0-9]{5,14})\b", page.text)
+        if m and len(m[1]) != 18:
+            return m[1]
+    return ""
+
+
 def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
     whole = re.sub(r"\s+", " ", " ".join(p.text for p in pages))
     out: Dict[str, Any] = {"has_report": bool(re.search(r"independent\s+auditor[’'`]?s[’'`]?\s+report", whole, re.I))}
@@ -623,7 +703,12 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
         if best:
             out[key] = best
 
-    m = re.search(r"to\s+the\s+members\s+of\s+([A-Z0-9&.,'() \-]{3,90}?\b(?:PRIVATE\s+LIMITED|LIMITED|LTD\.?))",
+    if "membership_no" not in out and "udin" in out:        # an ICAI UDIN is year, member number, then letters
+        number = out["udin"].value[2:8]
+        if number.isdigit():
+            out["membership_no"] = Found(number, 60.0, out["udin"].page, out["udin"].box, "From the UDIN")
+
+    m = re.search(r"to\s+the\s+members\s+of\s+(?:M\s*/\s*s\.?\s*)?([A-Z0-9&.,'() \-]{3,90}?\b(?:PRIVATE\s+LIMITED|LIMITED|LTD\.?))",
                   whole, re.I)
     if m:
         line = next((x for x in _all_lines(pages) if m[1].split()[0] in x.text), None)
@@ -687,6 +772,18 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
     if addresses:
         out["registered_office_address"] = max(addresses, key=lambda a: a.conf)
 
+    if "date_of_incorporation" not in out:
+        flat = " ".join(x.text for x in lines)
+        born = []
+        for m in re.finditer(r"incorporated\s+on\s+(?:(" + _MONTH_WORD + r")\s+(\d{1,2})|(\d{1,2})(?:st|nd|rd|th|[\"'”’°º*¢]\S{0,2})?\s+("
+                             + _MONTH_WORD + r"))\s*,?\s*(20\d\d|19\d\d)", flat, re.I):
+            day = words_day(m[2] or m[3], m[1] or m[4], m[5])
+            if day:
+                born.append(day)
+        if born:
+            most = max(born, key=born.count)
+            out["date_of_incorporation"] = Found(most, 95.0 if born.count(most) > 1 else 70.0)
+
     signed, places = [], []
     for line in lines:
         m = re.search(r"\bDate\s*[:\-]\s*(.+)", line.text)
@@ -695,6 +792,16 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
         m = re.search(r"\bPlace\s*[:\-]\s*([A-Za-z]+)", line.text)
         if m:
             places.append(Found.at(m[1].upper(), line, m[1]))
+        m = _DATED.search(line.text)
+        if m:
+            day = words_day(m[1] or m[4], m[2] or m[3], m[5])
+            if day:
+                signed.append(Found.at(day, line, m[1] or m[4]))
+        for m in _PLACE_AND_DATE.finditer(line.text):
+            day = words_day(m[2], m[3], m[4])
+            if day and m[1].lower() not in _NOT_A_PLACE:
+                signed.append(Found.at(day, line, m[2]))
+                places.append(Found.at(m[1].upper(), line, m[1]))
     if signed:
         out["signed_on"] = _most_common(signed)
     if places:
@@ -706,7 +813,9 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
                 "Adverse opinion" if "basis for adverse opinion" in low else
                 "Qualified opinion" if "basis for qualified opinion" in low else "Unqualified (clean)")
         out["opinion"] = Found(kind)
-        out["emphasis_of_matter"] = Found(bool(re.search(r"emphasis of matter", low)))
+        # "Emphasis of Matter: NIL" says there is none
+        out["emphasis_of_matter"] = Found(any(not re.match(r"\W{0,4}(?:nil\b|n\.?a\b|none\b|not applicable)", low[m.end():])
+                                              for m in re.finditer(r"emphasis of matters?(?: paragraph)?", low)))
         m = re.search(r"Auditor'?s?.{0,3}\s*Report\)? Order,?\s*(20\d\d)", whole, re.I)
         if m:
             out["caro_year"] = Found(m[1])
@@ -724,31 +833,34 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
 
 # ── financial statements ──────────────────────────────────────────────────────
 
-AMOUNT_RE = re.compile(r"^[\[\(|]?-?(?:\d{1,3}(?:,\d{2,3})*|\d+)(?:\.\d{1,2})?[\)\]|}]?\.?$")
+AMOUNT_RE = re.compile(r"^[\[\(|]?-?(?:\d{1,3}(?:,\d{2,3})*|\d+)(?:\.\d{1,3})?[\)\]|}]?\.?$")
+_THREE_DECIMALS = re.compile(r"\d\.\d{3}\D{0,2}$")
 DASH_RE = re.compile(r"^(?:[-–—_=~]+|nil)$", re.I)
 
 # key: (statement, label pattern). The first matching line of the right statement wins.
 ROWS: Dict[str, Tuple[str, str]] = {
     "share_capital": ("bs", r"^share\s*capital"),
-    "reserves": ("bs", r"^(?:reserves\s*(?:and|&)\s*surplus|surplus\b|other\s*equity)"),
-    "long_term_borrowings": ("bs", r"^long[\s-]*term\s*borrowings"),
+    "reserves": ("bs", r"^(?:reserves?\s*(?:and|&)\s*surplus|surplus\b|other\s*equity)"),
+    "long_term_borrowings": ("bs", r"^long[\s-]*term\s*borrowings|^unsecured\s*loans?\W*$"),
+    "minority_interest": ("bs", r"^(?:minority|non[\s-]*controlling)\s*interest"),     # consolidated accounts only
     "deferred_tax_liability": ("bs", r"^deferred\s*tax\s*liabilit"),
     "other_long_term_liabilities": ("bs", r"^other\s*long[\s-]*term\s*liabilities"),
     "long_term_provisions": ("bs", r"^long[\s-]*term\s*provisions"),
     "short_term_borrowings": ("bs", r"^short[\s-]*term\s*borrowings"),
     "payables_msme": ("bs", r"(?:total\s*)?ou[t]?standing\s*dues\s*of\s*micro"),
-    "payables_other": ("bs", r"ou[t]?standing\s*dues\s*of\s*creditors\s*other"),
-    "other_current_liabilities": ("bs", r"^other\s*current\s*liabilities"),
+    "payables_other": ("bs", r"ou[t]?standing\s*dues\s*of\s*creditors(?:\s*other|\W*$)"),
+    "trade_payables": ("bs", r"^trade\s*payables(?!\s*ageing)"),                # one line on the face, split in the note
+    "other_current_liabilities": ("bs", r"^other\s*cu\S{2,9}\s*(?:li)?a[bh]ilit"),
     "short_term_provisions": ("bs", r"^short[\s-]*term\s*provisions"),
     "ppe": ("bs", r"^(?:property,?\s*plant\s*(?:and|&)\s*equipment(?!\s*and\s*intangible)|tangible\s*assets)"),
     "intangibles": ("bs", r"^intangible\s*assets(?!\s*under)"),
     "cwip": ("bs", r"^capital\s*work"),
     "non_current_investments": ("bs", r"^non[\s-]*current\s*investments"),
-    "deferred_tax_asset": ("bs", r"^deferred\s*tax\s*assets"),
+    "deferred_tax_asset": ("bs", r"^deferred\s*tax\s*assets?\b"),
     "long_term_loans": ("bs", r"^long[\s-]*term\s*loans"),
     "other_non_current_assets": ("bs", r"^other\s*non[\s-]*current\s*assets"),
     "current_investments": ("bs", r"^current\s*investments"),
-    "inventories": ("bs", r"^inventories"),
+    "inventories": ("bs", r"^(?:inventories|unbilled\s*revenue)"),
     "trade_receivables": ("bs", r"^trade\s*receivables"),
     "cash": ("bs", r"^cash\s*(?:and|&)\s*(?:cash\s*equivalents|bank)"),
     "short_term_loans": ("bs", r"^short[\s-]*term\s*loans"),
@@ -757,20 +869,20 @@ ROWS: Dict[str, Tuple[str, str]] = {
     "other_income": ("pl", r"^(?:[ivx]+\.?\s*)?other\s*income"),
     "total_income": ("pl", r"^total\s*(?:income|revenue)"),
     "total_expenses": ("pl", r"^total\s*expenses"),
-    "exceptional": ("pl", r"^exceptional\s*items"),
+    "exceptional": ("pl", r"^exceptional(?:\s*(?:and|&)\s*extra[\s-]*ordinary)?\s*items"),
     "prior_period": ("pl", r"^prior[\s-]*period"),
-    "profit_before_tax": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?"
+    "profit_before_tax": ("pl", r"^(?:[ivxl]+\.?\s*)?prof[il]t\s*(?:/\s*\(?loss\)?\s*)?"
                                 r"(?:after\s*exceptional[\w\s,&]*?(?:and|&)\s*)?before\s*tax"),
-    "profit_before_exceptional": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?before\s*exceptional"),
-    "current_tax": ("pl", r"^(?:\(?\w{1,3}\)?\s+)?current\s*tax"),
+    "profit_before_exceptional": ("pl", r"^(?:[ivxl]+\.?\s*)?prof[il]t\s*(?:/\s*\(?loss\)?\s*)?before\s*exceptional"),
+    "current_tax": ("pl", r"^(?:\(?\w{1,3}\)?\s+)?current\s*(?:year\s*)?tax"),
     "deferred_tax": ("pl", r"^(?:\(?\w{1,3}\)?\s+)?deferred\s*tax"),
     "earlier_tax": ("pl", r"(?:short|excess).{0,30}provision.{0,50}(?:prior|earlier|previous)\s*(?:years?|periods?)"
                           r"|\btax(?:es|ation)?\b.{0,30}(?:prior|earlier)\s*years?"),
-    "profit_after_tax": ("pl", r"^(?:[ivx]+\.?\s*)?profit\s*(?:/\s*\(?loss\)?\s*)?(?:for\s*the\s*(?:period|year)(?!\s*from)|after\s*tax)"),
+    "profit_after_tax": ("pl", r"^(?:[ivxl]+\.?\s*)?prof[il]t\s*(?:/\s*\(?loss\)?\s*)?(?:for\s*the\s*(?:period|year)(?!\s*from)|after\s*tax)"),
 }
-LIABILITIES = ["share_capital", "reserves", "long_term_borrowings", "deferred_tax_liability",
+LIABILITIES = ["share_capital", "reserves", "minority_interest", "long_term_borrowings", "deferred_tax_liability",
                "other_long_term_liabilities", "long_term_provisions", "short_term_borrowings", "payables_msme",
-               "payables_other", "other_current_liabilities", "short_term_provisions"]
+               "payables_other", "trade_payables", "other_current_liabilities", "short_term_provisions"]
 ASSETS = ["ppe", "intangibles", "cwip", "non_current_investments", "deferred_tax_asset", "long_term_loans",
           "other_non_current_assets", "current_investments", "inventories", "trade_receivables", "cash",
           "short_term_loans", "other_current_assets"]
@@ -794,9 +906,11 @@ _COMMA_POINT = re.compile(r"(\(?\d+(?:,\d{2,3})*),(\d{2}\)?)")     # "12345,67":
 _BARE = re.compile(r"\d{1,2}(?:\.\d)?")
 
 
-def split_row(line: Line, columns: int, paise: bool = False) -> Tuple[str, List[Tuple[float, float]]]:
-    """A statement line as its label and its (amount, confidence) columns, current year first. `paise`: the accounts
-    are printed to two decimals, so a bare one- or two-digit number is a note number or a misread dash."""
+def split_row(line: Line, columns: int, paise: int = 0) -> Tuple[str, List[Tuple[float, float]]]:
+    """A statement line as its label and its (amount, confidence) columns, current year first. `paise`: the number of
+    decimals the accounts are printed to (0, 2 or 3). With decimals, a bare one- or two-digit number is a note number
+    or a misread dash; three decimals are a figure only in accounts printed that way ("1.234" elsewhere is a comma
+    read as a point, and is left unread)."""
     cells: List[Word] = []
     for w in line.words:
         if w.text in ("|", "]", "[") or re.fullmatch(r"[.,;:’‘'\"`°]+", w.text):   # specks of a scan
@@ -804,6 +918,8 @@ def split_row(line: Line, columns: int, paise: bool = False) -> Tuple[str, List[
         if re.fullmatch(r"\d+:\d{2}", w.text):               # a decimal point read as a colon
             w = Word(w.text.replace(":", "."), min(w.conf, 50), w.box)
         point = _COMMA_POINT.fullmatch(w.text)
+        if paise == 3 and not point:
+            point = re.fullmatch(r"(-?\d{4,}),(\d{3})", w.text)     # "4321,500": no grouping puts four digits before a comma
         if point:
             w = Word(f"{point[1]}.{point[2]}", min(w.conf, 60), w.box)
         if w.text.startswith(",") and cells and re.fullmatch(r"-?\d{1,3}", cells[-1].text):
@@ -811,8 +927,15 @@ def split_row(line: Line, columns: int, paise: bool = False) -> Tuple[str, List[
             w = Word(first.text + w.text, min(first.conf, w.conf), (first.box[0], w.box[1], w.box[2], w.box[3]))
         cells.append(w)
     tail: List[Word] = []
-    while cells and amount(cells[-1].text) is not None:
+    while cells and amount(cells[-1].text) is not None and (paise == 3 or not _THREE_DECIMALS.search(cells[-1].text)):
         tail.insert(0, cells.pop())
+    # "86.79 - 70.24" in two columns: a minus sign standing just before its figure. A nil column's dash is a column away
+    for i in range(len(tail) - 1, 0, -1):
+        sign, figure = tail[i - 1], tail[i]
+        text = figure.text.strip("|")
+        if (len(tail) > columns and sign.text.strip("|") == "-" and 0 <= figure.box[0] - sign.box[2] <= 30
+                and not text.startswith(("-", "(")) and re.search(r"\d\.\d\d|\d,\d{3}", text) and amount(text)):
+            tail[i - 1:i + 1] = [Word("-" + text, min(sign.conf, figure.conf), (sign.box[0], figure.box[1], figure.box[2], figure.box[3]))]
     while len(tail) > columns and any(w.text in ("_", "__") for w in tail):   # a smudge between two columns
         tail.remove(next(w for w in tail if w.text in ("_", "__")))
     # a small whole number in front of the amounts is the note number
@@ -823,8 +946,19 @@ def split_row(line: Line, columns: int, paise: bool = False) -> Tuple[str, List[
     elif tail and _BARE.fullmatch(tail[0].text) and (len(tail) > columns or not cells == []):
         tail = tail[1:]
     label = re.sub(r"^[^A-Za-z(]+", "", " ".join(w.text for w in cells)).strip(" |:-")
-    label = re.sub(r"^(?:\(\w{1,3}\)|[IVX]+\.)\s*", "", label)          # "(a) Share capital", "I. Revenue …"
+    label = re.sub(r"^(?:\(\s*(?![Nn]et\b)[^\s()]{0,3}\s*[)）]|[IVX]+\.)\s*", "", label)          # "(a) Share capital", "(©) Other …", "I. Revenue …"
+    label = label.lstrip(" .,:;_")
+    label = re.sub(r"^(?:[IVXl]{1,4}|V_|Vill|Vil)[._]?\s+(?=[A-Z(])", "", label)          # "IV Total Expenses"
     return label, [(amount(w.text), w.conf) for w in tail[-columns:]]
+
+
+_GROUP_ACCOUNTS = re.compile(r"consolidated\s+(?:balance\s*sheet|statement\s+of\s+profit|profit\s*(?:and|&)\s*loss)"
+                             r"|(?:minority|non[\s-]*controlling)\s*interest", re.I)
+
+
+def consolidated(page: Page) -> bool:
+    """A statement of the group (with its subsidiaries), not of the company alone."""
+    return bool(_GROUP_ACCOUNTS.search(page.text))
 
 
 def statement_pages(pages: List[Page]) -> Dict[str, List[Page]]:
@@ -842,6 +976,8 @@ def statement_pages(pages: List[Page]) -> Dict[str, List[Page]]:
     if not found["pl"]:
         found["pl"] = [p for p in pages if re.search(r"revenue\s*from\s*operations", p.text, re.I)
                        and re.search(r"total\s*expenses", p.text, re.I)][:1]
+    for kind, got in found.items():      # AOC-4 takes the company's own figures: never mix in the group's
+        found[kind] = [p for p in got if not consolidated(p)] or got
     return found
 
 
@@ -867,8 +1003,31 @@ def unit_said(text: str) -> int:
     return UNITS["lakh" if word == "lac" else word]
 
 
+def within_columns(lines: List[Line]) -> List[Line]:
+    """Without the dashes printed to the right of the last figure column (a ruled or hidden column of a spreadsheet).
+    Read as a column, one pushes this year's figure into last year's place."""
+    edges = sorted(w.box[2] for line in lines for w in line.words
+                   if re.fullmatch(r"\(?-?\d[\d,]*\.\d{1,3}\)?|\(?-?\d{1,3}(?:,\d{2,3})+\)?", w.text.strip("|")))
+    columns: List[List[int]] = []
+    for x in edges:
+        if columns and x - columns[-1][-1] <= 25:
+            columns[-1].append(x)
+        else:
+            columns.append([x])
+    columns = [c for c in columns if len(c) >= 4]
+    if not columns:
+        return lines
+    last = columns[-1][-1] + 20
+    out = []
+    for line in lines:
+        kept = [w for w in line.words if not (w.box[0] > last and DASH_RE.match(w.text))]
+        out.append(line if len(kept) == len(line.words) else Line(line.page, kept))
+    return out
+
+
 def parse_financials(pages: List[Page], labels: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """`labels`: line names learnt from earlier corrections, label -> row (see roc_reader_learn)."""
+    pages = [replace(p, lines=within_columns(p.lines), alts=[within_columns(a) for a in p.alts]) for p in pages]
     where = statement_pages(pages)
     whole = " ".join(p.text for p in where["bs"] + where["pl"]) or " ".join(p.text for p in pages[:30])
     word = _unit_word(whole)
@@ -879,18 +1038,111 @@ def parse_financials(pages: List[Page], labels: Optional[Dict[str, str]] = None)
     widths = [len(v) for v in (split_row(line, 2)[1] for page in where["bs"] + where["pl"] for line in page.lines) if v]
     columns = 2 if len(set(years)) > 1 or (widths and sum(n == 2 for n in widths) * 2 > len(widths)) else 1
     out["columns"] = columns
+    out["consolidated"] = any(consolidated(p) for p in where["bs"] + where["pl"])
 
-    # accounts printed to two decimals: a bare "325" among them is 3.25 with its point lost
+    # accounts printed to two or three decimals: a bare "325" among them is 3.25 with its point lost
     printed = [w.text for page in where["bs"] + where["pl"] for line in page.lines for w in line.words if amount(w.text) is not None]
-    decimals = sum(bool(re.search(r"\d\.\d{2}\)?$", t)) for t in printed)
-    paise = decimals >= 6 and decimals * 2 > sum(bool(re.search(r"\d{2}", t)) and not re.fullmatch(r"\(?20\d\d\)?", t) for t in printed)
+    numbers = sum(bool(re.search(r"\d{2}", t)) and not re.fullmatch(r"\(?20\d\d\)?", t) for t in printed)
+    paise = 0
+    for places in (2, 3):
+        pointed = sum(bool(re.search(r"\d\.\d{%d}\)?$" % places, t)) for t in printed)
+        if pointed >= 6 and pointed * 2 > numbers:
+            paise = places
     out["paise"] = paise
 
     _choose_figures(pages, where, columns, paise, labels or {}, out)
+    out["authorised"] = _authorised(pages, columns, paise)
+    out["borrowings"] = borrowings(pages, where, columns, paise, out["rows"])
     return out
 
 
-def _as_read(lines: List[Line], columns: int, paise: bool):
+def _authorised(pages: List[Page], columns: int, paise: int) -> Optional[Found]:
+    """"Authorised Share Capital (... shares of Rs. 10 each ...)   5000.000" of the note, in the accounts' unit."""
+    for page in pages:
+        for line in page.lines:
+            if re.search(r"author(?:is|iz)ed\s*(?:share\s*)?capital", line.text, re.I):
+                _, values = split_row(line, columns, paise)
+                if values and values[0][0]:
+                    return Found(values[0][0], values[0][1], page.number, line.box)
+    return None
+
+
+_NOTE_NUMBER = r"^[\W_]*(?:\d{1,2}\s?[a-z]?\b[\W_]*)?(?:\([a-z]\)[\W_]*)?"      # "2a —_ " as a scan reads it
+_BORROWINGS = re.compile(_NOTE_NUMBER + r"(long|short)[\s-]*term\s*borrowings\b", re.I)
+_OTHER_NOTE = re.compile(_NOTE_NUMBER + r"(?:trade\s*payables|other\s*current\s*liabilities|"
+                         r"other\s*long|current\s*liabilities|non[\s-]*current\s*liabilities|(?:long|short)[\s-]*term\s*provisions|deferred\s*tax)", re.I)
+
+
+def _lender(text: str) -> str:
+    if re.search(r"director|related|shareholder|member|relative", text, re.I):
+        return "related parties"
+    if re.search(r"\bbank", text, re.I):
+        return "banks"
+    if re.search(r"deposit", text, re.I):
+        return "deposits"
+    return ""
+
+
+def borrowings(pages: List[Page], where: Dict[str, List[Page]], columns: int, paise: int,
+               rows: Dict[str, Any]) -> Dict[str, Dict[Tuple[str, str], Found]]:
+    """{"long_term_borrowings": {("secured"|"unsecured", lender): figure}} from the notes. A split is kept only when
+    its lines add up to the balance sheet's own figure; otherwise nothing is said about that line."""
+    out: Dict[str, Dict[Tuple[str, str], Found]] = {}
+    statements = {p.number for kind in where for p in where[kind]}
+    for term, key in (("long", "long_term_borrowings"), ("short", "short_term_borrowings")):
+        face = rows.get(key)
+        if not face or not face["current"].value:
+            continue
+        inside, state, heading = False, "", ""
+        parts: Dict[Tuple[str, str], Found] = {}
+        total = 0.0
+        for page in pages:
+            if page.number in statements:
+                continue
+            for line in page.lines:
+                text = line.text.strip(" |[]_")
+                label, values = split_row(line, columns, paise)
+                # anything else without a point is a pin code or a flat number
+                if paise and values and not any(re.search(r"\d\.\d", w.text) for w in line.words):
+                    if not any(re.fullmatch(r"-?\d{4,},\d{3}", w.text) for w in line.words):
+                        values = []
+                start = _BORROWINGS.match(text)
+                if start and not values:
+                    inside, state, heading, parts, total = start[1].lower() == term, "", "", {}, 0.0
+                    continue
+                if not inside:
+                    continue
+                if _OTHER_NOTE.match(text):
+                    inside = False
+                    continue
+                if text.startswith("(") or re.match(r"(?i)total\b", label):
+                    continue
+                if re.match(r"(?i)\W*unsecured", text):
+                    state, heading = "unsecured", ""
+                elif re.match(r"(?i)\W*(?:secured|current\s+maturit\w+\s+of\s+secured)", text):
+                    state, heading = "secured", ""
+                if not values:
+                    heading = _lender(text) or heading
+                    continue
+                value = values[0][0]
+                if not value or not label:
+                    continue
+                if not state:
+                    inside = False                           # the note does not say secured or not: say nothing
+                    continue
+                kind = (state, _lender(label) or heading or "other")
+                before = parts.get(kind)
+                parts[kind] = Found(round(value + (before.value if before else 0.0), 3), values[0][1], page.number, line.box)
+                total = round(total + value, 3)
+                if abs(total - face["current"].value) <= rounding(paise):
+                    out[key] = parts
+                    inside = False
+            if key in out:
+                break
+    return out
+
+
+def _as_read(lines: List[Line], columns: int, paise: int):
     """(label, {"current": (amount, confidence), "previous": ...}, line) for every line of one reading that has figures."""
     before = ""
     for line in lines:
@@ -898,8 +1150,8 @@ def _as_read(lines: List[Line], columns: int, paise: bool):
         if columns == 2 and len(values) == 1 and values[0][0] == 0:        # one dash read of the two
             values = values * 2
         if paise and values:
-            lost = [w.text for w in line.words if re.fullmatch(r"\(?\d{3,}\)?", w.text)]
-            values = [(v / 100, min(c, 40)) if any(amount(t) == v for t in lost) else (v, c) for v, c in values]
+            lost = [w.text for w in line.words if re.fullmatch(r"\(?\d{%d,}\)?" % (paise + 1), w.text)]
+            values = [(v / 10 ** paise, min(c, 40)) if any(amount(t) == v for t in lost) else (v, c) for v, c in values]
         # "… creditors other than micro enterprises and small" / "enterprises 12.00": one label on two lines
         if values and before and re.fullmatch(r"(?:small\s*)?enterprises", label, re.I):
             label = f"{before} {label}"
@@ -921,7 +1173,7 @@ def _choose_figures(pages: List[Page], where: Dict[str, List[Page]], columns: in
                 for w in line.words:
                     number = amount(w.text.strip("|"))
                     if number:
-                        seen_on.setdefault(abs(round(number, 2)), set()).add(page.number)
+                        seen_on.setdefault(abs(round(number, 3)), set()).add(page.number)
 
     cands: Dict[Tuple[str, str], List[tuple]] = {}
     totals: Dict[str, List[tuple]] = {"current": [], "previous": []}
@@ -967,16 +1219,22 @@ def _choose_figures(pages: List[Page], where: Dict[str, List[Page]], columns: in
             places.setdefault("profit_before_tax", spare[0][0])
     printed_here = sorted(abs(f.value) for rows in cands.values() for f, _ in rows if f.value)
     scanned = any(p.scanned for p in where["bs"] + where["pl"])       # a printed PDF is read exactly: nothing to doubt
-    typical = printed_here[len(printed_here) // 2] if printed_here and scanned else 0.0
+    # in whole figures a tiny "amount" is a dash or a note number; with decimals printed, 0.135 is a real figure
+    typical = printed_here[len(printed_here) // 2] if printed_here and scanned and not paise else 0.0
+    tolerance = rounding(paise)
     chosen: Dict[str, Dict[str, Found]] = {}
     total_of: Dict[str, Found] = {}
     for year in ("current", "previous"):
         options = {key: solve.choices(rows, seen_on, typical, key) for (key, when), rows in cands.items() if when == year}
         sheet = {k: v for k, v in options.items() if ROWS[k][0] == "bs"}
         sum_options = solve.choices(totals[year], seen_on, typical, "total") if totals[year] else []
-        picked, total, sides = solve.balance(sheet, sum_options, [LIABILITIES, ASSETS], seen_on, labelled, places)
+        if "payables_msme" in sheet or "payables_other" in sheet:       # the split is on the face: the heading is not a line
+            sheet.pop("trade_payables", None)
+        printed = {p.number for p in pages if not p.scanned}
+        exact = {k for k, rows in options.items() if rows and rows[0].found.page in printed}
+        picked, total, sides = solve.balance(sheet, sum_options, [LIABILITIES, ASSETS], seen_on, labelled, places, tolerance, exact)
         account = {k: v for k, v in options.items() if ROWS[k][0] == "pl"}
-        profit_picked, agreed = solve.profit(account, seen_on, labelled, places)
+        profit_picked, agreed = solve.profit(account, seen_on, labelled, places, tolerance, exact)
         agreed |= {key for side in sides for key in side}
         if year == "previous":          # a line with a figure this year and only a dash last year, in a sum that holds
             for key in agreed - set(picked) - set(profit_picked):
@@ -1004,6 +1262,37 @@ def _choose_figures(pages: List[Page], where: Dict[str, List[Page]], columns: in
     out["totals"] = [total_of] if "current" in total_of else []
     if out["totals"]:
         out["totals"][0].setdefault("previous", None)
+    _split_payables(pages, columns, paise, out)
+
+
+def rounding(paise: int) -> float:
+    """What the printed figures can be out by when added: a couple of units in whole figures, else a few of the last
+    decimal. In thousands, "2" would wave through a mistake of two thousand rupees."""
+    return 6 * 10.0 ** -paise if paise else 2.0
+
+
+def _split_payables(pages: List[Page], columns: int, paise: int, out: Dict[str, Any]) -> None:
+    """Trade payables shown as one line on the balance sheet, split into MSME and others from its note, when the two
+    lines of the note add up to it."""
+    total = out["rows"].get("trade_payables")
+    if not total:
+        return
+    parts: Dict[str, List[Tuple[float, Found]]] = {"payables_msme": [], "payables_other": []}
+    for page in pages:
+        for label, values, line in _as_read(page.lines, columns, paise):
+            for key, found in parts.items():
+                if re.search(ROWS[key][1], label, re.I):
+                    value, conf = values["current"]
+                    found.append((value, Found(value, max(conf, 92.0), page.number, line.box)))      # agrees with the face
+    for msme, first in parts["payables_msme"]:
+        for other, second in parts["payables_other"]:
+            if abs(msme + other - total["current"].value) <= rounding(paise):
+                out["rows"]["payables_msme"] = {"current": first, "previous": None}
+                out["rows"]["payables_other"] = {"current": second, "previous": None}
+                if total["previous"] is not None and not total["previous"].value:
+                    out["rows"]["payables_msme"]["previous"] = out["rows"]["payables_other"]["previous"] = total["previous"]
+                del out["rows"]["trade_payables"]
+                return
 
 
 def check_financials(fin: Dict[str, Any], year: str = "current") -> List[Dict[str, Any]]:
@@ -1011,12 +1300,13 @@ def check_financials(fin: Dict[str, Any], year: str = "current") -> List[Dict[st
     reader felt sure of it."""
     rows = fin.get("rows") or {}
     problems: List[Dict[str, Any]] = []
+    within = rounding(fin.get("paise", 0))
     value = lambda k: rows[k][year].value if rows.get(k, {}).get(year) else 0.0
     has = lambda *keys: all(rows.get(k, {}).get(year) for k in keys)
 
-    def compare(key: str, label: str, printed: Found, added: float, tolerance: float = 2.0):
-        if abs(printed.value - added) > tolerance:
-            problems.append({"key": key, "label": label, "printed": printed, "added": round(added, 2)})
+    def compare(key: str, label: str, printed: Found, added: float):
+        if abs(printed.value - added) > within:
+            problems.append({"key": key, "label": label, "printed": printed, "added": round(added, 3)})
 
     totals = fin.get("totals") or []
     if totals and totals[0].get(year) and totals[-1].get(year):
@@ -1048,7 +1338,7 @@ def parse_holdings(pages: List[Page]) -> List[Dict[str, Any]]:
             continue
         inside -= 1
         m = re.match(r"^\W*(?:\d{1,2}[\s|.)]+)?([A-Za-z][A-Za-z .]{4,}?)[\s|]+([\d,]{3,})\b", text)
-        if m and not re.search(r"number|shares|total|particular|amount|year|capital|profit|loss|dividend|opening|closing|balance|reserve|surplus", m[1], re.I):
+        if m and not re.search(r"number|shares|total|particular|amount|year|capital|profit|loss|dividend|opening|closing|balance|reserve|surplus|\bas\s+a[ts]\b|\b(?:march|april)\b", m[1], re.I):
             name = m[1].strip().upper()
             holders.setdefault(name, {"name": name, "shares": Found.at(int(m[2].replace(",", "")), line, m[2])})
     return list(holders.values())
@@ -1123,7 +1413,7 @@ def parse_related_parties(pages: List[Page]) -> List[Dict[str, Any]]:
                 nature = re.sub(r"\s+", " ", deal["nature"]).strip()
                 row = found.setdefault((party, nature), {"party": party, "relation": relation, "nature": nature,
                                                          "amount": 0.0, "conf": 100.0, "page": line.page})
-                row["amount"] = round(row["amount"] + abs(value), 2)
+                row["amount"] = round(row["amount"] + abs(value), 3)
                 row["conf"] = min(row["conf"], line.conf_of(token))
             continue
         if re.search(r"name\s+of\s+(?:the\s+)?related\s+part|relationship\s*$", text, re.I):
@@ -1155,6 +1445,6 @@ def parse_related_parties(pages: List[Page]) -> List[Dict[str, Any]]:
                 continue
             row = found.setdefault((party, nature), {"party": party, "relation": parties[party], "nature": nature,
                                                      "amount": 0.0, "conf": 100.0, "page": line.page})
-            row["amount"] = round(row["amount"] + abs(current[0]), 2)
+            row["amount"] = round(row["amount"] + abs(current[0]), 3)
             row["conf"] = min(row["conf"], current[1])
     return list(found.values())

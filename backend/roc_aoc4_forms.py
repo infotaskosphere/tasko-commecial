@@ -122,9 +122,9 @@ def _declaration(d: Dict[str, Any], lead: str) -> str:
 
 class _Accounts:
     """Balance sheet and profit and loss figures of both years, with whether each can be relied on."""
-    LIABILITIES = ["share_capital", "reserves", "long_term_borrowings", "deferred_tax_liability", "other_long_term_liabilities",
-                   "long_term_provisions", "short_term_borrowings", "payables_msme", "payables_other", "other_current_liabilities",
-                   "short_term_provisions"]
+    LIABILITIES = ["share_capital", "reserves", "minority_interest", "long_term_borrowings", "deferred_tax_liability", "other_long_term_liabilities",
+                   "long_term_provisions", "short_term_borrowings", "payables_msme", "payables_other", "trade_payables",
+                   "other_current_liabilities", "short_term_provisions"]
     ASSETS = ["ppe", "intangibles", "cwip", "non_current_investments", "deferred_tax_asset", "long_term_loans",
               "other_non_current_assets", "current_investments", "inventories", "trade_receivables", "cash", "short_term_loans",
               "other_current_assets"]
@@ -146,6 +146,8 @@ class _Accounts:
     def balance(self, key: str, year: int) -> Optional[float]:
         """A line that is not in a balance sheet that was read is nil."""
         value = self._row(key)[year]
+        if key in ("payables_msme", "payables_other") and value is None and self._row("trade_payables")[year]:
+            return None                        # there are payables, but the accounts did not give the split
         return 0.0 if value is None and self.read[year] else value
 
     def total(self, keys: List[str], year: int) -> float:
@@ -154,6 +156,21 @@ class _Accounts:
     def cell(self, key: str, year: int) -> str:
         value = self.balance(key, year)
         return ans(_fig(value), self.tallies[year] or bool(self._row(key)[year]))
+
+    def borrowed(self, key: str, year: int, secured: str, lender: Optional[str] = None) -> Optional[float]:
+        """The part of a borrowing line that is `secured` or "unsecured" (by one kind of lender, or all), from the
+        break-up in the notes; None when there is money borrowed and no break-up that adds up to it."""
+        total = self.balance(key, year)
+        if total is None:
+            return None
+        start = f"{key.replace('_', ' ').lower()} - "
+        parts = {name[len(start):]: row[year] for name, row in self.rows.items() if name.startswith(start) and row[year] is not None}
+        if not parts:
+            return 0.0 if not total else None
+        if abs(sum(parts.values()) - total) > self.slack:          # the line or a part was changed by hand
+            return None
+        return sum(v for name, v in parts.items()
+                   if name.startswith(secured + ",") and (lender is None or name.endswith(", " + lender)))
 
     def account(self, key: str, year: int) -> Optional[float]:
         row = self.d["accounts"].get(key) or []

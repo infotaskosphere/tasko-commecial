@@ -41,7 +41,7 @@ _MARKER = re.compile(r"^\s*(?:\(?[a-z]\)|\(?[ivxl]{1,5}\)|(?:ii|iii|iv|vi|vii|vi
 _SIGN_OFF = re.compile(r"^\W*(?:\w{1,3}\s+)?(?:for|jor|f0r)\b[^.]{0,80}(?:&\s*co\b|associates|chartered\s+accountants|\bllp\b)\W*$"
                        r"|^\W*chartered\s+accountants\W*$|^\W*UDIN\b", re.I)
 _MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
-_ORDINAL = re.compile(rf"\b([0-3]?\d)\s*[%\"'`°]+t?\s+(?=(?:{_MONTHS}|day)\b)")
+_ORDINAL = re.compile(rf"\b([0-3]?\d)\s*[%\"'`°!]+t?\s+(?=(?:{_MONTHS}|day)\b)")
 _ROMAN = {"i": 1, "v": 5, "x": 10}
 # CARO 2020 paragraph 3, clause by clause
 CARO_ITEMS = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi",
@@ -74,6 +74,37 @@ def _heading(text: str) -> str:
     return ""
 
 
+def _footers(pages: List[parse.Page]) -> set:
+    """(page number, line index) of a printed letterhead or footer and of the stamps over it: at the very top or foot
+    of a scanned page, and made of the same words as the same place on two other pages, however badly each was read."""
+    # the foot of the lowest print on any page stands for the foot of the paper
+    height = max((x.box[3] for page in pages if page.scanned for x in page.lines), default=0)
+
+    def band(page: parse.Page, line: parse.Line) -> int:
+        if not height:
+            return 0
+        return -1 if line.box[3] < height * 0.09 else (1 if line.box[1] > height * 0.86 else 0)
+
+    words = lambda t: {w for w in re.findall(r"[a-z]{4,}|\d{4,}", t.lower())}
+    edges = [[(band(page, x), x.box[1], words(x.text)) for x in page.lines if band(page, x)] for page in pages]
+    out = set()
+    for n, page in enumerate(pages):
+        if not page.scanned:
+            continue
+        for i, line in enumerate(page.lines):
+            at = band(page, line)
+            if not at or _heading(line.text):
+                continue
+            own = words(line.text)
+            conf = sum(w.conf for w in line.words) / max(len(line.words), 1)
+            # other pages with much the same line at much the same place: text that merely shares words is not that
+            alike = sum(any(there == at and abs(y - line.box[1]) < height * 0.05 and len(own & theirs) >= 0.65 * len(own)
+                            for there, y, theirs in other) for k, other in enumerate(edges) if k != n) if own else 0
+            if alike >= 2 or (len(own) >= 3 and alike >= 1 and conf < 60) or (not own and conf < 80):
+                out.add((page.number, i))
+    return out
+
+
 def _lines(pages: List[parse.Page]) -> List[Tuple[parse.Line, str, bool]]:
     """(line, text, from a scan) with the letterheads and page numbers that repeat on every page left out."""
     seen: Counter = Counter()
@@ -82,16 +113,23 @@ def _lines(pages: List[parse.Page]) -> List[Tuple[parse.Line, str, bool]]:
         for key in {plain(x.text) for x in page.lines[:8] + page.lines[-8:]}:      # a letterhead can be 6 lines
             seen[key] += 1
     repeated = {k for k, n in seen.items() if n >= 3 and len(k) > 6}
+    footer = _footers(pages)
     out = []
     for page in pages:
         for i, line in enumerate(page.lines):
             text = re.sub(r"\s+", " ", line.text).strip(" |")
             edge = i < 8 or i >= len(page.lines) - 8
             address = edge and len(text) < 160 and re.search(r"www\.|e-?mail\s*[:\-]|@\w+\.|\b(?:phone|mobile|mob\.)\s*(?:no\.?)?\s*[:\-]|[-,]\s*[1-9]\d{5}\b\W*$", text, re.I)
+            if (page.number, i) in footer:
+                continue
+            if page.scanned and re.fullmatch(r"(?:\w{1,3}\s+)?FR\.?\s*N[oO]\b.{0,12}", text):
+                continue
             if not text or address or (edge and plain(text) in repeated and not _heading(text)) or re.fullmatch(r"(?:page\s*)?\d{1,3}(?:\s*(?:of|/)\s*\d{1,3})?", text, re.I):
                 continue
             if page.scanned and line.words and sum(w.conf for w in line.words) / len(line.words) < 50:
                 continue                        # a stamp or a signature read as letters
+            if page.scanned:                  # the rubber stamp beside a line: "… this report. fos FR No \\"
+                text = re.sub(r"(?<=[.;:])\s+(?:\w{1,3}\s+)?FR\.?\s*N[oO]\b[^A-Za-z0-9]*(?:\b\w{1,2}\b\W*){0,3}$", "", text)
             out.append((line, text, page.scanned))
     return out
 
@@ -108,8 +146,10 @@ class _Section:
         self.last_width = 0
 
     def add(self, text: str, line: parse.Line, scanned: bool) -> None:
+        if scanned:                    # a round or star bullet comes out of a scan as "°", "«", "*" or a lone "e"
+            text = re.sub(r"^\s*(?:\*?\s?[°«»¢*•·]|e(?=\s+[A-Z][a-z]))\s*", "• ", text)
         width = line.box[2] - line.box[0]
-        new = (not self.parts or bool(_MARKER.match(text))
+        new = (not self.parts or bool(_MARKER.match(text)) or text.startswith("• ")
                or (self.parts[-1].rstrip().endswith((".", ":", ";")) and width and self.last_width and self.last_width < width * 0.7))
         if new:
             self.parts.append(text)
@@ -132,6 +172,8 @@ class _Section:
             return word + " "
         body = re.sub(r"(?m)^A (?=(?:We|Our|The)\b)", "", body)      # a bullet sign read as the letter A
         body = _ORDINAL.sub(mend, body)
+        # the rupee sign comes out of a scan as "%": "cash losses of %81.109 thousand"
+        body = re.sub(r"(?<![\d.])%(?=\d[\d,]*(?:\.\d+)?\s*(?:thousand|lakh|crore|million)s?\b)", "₹", body)
         if len(body) > cap:
             body = body[:cap].rsplit(" ", 1)[0] + " …"
         kept = [w for w in dict.fromkeys(unsure) if w in body][:MAX_UNSURE]
@@ -279,14 +321,14 @@ ACCOUNT_LINES: List[Tuple[str, str]] = [
 PER_SHARE = {"eps_basic", "eps_diluted"}        # rupees a share: never scaled by the unit of the statements
 
 
-def account_lines(pages: List[parse.Page], columns: int = 2, paise: bool = False) -> Dict[str, Dict[str, Any]]:
+def account_lines(pages: List[parse.Page], columns: int = 2, paise: int = 0) -> Dict[str, Dict[str, Any]]:
     """key -> {"current", "previous", "sure"} in the unit of the statements; the first line that carries the name."""
     out: Dict[str, Dict[str, Any]] = {}
     for page in pages:
         for line in page.lines:
             if not re.search(r"[A-Za-z]{3}", line.text):
                 continue
-            label, values = parse.split_row(line, columns, paise and not re.search(r"basic|diluted", line.text, re.I))
+            label, values = parse.split_row(line, columns, 0 if re.search(r"basic|diluted", line.text, re.I) else paise)
             if not values or not label:
                 continue
             if columns == 2 and len(values) == 1 and values[0][0] == 0:

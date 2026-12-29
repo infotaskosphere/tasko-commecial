@@ -59,6 +59,12 @@ def _iso(value: Any) -> str:
     return ""
 
 
+def _shown(amount: float) -> str:
+    """Two decimals, or three where the accounts print three."""
+    text = f"{amount:,.3f}"
+    return text[:-1] if text.endswith("0") else text
+
+
 def _key_text(value: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
 
@@ -145,6 +151,9 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             got = offer(kind, source, key)
             if got:
                 candidates.append(got)
+        if key == "authorized_capital" and not candidates and fin.get("authorised"):
+            found_ = fin["authorised"]
+            candidates.append((found_.value * fin["unit"], fin_kind, found_))
         if key == "paid_up_capital" and "share_capital" in fin["rows"]:
             row = fin["rows"]["share_capital"]["current"]
             # shares can be issued at any time after formation, so the balance sheet at the year end is what these papers show
@@ -191,6 +200,10 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                               "character by character.",
                   options + [{"value": x, "why": "another reading"} for x in others], found, kind)
             fields[key]["sure"] = False
+        if found is not None and found.note == "From the UDIN":
+            doubt(key, label, "Not printed in these files; taken from digits 3 to 8 of the UDIN. Please confirm.",
+                  options, found, kind)
+            fields[key]["sure"] = False
         if found is not None and found.note.startswith("Also printed as"):
             others = [x.strip() for x in found.note[len("Also printed as "):].split(",")]
             doubt(key, label, f"The document prints it in more than one way ({found.note.lower()}).",
@@ -228,6 +241,10 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
         doubt("udin", "UDIN", "A UDIN is written on this page but could not be read. Please type it from the picture.",
               [], unread_udin, "audit")
         fields["udin"]["sure"] = False
+    short = "" if udin else parse.short_udin(audit_pages)
+    if short:
+        checks.append({"level": "amber", "title": "The UDIN in the report is not complete.",
+                       "text": f"It is printed as {short} ({len(short)} characters); a UDIN has 18. Confirm it with the auditor."})
     # an O and a 0, or an I and a 1, look the same on a scan and a UDIN has no check digit: the person looks once
     got = audit.get("udin")
     if got is not None and udin == str(got.value) and scanned("audit", got.page) and not any(d["key"] == "udin" for d in doubts):
@@ -285,16 +302,16 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             # the balance sheet's own totals feed no paper: one question to have the lines looked at is enough
             if any(d["key"] == "total:balance" for d in doubts):
                 continue
-            weak = ", ".join(f"{f['label'].lower()} {f['current']:,.2f}" for f in balance
+            weak = ", ".join(f"{f['label'].lower()} {_shown(f['current'])}" for f in balance
                              if not f["sure"] and f["current"] is not None)
             doubt("total:balance", "Balance sheet total",
-                  f"We read {printed.value:,.2f}, but the lines read above it add up to {p['added']:,.2f}, so a line "
+                  f"We read {_shown(printed.value)}, but the lines read above it add up to {_shown(p['added'])}, so a line "
                   "was missed or misread." + (f" Read with low certainty: {weak}." if weak else "")
                   + " Correct the line under Details read, Figures.",
                   [{"value": printed.value, "why": "the total as read"}], printed, fin_kind, True)
             continue
         key = f"row:{p['key']}" if p["key"] in fin["rows"] else f"total:{p['key']}"
-        doubt(key, p["label"], f"We read {printed.value:,.2f}, but the lines above it add up to {p['added']:,.2f}.",
+        doubt(key, p["label"], f"We read {_shown(printed.value)}, but the lines above it add up to {_shown(p['added'])}.",
               [{"value": printed.value, "why": "as read"}, {"value": p["added"], "why": "total of the lines read"}],
               printed, fin_kind, True)
     if fin["has_statements"]:
@@ -303,7 +320,7 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
         before = parse.check_financials(fin, "previous")
         if before:
             checks.append({"level": "amber", "title": "Last year's column does not add up.",
-                           "text": "; ".join(f"{p['label']}: read {p['printed'].value:,.2f}, lines add up to {p['added']:,.2f}"
+                           "text": "; ".join(f"{p['label']}: read {_shown(p['printed'].value)}, lines add up to {_shown(p['added'])}"
                                              for p in before)
                                    + ". Check the previous year figures in the Documents step."})
         for key, label in (("revenue", "Revenue from operations"), ("total_expenses", "Total expenses")):
@@ -330,6 +347,13 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
     if audit.get("opinion") and not audit["opinion"].value.startswith("Unqualified"):
         checks.append({"level": "red", "title": f"{audit['opinion'].value}.",
                        "text": "The directors' report must answer each remark."})
+    if fin.get("consolidated"):
+        checks.append({"level": "red", "title": "These are consolidated (group) accounts.",
+                       "text": "AOC-4 and the Directors' report take the company's own figures. Upload the standalone "
+                               "financial statements."})
+    if any(re.match(r"unbilled\s*revenue", str(x.get("label") or ""), re.I) for x in fin.get("lines", [])):
+        checks.append({"level": "amber", "title": "Unbilled revenue counted as inventories.",
+                       "text": "Move it to other current assets if that is where your auditor puts it."})
     if audit.get("emphasis_of_matter") and audit["emphasis_of_matter"].value:
         checks.append({"level": "amber", "title": "Emphasis of matter.", "text": "Read it before making the directors' report."})
     if master.get("date_of_balance_sheet") and fin["has_statements"]:
@@ -368,9 +392,17 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             checks.append({"level": "amber", "title": "Shareholders do not add up to the paid-up capital.",
                            "text": f"Listed: {total_shares:,.0f} shares. Capital: Rs. {paid:,.0f} (at Rs. {face:g} a share)."})
 
+    for d in directors:
+        # the holder whose first and last names are both in what was read over the signature ("XY ASHA RAO")
+        read_ = set(d["name"].upper().split())
+        fuller = [h["name"] for h in holders if len(str(h.get("name") or "").split()) >= 2
+                  and {h["name"].upper().split()[0], h["name"].upper().split()[-1]} <= read_ | ({h["name"].upper().split()[0]} if card_of(d["name"], [h], "name") else set())]
+        if fuller and len(set(fuller)) == 1 and not listed:
+            d["name"] = fuller[0]
+
     related = _related_rows(files, fin_kind, fin["unit"], checks)
     for r in related:                   # a director is written as the MCA master data spells the name
-        # a scan can turn one letter ("Niray" for "Nirav"), so the whole name is compared, not word by word
+        # a scan can turn one letter ("Ravl" for "Ravi"), so the whole name is compared, not word by word
         who = card_of(r["party"], directors, "name") or next((d for d in directors if roc_related.alike(r["party"], d.get("name") or "") >= 0.9), None)
         if who:
             r["party"] = who["name"]
@@ -384,11 +416,20 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
     return {"fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
             "shareholders_from": holders_from, "figures": figures, "balance": balance, "lines": fin.get("lines", []),
             "related": related,
+            "borrowings": [{"key": key, "secured": state, "lender": lender, "current": f.value}
+                           for key, parts in (fin.get("borrowings") or {}).items() for (state, lender), f in parts.items()],
             "unit": fin["unit"], "unit_name": fin["unit_name"], "face_value": face,
             # what the AOC-4 drafts quote: the report's own words and the lines only that form asks for
             "report": aoc4.report_sections(audit_pages or fin_pages),
             "caro_applies": audit["caro_applies"].value if audit.get("caro_applies") else None,
-            "accounts": aoc4.account_lines(fin_pages, fin.get("columns", 2), fin.get("paise", False))}
+            # from the statements onwards: the audit report before them also says "audit", "rent" and "interest"
+            "accounts": aoc4.account_lines(_from_statements(fin_pages), fin.get("columns", 2), fin.get("paise", 0))}
+
+
+def _from_statements(pages: List[parse.Page]) -> List[parse.Page]:
+    found = parse.statement_pages(pages)
+    first = min((p.number for p in found["bs"] + found["pl"]), default=1)
+    return [p for p in pages if p.number >= first]
 
 
 def _capital_moved(checks: List[Dict[str, str]], before: Any, at_year_end: Any, source: str) -> None:

@@ -148,12 +148,17 @@ def annual_values(d: Dict[str, Any]):
     position("end", c["paid"], c["agrees"])
     movement("inc", max(rise, 0) if rise is not None else None)
     movement("dec", max(0, -rise) if rise is not None else None)
-    still = [ans("0") if same else BLANK] * 2 + [ans("0.00") if same else BLANK] + [ans("0") if same else BLANK] * 2
+    none_came = same or c["first"]
+    still = [ans("0") if none_came else BLANK] * 2 + [ans("0.00") if none_came else BLANK] + [ans("0") if none_came else BLANK] * 2
     for name in ("pub", "rights", "bonus", "private", "esop", "sweat", "pconv", "dconv", "gdr", "buyback", "forfeit", "reduce",
                  "decoth"):
         put(name, "p d t n a", still)
     put("incoth", "p d t", still[:3])
     out.update({"incoth_name": "NIL", "decoth_name": "NIL"})
+    if c["first"] and rise:
+        shares = rise / each if each else None
+        put("incoth", "p d t", [exact(shares, same), ans("0.00"), exact(shares, same)])
+        out["incoth_name"] = "Subscribers to the Memorandum"
     none = [red("0")] * 2 + [red("0.00")] + [red("0")] * 2
     for name in ("pbegin", "pissue", "preissue", "predeem", "pforfeit", "preduce", "pdecoth"):
         put(name, "p d t n a", none)

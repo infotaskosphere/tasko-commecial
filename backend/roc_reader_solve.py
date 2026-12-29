@@ -18,7 +18,8 @@ BEAM = 400
 
 # statement lines that are often nil, so a tiny "figure" there is usually a dash or a note number misread
 MAY_BE_NIL = {"other_income", "exceptional", "prior_period", "current_tax", "deferred_tax", "earlier_tax",
-              "long_term_borrowings", "deferred_tax_liability", "other_long_term_liabilities", "long_term_provisions",
+              "long_term_borrowings", "minority_interest", "deferred_tax_liability", "other_long_term_liabilities",
+              "long_term_provisions",
               "short_term_borrowings", "payables_msme", "payables_other", "other_current_liabilities",
               "short_term_provisions", "intangibles", "cwip", "non_current_investments", "deferred_tax_asset",
               "long_term_loans", "other_non_current_assets", "current_investments", "inventories",
@@ -43,7 +44,7 @@ def choices(cands: List[Tuple[Any, int]], seen_on: Dict[float, Set[int]], typica
     """`cands`: (Found, reading number) for one line of one year."""
     by_value: Dict[float, Option] = {}
     for order, (found, source) in enumerate(cands):
-        value = round(float(found.value), 2)
+        value = round(float(found.value), 3)
         option = by_value.get(value)
         if option is None:
             option = by_value[value] = Option(value, found, order)
@@ -64,17 +65,19 @@ def choices(cands: List[Tuple[Any, int]], seen_on: Dict[float, Set[int]], typica
     return sorted(by_value.values(), key=lambda o: (-o.score, o.order))[:MAX_EACH]
 
 
-def _add_derived(options: Dict[str, List[Option]], key: str, value: float, seen_on: Dict[float, Set[int]], found: Any) -> None:
+def _add_derived(options: Dict[str, List[Option]], key: str, value: float, seen_on: Dict[float, Set[int]], found: Any,
+                 tolerance: float = TOLERANCE) -> None:
     """A figure worked out from the others is offered only if the document prints it somewhere."""
-    value = round(value, 2)
-    if not value or abs(value) not in seen_on or any(abs(o.value - value) <= TOLERANCE for o in options.get(key, [])):
+    value = round(value, 3)
+    if not value or abs(value) not in seen_on or any(abs(o.value - value) <= tolerance for o in options.get(key, [])):
         return
     option = Option(value, found, 99, derived=True)
     option.score = 0.5 + (2.0 if len(seen_on[abs(value)]) >= 2 else 0.0)
     options.setdefault(key, []).append(option)
 
 
-def _best_sum(keys: List[str], options: Dict[str, List[Option]], total: float) -> Optional[Dict[str, Option]]:
+def _best_sum(keys: List[str], options: Dict[str, List[Option]], total: float,
+              tolerance: float = TOLERANCE) -> Optional[Dict[str, Option]]:
     """The best scored choice of one reading for every line that comes to `total`."""
     keys = [k for k in keys if options.get(k)]
     if not keys:
@@ -92,7 +95,7 @@ def _best_sum(keys: List[str], options: Dict[str, List[Option]], total: float) -
             size *= len(row)
     best, best_score = None, float("-inf")
     for pick in itertools.product(*lists):
-        if abs(sum(o.value for o in pick) - total) <= TOLERANCE:
+        if abs(sum(o.value for o in pick) - total) <= tolerance:
             score = sum(o.score for o in pick)
             if score > best_score:
                 best, best_score = pick, score
@@ -100,19 +103,24 @@ def _best_sum(keys: List[str], options: Dict[str, List[Option]], total: float) -
 
 
 def balance(options: Dict[str, List[Option]], totals: List[Option], sides: List[List[str]],
-            seen_on: Dict[float, Set[int]], labelled: Set[str], places: Dict[str, Any]):
-    """Returns (chosen line readings, chosen total or None, the sides that add up)."""
+            seen_on: Dict[float, Set[int]], labelled: Set[str], places: Dict[str, Any], tolerance: float = TOLERANCE,
+            exact: Set[str] = frozenset()):
+    """Returns (chosen line readings, chosen total or None, the sides that add up). `exact`: lines read from printed
+    text, not from a picture; nothing is worked out in place of those."""
     top = lambda k: options[k][0].value if options.get(k) else 0.0
     for total in list(totals[:3]):                    # a line read wrongly, or not at all, worked out from the total
         for keys in sides:
             for key in keys:
-                if options.get(key) or key in labelled:
+                if key not in exact and (options.get(key) or key in labelled):
                     found = options[key][0].found if options.get(key) else places.get(key)
                     if found is not None:
-                        _add_derived(options, key, total.value - sum(top(k) for k in keys if k != key), seen_on, found)
+                        rest = total.value - sum(top(k) for k in keys if k != key)
+                        whole = abs(rest - total.value) <= tolerance        # "this one line is the whole side": it is not
+                        if (rest > 0 or key == "reserves") and not whole:       # nothing else on a balance sheet is printed below nil
+                            _add_derived(options, key, rest, seen_on, found, tolerance)
     best = None
     for total in totals[:4]:
-        picks = [_best_sum(keys, options, total.value) for keys in sides]
+        picks = [_best_sum(keys, options, total.value, tolerance) for keys in sides]
         matched = sum(p is not None for p in picks)
         rank = (matched, total.score + sum(o.score for p in picks if p for o in p.values()))
         if best is None or rank > best[0]:
@@ -129,7 +137,8 @@ def balance(options: Dict[str, List[Option]], totals: List[Option], sides: List[
     return chosen, total, agreed
 
 
-def profit(options: Dict[str, List[Option]], seen_on: Dict[float, Set[int]], labelled: Set[str], places: Dict[str, Any]):
+def profit(options: Dict[str, List[Option]], seen_on: Dict[float, Set[int]], labelled: Set[str], places: Dict[str, Any],
+           tolerance: float = TOLERANCE, exact: Set[str] = frozenset()):
     """Returns (chosen line readings, the lines that an identity agrees with)."""
     top = lambda k: options[k][0].value if options.get(k) else None
 
@@ -140,19 +149,22 @@ def profit(options: Dict[str, List[Option]], seen_on: Dict[float, Set[int]], lab
         for result, parts in PROFIT:
             names = [result] + [k for _, k in parts]
             for key in names:
-                if not (options.get(key) or key in labelled) or found_for(key) is None:
+                if key in exact or not (options.get(key) or key in labelled) or found_for(key) is None:
                     continue
                 if key == result:
                     if any(top(k) is None for _, k in parts[:2] if k != "exceptional"):
                         continue
-                    value = sum(sign * (top(k) or 0.0) for sign, k in parts)
+                    rest = sum(sign * (top(k) or 0.0) for sign, k in parts[1:])
+                    for first in options[parts[0][1]]:      # it may have two readings: one with its minus sign lost
+                        _add_derived(options, key, first.value + rest, seen_on, found_for(key), tolerance)
+                    continue
                 else:
                     sign = next(s for s, k in parts if k == key)
                     total = top(result)
                     if total is None:
                         continue
                     value = sign * (total - sum(s * (top(k) or 0.0) for s, k in parts if k != key))
-                _add_derived(options, key, value, seen_on, found_for(key))
+                _add_derived(options, key, value, seen_on, found_for(key), tolerance)
 
     order = [k for k in ("revenue", "other_income", "total_income", "total_expenses", "exceptional", "prior_period",
                          "profit_before_tax", "current_tax", "deferred_tax", "earlier_tax", "profit_after_tax")
@@ -169,10 +181,10 @@ def profit(options: Dict[str, List[Option]], seen_on: Dict[float, Set[int]], lab
             if "total_expenses" not in pick:
                 return None
             income = value("total_income") if "total_income" in pick else value("revenue") + value("other_income")
-            return abs(pick[result].value - (income - value("total_expenses") - value("exceptional") - value("prior_period"))) <= TOLERANCE
+            return abs(pick[result].value - (income - value("total_expenses") - value("exceptional") - value("prior_period"))) <= tolerance
         if result == "profit_after_tax" and "profit_before_tax" not in pick:
             return None
-        return abs(pick[result].value - sum(s * value(k) for s, k in parts)) <= TOLERANCE
+        return abs(pick[result].value - sum(s * value(k) for s, k in parts)) <= tolerance
 
     def rank(pick):
         return (sum(holds(pick, r, p) is True for r, p in PROFIT), sum(o.score for o in pick.values()))

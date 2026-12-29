@@ -17,11 +17,14 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend import roc_reader_parse as parse
+from backend import ocr_backup
 
 logger = logging.getLogger(__name__)
 
 MAX_TABLE_PAGES = 6          # pages looked at from where the note begins
 _NOTE = re.compile(r"related\s+part(?:y|ies)", re.I)
+_NOTE_HEADING = re.compile(r"related\s+part(?:y|ies)\W{0,3}(?:transactions?|disclosures?)|list\s+of\s+related\s+part", re.I)
+_OWN_HEADS = re.compile(r"name|part(?:y|ies)\b|relation|nature\s+of", re.I)
 _MONEY = re.compile(r"^\(?-?\d[\d,]*(?:\.\d+)?\)?$")
 _NOTHING = re.compile(r"^(?:nil|n\.?\s?a\.?|none|[-–—]+|0)$", re.I)
 
@@ -253,7 +256,9 @@ def _roles(rows: List[List[str]], start: int) -> Dict[str, int]:
     heads = [" ".join(row[i] for row in rows[:start]).lower() for i in range(count)]
     body = [[row[i] for row in rows[start:]] for i in range(count)]
     share = lambda i, test: (sum(1 for x in body[i] if x and test(x)) / max(1, sum(1 for x in body[i] if x)))
-    numbers = [i for i in range(count) if any(body[i]) and share(i, lambda x: money(x) is not None) >= 0.6]
+    figures = lambda i: share(i, lambda x: money(x) is not None)
+    # a column headed as an amount stays one though the scan garbled some of its cells
+    numbers = [i for i in range(count) if any(body[i]) and (figures(i) >= 0.6 or (figures(i) and re.search(r"amount|outstanding|balance", heads[i], re.I)))]
     serial = next((i for i in numbers if i == 0 and share(i, lambda x: bool(re.fullmatch(r"\W*\d{1,3}\W*", x))) >= 0.6), None)
     numbers = [i for i in numbers if i != serial]
     words = [i for i in range(count) if i not in numbers and i != serial and any(body[i])]
@@ -311,6 +316,9 @@ def rows_of(grid: Dict[str, Any], image=None, carried: Optional[Dict[str, int]] 
     start = next((n for n, row in enumerate(rows) if any(_figure_cell(x) for x in row[1:])), None)
     if start is None:
         return [], {}, 0
+    # a table of this note says so over its columns; "Note No. | Particulars | Amount" is some other note
+    if not (carried is not None and start == 0) and not _OWN_HEADS.search(" ".join(x for row in rows[:start] for x in row)):
+        return [], {}, 0
     roles = carried if carried is not None and start == 0 else _roles(rows, start)
     if "amount" not in roles or "name" not in roles or ("nature" not in roles and "relation" not in roles):
         return [], {}, 0
@@ -332,8 +340,9 @@ def rows_of(grid: Dict[str, Any], image=None, carried: Optional[Dict[str, int]] 
             if role == "amount":
                 sure = certain and figures[role] is not None or not cell(role)
         serial = re.sub(r"\D", "", cell("serial"))
-        if serial and len(serial) < 3:
-            serials = max(serials, int(serial))
+        # counted only in step ("8" misread as "9" with no 8 before it would say a row is missing)
+        if serial and len(serial) < 3 and serials < int(serial) <= serials + 2 - (serials == 0):
+            serials = int(serial)
         if re.match(r"(?i)\W*(?:grand\s+)?total\b", name or nature):
             continue
         if figures["amount"] is None and not any(v for v in figures.values()):
@@ -343,7 +352,8 @@ def rows_of(grid: Dict[str, Any], image=None, carried: Optional[Dict[str, int]] 
         nature = nature or group
         name = name or (last_name if nature else "")
         name = re.sub(r"^(?:M/s\.?|Mr\.?|Mrs\.?|Ms\.?|Shri|Smt\.?)\s+", "", name, flags=re.I).strip(" .,-")
-        if len(re.sub(r"[^A-Za-z]", "", name)) < 3 or not nature:
+        letters = len(re.sub(r"[^A-Za-z]", "", name))
+        if letters < 3 or letters <= len(re.sub(r"\D", "", name)) or not nature:
             continue
         last_name = name
         if not figures["amount"] and sure:          # only a balance brought forward: no transaction this year
@@ -399,6 +409,55 @@ def _one_spelling(rows: List[Dict[str, Any]]) -> None:
         row["party"] = max(same, key=same.count)
 
 
+_LOOSE_PAGE = re.compile(r"nature\s*of\s*trans|related\s+p[a-z]{2,4}(?:ies|es|y)\b", re.I)
+
+
+def _loose_grid(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A table whose ruled lines could not be made out (a faint scan), laid out from where the backup reader saw each
+    entry: the headings give the columns, entries level with each other are one row."""
+    anchor = next((x for x in lines if len(x["text"]) < 30 and re.search(r"relation", x["text"], re.I)), None)
+    if anchor is None:
+        return None
+    middle = lambda x: (x["box"][1] + x["box"][3]) / 2
+    tall = anchor["box"][3] - anchor["box"][1]
+    heading = [x for x in lines if -1.2 * tall <= middle(x) - middle(anchor) <= 0.8 * tall
+               and not re.search(r"(?i)\bnote\b|\brs\b|hundred|thousand|lakh", x["text"])]
+    columns: List[List[int]] = []
+    for x in sorted(heading, key=lambda x: x["box"][0]):
+        left, right = x["box"][0], x["box"][2]
+        if columns and left < columns[-1][1] - 5:                   # a heading on two lines
+            columns[-1][1] = max(columns[-1][1], right)
+        else:
+            columns.append([left, right])
+    if len(columns) < 3:
+        return None
+    # figures sit against the right of their column, often well past a short heading
+    figure = [any(re.search(r"amount|value|balance|outstanding", h["text"], re.I) and h["box"][0] < c[1] and h["box"][2] > c[0]
+                  for h in heading) for c in columns]
+    edges = [b[0] - 4 if figure[i] else (a[1] + b[0]) / 2 for i, (a, b) in enumerate(zip(columns, columns[1:]))]
+    column_of = lambda px: sum(px > e for e in edges)
+    in_column = lambda x: column_of((x["box"][0] + x["box"][2]) / 2)
+    rows = [[" ".join(x["text"] for x in sorted(heading, key=middle) if in_column(x) == i) for i in range(len(columns))]]
+    boxes: Dict[Tuple[int, int], Tuple[int, int, int, int]] = {}
+    level = None
+    for x in sorted((x for x in lines if middle(x) > max(h["box"][3] for h in heading)), key=middle):
+        left, top, right, bottom = x["box"]
+        # the table ends at the next note, a total, or writing that runs across the columns
+        if re.match(r"(?i)\W*(?:note|total)", x["text"]) or column_of(right - 10) - column_of(left + 10) > 1:
+            break
+        if level is not None and middle(x) - level > 3 * (bottom - top):
+            break
+        if level is None or middle(x) - level > 0.5 * (bottom - top):
+            rows.append([""] * len(columns))
+            level = middle(x)
+        column = in_column(x)
+        rows[-1][column] = f"{rows[-1][column]} {x['text']}".strip()
+        boxes[(len(rows) - 1, column)] = (left - 4, top - 2, right + 4, bottom + 2)
+    if len(rows) < 2:
+        return None
+    return {"columns": [tuple(c) for c in columns], "rows": rows, "boxes": boxes}
+
+
 def read(raw: Optional[bytes], pages: List[parse.Page]) -> Dict[str, Any]:
     """{"rows": [...], "unit": rupees in one unit of the figures or 0, "printed": rows the table numbers}."""
     at = [i for i, p in enumerate(pages) if _NOTE.search(p.text)]
@@ -406,7 +465,12 @@ def read(raw: Optional[bytes], pages: List[parse.Page]) -> Dict[str, Any]:
     rows: List[Dict[str, Any]] = []
     unit, printed, seen = 0, 0, set()
     if raw and at:
-        wanted = [i for i in range(len(pages)) if any(0 <= i - n <= 1 for n in at)][:MAX_TABLE_PAGES]
+        # the note itself first: "related party" is also said by the audit report, the policies and the borrowings note
+        near = [i for i in range(len(pages)) if any(0 <= i - n <= 1 for n in at)]
+        headed = [i for i in near if _NOTE_HEADING.search(pages[i].text)]
+        wanted = sorted(dict.fromkeys(headed + [i + 1 for i in headed if i + 1 < len(pages)] + near),
+                        key=lambda i: (not any(0 <= i - n <= 1 for n in headed), i))[:MAX_TABLE_PAGES]
+        wanted.sort()
         carried: Optional[Dict[str, int]] = None
         for i in wanted:
             page = pages[i]
@@ -433,6 +497,22 @@ def read(raw: Optional[bytes], pages: List[parse.Page]) -> Dict[str, Any]:
                         unit = unit or parse.unit_said(page.text)
             except Exception as exc:                # the line reader still has its turn
                 logger.warning("roc related: page %s: table not read: %s", page.number, exc)
+    if raw and not rows:            # nothing from the ruled tables: look again where a scan shows such a table
+        for page in [p for p in pages if p.scanned and _LOOSE_PAGE.search(p.text)][:3]:
+            try:
+                lines = ocr_backup.read([_level(raw, page)])[0]
+                grid = _loose_grid(lines)
+                if not grid:
+                    continue
+                found, _, serials = rows_of(grid)
+                for row in found:
+                    row["page"], row["sure"] = page.number, False      # a faint scan: each is checked against the page
+                    rows.append(row)
+                if found:
+                    printed = max(printed, serials)
+                    unit = unit or parse.unit_said(" ".join(x["text"] for x in lines))
+            except Exception as exc:
+                logger.warning("roc related: page %s: table not laid out: %s", page.number, exc)
     _one_spelling(rows)
     for row in rows:                  # the list of parties gives a relationship the table leaves out
         row["relation"] = row["relation"] or listed.get(_known(row["party"], list(listed)), "")

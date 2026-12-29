@@ -299,6 +299,14 @@ def aoc4_form(d: Dict[str, Any]) -> str:
     def part(label: str, key: Optional[str] = None, height: float = 25, two: bool = False) -> Tuple[float, List[C]]:
         return _row(label, pair(key, two) + [""], height)
 
+    def unsecured(label: str, key: str, lender: Optional[str], height: float = 25, two: bool = False) -> Tuple[float, List[C]]:
+        cells = []
+        for y in (0, 1):
+            value = acc.borrowed(key, y, "unsecured", lender)
+            cells.append(ans("" if value is None else _two(value) if two else _fig(value),
+                             value is not None and (bool(value) or acc.tallies[y])))
+        return _row(label, cells + [""], height)
+
     def blank_row(label: str, height: float) -> Tuple[float, List[C]]:
         return _row(label, ["", "", ""], height)
 
@@ -306,19 +314,25 @@ def aoc4_form(d: Dict[str, Any]) -> str:
              "Reason for change in pre-<br>filled figures of previous<br>reporting period"]
     add(head("A Details of long term borrowings (unsecured)", x=33, after=14))
     add(_table([57, 203, 304, 438, 562], heads, [
-        part("1 Bonds/ debentures"), _span("2 Term Loans", 4), part("&nbsp;&nbsp;&nbsp;&nbsp;a From banks", None, 27),
+        part("1 Bonds/ debentures"), _span("2 Term Loans", 4),
+        unsecured("&nbsp;&nbsp;&nbsp;&nbsp;a From banks", "long_term_borrowings", "banks", 27),
         part("&nbsp;&nbsp;&nbsp;&nbsp;b From other parties", None, 27), part("3 Deferred payment liabilities")], after=0))
     add(page())
     add(_table([57, 203, 304, 438, 562], [], [
-        part("4 Deposits"), part("5 Loans and advances from<br>related parties", None, 38),
-        part("6 Long term maturities of<br>financial lease obligations", None, 33), part("7 Other loans &amp; advances", "long_term_borrowings", 18),
-        part("Total long-term borrowings<br>(unsecured)", "long_term_borrowings", 33, True),
+        unsecured("4 Deposits", "long_term_borrowings", "deposits"),
+        unsecured("5 Loans and advances from<br>related parties", "long_term_borrowings", "related parties", 38),
+        part("6 Long term maturities of<br>financial lease obligations", None, 33),
+        unsecured("7 Other loans &amp; advances", "long_term_borrowings", "other", 18),
+        unsecured("Total long-term borrowings<br>(unsecured)", "long_term_borrowings", None, 33, True),
         blank_row("8 Out of above total, aggregate<br>amount guaranteed by directors", 33)], after=10))
     add(head("B Details of short-term borrowings (unsecured)", x=33, after=14))
     add(_table([57, 201, 297, 427, 561], heads, [
-        _span("1 Loans repayable on demand", 4), part("&nbsp;&nbsp;&nbsp;&nbsp;a From banks"), part("&nbsp;&nbsp;&nbsp;&nbsp;b From other parties"),
-        part("2 Loans and advances from<br>related parties", "short_term_borrowings", 33), part("3 Deposits"), part("4 Other loans and advances"),
-        part("Total short-term borrowings<br>(unsecured)", "short_term_borrowings", 33, True),
+        _span("1 Loans repayable on demand", 4), unsecured("&nbsp;&nbsp;&nbsp;&nbsp;a From banks", "short_term_borrowings", "banks"),
+        part("&nbsp;&nbsp;&nbsp;&nbsp;b From other parties"),
+        unsecured("2 Loans and advances from<br>related parties", "short_term_borrowings", "related parties", 33),
+        unsecured("3 Deposits", "short_term_borrowings", "deposits"),
+        unsecured("4 Other loans and advances", "short_term_borrowings", "other"),
+        unsecured("Total short-term borrowings<br>(unsecured)", "short_term_borrowings", None, 33, True),
         part("5 Out of above total, aggregate<br>amount guaranteed by directors", None, 49)]))
     add(head("C Details of long-term loans and advances (unsecured, considered good)", x=33, after=14))
     add(_table([57, 214, 310, 435, 566], heads, [part("1 Capital advances", None, 23)], after=0))
@@ -351,6 +365,8 @@ def aoc4_form(d: Dict[str, Any]) -> str:
 
     worth = _net_worth(acc, 0)
     borrowed = (acc.balance("long_term_borrowings", 0) or 0) + (acc.balance("short_term_borrowings", 0) or 0)
+    secured = [acc.borrowed(k, 0, "secured") for k in ("long_term_borrowings", "short_term_borrowings")]
+    secured_loan = None if None in secured or not acc.read[0] else sum(secured)
     fixed_assets = (acc.balance("ppe", 0) or 0) + (acc.balance("intangibles", 0) or 0)
     related, related_sure = _related_total(d)
     depreciation = acc.account("depreciation", 0)
@@ -392,7 +408,7 @@ def aoc4_form(d: Dict[str, Any]) -> str:
     add(page())
     add(grid(table, [
         item(42, "Number of sharehoders to whom shares allotted under private placement during<br>the reporting period", ans("0"), 44),
-        item(43, "Secured Loan", ans("0", not borrowed and acc.tallies[0])),
+        item(43, "Secured Loan", ans("" if secured_loan is None else _fig(secured_loan), acc.tallies[0])),
         item(44, "Gross Property Plant and Equipment and Intangible Assets", ans(_fig(fixed_assets), not fixed_assets and acc.tallies[0])),
         item(45, "Depreciation and amortization", ans(_fig(depreciation or 0.0), depreciation is not None or not fixed_assets)),
         item(46, "Miscellaneous expenditure to the extent not written off or adjusted", ans("0")),

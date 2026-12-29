@@ -398,6 +398,10 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
     fin = _figures(body.figures)
     auditor = {k: _clean(v) for k, v in body.auditor.model_dump().items()}
     auditor["name"] = auditor["name"].upper()
+    # where the audit report is signed for a firm, it is the firm that is appointed; the person signs for it
+    auditor["firm"] = re.sub(r"(?i)^m/s\.?\s*", "", _clean(body.details.get("firm_name"))).upper()
+    auditor["frn"] = _clean(body.details.get("frn"))
+    auditor["role"] = _clean(body.details.get("auditor_role")) or "Partner"
     auditor["bm_date_long"] = _mixed(body.auditor_bm_date)
     since = _clean(body.auditor_since)
     since = int(since) if re.fullmatch(r"(19|20)\d\d", since) else 0
@@ -543,6 +547,22 @@ def warnings(body: ComplianceIn) -> List[str]:
                    if first else f"The AGM is after 30 September {start + 1}. Check for an extension (section 96).")
     if agm and agm <= last:
         out.append("The AGM date is inside the financial year it reports on.")
+    # the papers print these figures as they stand, so say plainly when they cannot be relied on
+    accounts = forms._Accounts(d)
+    printed = {"directors_report", "aoc4_form", "aoc4_sheet"} & set(body.documents)
+    if not printed:
+        pass
+    elif not accounts.read[0]:
+        out.append("The balance sheet was not read, so it is blank in Form AOC-4. Upload the signed financial statements again "
+                   "and check every figure before using these papers.")
+    elif not accounts.tallies[0]:
+        out.append("The balance sheet does not tally. Check every figure against the signed accounts.")
+    typed = [_number(getattr(body.figures, k, "")) for k in ("revenue", "other_income", "total_expenses")]
+    if printed and not any(typed):
+        out.append("Revenue, other income and total expenses are all nil or blank. Check them against the profit and loss account.")
+    appointed, audited = _date(body.auditor_bm_date), _date(body.details.get("signed_on"))
+    if appointed and audited and appointed > audited:
+        out.append("The Board meeting that appointed the auditor is dated after the auditor signed the accounts.")
     signed = _date(body.report_date)
     if agm and signed and signed > agm:
         out.append("The signing date is after the AGM. The directors' report is signed before the AGM notice goes out.")
