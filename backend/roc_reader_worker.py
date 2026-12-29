@@ -4,6 +4,7 @@ Started by roc_reader as a script: `python roc_reader_worker.py <folder>`. It lo
 not the server (no database, small memory, all of it freed when it ends). Progress goes to stdout.
 """
 import sys
+import time
 
 if __name__ == "__main__":
     del sys.path[0]                  # this folder holds names (platform, ...) that would hide the standard library
@@ -69,6 +70,29 @@ def main(folder: str) -> None:
         grouped.setdefault(kind, []).append(raw)
     parts = {}                                  # pages in each file of a card that holds more than one
     accounts = "financials" if "financials" in grouped else "audit"            # where the statements should be
+    second: dict = {}
+    reader = None
+    if job.get("ai"):                       # the AI's own reading of the report, while the pages are read here
+        import threading
+
+        from backend import roc_reader_ai
+
+        send = [(review_of.FILE_LABELS[kind], raw) for kind in ("audit", "financials") for raw in grouped.get(kind, [])]
+
+        def ask():
+            try:
+                second["ai"] = roc_reader_ai.read(send)
+            except roc_reader_ai.AiError as exc:
+                second["ai_error"] = str(exc)
+            except Exception as exc:                        # the usual reading must not be lost
+                print(f"roc ai reader failed: {exc!r}", file=sys.stderr)
+                second["ai_error"] = "It stopped unexpectedly."
+
+        if send:
+            reader = threading.Thread(target=ask, daemon=True)
+            reader.start()
+            # counted from now, so a slow answer can never use up the time the whole reading is allowed
+            answer_by = time.monotonic() + roc_reader_ai.WAIT
     for kind, raws in grouped.items():
         raw = raws[0]
         if len(raws) > 1:
@@ -80,8 +104,14 @@ def main(folder: str) -> None:
         files[kind] = {"raw": raw, "pages": pages}
     forms, more_cards, papers = other_documents() if job.get("other") else ([], [], [])
     card_files = list(job.get("kyc") or []) + more_cards
+    if reader is not None:
+        say("Waiting for the AI reading")
+        reader.join(max(1.0, answer_by - time.monotonic()))
+        if reader.is_alive():
+            second.setdefault("ai_error", "It took too long.")
     say("Checking the figures")
-    result = review_of.build_review(files, job["master"], job["holders"], job.get("learned"))
+    result = review_of.build_review(files, job["master"], job["holders"], job.get("learned"), second.get("ai"),
+                                    second.get("ai_error", ""))
     if card_files:
         say("Reading the KYC cards")
         names = review_of.card_names([d.get("name", "") for d in result["directors"]], [h["name"] for h in result["shareholders"]])

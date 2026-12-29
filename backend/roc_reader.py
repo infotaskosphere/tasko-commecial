@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend import roc_filed_forms
 from backend import roc_meeting_link
 from backend import roc_other_papers
+from backend import roc_reader_ai
 from backend import roc_reader_learn as learn
 from backend import roc_reader_review as review_of
 from backend import roc_sphere
@@ -55,6 +56,7 @@ JOBS: Dict[str, Dict[str, Any]] = {}
 _ONE_AT_A_TIME = asyncio.Semaphore(1)          # OCR uses a whole processor core
 _RUNNING: set = set()
 LEARNED = "roc_reader_learned"
+AI_SETTING = "roc_ai_reader"
 
 
 async def _learned() -> Dict[str, Any]:
@@ -84,6 +86,46 @@ async def _learn(result: Dict[str, Any], values: Dict[str, Any], directors: List
             await db.roc_doc_settings.update_one({"type": LEARNED}, {"$set": {"type": LEARNED, **entry}}, upsert=True)
     except Exception:                                    # the approval itself has been saved
         logger.warning("roc reader: the corrections could not be kept", exc_info=True)
+
+
+async def _ai_on() -> bool:
+    """Whether this office has switched the second reading by AI on."""
+    saved = await db.roc_doc_settings.find_one({"type": AI_SETTING}, {"_id": 0}) or {}
+    return bool(saved.get("on"))
+
+
+async def _ai_wanted() -> bool:
+    try:
+        return roc_reader_ai.switched_on() and await _ai_on()
+    except Exception:                                    # reading the papers matters more
+        logger.warning("roc reader: the AI setting could not be loaded", exc_info=True)
+        return False
+
+
+class AiSetting(BaseModel):
+    on: bool
+
+
+@router.get("/ai")
+async def ai_setting(user: User = Depends(EDIT)):
+    """`available`: the server allows it. `on`: this office has switched it on."""
+    available = roc_reader_ai.switched_on()
+    return {"available": available, "on": available and await _ai_on(), "can_change": user.role == "admin"}
+
+
+@router.put("/ai")
+async def set_ai_setting(body: AiSetting, user: User = Depends(EDIT)):
+    if user.role != "admin":
+        raise HTTPException(403, "Only an admin can switch the AI reading on or off.")
+    if body.on and not roc_reader_ai.switched_on():
+        raise HTTPException(400, "The AI reading is not available on this server.")
+    await db.roc_doc_settings.update_one(
+        {"type": AI_SETTING}, {"$set": {"type": AI_SETTING, "on": body.on, "by": roc_sphere._who(user),
+                                        "at": roc_sphere._now().isoformat()}}, upsert=True)
+    for job in JOBS.values():                 # the same papers sent again are read the new way
+        if job["user"] == user.id:
+            job["same"] = None
+    return await ai_setting(user)
 
 
 def _forget_old() -> None:
@@ -193,7 +235,7 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
             if all(raw != other for _, other in pdfs):          # the same file added twice is read once
                 pdfs.append((kind, raw))
     result = _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders, "kyc": list(cards),
-                                   "learned": learned or {}, "other": uploads.get("other", [])})
+                                   "learned": learned or {}, "other": uploads.get("other", []), "ai": job.get("ai", False)})
     result["report_files"] = [name for kind in ("audit", "financials") for name, _ in uploads.get(kind, [])]
     return result
 
@@ -232,6 +274,7 @@ async def _run(job_id: str, uploads: Dict[str, tuple], cards: List[tuple]) -> No
         return
     try:
         async with _ONE_AT_A_TIME:
+            job["ai"] = await _ai_wanted()
             job["result"] = await asyncio.to_thread(_read, job, uploads, cards, await _learned())
         await _keep_meetings(job)
         job.update(status="done", progress="")

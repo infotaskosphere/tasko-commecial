@@ -9,9 +9,10 @@ import io
 import re
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend import roc_aoc4_parse as aoc4
+from backend import roc_reader_ai as ai_reader
 from backend import roc_reader_learn as learn
 from backend import roc_reader_parse as parse
 from backend import roc_related
@@ -34,6 +35,8 @@ FIELDS = [
     ("signed_on", "Report signed on", "auditor", False), ("place", "Place", "auditor", False),
     ("opinion", "Opinion", "auditor", False),
 ]
+FAINT = "The print here is faint or covered, so the reading is not certain."
+MEETINGS_SHORT = "Some board meeting dates could not be read."
 MONEY_FIELDS = {"authorized_capital", "paid_up_capital"}
 FIGURE_ROWS = [("revenue", "Revenue from operations"), ("other_income", "Other income"),
                ("total_income", "Total income"), ("total_expenses", "Total expenses"),
@@ -90,9 +93,10 @@ def _crop(raw: bytes, page: parse.Page, box) -> Optional[str]:
 
 
 def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], shareholders: List[Dict[str, Any]],
-                 learned: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                 learned: Optional[Dict[str, Any]] = None, ai: Optional[Dict[str, Any]] = None,
+                 ai_error: str = "") -> Dict[str, Any]:
     """`files`: kind -> {"raw": bytes, "pages": [Page]} for the PDFs. `master`: the MCA master data as read.
-    `learned`: what earlier corrections taught (roc_reader_learn)."""
+    `learned`: what earlier corrections taught (roc_reader_learn). `ai`: a second reading (roc_reader_ai.read)."""
     learned = {**learn.empty(), **(learned or {})}
     certificate = parse.parse_certificate(files["certificate"]["pages"]) if "certificate" in files else {}
     audit_pages = files.get("audit", {}).get("pages", [])
@@ -112,6 +116,14 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
     holdings = parse.parse_holdings(fin_pages) if fin_pages else []
     members = parse.parse_member_list(audit_pages or fin_pages) or parse.parse_member_list(fin_pages)
     extra = parse.parse_audit_report(fin_pages) if "financials" in files else {}
+    tally: Dict[str, Any] = {}
+    asked: List[Dict[str, Any]] = []
+    notes_ai: List[str] = []
+    if ai:
+        ai_reader.add_details(audit, extra, ai)
+        fin, asked = ai_reader.merge_statements(fin, ai, tally)
+        ai_reader.merge_borrowings(fin, ai)
+        audit["directors"] = ai_reader.merge_directors(audit.get("directors") or [], ai, notes_ai)
 
     def scanned(kind: str, number: int) -> bool:
         pages = files.get(kind, {}).get("pages", [])
@@ -193,13 +205,16 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                       other_kind if other_found else kind, money)
                 fields[key]["sure"] = False
         if low:
-            doubt(key, label, "The print here is faint or covered, so the reading is not certain.", options, found, kind, money)
+            doubt(key, label, FAINT, options, found, kind, money)
             fields[key]["sure"] = False
         if again:
             others = [x.strip() for x in found.note[len("Also read as "):].split(",") if x.strip()]
             doubt(key, label, "This was read several times and the readings differ. Compare it with the picture, "
                               "character by character.",
                   options + [{"value": x, "why": "another reading"} for x in others], found, kind)
+            fields[key]["sure"] = False
+        if found is not None and found.note == ai_reader.AI_ONLY:
+            doubt(key, label, "Only the AI reader found this. Compare it with the page.", options, found, kind)
             fields[key]["sure"] = False
         if found is not None and found.note == "From the UDIN":
             doubt(key, label, "Not printed in these files; taken from digits 3 to 8 of the UDIN. Please confirm.",
@@ -222,6 +237,22 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
         if key in fields:
             fields[key].update(value=value_, sure=True, sources=fields[key]["sources"] + ["Remembered from before"])
             doubts[:] = [d for d in doubts if d["key"] != key]
+
+    for key, label, _, _ in FIELDS if ai else []:
+        theirs, field = ai["details"].get(key), fields.get(key) or {}
+        ours = str(field.get("value") or "")
+        if not theirs or not ours or "Remembered from before" in field.get("sources", []):
+            continue
+        if not ai_reader.same_detail(key, ours, theirs):
+            doubt(key, label, "The AI reader reads this differently. Check the page.",
+                  [{"value": field["value"], "why": "as read"}, {"value": theirs, "why": "AI reading"}],
+                  audit.get(key) or extra.get(key), "audit")
+            field["sure"] = False
+        elif key != "udin":                        # two readers agree: a faint print needs no second look
+            faint = [d for d in doubts if d["key"] == key and d["reason"] == FAINT]
+            if faint:
+                doubts.remove(faint[0])
+                field["sure"] = True
 
     value = lambda k: fields.get(k, {}).get("value") or ""
     # a UDIN carries the signing member's number in digits 3 to 8
@@ -276,14 +307,15 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             if not row:
                 continue
             current, previous = row["current"], row.get("previous")
-            unsure = scanned(fin_kind, current.page) and current.conf < SURE
+            only_ai = current.note == ai_reader.AI_ONLY
+            unsure = only_ai or scanned(fin_kind, current.page) and current.conf < SURE
             # a dash is often scored low; when the statement adds up, the figure or the nil is confirmed
             if unsure and (key in confirmed or current.value == 0 and proved):
                 unsure = False
             out.append({"key": key, "label": label, "current": current.value,
                         "previous": previous.value if previous else None, "page": current.page, "sure": not unsure})
             if unsure and key in USED_ROWS:
-                doubt(f"row:{key}", label, "The print here is faint or covered, so the reading is not certain.",
+                doubt(f"row:{key}", label, "Only the AI reader found this line. Compare it with the page." if only_ai else FAINT,
                       [{"value": current.value, "why": "as read"}], current, fin_kind, True)
         return out
 
@@ -315,6 +347,15 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
         doubt(key, p["label"], f"We read {_shown(printed.value)}, but the lines above it add up to {_shown(p['added'])}.",
               [{"value": printed.value, "why": "as read"}, {"value": p["added"], "why": "total of the lines read"}],
               printed, fin_kind, True)
+    labels = dict(FIGURE_ROWS + BALANCE_ROWS)
+    for a in asked:                        # a figure proved by the statement's own sums is noted, not asked about
+        if a["proved"] or a["key"] not in USED_ROWS:
+            notes_ai.append(f"{labels[a['key']]}: we read {a['ours']:,.2f}, the AI reader {a['theirs']:,.2f}"
+                            + (". Ours adds up and was kept." if a["proved"] else ". Check the page."))
+        else:
+            doubt(f"row:{a['key']}", labels[a["key"]], "The AI reader reads this differently. Check the page.",
+                  [{"value": a["ours"], "why": "as read"}, {"value": a["theirs"], "why": "AI reading"}],
+                  a["found"], fin_kind, True)
     if fin["has_statements"]:
         if not problems and fin["totals"]:
             checks.append({"level": "green", "title": "Balance sheet tallies.", "text": "Totals were re-added from the lines."})
@@ -379,6 +420,14 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                 "shares": h.get("shares_held") or h.get("shares") or 0,
                 "address": h.get("address") or ""} for h in shareholders]
     holders_from = "Shareholder list"
+    paid_up = float(value("paid_up_capital") or 0)
+    if ai and not holders and not _whole_list(members, paid_up, _capital_slack(fin)):
+        theirs = [{"name": h["name"], "shares": Found(h["shares"]), "percent": None} for h in ai["shareholders"]]
+        if _whole_list(theirs, paid_up, _capital_slack(fin)) or not holdings:
+            members = theirs
+            if theirs and not _whole_list(theirs, paid_up, _capital_slack(fin)):
+                holders = [{"name": h["name"], "folio": "", "shares": h["shares"].value} for h in theirs]
+                holders_from = "AI reading of the report"
     if not holders and _whole_list(members, float(value("paid_up_capital") or 0), _capital_slack(fin)):
         holders = [{"name": h["name"], "folio": "", "shares": h["shares"].value} for h in members]
         holders_from = "Shareholder list in the report"
@@ -404,7 +453,7 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
         if fuller and len(set(fuller)) == 1 and not listed:
             d["name"] = fuller[0]
 
-    related = _related_rows(files, fin_kind, fin["unit"], checks)
+    related = _related_rows(files, fin_kind, fin["unit"], checks, ai, notes_ai)
     for r in related:                   # a director is written as the MCA master data spells the name
         # a scan can turn one letter ("Ravl" for "Ravi"), so the whole name is compared, not word by word
         who = card_of(r["party"], directors, "name") or next((d for d in directors if roc_related.alike(r["party"], d.get("name") or "") >= 0.9), None)
@@ -417,7 +466,19 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                 words[0] == n[0].upper() and words[-1] == n[-1].upper() for n in full):
             r["relation"] = "Director"
 
-    meetings = _board_meetings(files, "audit" if audit_pages else fin_kind, checks)
+    meetings, said = _board_meetings(files, "audit" if audit_pages else fin_kind, checks)
+    if ai:
+        signed = _iso(value("signed_on"))
+        year_end = int(signed[:4]) - (signed[5:7] < "04") if signed else 0
+        meetings, warned = ai_reader.merge_meetings(meetings, said, ai, year_end)
+        if said and len(meetings) >= said:
+            checks[:] = [c for c in checks if c["title"] != MEETINGS_SHORT]
+        if warned:
+            notes_ai.append(warned)
+        checks.insert(0, _ai_note(tally, notes_ai))
+    elif ai_error:
+        checks.insert(0, {"level": "amber", "title": "The AI reading did not run.",
+                          "text": f"{ai_error} The usual reading is shown."})
     return {"report_meetings": meetings,
             "fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
             "shareholders_from": holders_from, "figures": figures, "balance": balance, "lines": fin.get("lines", []),
@@ -432,12 +493,28 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             "accounts": aoc4.account_lines(_from_statements(fin_pages), fin.get("columns", 2), fin.get("paise", 0))}
 
 
+def _ai_note(tally: Dict[str, Any], notes: List[str]) -> Dict[str, str]:
+    """What the second reading did, in one line."""
+    if tally.get("unit_differs"):
+        return {"level": "red", "title": "The two readings differ on the unit of the figures.",
+                "text": "Check the heading of the balance sheet (rupees, hundreds, thousands or lakhs) before going on."}
+    said = []
+    if tally.get("agreed"):
+        said.append(f"{tally['agreed']} figures agree.")
+    if tally.get("taken"):
+        how = ", and these add up" if tally.get("sound") else ": compare them with the page"
+        said.append(f"{tally['taken']} figures were taken from the AI reading{how}.")
+    return {"level": "amber" if notes or (tally.get("taken") and not tally.get("sound")) else "green",
+            "title": "Read a second time by AI.", "text": " ".join(said + notes[:6]) or "Nothing was changed."}
+
+
 def _capital_slack(fin: Dict[str, Any]) -> float:
     """Accounts in hundreds or thousands print the capital rounded, so the shares agree to within that rounding."""
     return max(1.0, fin.get("unit", 1) / 10 ** (fin.get("paise") or 0) / 2)
 
 
-def _board_meetings(files: Dict[str, Dict[str, Any]], kind: str, checks: List[Dict[str, str]]) -> List[str]:
+def _board_meetings(files: Dict[str, Dict[str, Any]], kind: str,
+                    checks: List[Dict[str, str]]) -> Tuple[List[str], int]:
     """The board meeting dates of the directors' report, and a word when some of them could not be made out."""
     raw, pages = files.get(kind, {}).get("raw"), files.get(kind, {}).get("pages", [])
 
@@ -451,10 +528,10 @@ def _board_meetings(files: Dict[str, Dict[str, Any]], kind: str, checks: List[Di
 
     got = parse.parse_board_meetings(pages, reread)
     if got["dates"] and len(got["dates"]) < got["said"]:
-        checks.append({"level": "amber", "title": "Some board meeting dates could not be read.",
+        checks.append({"level": "amber", "title": MEETINGS_SHORT,
                        "text": f"The report says {got['said']} meetings; {len(got['dates'])} dates were read "
                                f"({', '.join('/'.join(reversed(d.split('-'))) for d in got['dates'])}). Add the others by hand."})
-    return got["dates"]
+    return got["dates"], got["said"]
 
 
 def _whole_list(members: List[Dict[str, Any]], paid: float, slack: float = 1.0) -> bool:
@@ -489,7 +566,8 @@ def _capital_moved(checks: List[Dict[str, str]], before: Any, at_year_end: Any, 
                        "text": f"{said} The balance sheet figure is used: check it, or whether shares were issued after the year end."})
 
 
-def _related_rows(files: Dict[str, Any], fin_kind: str, unit: int, checks: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+def _related_rows(files: Dict[str, Any], fin_kind: str, unit: int, checks: List[Dict[str, str]],
+                  ai: Optional[Dict[str, Any]] = None, notes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """The transactions of the related party note, from whichever file holds it, and what a person should look at."""
     rows: List[Dict[str, Any]] = []
     printed, noted = 0, False
@@ -506,6 +584,8 @@ def _related_rows(files: Dict[str, Any], fin_kind: str, unit: int, checks: List[
                 said = parse.unit_said(next((p.text for p in pages if p.number == row.get("page")), ""))
                 row["unit"] = table["unit"] or said or unit
             break
+    if ai:
+        rows = ai_reader.merge_related(rows, ai, unit, notes if notes is not None else [])
     for row in rows:
         row["why"] = roc_related.outside_188(row["nature"], row["relation"])
         row["sure"] = row.get("sure", True) and row.get("conf", 100) >= parse.SURE

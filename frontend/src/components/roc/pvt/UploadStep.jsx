@@ -2,6 +2,7 @@
 import React from 'react';
 import { ArrowRight, Loader2, Plus, Upload, X } from 'lucide-react';
 import { NAVY, styles } from './ui';
+import AiReading from './AiReading';
 
 const BLUE = 'var(--onx-shade-mid, #1d4ed8)';
 
@@ -87,6 +88,7 @@ export default function UploadStep({ files, onFile, onRead, onByHand, reading, p
         </tbody>
       </table>
 
+      <AiReading disabled={reading} isDark={isDark} />
       {error && <div role="alert" className="border border-red-300 bg-red-50 text-red-800 px-3 py-2 text-[12px]">{error}</div>}
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <p className={`text-[11.5px] ${s.muted}`}>The server reads the files, then discards them. Copies of the company papers stay on this computer, for Rectification of documents.</p>
