@@ -61,6 +61,8 @@ def outside_188(nature: str, relation: str = "") -> str:
 
 def relation_of(text: str) -> str:
     flat = re.sub(r"\s+", " ", str(text or "")).strip(" .:-|")
+    # "Firm / Company": a scan reads the stroke as "ji", "hj" or "|"
+    flat = re.sub(r"(?i)\b(firm|company)\s*(?:\s(?:h?j[il]?)\s|[|!\\])\s*(?=company\b|firm\b)", r"\1 / ", flat)
     low = flat.lower()
     if re.search(r"director\W{0,2}s?\W{0,2}concern|concern.*director|director.*interested", low):
         return "Concern in which director is interested"
@@ -346,9 +348,11 @@ def rows_of(grid: Dict[str, Any], image=None, carried: Optional[Dict[str, int]] 
         if re.match(r"(?i)\W*(?:grand\s+)?total\b", name or nature):
             continue
         if figures["amount"] is None and not any(v for v in figures.values()):
-            if name and not nature:                  # a heading inside the table: "Loans taken"
-                group = name
-            continue
+            # a figure the scan could not make out is kept and asked for, not dropped with its row
+            if not (name and nature and re.search(r"\d", cell("amount"))):
+                if name and not nature:              # a heading inside the table: "Loans taken"
+                    group = name
+                continue
         nature = nature or group
         name = name or (last_name if nature else "")
         name = re.sub(r"^(?:M/s\.?|Mr\.?|Mrs\.?|Ms\.?|Shri|Smt\.?)\s+", "", name, flags=re.I).strip(" .,-")
@@ -401,12 +405,23 @@ def _known(name: str, names: List[str]) -> str:
     return best if best and alike(name, best) >= 0.85 else name
 
 
-def _one_spelling(rows: List[Dict[str, Any]]) -> None:
-    """One party printed on several rows is written one way: as most of its rows were read."""
+def _one_spelling(rows: List[Dict[str, Any]], said: str = "") -> None:
+    """One party printed on several rows is written one way: as most of its rows were read, then as the rest of the
+    report writes it."""
+    said = re.sub(r"\s+", " ", said).lower()
     names = [r["party"] for r in rows]
     for row in rows:
         same = [n for n in names if alike(n, row["party"]) >= 0.92]
-        row["party"] = max(same, key=same.count)
+        row["party"] = max(same, key=lambda n: (same.count(n), said.count(n.lower())))
+
+
+def _from_line(page: parse.Page, row: Dict[str, Any]) -> Optional[float]:
+    """The figure at the end of the one line of the page that names this party and dealing."""
+    bare = lambda t: re.sub(r"[^a-z]", "", t.lower())
+    hits = [x.text.rstrip(" |]") for x in page.lines
+            if bare(row["party"]) in bare(x.text) and bare(row["nature"]) in bare(x.text)]
+    m = re.search(r"\s(\d[\d,]*(?:\.\d+)?)$", hits[0]) if len(hits) == 1 else None
+    return money(m[1]) if m else None
 
 
 _LOOSE_PAGE = re.compile(r"nature\s*of\s*trans|related\s+p[a-z]{2,4}(?:ies|es|y)\b", re.I)
@@ -491,6 +506,8 @@ def read(raw: Optional[bytes], pages: List[parse.Page]) -> Dict[str, Any]:
                     carried, printed = roles, max(printed, serials)
                     for row in found:
                         row["page"] = page.number
+                        if not row["amount"] and not row["sure"] and page.scanned:
+                            row["amount"] = _from_line(page, row) or 0.0       # still to be checked by a person
                         rows.append(row)
                     if i not in seen:
                         seen.add(i)
@@ -513,7 +530,7 @@ def read(raw: Optional[bytes], pages: List[parse.Page]) -> Dict[str, Any]:
                     unit = unit or parse.unit_said(" ".join(x["text"] for x in lines))
             except Exception as exc:
                 logger.warning("roc related: page %s: table not laid out: %s", page.number, exc)
-    _one_spelling(rows)
+    _one_spelling(rows, " ".join(p.text for p in pages))
     for row in rows:                  # the list of parties gives a relationship the table leaves out
         row["relation"] = row["relation"] or listed.get(_known(row["party"], list(listed)), "")
     return {"rows": rows, "unit": unit, "printed": printed, "listed": listed}

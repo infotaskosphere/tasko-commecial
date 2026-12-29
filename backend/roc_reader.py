@@ -192,8 +192,10 @@ def _read(job: Dict[str, Any], uploads: Dict[str, tuple], cards: List[tuple] = (
         for _, raw in uploads.get(kind, []):
             if all(raw != other for _, other in pdfs):          # the same file added twice is read once
                 pdfs.append((kind, raw))
-    return _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders, "kyc": list(cards),
-                                 "learned": learned or {}, "other": uploads.get("other", [])})
+    result = _in_own_process(job, {"pdfs": pdfs, "master": master, "holders": holders, "kyc": list(cards),
+                                   "learned": learned or {}, "other": uploads.get("other", [])})
+    result["report_files"] = [name for kind in ("audit", "financials") for name, _ in uploads.get(kind, [])]
+    return result
 
 
 def _in_own_process(job: Dict[str, Any], work: Dict[str, Any]) -> Dict[str, Any]:
@@ -251,12 +253,31 @@ async def _keep_meetings(job: Dict[str, Any]) -> None:
             company = await roc_sphere.COMPANIES.find_one({"id": job["company"]}) or {}
             found, strangers = roc_other_papers.meetings_of(result["papers"], {"name": company.get("company_name"),
                                                                                "cin": company.get("cin")})
+        if result.get("report_meetings") and result.get("report_files"):     # the directors' report's own table
+            found = await _with_report_meetings(job["company"], result, found or [])
         result["meetings_elsewhere"] = strangers or []
         result["meetings"] = []
         if found:
             result["meetings"] = await roc_meeting_link.record(job["company"], found, job.get("by") or "")
     except Exception:                                                   # the reading itself must not be lost
         logger.exception("roc reader: the meeting dates could not be saved")
+
+
+async def _with_report_meetings(company_id: str, result: Dict[str, Any], found: List[dict]) -> List[dict]:
+    """The board meeting dates of the uploaded report join those of the other papers, when the report is this
+    company's (the wrong company may have been picked)."""
+    company = await roc_sphere.COMPANIES.find_one({"id": company_id}) or {}
+    said = result.get("fields") or {}
+    bare = lambda v: re.sub(r"[^A-Z0-9]", "", str(v or "").upper())
+    name, cin = ((said.get(k) or {}).get("value") for k in ("company_name", "cin"))
+    if not ((cin and bare(cin) == bare(company.get("cin"))) or (name and bare(name) == bare(company.get("company_name")))):
+        return found
+    found = [dict(m) for m in found]
+    for day in result["report_meetings"]:
+        had = next((m for m in found if m["kind"] == "board" and m["date"] == day), None)
+        if had is None:
+            found.append({"kind": "board", "date": day, "files": list(result["report_files"])})
+    return sorted(found, key=lambda m: (m["date"], m["kind"]))
 
 
 @router.post("/companies/{company_id}/jobs")

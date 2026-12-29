@@ -515,6 +515,18 @@ _NOT_A_NAME = re.compile(r"^(?:cin|no|board|directors|behalf|director|managing|w
                          r"mno|frn|foundation|private|limited|ltd|company|secretary|sd|and|the)$", re.I)
 
 
+def _usual_spelling(name: str, whole: str) -> str:
+    """"ACME BIO SCIENCE" on one page and "ACME BIOSCIENCE" on the others: the way the report mostly writes it."""
+    name = re.sub(r"\s+", " ", name).strip().upper()
+    letters = re.sub(r"[^A-Z0-9]", "", name)
+    pattern = r"(?<![A-Z0-9])" + r"[ \t]*".join(re.escape(c) for c in letters) + r"(?![A-Z0-9])"
+    written = [re.sub(r"\s+", " ", m).strip() for m in re.findall(pattern, whole.upper())]
+    if not written:
+        return name
+    best = max(sorted(set(written)), key=written.count)
+    return best if written.count(best) > written.count(name) else name
+
+
 def _company_name(pages: List[Page]) -> Optional[Found]:
     """The name printed over the balance sheet and profit and loss, or before '("the Company")' in the notes."""
     seen: List[Found] = []
@@ -578,6 +590,29 @@ def _signature_names(pages: List[Page]) -> Dict[str, str]:
                 if 2 <= len(name.split()) <= 5:
                     found.setdefault(din, []).append(name.upper())
     return {din: max(names, key=lambda n: (names.count(n), len(n.split()))) for din, names in found.items()}
+
+
+def _director_table(pages: List[Page]) -> Dict[str, Tuple[str, Found]]:
+    """"List of directors": DIN -> (name, where the number was read), from rows giving both."""
+    out: Dict[str, Tuple[str, Found]] = {}
+    for page in pages:
+        inside = 0
+        for line in page.lines:
+            if re.search(r"\bD[I1l]N\b.*\bname\b|\bname\b.*\bD[I1l]N\b|list\s+of\s+(?:the\s+)?directors", line.text, re.I):
+                inside = 12
+                continue
+            if not inside:
+                continue
+            inside -= 1
+            text = re.sub(r"[|\[\]_]", " ", line.text)
+            m = (re.match(r"^\W*(?:\d{1,2}[\s.)]+)?(?P<din>\d{8})\s+(?:(?:Mr|Mrs|Ms|Shri|Smt)\.?\s+)?(?P<name>[A-Za-z][A-Za-z. ]{4,60}?)"
+                          r"(?=\s+\d|\s*$|\s+(?:managing|whole|independent|additional|director)\b)", text, re.I)
+                 or re.match(r"^\W*(?:\d{1,2}[\s.)]+)?(?:(?:Mr|Mrs|Ms|Shri|Smt)\.?\s+)?(?P<name>[A-Za-z][A-Za-z. ]{4,60}?)\s+"
+                             r"(?P<din>\d{8})(?!\d)", text, re.I))
+            if m and 2 <= len(m["name"].split()) <= 5:
+                name = re.sub(r"\s+", " ", m["name"]).strip(" .").upper()
+                out.setdefault(m["din"], (name, Found.at(m["din"], line, m["din"])))
+    return out
 
 
 # ── UDIN, read with every care ────────────────────────────────────────────────
@@ -713,7 +748,7 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
     if m:
         line = next((x for x in _all_lines(pages) if m[1].split()[0] in x.text), None)
         if line:
-            out["company_name"] = Found.at(m[1].strip().upper(), line, m[1].split()[0])
+            out["company_name"] = Found.at(_usual_spelling(m[1], whole), line, m[1].split()[0])
     lines = _all_lines(pages)
     if "company_name" not in out:           # no auditor's report in the file: the statements name the company
         name = _company_name(pages)
@@ -767,7 +802,14 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
         for near in lines[max(0, i - 2):i] + lines[i + 1:i + 3]:
             text = near.text.strip(" |-;:")
             if near.page == line.page and re.search(r"\b\d{6}\b", text) and len(text) > 30 and not CIN_RE.search(text):
-                addresses.append(Found.at(re.sub(r"^.*?Registered Office\s*:\s*", "", text, flags=re.I), near, text))
+                full, at = text, lines.index(near)
+                for above in reversed(lines[max(0, at - 3):at]):      # a long address starts on the lines above
+                    more = above.text.strip(" |-;:")
+                    if above.page != near.page or not above.text.rstrip(" |").endswith(",") or CIN_RE.search(more) \
+                            or re.search(r"\b(?:limited|ltd)\b", more, re.I):
+                        break
+                    full = f"{more} {full}"
+                addresses.append(Found.at(re.sub(r"^.*?Registered Office\s*:\s*", "", full, flags=re.I), near, text))
                 break
     if addresses:
         out["registered_office_address"] = max(addresses, key=lambda a: a.conf)
@@ -825,8 +867,16 @@ def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
     for found in _scan(pages, DIN_RE):
         directors.setdefault(found.value, {"din": found, "name": ""})
     names = _signature_names(pages)
+    listed = _director_table(pages)
+    for din, found in listed.items():
+        directors.setdefault(din, {"din": found[1], "name": ""})
     for din, entry in directors.items():
-        entry["name"] = names.get(din, "")
+        entry["name"] = listed[din][0] if din in listed else names.get(din, "")
+    # two numbers with one name: a signature covered the other name, so it is asked for rather than guessed
+    seen = [e["name"] for e in directors.values() if e["name"]]
+    for din, entry in directors.items():
+        if din not in listed and seen.count(entry["name"]) > 1:
+            entry["name"] = ""
     out["directors"] = list(directors.values())
     return out
 
@@ -847,8 +897,10 @@ ROWS: Dict[str, Tuple[str, str]] = {
     "other_long_term_liabilities": ("bs", r"^other\s*long[\s-]*term\s*liabilities"),
     "long_term_provisions": ("bs", r"^long[\s-]*term\s*provisions"),
     "short_term_borrowings": ("bs", r"^short[\s-]*term\s*borrowings"),
-    "payables_msme": ("bs", r"(?:total\s*)?ou[t]?standing\s*dues\s*of\s*micro"),
-    "payables_other": ("bs", r"ou[t]?standing\s*dues\s*of\s*creditors(?:\s*other|\W*$)"),
+    # "Total outstanding dues of micro …", also abbreviated: "Total O/s dues of ME and SE", "… dues of MSME"
+    "payables_msme": ("bs", r"(?:total\s*)?(?:ou[t]?standing|o\s*/\s*s\b\.?)\s*dues\s*(?:of|to)\s*"
+                            r"(?:micro|m\.?s\.?m\.?e|me\b\s*(?:and|&)\s*se\b)"),
+    "payables_other": ("bs", r"(?:ou[t]?standing|o\s*/\s*s\b\.?)\s*dues\s*(?:of|to)\s*creditors(?:\s*other|\W*$)"),
     "trade_payables": ("bs", r"^trade\s*payables(?!\s*ageing)"),                # one line on the face, split in the note
     "other_current_liabilities": ("bs", r"^other\s*cu\S{2,9}\s*(?:li)?a[bh]ilit"),
     "short_term_provisions": ("bs", r"^short[\s-]*term\s*provisions"),
@@ -1067,7 +1119,9 @@ def _authorised(pages: List[Page], columns: int, paise: int) -> Optional[Found]:
     return None
 
 
-_NOTE_NUMBER = r"^[\W_]*(?:\d{1,2}\s?[a-z]?\b[\W_]*)?(?:\([a-z]\)[\W_]*)?"      # "2a —_ " as a scan reads it
+# "2a —_ " as a scan reads it, "Note : 4:"
+_NOTE_NUMBER = r"^[\W_]*(?:note\b\s*(?:no\b\.?)?[\W_]*)?(?:\d{1,2}\s?[a-z]?\b[\W_]*)?(?:\([a-z]\)[\W_]*)?"
+_ITEM = re.compile(r"^\(\s*(?:[a-z]|[ivx]{1,4}|\d{1,2})\s*\)\s*", re.I)     # "(B) Unsecured Loans"
 _BORROWINGS = re.compile(_NOTE_NUMBER + r"(long|short)[\s-]*term\s*borrowings\b", re.I)
 _OTHER_NOTE = re.compile(_NOTE_NUMBER + r"(?:trade\s*payables|other\s*current\s*liabilities|"
                          r"other\s*long|current\s*liabilities|non[\s-]*current\s*liabilities|(?:long|short)[\s-]*term\s*provisions|deferred\s*tax)", re.I)
@@ -1114,6 +1168,9 @@ def borrowings(pages: List[Page], where: Dict[str, List[Page]], columns: int, pa
                     continue
                 if _OTHER_NOTE.match(text):
                     inside = False
+                    continue
+                text = _ITEM.sub("", text)
+                if re.match(r"(?i)\W*particulars\b", text):          # the column headings: their dates are no figures
                     continue
                 if text.startswith("(") or re.match(r"(?i)total\b", label):
                     continue
@@ -1342,6 +1399,95 @@ def parse_holdings(pages: List[Page]) -> List[Dict[str, Any]]:
             name = m[1].strip().upper()
             holders.setdefault(name, {"name": name, "shares": Found.at(int(m[2].replace(",", "")), line, m[2])})
     return list(holders.values())
+
+
+_MEMBERS_HEAD = re.compile(r"share\s*holders?[’']?s?\s*list|list\s+of\s+(?:the\s+)?(?:share\s*holders|members)\b", re.I)
+
+
+def parse_member_list(pages: List[Page]) -> List[Dict[str, Any]]:
+    """A "List of shareholders" annexed to the report: every member with the number of shares. A long name runs on to
+    the lines below its row."""
+    rows: List[Dict[str, Any]] = []
+    inside = False
+    for line in _all_lines(pages):
+        text = re.sub(r"[|\[\]_]", " ", line.text).strip()
+        if _MEMBERS_HEAD.search(text):
+            inside = not rows
+            continue
+        if not inside:
+            continue
+        if re.search(r"list\s+of\s+(?:the\s+)?directors|^\W*(?:grand\s+)?total\b|\bD[I1l]N\b|^date\b|^place\b|by\s+order|^for\b", text, re.I):
+            inside = not rows
+            continue
+        m = re.match(r"^\W*(\d{1,3})[\s.)]+([A-Za-z][A-Za-z. ]*?)\s+(\d[\d,]*)(?![\d./-])(.*)$", text)
+        if m:
+            percent = re.search(r"(\d{1,3}(?:\.\d+)?)\s*%", m[4])
+            rows.append({"name": m[2].strip(), "shares": Found.at(int(m[3].replace(",", "")), line, m[3]),
+                         "percent": float(percent[1]) if percent else None})
+        elif rows and re.fullmatch(r"[A-Za-z][A-Za-z. ]{1,40}", text) and len(rows[-1]["name"].split()) < 4:
+            rows[-1]["name"] += " " + text
+    for row in rows:
+        row["name"] = re.sub(r"\s+", " ", row["name"]).strip(" .").upper()
+    return [r for r in rows if len(r["name"]) >= 4 and r["shares"].value]
+
+
+_COUNTS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+_DAY = r"\d{1,2}\s?[./-]\s?\d{1,2}\s?[./-]\s?20\d\d"
+
+
+def _meetings_said(whole: str) -> int:
+    """"The Board met five times", "duly met 05 (Five) times": how many meetings the report says, or 0."""
+    m = re.search(r"\bboard\b[^.]{0,60}?\bmet\s+([^.]{0,24}?)\s*times\b", whole, re.I)
+    if not m:
+        return 0
+    word = re.search(r"\b(" + "|".join(_COUNTS) + r")\b", m[1], re.I)
+    digits = re.search(r"\d{1,2}", m[1])
+    return _COUNTS.index(word[1].lower()) + 1 if word else int(digits[0]) if digits else 0
+
+
+def parse_board_meetings(pages: List[Page], reread: Optional[Callable[[Page], List[str]]] = None) -> Dict[str, Any]:
+    """{"dates": [ISO], "said": count} from the directors' report's table of board meetings, of the year the report is
+    for. `reread`: the page read again by another reader, when the table gives fewer dates than the report counts."""
+    whole = re.sub(r"\s+", " ", " ".join(p.text for p in pages))
+    said = _meetings_said(whole)
+    ends = [int(y) for y in re.findall(r"(?:ended|ending)\s+(?:on\s+)?(?:31(?:st)?[\s./-]*(?:march|03),?|march\s+31(?:st)?,?)[\s./-]*(20\d\d)", whole, re.I)]
+    if not ends:
+        return {"dates": [], "said": said}
+    year = max(set(ends), key=ends.count)
+
+    def day_of(text: str) -> str:
+        day = slash_date(re.sub(r"\s", "", text))
+        iso = "-".join(reversed(day.split("/"))) if day else ""
+        return iso if f"{year - 1}-04-01" <= iso <= f"{year}-03-31" else ""
+
+    heading = re.compile(r"(?:number|details|dates?)\W+(?:\w{1,3}\W+)?(?:the\s+)?(?:board\s+)?meetings?|board\s+meetings?\s+(?:conducted|held)", re.I)
+    found, at = set(), None
+    for page in pages:
+        inside = 0
+        for line in page.lines:
+            if heading.search(line.text) and not re.search(r"committee|general\s+meeting", line.text, re.I):
+                inside, at = 24, at or page
+                continue
+            if not inside:
+                continue
+            inside -= 1
+            # a row: little but a serial number before the date ("(5" for 15 is a one-digit day after a bracket)
+            m = re.match(rf"^\D{{0,8}}?(?:\d{{1,2}}\D{{1,6}}?)?(?<![\d(\[{{])({_DAY})(?!\d)", line.text)
+            # "[' 9/12/2025" is a covered "15": one digit after a stray mark is left for the second reading
+            if m and re.match(r"\d(?!\d)", m[1]) and re.search(r"[\[\](){}'‘’\"!|]", line.text[:m.start(1)]):
+                continue
+            if m and day_of(m[1]):
+                found.add(day_of(m[1]))
+        if found:
+            break
+    if at is not None and reread is not None and len(found) < said:
+        boxes = reread(at)
+        start = next((i for i, t in enumerate(boxes) if heading.search(t)), None)
+        more = {day_of(t.strip(" |.,")) for t in boxes[start:] if re.fullmatch(rf"\W{{0,3}}{_DAY}\W{{0,3}}", t)} \
+            if start is not None else set()
+        if len(found | (more - {""})) <= said:
+            found |= more - {""}
+    return {"dates": sorted(found), "said": said}
 
 
 # ── related parties (the note to the accounts) → Form AOC-2 ─────────────────────

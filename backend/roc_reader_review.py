@@ -110,6 +110,7 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                                                                 "unit_name": "Rupees", "columns": 1,
                                                                 "has_statements": False}
     holdings = parse.parse_holdings(fin_pages) if fin_pages else []
+    members = parse.parse_member_list(audit_pages or fin_pages) or parse.parse_member_list(fin_pages)
     extra = parse.parse_audit_report(fin_pages) if "financials" in files else {}
 
     def scanned(kind: str, number: int) -> bool:
@@ -378,6 +379,9 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                 "shares": h.get("shares_held") or h.get("shares") or 0,
                 "address": h.get("address") or ""} for h in shareholders]
     holders_from = "Shareholder list"
+    if not holders and _whole_list(members, float(value("paid_up_capital") or 0), _capital_slack(fin)):
+        holders = [{"name": h["name"], "folio": "", "shares": h["shares"].value} for h in members]
+        holders_from = "Shareholder list in the report"
     if not holders:
         holders = [{"name": h["name"], "folio": "", "shares": h["shares"].value} for h in holdings]
         holders_from = "Notes to accounts (holders above 5% and promoters only)"
@@ -385,7 +389,7 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
     paid = float(value("paid_up_capital") or 0)
     face = 10.0
     if holders and paid:
-        if abs(total_shares * face - paid) <= 1:
+        if abs(total_shares * face - paid) <= _capital_slack(fin):
             checks.append({"level": "green", "title": "Share capital agrees with the shareholders.",
                            "text": f"{total_shares:,.0f} shares of Rs. {face:g}."})
         else:
@@ -413,7 +417,9 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                 words[0] == n[0].upper() and words[-1] == n[-1].upper() for n in full):
             r["relation"] = "Director"
 
-    return {"fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
+    meetings = _board_meetings(files, "audit" if audit_pages else fin_kind, checks)
+    return {"report_meetings": meetings,
+            "fields": fields, "doubts": doubts, "checks": checks, "directors": directors, "shareholders": holders,
             "shareholders_from": holders_from, "figures": figures, "balance": balance, "lines": fin.get("lines", []),
             "related": related,
             "borrowings": [{"key": key, "secured": state, "lender": lender, "current": f.value}
@@ -424,6 +430,43 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             "caro_applies": audit["caro_applies"].value if audit.get("caro_applies") else None,
             # from the statements onwards: the audit report before them also says "audit", "rent" and "interest"
             "accounts": aoc4.account_lines(_from_statements(fin_pages), fin.get("columns", 2), fin.get("paise", 0))}
+
+
+def _capital_slack(fin: Dict[str, Any]) -> float:
+    """Accounts in hundreds or thousands print the capital rounded, so the shares agree to within that rounding."""
+    return max(1.0, fin.get("unit", 1) / 10 ** (fin.get("paise") or 0) / 2)
+
+
+def _board_meetings(files: Dict[str, Dict[str, Any]], kind: str, checks: List[Dict[str, str]]) -> List[str]:
+    """The board meeting dates of the directors' report, and a word when some of them could not be made out."""
+    raw, pages = files.get(kind, {}).get("raw"), files.get(kind, {}).get("pages", [])
+
+    def reread(page: parse.Page) -> List[str]:
+        if not raw or not page.scanned:
+            return []
+        try:
+            return [x["text"] for x in roc_related.ocr_backup.read([roc_related._level(raw, page)])[0]]
+        except Exception:                                    # the first reading stands
+            return []
+
+    got = parse.parse_board_meetings(pages, reread)
+    if got["dates"] and len(got["dates"]) < got["said"]:
+        checks.append({"level": "amber", "title": "Some board meeting dates could not be read.",
+                       "text": f"The report says {got['said']} meetings; {len(got['dates'])} dates were read "
+                               f"({', '.join('/'.join(reversed(d.split('-'))) for d in got['dates'])}). Add the others by hand."})
+    return got["dates"]
+
+
+def _whole_list(members: List[Dict[str, Any]], paid: float, slack: float = 1.0) -> bool:
+    """A list of members is taken only when it proves itself complete: its shares make up the paid-up capital, or
+    every row's percentage agrees with its shares and the percentages make up the whole."""
+    total = sum(m["shares"].value for m in members)
+    if not total:
+        return False
+    if paid and any(abs(total * face - paid) <= slack for face in (1, 2, 5, 10, 100, 1000)):
+        return True
+    return all(m["percent"] is not None and abs(m["shares"].value * 100 / total - m["percent"]) <= 0.02 for m in members) \
+        and abs(sum(m["percent"] for m in members) - 100) <= 0.5
 
 
 def _from_statements(pages: List[parse.Page]) -> List[parse.Page]:
