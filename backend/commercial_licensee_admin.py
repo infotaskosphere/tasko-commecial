@@ -20,6 +20,7 @@ from backend import dependencies as _dependencies
 from backend.platform_owner import is_platform_owner
 from backend.identity_hierarchy import ensure_licensee_uid, ensure_license_uid, ensure_user_uid, ensure_identity_email_link
 from backend.models import DEFAULT_ROLE_PERMISSIONS, User
+from backend.data_scope import clean_data_scope
 from backend.modules.people_matrix.permissions.catalog import (
     INCLUDED_PAGE_FLAGS,
     INCLUDED_PAGE_PARENTS,
@@ -602,6 +603,10 @@ def get_tenant_user_permissions(
         for key in ADMIN_SET_LISTS:
             if isinstance(current.get(key), list):
                 base[key] = [str(x) for x in current[key] if x]
+        # "Whose data can they see and change?" (None / Self / Team / Full office) is a mapping, kept as chosen.
+        scope = clean_data_scope(current.get("data_scope"))
+        if scope:
+            base["data_scope"] = scope
     return base
 
 

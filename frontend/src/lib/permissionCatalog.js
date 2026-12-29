@@ -57,6 +57,15 @@ export const EDIT_PERMS = [
   { key: 'can_edit_documents', label: 'Modify Documents', desc: 'Change document records', icon: 'FileText' },
   { key: 'can_edit_due_dates', label: 'Modify Due Dates', desc: 'Add, edit & delete due dates in the Compliance Calendar panel', icon: 'Calendar' },
   { key: 'can_edit_users', label: 'Modify Users', desc: 'Update user profiles and settings', icon: 'UserIcon' },
+  { key: 'can_edit_passwords', label: 'Password Vault: add and change', desc: 'Add, edit and delete portal logins in the Password Vault', icon: 'Pencil' },
+  { key: 'can_manage_salary_slips', label: 'Salary Slips: add and change', desc: 'Employees and companies; generate, edit and delete payslips', icon: 'Pencil' },
+  { key: 'can_manage_mis_report', label: 'MIS Report: add and change', desc: 'Upload source files, create periods and clients, edit entries', icon: 'Pencil' },
+  { key: 'can_approve_clients', label: 'Approve new clients', desc: 'Approve or reject clients added by others', icon: 'Pencil' },
+  { key: 'can_manage_invoices', label: 'Finix Sales: invoices', desc: 'Open and make invoices (needed along with the Sales page)', icon: 'Pencil' },
+  { key: 'can_post_journal_entries', label: 'Journal entries: post', desc: 'Post journal and Zero Touch entries', icon: 'Pencil' },
+  { key: 'can_manage_chart_of_accounts', label: 'Chart of accounts: add and change', desc: 'Add and change accounts; override posted entries', icon: 'Pencil' },
+  { key: 'can_match_bank', label: 'Bank matching', desc: 'Match, unmatch and ignore bank statement lines', icon: 'Pencil' },
+  { key: 'can_reset_client_passwords', label: 'Client Portal: reset passwords', desc: 'Reset client portal passwords in bulk', icon: 'Pencil' },
 ];
 
 export const permTabs = [

@@ -281,9 +281,10 @@ const ModuleAccessBadges = ({ userData }) => {
 const PermissionMatrixSummary = ({ permissions }) => {
   // Include module-level perms (managed from the Modules tab) so coverage % is accurate
   const allPerms = [...GLOBAL_PERMS, ...OPS_PERMS, ...EDIT_PERMS];
+  const moduleOnly = MODULE_PERM_KEYS.filter(k => !allPerms.some(p => p.key === k));   // count each switch once
   const granted  = allPerms.filter(p => permissions[p.key]).length
-                 + MODULE_PERM_KEYS.filter(k => permissions[k]).length;
-  const total    = allPerms.length + MODULE_PERM_KEYS.length;
+                 + moduleOnly.filter(k => permissions[k]).length;
+  const total    = allPerms.length + moduleOnly.length;
   const pct      = Math.round((granted / total) * 100);
   return (
     <div className="flex gap-5 p-5 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700">
