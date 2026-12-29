@@ -88,6 +88,8 @@ export async function streamOmni(payload, { signal, onChunk } = {}) {
   }
 }
 
+export const checkAccounts = async () => (await api.post("/aiweave/accounts/check", null, { timeout: 180000 })).data;
+
 export const getStats = async () => (await api.get("/aiweave/stats")).data;
 
 export const listConversations = async () => (await api.get("/aiweave/conversations")).data;

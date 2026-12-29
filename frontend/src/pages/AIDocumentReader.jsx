@@ -4,8 +4,9 @@ import { toast } from "sonner";
 import api from "@/lib/api";
 import {
   listProviders, listAccounts, getModels, getRoutingConfig, getExecutionHistory, executeTask, streamOmni,
-  getStats, listConversations, createConversation, getConversation, deleteConversation,
+  getStats, listConversations, createConversation, getConversation, deleteConversation, checkAccounts,
 } from "@/lib/aiweaveApi";
+import { useAuth } from "@/contexts/AuthContext";
 import { pname } from "@/components/aiweave/shared";
 import {
   SYSTEM_INSTRUCTION, buildContext, describeFailure, describeSwitch, fromStored, normaliseTrail, titleFrom,
@@ -58,6 +59,24 @@ export default function AIDocumentReader() {
   // platform data (read-only for customers)
   const [providers, setProviders] = useState([]);
   const [accounts, setAccounts] = useState([]);
+  const { user } = useAuth();
+  const canTest = String(user?.role || "").toLowerCase() === "admin" || user?.identity_type === "licensee_admin";
+  const [testing, setTesting] = useState(false);
+  /** A real message through every account, so the screen shows which ones work rather than assuming. */
+  const testAccounts = async () => {
+    setTesting(true);
+    try {
+      const rows = await checkAccounts();
+      setAccounts(rows);
+      setProviders((await listProviders()) || []);
+      const good = rows.filter((a) => a.check?.ok).length;
+      toast[good ? "success" : "error"](`${good} of ${rows.filter((a) => a.enabled !== false).length} accounts answered.`);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "The accounts could not be tested. Please try again.");
+    } finally {
+      setTesting(false);
+    }
+  };
   const [models, setModels] = useState([]);
   const [routing, setRouting] = useState(null);
   const [executions, setExecutions] = useState([]);
@@ -484,6 +503,7 @@ export default function AIDocumentReader() {
         visibleModels={visibleModels} visibleExec={visibleExec}
         docFiles={docFiles} setDocFiles={setDocFiles} docQuestion={docQuestion} setDocQuestion={setDocQuestion}
         docAnswer={docAnswer} docBusy={docBusy} docRef={docRef} analyzeDocs={analyzeDocs} askDocs={askDocs}
+        canTest={canTest} testing={testing} onTest={testAccounts}
       />
     </div>
   );

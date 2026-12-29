@@ -82,7 +82,7 @@ TENANT_COLLECTIONS = {
     "learning_audit", "template_usage_history", "ai_validation_results", "ai_confidence_history", "ai_anomaly_history",
     "ai_document_memory", "ai_document_workspace", "ai_workspace_knowledge", "document_classifications",
     "ocr_processing_history", "ocr_quality_reports",
-    "workflow_definitions", "workflow_instances", "workflow_history", "aiweave_conversations", "aiweave_executions", "aiweave_provider_accounts", "aiweave_provider_models", "aiweave_routing_rules",
+    "workflow_definitions", "workflow_instances", "workflow_history", "aiweave_conversations", "ai_search_cards", "aiweave_executions", "aiweave_provider_accounts", "aiweave_provider_models", "aiweave_routing_rules",
     "approval_requests", "approval_history", "automation_rules", "business_events",
     "pending_client_messages", "service_expiries", "password_sheet_links", "reminder_dup_ignores",
     "notification_history", "workflow_audit", "notifications",

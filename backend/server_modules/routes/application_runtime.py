@@ -14,6 +14,7 @@ from backend.accounting_lock import router as accounting_lock_router
 from backend.activity_monitor import router as activity_monitor_router
 from backend.ai.aiweave_router import create_aiweave_indexes
 from backend.ai.aiweave_router import router as aiweave_router
+from backend.ai_search_office import router as ai_search_office_router
 from backend.ai_document_reader import router as ai_document_reader_router
 from backend.attendance_identix import identix_router
 from backend.auth_password_reset import router as auth_password_reset_router
@@ -791,6 +792,7 @@ for _governed_router in ALL_GOVERNED_ROUTERS:
     api_router.include_router(_governed_router)
 app.include_router(ai_document_reader_router)
 app.include_router(aiweave_router, prefix="/api")
+app.include_router(ai_search_office_router, prefix="/api")   # AI Search: answers from this office's own records
 api_router.include_router(trademark_sphere_router)
 app.include_router(trademark_portals_router)  # already has /api/... prefix
 app.include_router(trademarx_router)  # TradeMarx API — already has /api/trademark-sphere/trademarx prefix

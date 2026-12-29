@@ -177,7 +177,8 @@ class FallbackEngine:
 
             except ProviderError as pe:
                 latency = int((time.perf_counter() - attempt_start) * 1000)
-                await self.touch_account_fn(account, False, pe.kind, latency=latency, error=pe.message)
+                gone = {"model": model_cap.id} if health.model_gone(pe.message) else {}
+                await self.touch_account_fn(account, False, pe.kind, latency=latency, error=pe.message, **gone)
                 health.mark_failed(pid, str(account.get("id")), model_cap.id, pe.kind, pe.message)
                 logger.warning("AIWeave provider attempt failed: provider=%s, model=%s, kind=%s", pid, model_cap.id, pe.kind)
                 if pe.kind in ACCOUNT_WIDE_FAILURES:
@@ -331,7 +332,8 @@ class FallbackEngine:
                 latency = int((time.perf_counter() - attempt_start) * 1000)
                 pe_kind = getattr(ex, "kind", "STREAMING_ERROR")
                 msg = getattr(ex, "message", str(ex))
-                await self.touch_account_fn(account, False, pe_kind, latency=latency, error=msg)
+                gone = {"model": model_cap.id} if health.model_gone(msg) else {}
+                await self.touch_account_fn(account, False, pe_kind, latency=latency, error=msg, **gone)
                 health.mark_failed(pid, str(account.get("id")), model_cap.id, pe_kind, msg)
                 if pe_kind in ACCOUNT_WIDE_FAILURES:
                     dead_accounts.add(account.get("id"))

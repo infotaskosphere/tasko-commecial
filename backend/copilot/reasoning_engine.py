@@ -171,24 +171,11 @@ class ReasoningEngine:
                     lines.append(f"• **{cname}** ({city}) {('- ' + contact) if contact else ''}")
                 return "\n".join(lines)
 
-        # 4. GST & Tax
-        if "gst" in p or "tax" in p or "itc" in p:
+        # 4. GST, tax and financial statements: nothing is looked up here, so nothing is claimed
+        if any(w in p for w in ["gst", "tax", "itc", "balance sheet", "profit", "p&l", "financial", "ledger"]):
             return (
-                "**GST Compliance & Returns Status:**\n"
-                "• **GSTR-1:** Ready / Filed for active tax period\n"
-                "• **GSTR-3B:** Pending reconciliation and filing\n"
-                "• **GSTR-2B ITC Match:** Reconciled with purchase invoices\n\n"
-                "Tip: You can open **Finix → GST Reconciliation** for deep line-item matching."
-            )
-
-        # 5. Financials & Balance Sheet
-        if any(w in p for w in ["balance sheet", "profit", "p&l", "financial", "ledger"]):
-            return (
-                "**Financial Health Overview:**\n"
-                "• **Revenue & Sales:** Recorded through verified customer invoices\n"
-                "• **Direct & Indirect Expenses:** Captured in General Journal & Purchases\n"
-                "• **Ledger Reconciliations:** All automated double-entry postings are balanced.\n"
-                "Navigate to **Finix → Reports** for complete Balance Sheet and Profit & Loss statements."
+                "I don't have that figure or filing status here. Please open **Finix** (GST Reconciliation or Reports) "
+                "to see it."
             )
 
         # 6. Default helpful response

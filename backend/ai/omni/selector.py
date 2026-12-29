@@ -101,6 +101,19 @@ class CandidateSelector:
 
         return score
 
+    @staticmethod
+    def usable_models(account: Dict[str, Any], discovered_models: List[Dict[str, Any]]) -> List[ModelCapability]:
+        """This provider's chat models: its own list when we have it (a catalogue name it does not list is not tried),
+        without the ones it has said are retired."""
+        pid = account.get("provider")
+        listed = [str(d.get("id")) for d in discovered_models if d.get("provider") == pid and is_chat_model(str(d.get("id") or ""))]
+        models = [m for m in MODEL_CATALOG.values()
+                  if m.provider == pid and (not listed or any(i == m.id or i.startswith(m.id + "-") for i in listed))]
+        known = {m.id for m in models}
+        models += [get_model_capability(i, pid) for i in listed if i not in MODEL_CATALOG and i not in known]
+        gone = set(account.get("retired_models") or [])
+        return [m for m in models if is_chat_model(m.id) and m.id not in gone]
+
     def build_candidate_list(
         self,
         req: OmniRequest,
@@ -131,16 +144,7 @@ class CandidateSelector:
             pid = acc.get("provider")
             acc_is_free = str(acc.get("cost_tier", "")).upper() == "FREE"
 
-            # Models for this provider
-            provider_models = [m for m in MODEL_CATALOG.values() if m.provider == pid]
-            # Also include discovered models for this provider
-            disc = [m for m in discovered_models if m.get("provider") == pid]
-            for d in disc:
-                mid = d.get("id")
-                if mid and mid not in MODEL_CATALOG:
-                    provider_models.append(get_model_capability(mid, pid))
-
-            provider_models = [m for m in provider_models if is_chat_model(m.id)]
+            provider_models = self.usable_models(acc, discovered_models)
             if requested_model:
                 provider_models = [m for m in provider_models if m.id == requested_model]
 
@@ -171,16 +175,7 @@ class CandidateSelector:
                      or req.task_type in (a.get("allowed_task_types") or ["*"]))
             ]
             for acc in recovery_accounts:
-                pid = acc.get("provider")
-                provider_models = [
-                    m for m in MODEL_CATALOG.values() if m.provider == pid
-                ]
-                disc = [m for m in discovered_models if m.get("provider") == pid]
-                for d in disc:
-                    mid = d.get("id")
-                    if mid and mid not in MODEL_CATALOG:
-                        provider_models.append(get_model_capability(mid, pid))
-                provider_models = [m for m in provider_models if is_chat_model(m.id)]
+                provider_models = self.usable_models(acc, discovered_models)
                 if requested_model:
                     provider_models = [m for m in provider_models if m.id == requested_model]
                 for model_cap in provider_models:

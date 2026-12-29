@@ -23,6 +23,13 @@ def next_utc_midnight_iso() -> str:
     n = datetime.now(timezone.utc)
     return (n + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
 
+def _older_than(stamp: Optional[str], **age) -> bool:
+    try:
+        return datetime.now(timezone.utc) - datetime.fromisoformat(str(stamp)) > timedelta(**age)
+    except (ValueError, TypeError):
+        return False
+
+
 class CircuitBreakerState:
     CLOSED = "CLOSED"      # Healthy, executing normally
     OPEN = "OPEN"          # Tripped, blocking attempts
@@ -36,12 +43,13 @@ class AccountHealthManager:
         if not account.get("enabled", True):
             return False
         
+        # Only a rejected key or a switched-off account is out until someone acts. A busy, slow or out-of-quota account
+        # rests until its cooldown ends and is then tried again by itself.
         status = account.get("status", "CONNECTED")
-        if status in {"DISABLED", "DISCONNECTED", "AUTH_REQUIRED", "UNHEALTHY", "RATE_LIMITED", "CAPACITY_EXHAUSTED", "ERROR"}:
+        if status in {"DISABLED", "DISCONNECTED", "AUTH_REQUIRED"}:
             return False
-            
-        health = account.get("health", "HEALTHY")
-        if health not in {"HEALTHY", "DEGRADED"}:
+        # "Too big a request" passes: the account rests 15 minutes from when it said so, not for ever.
+        if status == "CAPACITY_EXHAUSTED" and not _older_than(account.get("last_checked"), minutes=15):
             return False
 
         # Cooldown check

@@ -61,13 +61,6 @@ MODEL_CATALOG: Dict[str, ModelCapability] = {
         cost_tier="PAID", input_cost_per_m=1.25, output_cost_per_m=5.0,
         capabilities=["chat","reasoning","coding","vision","document_analysis","tool_calling","agent_execution","long_context","structured_output"]
     ),
-    "gemini-2.5-flash": ModelCapability(
-        id="gemini-2.5-flash", provider="gemini", name="Gemini 2.5 Flash",
-        context_window=1000000, supports_vision=True, supports_tools=True,
-        supports_json=True, supports_reasoning=False, supports_streaming=True,
-        is_free=True, cost_tier="FREE", input_cost_per_m=0.075, output_cost_per_m=0.30,
-        capabilities=["chat","reasoning","coding","vision","document_analysis","tool_calling","long_context","structured_output"]
-    ),
     # Claude
     "claude-opus-5": ModelCapability(
         id="claude-opus-5", provider="claude", name="Claude Opus 5",

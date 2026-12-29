@@ -1,11 +1,12 @@
 from __future__ import annotations
-import base64, hashlib, logging, os, time, uuid
+import asyncio, base64, hashlib, logging, os, re, time, uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from backend.ai.omni import health as model_health
 from backend.dependencies import db, get_current_user
 
 logger = logging.getLogger("aiweave")
@@ -91,7 +92,6 @@ MODELS=[
  {"id":"gpt-5.6-luna","provider":"openai","name":"GPT-5.6 Luna","capabilities":["chat","coding","vision","document_analysis","structured_output"]},
  {"id":"gemini-3.8-flash","provider":"gemini","name":"Gemini 3.8 Flash","capabilities":["chat","reasoning","coding","vision","document_analysis","tool_calling","long_context","structured_output"]},
  {"id":"gemini-3.1-pro-preview","provider":"gemini","name":"Gemini 3.1 Pro","capabilities":["chat","reasoning","coding","vision","document_analysis","tool_calling","agent_execution","long_context","structured_output"]},
- {"id":"gemini-2.5-flash","provider":"gemini","name":"Gemini 2.5 Flash","capabilities":["chat","reasoning","coding","vision","document_analysis","tool_calling","long_context","structured_output"]},
  {"id":"claude-opus-5","provider":"claude","name":"Claude Opus 5","capabilities":["chat","reasoning","coding","debugging","vision","document_analysis","tool_calling","agent_execution","long_context","structured_output"]},
  {"id":"claude-sonnet-5","provider":"claude","name":"Claude Sonnet 5","capabilities":["chat","reasoning","coding","debugging","vision","document_analysis","tool_calling","structured_output"]},
  {"id":"grok-4.7","provider":"grok","name":"Grok 4.7","capabilities":["chat","reasoning","coding","vision","tool_calling","agent_execution","structured_output"]},
@@ -154,7 +154,7 @@ async def ensure_env_accounts(user):
         # Otherwise, preserve runtime health/status: do not turn AUTH_REQUIRED
         # back into CONNECTED on every dashboard/provider-list request.
         if changed:
-            patch.update({"status":"CONNECTED","health":"HEALTHY","enabled":True,"last_error":None,"cooldown_until":None})
+            patch.update({"status":"CONNECTED","health":"HEALTHY","enabled":True,"last_error":None,"cooldown_until":None,"check":None,"retired_models":[]})
         if not existing:
             doc={"id":aid,**s,**patch,"status":"CONNECTED","health":"HEALTHY","enabled":True,
                  "cost_tier":TYPICAL_FREE_TIER_HINT.get(provider,"UNKNOWN"),
@@ -244,14 +244,15 @@ def safe(a):
             "allowedCompanies":a.get("allowed_companies") or [],"dailyLimit":a.get("daily_limit"),
             "monthlyLimit":a.get("monthly_limit"),"currentUsageTokens":int(a.get("current_usage_tokens",0) or 0),
             "totalRequests":int(a.get("total_requests",0) or 0),"lastUsed":a.get("last_used"),
-            "lastChecked":a.get("last_checked"),"lastError":a.get("last_error"),"quota":a.get("quota") or {},
+            "lastChecked":a.get("last_checked"),"lastError":redact(a.get("last_error")) or None,"quota":a.get("quota") or {},
             "usage":a.get("usage") or {},
             "costTier":str(a.get("cost_tier") or "UNKNOWN").upper(),
             "cooldownUntil":a.get("cooldown_until"),
             "modelDiscoveryStatus":a.get("model_discovery_status"),
             "modelDiscoveryMessage":a.get("model_discovery_message"),
             "dailyUsageTokens":d,"dailyRequests":dr,"monthlyUsageTokens":m,"monthlyRequests":mr,
-            "quotaAvailable":quota_available(a)}
+            "quotaAvailable":quota_available(a),
+            "check":a.get("check"),"retiredModels":a.get("retired_models") or []}
 def account_query(user):
     s=scope(user);uid=str(getattr(user,"id","") or "")
     return {**s,"$or":[{"allowed_users":{"$in":["*",uid]}},{"allowed_companies":{"$in":["*",s["company_id"] or ""]}}]}
@@ -370,8 +371,7 @@ async def discover(row,key):
     return []
 
 def eligible(a,payload):
-    if not a.get("enabled",True) or a.get("status") in {"DISABLED","DISCONNECTED","AUTH_REQUIRED","UNHEALTHY","RATE_LIMITED","CAPACITY_EXHAUSTED","ERROR"}:return False
-    if a.get("health") not in {"HEALTHY","DEGRADED"}:return False
+    if not a.get("enabled",True) or a.get("status") in {"DISABLED","DISCONNECTED","AUTH_REQUIRED"}:return False
     if not quota_available(a):return False
     allowed=a.get("allowed_task_types") or ["*"]
     if "*" not in allowed and payload.taskType not in allowed:return False
@@ -473,28 +473,84 @@ async def routing(user):
     if needs_persist:
         await db.aiweave_routing_rules.update_one(s,{"$set":{**s,**merged}},upsert=True)
     return merged
-async def touch(a,ok,kind=None,latency=None,inp=0,out=0,error=None):
+def account_state(ok, kind, message=""):
+    """(status, health, cooldown until) after a try; None keeps what the account had.
+
+    Only a rejected key takes an account out. A busy or out-of-quota account rests for a while and is tried again by
+    itself; a slow or refused request says nothing lasting about the account."""
+    if ok:
+        return "CONNECTED", "HEALTHY", None
+    if kind == "AUTH_REQUIRED":
+        return "AUTH_REQUIRED", "UNHEALTHY", None
+    later = lambda **k: (datetime.now(timezone.utc) + timedelta(**k)).isoformat()  # noqa: E731
+    if kind in {"QUOTA_EXHAUSTED", "TOKEN_EXHAUSTED"}:
+        return "CONNECTED", "DEGRADED", later(minutes=15)
+    if kind == "RATE_LIMITED":
+        return "CONNECTED", "DEGRADED", later(seconds=60)
+    return "CONNECTED", "DEGRADED", None
+async def touch(a,ok,kind=None,latency=None,inp=0,out=0,error=None,model=None):
     usage=a.get("usage") or {};tok=inp+out
     d,dr,m,mr=window_usage(a)
+    status,state,until=account_state(ok,kind,error)
     patch={"current_usage_tokens":int(a.get("current_usage_tokens",0) or 0)+tok,"total_requests":int(a.get("total_requests",0) or 0)+1,
       "daily_usage_tokens":d+tok,"daily_requests":dr+1,"daily_reset_at":today(),
       "monthly_usage_tokens":m+tok,"monthly_requests":mr+1,"monthly_reset_at":this_month(),
       "last_used":now(),"last_checked":now(),"last_error":None if ok else (error or a.get("last_error")),
-      "health":"HEALTHY" if ok else ("DEGRADED" if kind in {"RATE_LIMITED","RETRYABLE_ACCOUNT_FAILURE"} else "UNHEALTHY"),
-      "status":"CONNECTED" if ok else (kind if kind in {"RATE_LIMITED","CAPACITY_EXHAUSTED","AUTH_REQUIRED"} else "ERROR"),
+      "status":status,"health":state,"cooldown_until":until,
       "usage":{**usage,"last_latency_ms":latency,"last_input_tokens":inp,"last_output_tokens":out}}
-    if ok:
-        patch["cooldown_until"]=None
-    elif kind in {"TOKEN_EXHAUSTED","QUOTA_EXHAUSTED","CAPACITY_EXHAUSTED"}:
-        # The provider itself confirmed this credential is out of quota.
-        # Rest it until the next UTC day instead of re-attempting (and
-        # failing) on every subsequent request - that wastes a fallback
-        # attempt and adds latency for no benefit, and it lets a genuinely
-        # free/healthy account further down the list get the traffic
-        # immediately instead. It automatically becomes eligible again once
-        # the cooldown passes, without any manual intervention.
-        patch["cooldown_until"]=next_utc_midnight_iso()
+    if model:  # the provider said this model is retired or closed to this key: do not try it again with this account
+        patch["retired_models"]=sorted({*(a.get("retired_models") or []),model})[:60]
+        a["retired_models"]=patch["retired_models"]
     await db.aiweave_provider_accounts.update_one({"id":a["id"]},{"$set":patch})
+CHECK_REASONS={"AUTH_REQUIRED":"The key was rejected. It needs replacing in the server settings.",
+    "QUOTA_EXHAUSTED":"Its quota is used up for now.","TOKEN_EXHAUSTED":"Its token allowance is used up for now.",
+    "RATE_LIMITED":"Busy: it is limiting requests. Test again in a minute.","TIMEOUT":"No answer within 20 seconds.",
+    "NETWORK_ERROR":"It could not be reached.","PROVIDER_UNAVAILABLE":"The provider is having trouble.",
+    "MODEL_GONE":"The models tried are retired or not open to this key."}
+def redact(message):
+    """A provider's error text can echo part of the key it refused; that part never leaves the server."""
+    return re.sub(r"(sk|gsk|AIza|xai|key)[-_A-Za-z0-9*.]{8,}","[key]",str(message or ""))
+def plain_reason(kind,message):
+    if kind in CHECK_REASONS:return CHECK_REASONS[kind]
+    text=redact(message)
+    found=re.search(r'"message"\s*:\s*"([^"]{3,160})',text)
+    return "The provider refused the request: "+(found.group(1) if found else " ".join(text.split())[:160])
+async def check_account(user,row):
+    """Send one very small real message with this account and record whether an answer came back."""
+    from backend.ai.omni.adapters.registry import ADAPTER_REGISTRY
+    from backend.ai.omni.models import OmniRequest as Ask
+    from backend.ai.omni.selector import CANDIDATE_SELECTOR
+    s=scope(user);pid=row.get("provider");key=dec(row.get("credential_encrypted",""))
+    found=await discover(row,key)
+    if found:
+        await db.aiweave_provider_models.delete_many({**s,"provider":pid})
+        await db.aiweave_provider_models.insert_many([{**m,**s} for m in found[:500]])
+    else:
+        found=await db.aiweave_provider_models.find({**s,"provider":pid},{"_id":0}).to_list(500)
+    ask=Ask(prompt="Reply with the single word OK.",provider=pid,routing_mode="fast")
+    fresh={**row,"status":"CONNECTED","health":"HEALTHY","enabled":True,"cooldown_until":None,"retired_models":[],"allowed_task_types":["*"]}
+    candidates=CANDIDATE_SELECTOR.build_candidate_list(ask,[fresh],found,await routing(user))
+    adapter=ADAPTER_REGISTRY.get_adapter(pid)
+    kind,message,used,gone="NO_MODEL","No chat model is available for this account.",None,[]
+    started=time.perf_counter()
+    for _,model in candidates[:5]:
+        if not adapter:break
+        started=time.perf_counter()
+        try:
+            await adapter.send_request(row,key,model.id,ask,timeout=20);kind,used=None,model.id;break
+        except Exception as e:
+            kind,message=getattr(e,"kind","NETWORK_ERROR"),getattr(e,"message",str(e))
+            if model_health.model_gone(message):gone.append(model.id);kind="MODEL_GONE";continue
+            if kind in {"AUTH_REQUIRED","RATE_LIMITED","NETWORK_ERROR"}:break
+    ms=int((time.perf_counter()-started)*1000)
+    ok=used is not None
+    status,state,until=account_state(ok,kind,message)
+    check={"ok":ok,"at":now(),"model":used,"latencyMs":ms if ok else None,"reason":None if ok else plain_reason(kind,message)}
+    patch={"status":status,"health":state if ok else "UNHEALTHY","cooldown_until":until,"check":check,"retired_models":gone,
+           "last_checked":check["at"],"last_error":None if ok else str(message)[:500],"updated_at":check["at"]}
+    await db.aiweave_provider_accounts.update_one({"id":row["id"]},{"$set":patch})
+    if ok:model_health.mark_ok(pid,used,ms)
+    return {**row,**patch}
 async def execute_adapter(a,model,prompt,timeout):
     key=dec(a.get("credential_encrypted",""));p=a["provider"];ad=PROVIDER_MAP[p]["adapter"]
     if ad=="openai":return await openai_call(p,key,model,prompt,timeout)
@@ -655,8 +711,28 @@ async def connect(payload:Connect,user=Depends(require_admin)):
             await db.aiweave_provider_models.delete_many({**s,"provider":p["id"]})
             await db.aiweave_provider_models.insert_many([{**m,**s} for m in found[:500]])
     except PError as e:
-        row.update(status=e.kind if e.kind in {"AUTH_REQUIRED","RATE_LIMITED","CAPACITY_EXHAUSTED"} else "ERROR",health="DEGRADED" if e.kind=="RATE_LIMITED" else "UNHEALTHY",last_checked=now(),last_error=e.msg[:500])
+        status,health,until=account_state(False,e.kind)
+        row.update(status=status,health=health,cooldown_until=until,last_checked=now(),last_error=redact(e.msg)[:500])
     await db.aiweave_provider_accounts.insert_one(row);return safe(row)
+
+_LAST_CHECK:Dict[str,float]={}
+@router.post("/accounts/check")
+async def check_all(user=Depends(require_admin)):
+    """Test every switched-on account with a real message."""
+    await ensure_env_accounts(user)
+    s=scope(user);wait=30-(time.time()-_LAST_CHECK.get(s["scope_id"],0))
+    if wait>0:raise HTTPException(429,f"The accounts were tested just now. Try again in {int(wait)+1} seconds.",headers={"Retry-After":str(int(wait)+1)})
+    _LAST_CHECK[s["scope_id"]]=time.time()
+    rows=await db.aiweave_provider_accounts.find(account_query(user),{"_id":0}).to_list(500)
+    gate=asyncio.Semaphore(4)
+    async def one(row):
+        if not row.get("enabled",True):return row
+        async with gate:
+            try:return await check_account(user,row)
+            except Exception:
+                logger.exception("AIWeave could not test account provider=%s",row.get("provider"))
+                return {**row,"check":{"ok":False,"at":now(),"model":None,"latencyMs":None,"reason":"The test itself failed. Try again."}}
+    return [safe(x) for x in await asyncio.gather(*(one(r) for r in rows))]
 
 @router.post("/accounts/{aid}/test")
 async def test(aid:str,user=Depends(require_admin)):
@@ -668,9 +744,9 @@ async def test(aid:str,user=Depends(require_admin)):
             await db.aiweave_provider_models.delete_many({**s,"provider":row["provider"]});await db.aiweave_provider_models.insert_many([{**m,**s} for m in found[:500]])
         return {"success":True,"accountId":aid,"status":"CONNECTED","health":"HEALTHY","latencyMs":int((time.perf_counter()-t)*1000),"message":r.get("message","Connection verified.")}
     except PError as e:
-        st=e.kind if e.kind in {"RATE_LIMITED","AUTH_REQUIRED","CAPACITY_EXHAUSTED"} else "ERROR"
-        await db.aiweave_provider_accounts.update_one({"id":aid},{"$set":{"status":st,"health":"DEGRADED" if st=="RATE_LIMITED" else "UNHEALTHY","last_checked":now(),"last_error":e.msg[:500],"updated_at":now()}})
-        raise HTTPException(422,e.msg)
+        status,health,until=account_state(False,e.kind)
+        await db.aiweave_provider_accounts.update_one({"id":aid},{"$set":{"status":status,"health":health,"cooldown_until":until,"last_checked":now(),"last_error":redact(e.msg)[:500],"updated_at":now()}})
+        raise HTTPException(422,redact(e.msg))
 
 @router.post("/accounts/{aid}/toggle")
 async def toggle(aid:str,user=Depends(require_admin)):

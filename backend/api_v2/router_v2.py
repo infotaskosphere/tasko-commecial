@@ -7,7 +7,6 @@ from backend.dependencies import get_current_user
 # Import our new modules
 from backend.platform.tenant_manager import TenantManager
 from backend.platform.feature_manager import FeatureManager
-from backend.copilot.copilot_engine import CopilotEngine
 from backend.copilot.action_engine import ActionEngine
 from backend.search.enterprise_search import EnterpriseSearch
 from backend.exports.json_export import JSONExport
@@ -25,11 +24,6 @@ class CreateTenantRequest(BaseModel):
     name: str
     schema_type: Optional[str] = "isolated"
     settings: Optional[Dict[str, Any]] = None
-
-class CopilotChatRequest(BaseModel):
-    session_id: Optional[str] = None
-    query: str
-    role_preset: Optional[str] = "assistant"
 
 class CopilotActionRequest(BaseModel):
     action_type: str
@@ -52,21 +46,6 @@ async def api_create_tenant(body: CreateTenantRequest, user=Depends(get_current_
 
 
 # --- COPILOT ROUTES ---
-
-@router.post("/copilot/chat")
-async def api_copilot_chat(body: CopilotChatRequest, user=Depends(get_current_user)):
-    """Active user interaction with the global AI Copilot."""
-    try:
-        result = await CopilotEngine.process_copilot_request(
-            user=user,
-            session_id=body.session_id,
-            query=body.query,
-            role_preset=body.role_preset
-        )
-        return result
-    except Exception as e:
-        logger.error(f"Copilot API error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/copilot/action")
 async def api_copilot_action(body: CopilotActionRequest, user=Depends(get_current_user)):

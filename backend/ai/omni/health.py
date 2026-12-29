@@ -26,6 +26,15 @@ def _account_key(account_id: str, model: str) -> Tuple[str, ...]:
     return ("a", str(account_id), str(model))
 
 
+def model_gone(message: str) -> bool:
+    """The provider says this model cannot be used any more (retired, unknown, or closed to this key)."""
+    text = (message or "").lower()
+    if "model" not in text:
+        return False
+    return any(x in text for x in ("no longer available", "not found", "not_found", "does not exist", "decommissioned",
+                                   "deprecated and", "has been retired", "not supported for generatecontent"))
+
+
 def mark_ok(provider: str, model: str, latency_ms: int = 0, now: float | None = None) -> None:
     t = time.time() if now is None else now
     _OK[(str(provider), str(model))] = (t, int(latency_ms or 0))
