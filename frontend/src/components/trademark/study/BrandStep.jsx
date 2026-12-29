@@ -5,11 +5,12 @@ import { toast } from 'sonner';
 import { NAVY, styles } from '@/components/roc/pvt/ui';
 import { findClasses } from '@/lib/trademark-qc-api';
 import { CLASS_NAMES } from './classNames';
+import CloseButton from './CloseButton';
 
 export const MAX_NAMES = 5;
 const CHECKS = [['sound', 'Sounds alike'], ['spelling', 'Spelling variants'], ['joined', 'Joined, split and plural'], ['containing', 'Names containing the word']];
 
-export default function BrandStep({ isDark, names, setNames, who, setWho, classes, setClasses, checks, setChecks, alternatives, setAlternatives, busy, onSearch, tools }) {
+export default function BrandStep({ isDark, names, setNames, who, setWho, classes, setClasses, checks, setChecks, alternatives, setAlternatives, busy, onSearch, tools, onClose }) {
   const s = styles(isDark);
   const [ideas, setIdeas] = useState(null);
   const [asking, setAsking] = useState(false);
@@ -101,6 +102,7 @@ export default function BrandStep({ isDark, names, setNames, who, setWho, classe
         <button type="button" data-testid="study-run" className={`${s.primary} !h-9 !px-4`} style={{ background: NAVY }} disabled={!!busy} onClick={onSearch}>
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}Search and continue
         </button>
+        <CloseButton className={`${s.btn} !h-9`} disabled={!!busy} onClick={onClose} />
       </div>
 
       {tools}

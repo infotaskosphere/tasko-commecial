@@ -23,9 +23,17 @@ export default function useStudy() {
   const [brand, setBrand] = useState({ company_id: '', header: 'logo', letterhead: '', address: '', services: '' });
   const [pages, setPages] = useState(null);
   const edited = useRef({});                            // report pages changed by hand
+  const [downloaded, setDownloaded] = useState(null);   // the report last downloaded: which searches, and its pages
+
+  // done with this applicant: a clean first step. Theme, branding and the ways of searching are kept.
+  const reset = () => {
+    setClientId(''); setWho(blankWho()); setNames(['']); setClasses([]); setStudies([]); setChoices({});
+    setPages(null); setDownloaded(null); setStep('client');
+    edited.current = {};
+  };
 
   return {
-    clientId, setClientId, who, setWho, names, setNames, classes, setClasses, checks, setChecks, alternatives, setAlternatives,
+    downloaded, setDownloaded, reset, clientId, setClientId, who, setWho, names, setNames, classes, setClasses, checks, setChecks, alternatives, setAlternatives,
     studies, setStudies, choices, setChoices, step, setStep, busy, setBusy, theme, setTheme, brand, setBrand, pages, setPages, edited,
   };
 }

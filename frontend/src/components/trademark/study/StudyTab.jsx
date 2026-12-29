@@ -34,7 +34,8 @@ export default function StudyTab({ isDark, study, applicants, companies, users, 
   const s = styles(isDark);
   const [docket, setDocket] = useState(false);
   const { clientId, setClientId, who, setWho, names, setNames, classes, setClasses, checks, setChecks, alternatives, setAlternatives,
-    studies, setStudies, choices, setChoices, step, setStep, busy, setBusy, theme, setTheme, brand, setBrand, pages, setPages, edited } = study;
+    studies, setStudies, choices, setChoices, step, setStep, busy, setBusy, theme, setTheme, brand, setBrand, pages, setPages, edited,
+    downloaded, setDownloaded, reset } = study;
 
   const firm = companies.find((c) => String(c.id) === brand.company_id)?.name || '';
   const client = applicants.clients.find((c) => String(c.id) === clientId);
@@ -148,6 +149,23 @@ export default function StudyTab({ isDark, study, applicants, companies, users, 
     setBusy('');
   };
 
+  // the searches stay in History, so closing loses nothing
+  const close = () => {
+    reset();
+    onCloseSaved();
+    setDocket(false);
+  };
+
+  // Close beside Next: asks first when something filled in would be lost
+  const closeFromStep = () => {
+    const lost = studies.length ? Object.keys(choices).length > 0
+      : names.some((n) => n.trim()) || classes.length > 0 || !!who.goods.trim() || !!who.used_since || (!clientId && !!who.client_name.trim());
+    if (lost && !window.confirm(studies.length
+      ? 'Close this work? Your choices on the found marks will be cleared. The searches stay in History.'
+      : 'Close? What you have filled in here will be cleared.')) return;
+    close();
+  };
+
   const go = (id) => {
     onCloseSaved();
     setDocket(false);
@@ -175,38 +193,40 @@ export default function StudyTab({ isDark, study, applicants, companies, users, 
       onSync={applicants.reload} syncing={applicants.loading}
       addButton={<AddClient clients={applicants.clients} isDark={isDark} onAdded={(c) => { applicants.add(c); chooseClient(c); }} />}
       company={header} subline={subline}
-      figures={[['Searches', studies.length], ['Marks found', found], ['Saved reports', history.length], ['Last search', dateOf(history[0]?.created_at)]]}
+      figures={[['Searches', studies.length], ['Marks found', found], ['History', history.length], ['Last search', dateOf(history[0]?.created_at)]]}
       tabs={STEPS} tab={saved || docket ? '' : step} onTab={go}
-      right={<button type="button" className={s.btn} aria-expanded={docket} onClick={() => setDocket((v) => !v)}><ChevronDown className={`w-3.5 h-3.5 ${docket ? 'rotate-180' : ''}`} />Saved reports ({history.length})</button>}
+      right={<button type="button" className={s.btn} aria-expanded={docket} onClick={() => setDocket((v) => !v)}><ChevronDown className={`w-3.5 h-3.5 ${docket ? 'rotate-180' : ''}`} />History ({history.length})</button>}
       >
 
-      {docket ? historyPanel((item) => { if (item.has_study) reopen(item); else setDocket(false); }) : saved ? (
+      {docket ? historyPanel((item) => { if (item.has_study) reopen(item); else setDocket(false); }, () => setDocket(false)) : saved ? (
         <div className="space-y-3">
-          <button type="button" className={s.btn} onClick={onCloseSaved}><X className="w-3.5 h-3.5" />Close the saved report</button>
+          <button type="button" className={s.btn} onClick={onCloseSaved}><X className="w-3.5 h-3.5" />Close report</button>
           {saved}
         </div>
       ) : (
         <>
           {step === 'client' && (
-            <ClientStep isDark={isDark} who={who} setWho={setName} users={users} known={!!client}
-              onClientSaved={(c) => { applicants.add(c); setClientId(String(c.id)); }} onNext={() => setStep('brand')}
+            <ClientStep isDark={isDark} who={who} setWho={setName} users={users} known={!!client} busy={busy}
+              onClientSaved={(c) => { applicants.add(c); setClientId(String(c.id)); }} onNext={() => setStep('brand')} onClose={closeFromStep}
               brandingCard={<BrandingCard isDark={isDark} companies={companies} branding={branding} onBrandingChange={onBrandingChange}
                 brand={brand} setBrand={setBrand} theme={theme} setTheme={setTheme} />} />
           )}
           {step === 'brand' && (
             <BrandStep isDark={isDark} names={names} setNames={setNames} who={who} setWho={setWho} classes={classes} setClasses={setClasses}
-              checks={checks} setChecks={setChecks} alternatives={alternatives} setAlternatives={setAlternatives} busy={busy} onSearch={search} tools={tools} />
+              checks={checks} setChecks={setChecks} alternatives={alternatives} setAlternatives={setAlternatives} busy={busy} onSearch={search} onClose={closeFromStep} tools={tools} />
           )}
           {step === 'marks' && studies.length > 0 && (
             <MarksStep isDark={isDark} studies={studies} choices={choices} setChoices={setChoices} busy={busy}
-              onBack={() => setStep('brand')} onNext={() => writeReport()} />
+              onBack={() => setStep('brand')} onNext={() => writeReport()} onClose={closeFromStep} />
           )}
           {step === 'report' && !pages && <p role="status" className={`border px-3 py-6 text-center text-[13px] ${s.card} ${s.muted}`}>{busy || 'Open step 3 and press “Prepare the report”.'}</p>}
           {step === 'report' && pages && (
             <ReportStep isDark={isDark} studies={studies} pages={pages} who={who} brand={brand} branding={branding} firm={firm} edited={edited} busy={busy}
               theme={theme} onTheme={(id) => { setTheme(id); writeReport({ nextTheme: id }); }}
               alternatives={alternatives} onAlternatives={(on) => { setAlternatives(on); writeReport({ withAlternatives: on }); }}
-              onBack={() => setStep('marks')} onRefresh={writeAgain} onSave={keepPages} />
+              onBack={() => setStep('marks')} onRefresh={writeAgain} onSave={keepPages}
+              downloaded={downloaded?.key === keyOf(studies) ? downloaded.pages : null}
+              onDownloaded={(sent) => setDownloaded({ key: keyOf(studies), pages: sent })} onClose={close} />
           )}
         </>
       )}

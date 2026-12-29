@@ -4,12 +4,13 @@ import { ChevronRight, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { NAVY, styles } from '@/components/roc/pvt/ui';
+import CloseButton from './CloseButton';
 
 export const TWO_LINES = { height: 52, minHeight: 52 };
 export const CLIENT_TYPES = [['proprietor', 'Individual / Proprietor'], ['partnership', 'Partnership firm'], ['llp', 'LLP'],
   ['pvt_ltd', 'Private Limited'], ['public_ltd', 'Public Limited'], ['section_8', 'Section 8 Company'], ['huf', 'HUF'], ['trust', 'Trust / Society'], ['other', 'Other']];
 
-export default function ClientStep({ isDark, who, setWho, users, known, onClientSaved, brandingCard, onNext }) {
+export default function ClientStep({ isDark, who, setWho, users, known, onClientSaved, brandingCard, onNext, onClose, busy }) {
   const s = styles(isDark);
   const [saving, setSaving] = useState(false);
   const set = (key) => (e) => setWho((w) => ({ ...w, [key]: e.target.value }));
@@ -72,8 +73,9 @@ export default function ClientStep({ isDark, who, setWho, users, known, onClient
         </section>
         {brandingCard}
       </div>
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2">
         <button type="button" className={s.primary} style={{ background: NAVY }} onClick={onNext}>Next: Brand and classes<ChevronRight className="w-3.5 h-3.5" /></button>
+        <CloseButton className={s.btn} disabled={!!busy} onClick={onClose} />
       </div>
     </div>
   );

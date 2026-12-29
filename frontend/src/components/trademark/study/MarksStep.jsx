@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { ChevronDown, ChevronLeft, ExternalLink, FileText, Loader2 } from 'lucide-react';
 import { NAVY, styles } from '@/components/roc/pvt/ui';
 import { RISK_CLS, VERDICT } from './api';
+import CloseButton from './CloseButton';
 
 const COLS = [48, null, 130, 104, 96, 112, 36];
 const HEADS = ['Use', 'Mark and proprietor', 'Match and class', 'Status', 'Filed', 'Risk', ''];
@@ -21,7 +22,7 @@ const filed = (v) => {
   return v && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : v || '—';
 };
 
-export default function MarksStep({ isDark, studies, choices, setChoices, busy, onBack, onNext }) {
+export default function MarksStep({ isDark, studies, choices, setChoices, busy, onBack, onNext, onClose }) {
   const s = styles(isDark);
   const [at, setAt] = useState(0);
   const [only, setOnly] = useState('all');
@@ -144,6 +145,7 @@ export default function MarksStep({ isDark, studies, choices, setChoices, busy, 
         <button type="button" data-testid="study-make" className={`${s.primary} !h-9 !px-4`} style={{ background: NAVY }} disabled={!!busy} onClick={onNext}>
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Prepare the report
         </button>
+        <CloseButton className={`${s.btn} !h-9`} disabled={!!busy} onClick={onClose} />
       </div>
     </div>
   );

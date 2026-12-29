@@ -38,8 +38,7 @@ const shareLinkFor = (reportId) =>
 import {
   Shield, Search, ChevronDown, FileText, AlertTriangle, Clock, Download,
   Link2, Layers, Compass, BarChart3, Sparkles, RefreshCw, ArrowUpRight,
-  Check, Tag, Trash2, Paintbrush, Code,
-} from "lucide-react";
+  Check, Tag, Trash2, Paintbrush, Code, X } from "lucide-react";
 import ApiDeveloperPanel from "@/components/trademark/ApiDeveloperPanel.jsx";
 
 // ─── Design tokens (mirrors Dashboard COLORS exactly) ─────────────────────────
@@ -682,7 +681,8 @@ function MatchesTable({ rows, T }) {
 }
 
 // ─── History rail — with Re-brand PDF button + individual delete ───────────────
-function HistoryRail({ items, onSelect, activeId, branding, onDelete, onClearAll, T }) {
+function HistoryRail({ items, onSelect, activeId, branding, onDelete, onClearAll, onClose, T }) {
+  const [downloaded, setDownloaded] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   const [clearing, setClearing] = useState(false);
   const [downloadingId, setDownloadingId] = useState(null);
@@ -740,6 +740,7 @@ function HistoryRail({ items, onSelect, activeId, branding, onDelete, onClearAll
       a.download = `trademark_report_${id.slice(0, 8)}.pdf`;
       a.click();
       URL.revokeObjectURL(url);
+      setDownloaded(true);
     } catch {
       alert("PDF download failed. Please try again.");
     } finally {
@@ -754,18 +755,23 @@ function HistoryRail({ items, onSelect, activeId, branding, onDelete, onClearAll
           <Clock size={14} style={{ color: COLORS.mediumBlue }} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.1em", color: T.dimmer, fontWeight: 700 }}>Docket</div>
-          <div style={{ fontSize: 13, fontWeight: 600, color: T.text }}>Recent Reports</div>
+          <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.1em", color: T.dimmer, fontWeight: 700 }}>Reports</div>
+          <div style={{ fontSize: 13, fontWeight: 600, color: T.text }}>History</div>
         </div>
+        {downloaded && onClose && (
+          <Btn T={T} variant="ghost" style={{ padding: "4px 10px", fontSize: 11, borderColor: "#15803d", color: "#15803d" }} title="Close History and go back to your work" onClick={onClose}>
+            <X size={11} /> Close
+          </Btn>
+        )}
         {onClearAll && items?.length > 0 && (
           <button
             onClick={async () => {
-              if (!window.confirm(`Clear all ${items.length} report${items.length !== 1 ? "s" : ""} from docket?`)) return;
+              if (!window.confirm(`Clear all ${items.length} report${items.length !== 1 ? "s" : ""} from History?`)) return;
               setClearing(true);
               try { await onClearAll(); } finally { setClearing(false); }
             }}
             disabled={clearing}
-            title="Clear all reports from docket"
+            title="Clear all reports from History"
             style={{
               background: "transparent", border: `1px solid ${T.border}`, borderRadius: 7,
               cursor: clearing ? "not-allowed" : "pointer", padding: "4px 10px",
@@ -807,7 +813,7 @@ function HistoryRail({ items, onSelect, activeId, branding, onDelete, onClearAll
                 <button
                   onClick={(e) => handleDelete(e, it.id)}
                   disabled={isDeleting}
-                  title="Remove from docket"
+                  title="Remove from History"
                   style={{
                     position: "absolute", top: 10, right: 10,
                     background: "transparent", border: "none",
@@ -1377,7 +1383,7 @@ export default function TrademarkSphere() {
       await deleteReport(reportId);
       if (activeId === reportId) { setReport(null); setActiveId(null); }
       await refreshHistory();
-      toast.success("Report removed from docket");
+      toast.success("Report removed from History");
     } catch (e) {
       toast.error("Failed to delete report");
     }
@@ -1392,7 +1398,7 @@ export default function TrademarkSphere() {
     setReport(null); setActiveId(null);
     await refreshHistory();
     if (failed > 0) toast.error(`${failed} report(s) could not be removed`);
-    else toast.success(`Cleared ${ids.length} report${ids.length !== 1 ? "s" : ""} from docket`);
+    else toast.success(`Cleared ${ids.length} report${ids.length !== 1 ? "s" : ""} from History`);
   };
 
   const handleHistorySelect = async (item) => {
@@ -1456,8 +1462,8 @@ export default function TrademarkSphere() {
             isDark={isDark} study={study} applicants={applicants} companies={companies} users={trademarkUsers}
             branding={branding} onBrandingChange={handleBrandingChange} history={history} onSearched={refreshHistory}
             onCloseSaved={closeSaved}
-            historyPanel={(onOpen) => (
-              <HistoryRail T={T} items={history} activeId={activeId} branding={branding} onDelete={handleDeleteReport} onClearAll={handleClearAll}
+            historyPanel={(onOpen, onClose) => (
+              <HistoryRail T={T} items={history} activeId={activeId} branding={branding} onDelete={handleDeleteReport} onClearAll={handleClearAll} onClose={onClose}
                 onSelect={(item) => { onOpen(item); if (!item.has_study) handleHistorySelect(item); }} />
             )}
             tools={<>

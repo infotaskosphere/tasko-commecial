@@ -7,6 +7,7 @@ import { PAGE_SETUP } from '@/lib/pageFiles';
 import { NAVY, styles } from '@/components/roc/pvt/ui';
 import { downloadReport, reason, THEMES, themeOf } from './api';
 import { watermarkOf } from './BrandingCard';
+import CloseButton from './CloseButton';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const SETUP = { ...PAGE_SETUP, margins: 'moderate', base_size: 10 };
@@ -40,7 +41,8 @@ function forPrint(pages, top, brand, theme, client) {
   return pages.map((html) => `${top ? `<div data-running-head="1">${top}<hr style="border:0"></div>` : ''}${html}${foot}`);
 }
 
-export default function ReportStep({ isDark, studies, pages, theme, onTheme, alternatives, onAlternatives, brand, branding, firm, who, edited, busy, onBack, onRefresh, onSave }) {
+export default function ReportStep({ isDark, studies, pages, theme, onTheme, alternatives, onAlternatives, brand, branding, firm, who, edited, busy, onBack, onRefresh, onSave,
+  downloaded, onDownloaded, onClose }) {
   const s = styles(isDark);
   const editor = useRef(null);
   const [options, setOptions] = useState(SETUP);
@@ -61,8 +63,9 @@ export default function ReportStep({ isDark, studies, pages, theme, onTheme, alt
   const download = async (format) => {
     setMaking(format);
     try {
+      const sent = written();
       await downloadReport(format, {
-        pages: written(),
+        pages: sent,
         theme, paper: options.paper === 'Letter' ? 'Letter' : 'A4', file_name: fileName(studies),
         brand: {
           header: brand.header, firm: firm || '', address: brand.address, services: brand.services, client: who.client_name,
@@ -70,6 +73,7 @@ export default function ReportStep({ isDark, studies, pages, theme, onTheme, alt
           watermark: watermarkOf(branding),
         },
       });
+      onDownloaded(JSON.stringify(sent));
     } catch (e) {
       toast.error(await reason(e, `The ${format === 'pdf' ? 'PDF' : 'Word file'} could not be made.`));
     } finally { setMaking(''); }
@@ -80,6 +84,11 @@ export default function ReportStep({ isDark, studies, pages, theme, onTheme, alt
   const save = () => {
     onSave(Object.fromEntries((editor.current?.getPages() || []).map((p) => [p.key, withoutTop(p.html)])
       .filter(([key]) => editor.current.isEdited(key))));
+  };
+
+  const close = () => {
+    if (JSON.stringify(written()) !== downloaded && !window.confirm('The report has changed since you downloaded it. Close without downloading it again?')) return;
+    onClose();
   };
 
   return (
@@ -125,6 +134,7 @@ export default function ReportStep({ isDark, studies, pages, theme, onTheme, alt
           <button type="button" data-testid="study-word" className={s.primary} style={{ background: NAVY }} disabled={!!making || !!busy} onClick={() => download('docx')}>
             {making === 'docx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}Word
           </button>
+          {downloaded && <CloseButton className={s.btn} disabled={!!making || !!busy} onClick={close} />}
         </>} />
       </div>
     </div>
