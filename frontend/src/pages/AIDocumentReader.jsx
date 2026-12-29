@@ -4,8 +4,10 @@ import { toast } from "sonner";
 import api from "@/lib/api";
 import {
   listProviders, listAccounts, getModels, getRoutingConfig, getExecutionHistory, executeTask, streamOmni,
-  getStats, listConversations, createConversation, getConversation, deleteConversation, checkAccounts,
+  getStats, listConversations, createConversation, getConversation, deleteConversation, checkAccounts, readFiles,
+  connectAccount, deleteAccount,
 } from "@/lib/aiweaveApi";
+import { addToContext } from "@/lib/aiweaveContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { pname } from "@/components/aiweave/shared";
 import {
@@ -77,6 +79,25 @@ export default function AIDocumentReader() {
       setTesting(false);
     }
   };
+  const reloadAccounts = async () => {
+    const [p, a, m] = await Promise.all([listProviders(), listAccounts(), getModels()]);
+    setProviders(p || []); setAccounts(a || []); setModels(m || []);
+    setProvider("auto"); setSelectedModel("auto");   // the picked one may no longer be in use
+  };
+  const addKey = async (payload) => {
+    try {
+      const row = await connectAccount(payload);
+      await reloadAccounts();
+      if (row.check && !row.check.ok) toast.warning(`The key was saved but did not answer: ${row.check.reason}`);
+      else toast.success("Your office's key is added and working.");
+      return true;
+    } catch (e) {
+      const detail = e?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "The key could not be added. Please try again.");
+      return false;
+    }
+  };
+  const removeKey = async (id) => { await deleteAccount(id); await reloadAccounts(); toast.success("Key removed."); };
   const [models, setModels] = useState([]);
   const [routing, setRouting] = useState(null);
   const [executions, setExecutions] = useState([]);
@@ -206,20 +227,18 @@ export default function AIDocumentReader() {
     setStatus(`Reading ${attached.length} document${attached.length === 1 ? "" : "s"}…`);
     const form = new FormData();
     attached.forEach((f) => form.append("files", f));
-    const response = await api.post("/ai/workspace/analyze-documents", form, { headers: { "Content-Type": "multipart/form-data" }, timeout: 600000 });
-    const data = response?.data || {};
-    const results = Array.isArray(data.results) ? data.results : [];
-    const errors = Array.isArray(data.errors) ? data.errors : [];
-    if (!results.length) {
-      const detail = errors.map((x) => (x?.filename ? `${x.filename}: ${x.error || "could not be processed"}` : x?.error)).filter(Boolean).join(" | ");
-      throw new Error(detail || "The uploaded documents could not be read.");
-    }
-    if (errors.length) toast.warning(`${errors.length} document${errors.length === 1 ? "" : "s"} could not be processed.`);
-    const text = results
-      .map((x) => `DOCUMENT: ${x?.filename || "Uploaded document"}\nDOCUMENT TYPE: ${x?.document_type || "Unknown"}\nEXTRACTED ANALYSIS:\n${String(x?.analysis || "").trim().slice(0, 14000)}`)
-      .join("\n\n--- DOCUMENT BOUNDARY ---\n\n");
-    // later questions in this chat keep the same evidence
-    docContext.current = [docContext.current, text].filter(Boolean).join("\n\n--- DOCUMENT BOUNDARY ---\n\n").slice(-60000);
+    const data = await readFiles(form);
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const errors = Array.isArray(data?.errors) ? data.errors : [];
+    const problems = errors.map((x) => `${x.filename}: ${x.error}`).join(" | ");
+    if (!results.length) throw new Error(problems || "The attached files could not be read.");
+    if (problems) toast.warning(problems);
+    // the words of the files stay with this chat, so later questions are answered from them too
+    const { text, cut } = addToContext(docContext.current, results);
+    docContext.current = text;
+    const notes = results.flatMap((x) => (x.notes || []).map((n) => `${x.filename}: ${n}`));
+    if (cut) notes.push("These files are longer than one chat can hold, so the end of some was left out. Start a new chat for each long document.");
+    notes.forEach((n) => toast.warning(n, { duration: 10000 }));
   };
 
   /** Runs one turn. `base` is the conversation up to and including the user's message. */
@@ -503,7 +522,7 @@ export default function AIDocumentReader() {
         visibleModels={visibleModels} visibleExec={visibleExec}
         docFiles={docFiles} setDocFiles={setDocFiles} docQuestion={docQuestion} setDocQuestion={setDocQuestion}
         docAnswer={docAnswer} docBusy={docBusy} docRef={docRef} analyzeDocs={analyzeDocs} askDocs={askDocs}
-        canTest={canTest} testing={testing} onTest={testAccounts}
+        canTest={canTest} testing={testing} onTest={testAccounts} onAdd={addKey} onRemove={removeKey}
       />
     </div>
   );

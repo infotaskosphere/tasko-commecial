@@ -263,7 +263,7 @@ async def ask_model(text: str, names: List[str], user: Any) -> Optional[Tuple[st
         await aw.ensure_env_accounts(user)
         s = aw.scope(user)
         cfg = {**await aw.routing(user), "maxTotalAttempts": 3, "timeoutMs": 12000}
-        accounts = await aw.db.aiweave_provider_accounts.find(aw.account_query(user), {"_id": 0}).to_list(500)
+        accounts = aw.in_use(await aw.db.aiweave_provider_accounts.find(aw.account_query(user), {"_id": 0}).to_list(500))
         discovered = await aw.db.aiweave_provider_models.find(s, {"_id": 0}).to_list(1000)
         if not accounts:
             return None

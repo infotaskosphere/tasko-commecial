@@ -13,6 +13,20 @@ export const testAccount = async (accountId) => (await api.post(`/aiweave/accoun
 export const toggleAccount = async (accountId) => (await api.post(`/aiweave/accounts/${encodeURIComponent(accountId)}/toggle`)).data;
 export const updateAccount = async (accountId, updates) => (await api.patch(`/aiweave/accounts/${encodeURIComponent(accountId)}`, updates)).data;
 export const deleteAccount = async (accountId) => (await api.delete(`/aiweave/accounts/${encodeURIComponent(accountId)}`)).data;
+export const readFiles = async (form) => (await api.post("/aiweave/read", form, { headers: { "Content-Type": "multipart/form-data" }, timeout: 600000 })).data;
+/** An answer as a Word file; the browser (or the OneNexa software) saves it like any download. */
+export async function downloadWord(text) {
+  const response = await api.post("/aiweave/word", { text }, { responseType: "blob", timeout: 60000 });
+  const named = /filename\*=UTF-8''([^;]+)/.exec(response.headers?.["content-disposition"] || "");
+  const url = window.URL.createObjectURL(response.data);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = named ? decodeURIComponent(named[1]) : "AIWeave draft.docx";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
 export const getModels = async () => (await api.get("/aiweave/models")).data;
 export const getRoutingConfig = async () => (await api.get("/aiweave/routing-config")).data;
 export const updateRoutingConfig = async (payload) => (await api.put("/aiweave/routing-config", payload)).data;

@@ -295,7 +295,7 @@ async def analyze_document(
                 "Summarise it clearly: key columns, totals, patterns, and insights.\n\n"
                 f"{text_content[:40000]}"
             )
-            analysis, _provider_used = await _generate_text_with_fallback(prompt)
+            analysis, _provider_used = await _generate_text_with_fallback(prompt, current_user)
             return {"filename": filename, "analysis": analysis, "provider": _provider_used.get("provider"), "model": _provider_used.get("model")}
 
         # ── CSV → Gemini ──────────────────────────────────────────────────────────
@@ -311,7 +311,7 @@ async def analyze_document(
                 "Summarise it: key columns, totals, patterns, and insights.\n\n"
                 f"{text_content[:40000]}"
             )
-            analysis, _provider_used = await _generate_text_with_fallback(prompt)
+            analysis, _provider_used = await _generate_text_with_fallback(prompt, current_user)
             return {"filename": filename, "analysis": analysis, "provider": _provider_used.get("provider"), "model": _provider_used.get("model")}
 
         # ── PDF → Gemini (text PDF) or Groq (scanned PDF) ────────────────────────
@@ -339,7 +339,7 @@ async def analyze_document(
                     "4. Any important observations or anomalies\n\n"
                     f"{text_content[:40000]}"
                 )
-                analysis, _provider_used = await _generate_text_with_fallback(prompt)
+                analysis, _provider_used = await _generate_text_with_fallback(prompt, current_user)
                 return {"filename": filename, "analysis": analysis, "provider": _provider_used.get("provider"), "model": _provider_used.get("model")}
             else:
                 # Scanned PDF (no text layer) → render pages as images → Vision.

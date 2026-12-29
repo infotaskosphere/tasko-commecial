@@ -1,6 +1,7 @@
 import React, { memo, useState } from "react";
 import { AlertTriangle, ChevronRight, FileText, RefreshCw } from "lucide-react";
 import Markdown, { CopyButton } from "./Markdown";
+import WordButton from "./WordButton";
 import RouteStrip from "./RouteStrip";
 import WeaveMark from "./WeaveMark";
 
@@ -87,6 +88,7 @@ function AssistantMessage({ m, isLast, busy, selected, onSelect, onRegenerate })
         {!streaming && (
           <div className="-ml-2 mt-2 flex flex-wrap items-center gap-0.5 text-xs aw-muted">
             {m.content && <CopyButton text={m.content} className="hover:bg-[var(--aw-hover)]" />}
+            {m.content && m.status !== "error" && <WordButton text={m.content} />}
             {isLast && !busy && (
               <button type="button" onClick={onRegenerate} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--aw-hover)]">
                 <RefreshCw size={13} />{m.status === "error" ? "Try again" : "Regenerate"}

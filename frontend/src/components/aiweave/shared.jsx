@@ -13,4 +13,6 @@ export function Bubble({ children, tone = "" }) {
 }
 
 export const ACCEPTED = ".pdf,.xlsx,.xls,.xlsm,.csv,.jpg,.jpeg,.png,.webp,.gif";
+/** A file attached in the chat may also be Word or plain text. */
+export const CHAT_ACCEPTED = `${ACCEPTED},.docx,.txt`;
 export const MAX_DOCS = 25;

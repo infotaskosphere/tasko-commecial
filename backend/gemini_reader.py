@@ -23,14 +23,14 @@ def vision_model() -> str:
     return (os.environ.get("GEMINI_VISION_MODEL") or MODEL).strip()
 
 
-async def read_images(images, prompt: str, max_tokens: int = 16384, timeout: int = 120) -> str:
+async def read_images(images, prompt: str, max_tokens: int = 16384, timeout: int = 120, key: str = "") -> str:
     """Gemini's answer to the prompt about these pictures, given as (base64, mime type) pairs in page order.
 
     The key travels in a header, never in the address, so it cannot reach the request log.
     """
     import httpx
 
-    key = gemini_key()
+    key = key or gemini_key()
     if not key:
         raise HTTPException(status_code=500, detail="Gemini API key is not configured on the server.")
     parts = [{"text": prompt}]

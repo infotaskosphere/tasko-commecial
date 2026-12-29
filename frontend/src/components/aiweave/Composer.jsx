@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowUp, FileText, Paperclip, Square, X } from "lucide-react";
-import { ACCEPTED } from "./shared";
+import { CHAT_ACCEPTED } from "./shared";
 
 const MODES = [
   ["chat", "Chat"],
@@ -78,7 +78,7 @@ export default function Composer({ value, onChange, onSend, onStop, running, fil
       />
       <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-1">
         <div className="flex min-w-0 items-center gap-1.5">
-          <input ref={fileRef} type="file" multiple accept={ACCEPTED} className="hidden" onChange={(e) => { onFiles(e.target.files); e.target.value = ""; }} />
+          <input ref={fileRef} type="file" multiple accept={CHAT_ACCEPTED} className="hidden" onChange={(e) => { onFiles(e.target.files); e.target.value = ""; }} />
           <button
             type="button"
             onClick={() => fileRef.current?.click()}

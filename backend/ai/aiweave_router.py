@@ -251,8 +251,26 @@ def safe(a):
             "modelDiscoveryStatus":a.get("model_discovery_status"),
             "modelDiscoveryMessage":a.get("model_discovery_message"),
             "dailyUsageTokens":d,"dailyRequests":dr,"monthlyUsageTokens":m,"monthlyRequests":mr,
-            "quotaAvailable":quota_available(a),
+            "quotaAvailable":quota_available(a),"ownKey":a.get("source")=="OFFICE",
             "check":a.get("check"),"retiredModels":a.get("retired_models") or []}
+# An office may add its own keys. Once it has one switched on, its work goes only through its own keys: the shared
+# keys (often free ones, whose provider may use what is sent) are then never given that office's documents.
+OFFICE_PROVIDERS=("gemini","groq","openrouter","openai","claude","mistral","deepseek")
+MAX_OFFICE_KEYS=12
+def in_use(rows):
+    own=[a for a in rows if a.get("source")=="OFFICE" and a.get("enabled",True)]
+    return own or rows
+async def has_own_key(user):
+    rows=await db.aiweave_provider_accounts.find(account_query(user),{"_id":0}).to_list(500)
+    return any(a.get("source")=="OFFICE" and a.get("enabled",True) for a in rows)
+async def picture_key(user):
+    """(may a picture be shown to Gemini, with which key). "" is the server's own key."""
+    rows=await db.aiweave_provider_accounts.find(account_query(user),{"_id":0}).to_list(500)
+    used=in_use(rows)
+    if not any(a.get("source")=="OFFICE" for a in used):return True,""
+    for a in used:
+        if a.get("provider")=="gemini" and a.get("status")!="AUTH_REQUIRED":return True,dec(a.get("credential_encrypted",""))
+    return False,""
 def account_query(user):
     s=scope(user);uid=str(getattr(user,"id","") or "")
     return {**s,"$or":[{"allowed_users":{"$in":["*",uid]}},{"allowed_companies":{"$in":["*",s["company_id"] or ""]}}]}
@@ -502,7 +520,7 @@ async def touch(a,ok,kind=None,latency=None,inp=0,out=0,error=None,model=None):
         patch["retired_models"]=sorted({*(a.get("retired_models") or []),model})[:60]
         a["retired_models"]=patch["retired_models"]
     await db.aiweave_provider_accounts.update_one({"id":a["id"]},{"$set":patch})
-CHECK_REASONS={"AUTH_REQUIRED":"The key was rejected. It needs replacing in the server settings.",
+CHECK_REASONS={"AUTH_REQUIRED":"The key was rejected and needs replacing.",
     "QUOTA_EXHAUSTED":"Its quota is used up for now.","TOKEN_EXHAUSTED":"Its token allowance is used up for now.",
     "RATE_LIMITED":"Busy: it is limiting requests. Test again in a minute.","TIMEOUT":"No answer within 20 seconds.",
     "NETWORK_ERROR":"It could not be reached.","PROVIDER_UNAVAILABLE":"The provider is having trouble.",
@@ -560,10 +578,7 @@ async def execute_adapter(a,model,prompt,timeout):
     raise PError("NON_RETRYABLE_ACCOUNT_FAILURE","No provider adapter is configured for this provider.")
 
 class Connect(BaseModel):
-    providerId:str;name:str=Field(min_length=1,max_length=120);identity:str=Field(min_length=1,max_length=240)
-    credentialSecret:str=Field(default="",max_length=20000);priority:int=Field(default=1,ge=1,le=1000);weight:int=Field(default=100,ge=1,le=100)
-    dailyLimit:int=Field(default=0,ge=0);monthlyLimit:int=Field(default=0,ge=0);baseUrl:Optional[str]=Field(default=None,max_length=500)
-    capabilities:List[str]=Field(default_factory=list);costTier:str=Field(default="UNKNOWN")
+    providerId:str=Field(max_length=40);name:str=Field(default="",max_length=120);credentialSecret:str=Field(default="",max_length=600)
 class AccountUpdate(BaseModel):
     priority:Optional[int]=Field(default=None,ge=1,le=1000);weight:Optional[int]=Field(default=None,ge=1,le=100)
     enabled:Optional[bool]=None;allowedTaskTypes:Optional[List[str]]=None;allowedUsers:Optional[List[str]]=None
@@ -674,7 +689,7 @@ async def add_conversation_message(conversation_id:str,payload:ConversationMessa
 @router.get("/providers")
 async def list_providers(user=Depends(get_current_user)):
     await ensure_env_accounts(user)
-    s=scope(user);rows=await db.aiweave_provider_accounts.find(s,{"_id":0}).to_list(500);out=[]
+    s=scope(user);rows=in_use(await db.aiweave_provider_accounts.find(s,{"_id":0}).to_list(500));out=[]
     for p in PROVIDERS:
         a=[x for x in rows if x.get("provider")==p["id"]]
         out.append({**p,"accountCount":len(a),"connectedCount":sum(x.get("status")=="CONNECTED" and x.get("enabled",True) for x in a),
@@ -689,31 +704,33 @@ async def list_accounts(user=Depends(get_current_user)):
 
 @router.post("/accounts/connect")
 async def connect(payload:Connect,user=Depends(require_admin)):
-    raise HTTPException(403,"AI provider credentials are server-managed. Configure them in the backend environment, not in the customer application.")
+    """Save an office's own key: tried with the provider first, stored encrypted, never sent back."""
     p=PROVIDER_MAP.get(payload.providerId)
-    if not p:raise HTTPException(400,"Unsupported AI provider.")
-    if not p.get("adapter"):raise HTTPException(400,f"{p['name']} requires a dedicated provider integration; it is not simulated.")
-    if not payload.credentialSecret and not p.get("is_local"):raise HTTPException(400,"Provider API credential is required.")
-    cost_tier=str(payload.costTier or "UNKNOWN").upper()
-    if cost_tier not in COST_TIERS:raise HTTPException(400,"costTier must be one of FREE, PAID, UNKNOWN.")
-    s=scope(user);caps=[x for x in payload.capabilities if x in CAPABILITIES] or list(CAPABILITIES-{"image_generation","agent_execution"})
-    row={"id":f"acc-{p['id']}-{uuid.uuid4().hex[:12]}",**s,"provider":p["id"],"name":payload.name.strip(),"masked_identity":mask(payload.identity),
-         "credential_encrypted":enc(payload.credentialSecret),"status":"PENDING","health":"UNKNOWN","capabilities":caps,"priority":payload.priority,"weight":payload.weight,
+    if not p or p["id"] not in OFFICE_PROVIDERS:raise HTTPException(400,"A key cannot be added for this provider.")
+    key=payload.credentialSecret.strip()
+    if len(key)<12 or any(c.isspace() or not c.isprintable() or ord(c)>126 for c in key):
+        raise HTTPException(400,"That does not look like a key. Copy the whole key from the provider's page.")
+    s=scope(user);mine={**s,"source":"OFFICE"}
+    fingerprint=hashlib.sha256((p["id"]+"|"+key).encode()).hexdigest()
+    if await db.aiweave_provider_accounts.count_documents(mine)>=MAX_OFFICE_KEYS:
+        raise HTTPException(400,f"An office can keep {MAX_OFFICE_KEYS} keys. Remove one first.")
+    if await db.aiweave_provider_accounts.find_one({**mine,"credential_fingerprint":fingerprint}):
+        raise HTTPException(400,"This key is already added.")
+    row={"id":f"own-{p['id']}-{uuid.uuid4().hex[:12]}",**mine,"provider":p["id"],"name":payload.name.strip() or f"Our {p['name']} key",
+         "masked_identity":"Key ending "+key[-4:],"credential_encrypted":enc(key),"credential_fingerprint":fingerprint,
+         "status":"CONNECTED","health":"HEALTHY","capabilities":list(CAPABILITIES-{"image_generation","agent_execution"}),"priority":1,"weight":100,
          "enabled":True,"allowed_task_types":["*"],"allowed_users":["*"],"allowed_companies":[s["company_id"]] if s["company_id"] else [],
-         "cost_tier":cost_tier,"daily_limit":payload.dailyLimit,"monthly_limit":payload.monthlyLimit,"current_usage_tokens":0,"total_requests":0,"last_used":None,
+         "cost_tier":TYPICAL_FREE_TIER_HINT.get(p["id"],"UNKNOWN"),"daily_limit":0,"monthly_limit":0,"current_usage_tokens":0,"total_requests":0,"last_used":None,
          "daily_usage_tokens":0,"daily_requests":0,"daily_reset_at":today(),"monthly_usage_tokens":0,"monthly_requests":0,"monthly_reset_at":this_month(),"cooldown_until":None,
-         "last_checked":None,"last_error":None,"quota":{},"usage":{},"base_url":payload.baseUrl if p["id"]=="ollama" else None,"created_at":now(),"updated_at":now()}
-    try:
-        result=await test_provider(row,payload.credentialSecret)
-        row.update(status="CONNECTED",health="HEALTHY",last_checked=now(),last_error=None)
-        found=await discover(row,payload.credentialSecret)
-        if found:
-            await db.aiweave_provider_models.delete_many({**s,"provider":p["id"]})
-            await db.aiweave_provider_models.insert_many([{**m,**s} for m in found[:500]])
+         "last_checked":None,"last_error":None,"quota":{},"usage":{},"base_url":None,"created_at":now(),"updated_at":now()}
+    try:await test_provider(row,key)
     except PError as e:
-        status,health,until=account_state(False,e.kind)
-        row.update(status=status,health=health,cooldown_until=until,last_checked=now(),last_error=redact(e.msg)[:500])
-    await db.aiweave_provider_accounts.insert_one(row);return safe(row)
+        if e.kind in {"AUTH_REQUIRED","NON_RETRYABLE_ACCOUNT_FAILURE"}:raise HTTPException(400,f"{p['name']} did not accept this key.")
+    except httpx.HTTPError:raise HTTPException(502,f"{p['name']} could not be reached, so the key was not checked. Try again.")
+    await db.aiweave_provider_accounts.insert_one(dict(row))
+    try:row=await check_account(user,row)
+    except Exception:logger.exception("AIWeave could not test a new office key provider=%s",p["id"])
+    return safe(row)
 
 _LAST_CHECK:Dict[str,float]={}
 @router.post("/accounts/check")
@@ -766,7 +783,9 @@ async def update(aid:str,payload:AccountUpdate,user=Depends(require_admin)):
 
 @router.delete("/accounts/{aid}")
 async def remove(aid:str,user=Depends(require_admin)):
-    row=await get_account(aid,user);await db.aiweave_provider_accounts.delete_one({"id":aid})
+    row=await get_account(aid,user)
+    if row.get("source")=="ENV":raise HTTPException(400,"This is a shared key set on the server. It can be switched off but not removed.")
+    await db.aiweave_provider_accounts.delete_one({"id":aid})
     remaining=await db.aiweave_provider_accounts.count_documents({**scope(user),"provider":row["provider"]})
     if not remaining:await db.aiweave_provider_models.delete_many({**scope(user),"provider":row["provider"]})
     return {"success":True,"accountId":aid}
@@ -807,7 +826,7 @@ async def _execute_impl(payload:Execute,user):
     await ensure_env_accounts(user)
     if payload.requiredCapability not in CAPABILITIES: raise HTTPException(400,"Unsupported capability.")
     s=scope(user);cfg=await routing(user)
-    accounts=await db.aiweave_provider_accounts.find(account_query(user),{"_id":0}).to_list(500)
+    accounts=in_use(await db.aiweave_provider_accounts.find(account_query(user),{"_id":0}).to_list(500))
     discovered=await db.aiweave_provider_models.find(s,{"_id":0}).to_list(1000)
     ordered_providers=provider_order(cfg,payload.preferredProvider,accounts);maxa=max(1,int(cfg.get("maxAccountAttempts",3)));maxp=min(len(ordered_providers),max(1,int(cfg.get("maxProviderAttempts",len(ordered_providers)))));maxt=min(15,max(1,int(cfg.get("maxTotalAttempts",12))));timeout=float(cfg.get("timeoutMs",60000))/1000
     cost_policy=str(cfg.get("costPolicy","FREE_FIRST"))
@@ -1037,7 +1056,9 @@ async def omni_route(payload: OmniRequest, user=Depends(get_current_user)):
     try:
         await ensure_env_accounts(user)
         cfg = await routing(user)
-        accounts = await db.aiweave_provider_accounts.find(account_query(user), {"_id": 0}).to_list(500)
+        accounts = in_use(await db.aiweave_provider_accounts.find(account_query(user), {"_id": 0}).to_list(500))
+        if accounts and all(a.get("source") == "OFFICE" and a.get("status") == "AUTH_REQUIRED" for a in accounts):
+            raise HTTPException(503, "Your office's own AI key was rejected by its provider. Replace it under Accounts.")
         discovered = await db.aiweave_provider_models.find(s, {"_id": 0}).to_list(1000)
     except BaseException:
         USAGE_LIMITER.release(key)

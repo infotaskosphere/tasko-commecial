@@ -88,11 +88,12 @@ def word_boxes(raw: bytes, number: int) -> List[Dict[str, Any]]:
             for x0, top, x1, bottom, text in _BOX.findall(page)]
 
 
-def with_scans(raw: bytes, pages: Sequence[str], password: Optional[str] = None) -> List[str]:
+def with_scans(raw: bytes, pages: Sequence[str], password: Optional[str] = None,
+               most: int = SCAN_PAGES) -> List[str]:
     """`pages`, with those that are only a picture read by OCR. For the readers that would otherwise refuse a scan;
     what goes wrong here leaves the pages as they were. Slow: call it off the event loop."""
     out = list(pages)
-    blank = [i for i, text in enumerate(out) if len((text or "").strip()) < A_PICTURE][:SCAN_PAGES]
+    blank = [i for i, text in enumerate(out) if len((text or "").strip()) < A_PICTURE][:most]
     if not blank or not shutil.which("tesseract") or not shutil.which("pdftoppm"):
         return out
     try:

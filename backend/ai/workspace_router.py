@@ -80,7 +80,7 @@ async def _text_ai(prompt: str) -> str:
             import google.generativeai as genai
             genai.configure(api_key=gemini_key)
             model = genai.GenerativeModel(
-                (os.environ.get("GEMINI_TEXT_MODEL") or "gemini-2.5-flash").strip()
+                (os.environ.get("GEMINI_TEXT_MODEL") or "gemini-flash-latest").strip()
             )
             response = await model.generate_content_async(prompt)
             return str(getattr(response, "text", "") or "").strip()
@@ -206,7 +206,13 @@ class WorkspaceQuery(BaseModel):
 async def _document_reader_switch(current_user=Depends(get_current_user)):
     # Runtime import: ai_document_reader registers this router.
     from backend.ai_document_reader import require_document_reader
-    return await require_document_reader(current_user)
+    from backend.ai.aiweave_router import has_own_key
+    allowed = await require_document_reader(current_user)
+    # this older page reads with the shared keys, which an office with its own key has chosen not to use
+    if await has_own_key(current_user):
+        raise HTTPException(400, "Your office uses its own AI keys, and this Documents page uses the shared ones. "
+                                 "Attach the file in the chat instead.")
+    return allowed
 
 
 @router.post("/analyze-documents", dependencies=[Depends(_document_reader_switch)])
