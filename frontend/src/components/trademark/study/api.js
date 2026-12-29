@@ -11,6 +11,9 @@ export const openSaved = (id) => api.get(`${BASE}/saved/${encodeURIComponent(id)
 export const getBranding = (companyId) => api.get(`${BASE}/branding`, { params: { company_id: companyId || '' }, _silent: true }).then(data);
 export const saveBranding = (body) => api.put(`${BASE}/branding`, body).then(data);
 
+/** Search times are kept in UTC without saying so; unmarked, the browser would read them as this computer's time. */
+export const asUtc = (t) => (typeof t === 'string' && /T\d/.test(t) && !/(Z|[+-]\d{2}:?\d{2})$/.test(t) ? `${t}Z` : t);
+
 export async function downloadReport(format, body) {
   const res = await api.post(`${BASE}/file`, body, { params: { format }, responseType: 'blob', timeout: 150000 });
   downloadBlob(res.data, filenameFromDisposition(res.headers?.['content-disposition'], `${body.file_name}.${format}`));

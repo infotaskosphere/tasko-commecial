@@ -7,7 +7,7 @@ import AddClient from '@/components/lexdraft/AddClient';
 import EntityFrame from '@/components/roc/EntityFrame';
 import { styles } from '@/components/roc/pvt/ui';
 import { joinAddress } from '../applicants';
-import { makePages, openSaved, reason, searchName } from './api';
+import { asUtc, makePages, openSaved, reason, searchName } from './api';
 import BrandingCard from './BrandingCard';
 import BrandStep, { MAX_NAMES } from './BrandStep';
 import ClientStep, { CLIENT_TYPES } from './ClientStep';
@@ -20,7 +20,7 @@ const STEPS = [{ id: 'client', label: step(1, 'Client details', 'Client') }, { i
   { id: 'marks', label: step(3, 'Check found marks', 'Marks') }, { id: 'report', label: step(4, 'Report', 'Report') }];
 const typeOf = (c) => CLIENT_TYPES.find(([id]) => id === c?.client_type)?.[1] || 'Other';
 const dateOf = (v) => {
-  const d = new Date(v);
+  const d = new Date(asUtc(v));
   return v && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 };
 

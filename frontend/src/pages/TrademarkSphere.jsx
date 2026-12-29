@@ -40,6 +40,7 @@ import {
   Link2, Layers, Compass, BarChart3, Sparkles, RefreshCw, ArrowUpRight,
   Check, Tag, Trash2, Paintbrush, Code, X } from "lucide-react";
 import ApiDeveloperPanel from "@/components/trademark/ApiDeveloperPanel.jsx";
+import { asUtc } from "@/components/trademark/study/api";
 
 // ─── Design tokens (mirrors Dashboard COLORS exactly) ─────────────────────────
 const COLORS = {
@@ -686,7 +687,7 @@ function HistoryRail({ items, onSelect, activeId, branding, onDelete, onClearAll
   const [deletingId, setDeletingId] = useState(null);
   const [clearing, setClearing] = useState(false);
   const [downloadingId, setDownloadingId] = useState(null);
-  const fmt = (iso) => { try { return new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch { return iso; } };
+  const fmt = (iso) => { try { return new Date(asUtc(iso)).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch { return iso; } };
   const hasBranding = !!(branding?.footer || branding?.logo || branding?.tagline);
 
   const handleDelete = async (e, id) => {
