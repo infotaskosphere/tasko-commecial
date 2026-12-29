@@ -419,7 +419,7 @@ function EditModal({ open, onClose, entry, isDark, onSuccess }) {
             if (Object.keys(cPatch).length) {
               await api.put(`/clients/${linked.id}`, { ...linked, ...cPatch });
               toast.message(`Synced ${Object.keys(cPatch).length} field(s) back to client`);
-              qc.invalidateQueries({ queryKey: ['clients'] });
+              qc.invalidateQueries({ queryKey: ['client-names'] });
             }
           }
         } catch { /* non-fatal */ }

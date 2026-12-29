@@ -207,7 +207,7 @@ export default function PermissionMatrix() {
       try {
         const [{ data: userData }, { data: clientData }] = await Promise.all([
           api.get('/users'),
-          api.get('/clients'),
+          api.get('/clients/names'),
         ]);
         const list = Array.isArray(userData) ? userData : userData?.users || [];
         setUsers(list);

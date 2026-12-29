@@ -658,7 +658,7 @@ export default function DueDates() {
 
   const fetchDueDates = async () => { try { const r=await api.get('/duedates'); setDueDates(r.data); } catch { toast.error('Failed to fetch due dates'); } };
   useReadCacheRefresh(['/duedates'], fetchDueDates);
-  const fetchClients  = async () => { try { const r=await api.get('/clients'); setClients(r.data); } catch {} };
+  const fetchClients  = async () => { try { const r=await api.get('/clients/names'); setClients(r.data); } catch {} };
   const fetchUsers    = async () => { try { const r=await api.get('/users');   setUsers(r.data);   } catch {} };
 
   const handleSubmit = async (e) => {

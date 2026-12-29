@@ -8,6 +8,7 @@ backend/server_modules/compliance_due_dates.py via backend.server_modules.routes
 """
 from backend import pdf_text
 from backend.request_speed import aside
+from backend import answer_cache
 from backend import client_list_cache as read_cache
 from backend.compliance_due_feed import compliance_due_entries
 from backend.dependencies import check_permission
@@ -498,6 +499,12 @@ async def create_due_date(
 async def get_upcoming_due_dates(
     days: int = Query(30), current_user: User = Depends(get_current_user)
 ):
+    return await answer_cache.answer(
+        db, "upcoming_due_dates", current_user, ("due_dates", "compliance_masters", "compliance_assignments"),
+        lambda: _upcoming_due_dates(days, current_user), params=(days,), ttl=60)
+
+
+async def _upcoming_due_dates(days: int, current_user: User):
     now = datetime.now(IST)
     future_date = now + timedelta(days=days)
 

@@ -856,7 +856,7 @@ export default function ActionCenter() {
   // Load users & clients for the full task form
   useEffect(() => {
     api.get("/users").then(r => setUsers(r.data || [])).catch(() => {});
-    api.get("/clients?limit=200").then(r => setClients(r.data?.clients || r.data || [])).catch(() => {});
+    api.get("/clients/names").then(r => setClients(r.data?.clients || r.data || [])).catch(() => {});
   }, []);
 
   const handleScanFresh = async () => {

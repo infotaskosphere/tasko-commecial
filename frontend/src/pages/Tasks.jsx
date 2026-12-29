@@ -1178,7 +1178,7 @@ export default function Tasks() {
   useEffect(() => {
     // without page_size the server sends the whole list in one answer
     const fetchAllClients = async () => {
-      const res = await api.get('/clients');
+      const res = await api.get('/clients/names');
       return Array.isArray(res.data) ? res.data : [];
     };
 

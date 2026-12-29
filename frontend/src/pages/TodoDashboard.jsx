@@ -1157,10 +1157,10 @@ export default function TodoDashboard() {
 
   // ── Fetch all clients ──────────────────────────────────────────────────────
   const { data: allClients = [] } = useQuery({
-    queryKey: ['clients'],
+    queryKey: ['client-names'],
     queryFn:  async () => {
       try {
-        const res = await api.get('/clients');
+        const res = await api.get('/clients/names');
         return res.data || [];
       } catch (e) {
         const detail = e?.response?.data?.detail;

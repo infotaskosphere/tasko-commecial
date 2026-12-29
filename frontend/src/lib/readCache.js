@@ -32,6 +32,7 @@ export const DEFAULT_RULES = [
   ["/purchase-invoices", 10 * SECOND, 15 * MINUTE],
   ["/journal-entries/", 0],
   ["/journal-entries", 10 * SECOND, 15 * MINUTE],
+  ["/clients/names", 10 * SECOND, 15 * MINUTE],
   ["/clients/", 0],
   ["/clients", 10 * SECOND, 15 * MINUTE],
   ["/leads/", 0],

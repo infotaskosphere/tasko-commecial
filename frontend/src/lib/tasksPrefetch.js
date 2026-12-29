@@ -38,7 +38,7 @@ export const setTasksCache = (data) => {
 // without page_size the server sends the whole list in one answer
 const fetchAllClients = async () => {
   try {
-    const res = await api.get('/clients');
+    const res = await api.get('/clients/names');
     return Array.isArray(res.data) ? res.data : [];
   } catch {
     return [];

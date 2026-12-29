@@ -7,11 +7,17 @@ the number of commands sent. Set DB_SLOW_MS=0 to switch it off.
 A third cause is the server itself stuck in one long step, which holds up every request, small ones too. A watcher
 thread notices that and logs where the code was (file, line and function only), what every other working thread was
 doing, how many requests were waiting and how much memory was in use. SERVER_STALL_MS=0 switches it off.
+
+The stack alone cannot tell why it was stuck: Python's memory clean-up starts wherever the code happens to be. So
+the watcher also says how much of the wait was clean-up, and how much processor time the server got in it: little
+processor time means it was waiting on something (or the host held it back), not working.
 """
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextvars
+import gc
 import logging
 import os
 import sys
@@ -139,29 +145,65 @@ def memory_mb() -> int:
         return 0
 
 
+# (when it ended, how long it took in ms, generation) of recent memory clean-ups
+_cleanups: "collections.deque[tuple[float, float, int]]" = collections.deque(maxlen=200)
+_cleanup_began = 0.0
+
+
+def _note_cleanup(phase: str, info: dict) -> None:
+    """A gc callback. It only takes numbers down: writing a log line from inside a clean-up is not safe."""
+    global _cleanup_began
+    if phase == "start":
+        _cleanup_began = time.perf_counter()
+    elif _cleanup_began:
+        ms = (time.perf_counter() - _cleanup_began) * 1000
+        _cleanup_began = 0.0
+        if ms >= 20:
+            _cleanups.append((time.monotonic(), ms, info.get("generation", -1)))
+
+
+def cleanup_since(moment: float) -> tuple:
+    """(milliseconds spent, the longest one, how many) of the memory clean-ups that ended after `moment`."""
+    found = [ms for ended, ms, _ in list(_cleanups) if ended >= moment]
+    return sum(found), max(found, default=0.0), len(found)
+
+
 async def watch_stalls() -> None:
     """Call once from the server's startup."""
     global _watching_stalls
     if _watching_stalls or STALL_MS <= 0:
         return
     _watching_stalls = True
-    beat = [time.monotonic()]
+    if _note_cleanup not in gc.callbacks:
+        gc.callbacks.append(_note_cleanup)
+    beat = [time.monotonic(), time.process_time()]      # when the server last answered, processor time used by then
     server_thread = threading.get_ident()
     loop = asyncio.get_running_loop()
 
     def tick():
-        beat[0] = time.monotonic()
+        beat[:] = time.monotonic(), time.process_time()
         loop.call_later(0.2, tick)
 
     def watch():
         reported = None
+        told = time.monotonic()
         while not loop.is_closed():
             time.sleep(0.25)
-            seen = beat[0]
+            # a clean-up stops every thread, this one too, and may be over before the wait is noticed below
+            for ended, ms, generation in list(_cleanups):
+                if ended > told and ms >= STALL_MS:
+                    logger.warning("memory clean-up took %d ms (generation %d), %d MB in use",
+                                   ms, generation, memory_mb())
+                told = max(told, ended)
+            seen, used = beat
             if seen != reported and (time.monotonic() - seen) * 1000 >= STALL_MS:
                 reported = seen
                 logger.warning("server busy for over %d ms in: %s", STALL_MS,
                                _where(sys._current_frames().get(server_thread)))
+                total, longest, count = cleanup_since(seen)
+                logger.warning("server busy: %d ms so far, processor time %d ms, memory clean-ups %d taking %d ms "
+                               "(longest %d ms)", (time.monotonic() - seen) * 1000,
+                               (time.process_time() - used) * 1000, count, total, longest)
                 others = other_work((server_thread, threading.get_ident()))
                 logger.warning("server busy: %d requests waiting, %d MB in use%s", _open, memory_mb(),
                                "".join(f" | {line}" for line in others))

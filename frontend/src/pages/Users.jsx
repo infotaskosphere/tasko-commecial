@@ -2711,7 +2711,7 @@ export default function Users() {
 
   const fetchClients = useCallback(async () => {
     try {
-      const res = await api.get('/clients');
+      const res = await api.get('/clients/names');
       setClients(Array.isArray(res.data) ? res.data : (res.data?.data || []));
     } catch {}
   }, []);

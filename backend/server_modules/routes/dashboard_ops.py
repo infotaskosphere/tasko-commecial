@@ -107,10 +107,17 @@ async def _dept_members(current_user):
     }
 
 
+# everything the figures below are worked out from: a change to any of them works them out again
+_STATS_COLLECTIONS = ("tasks", "dsc_register", "clients", "due_dates", "compliance_masters",
+                      "compliance_assignments", "users", "companies")
+
+
 @api_router.get("/dashboard/stats", response_model=DashboardStats)
 async def get_dashboard_stats(current_user: User = Depends(get_current_user)):
     try:
-        return await _get_dashboard_stats_impl(current_user)
+        return await answer_cache.answer(
+            db, "dashboard_stats", current_user, _STATS_COLLECTIONS,
+            lambda: _get_dashboard_stats_impl(current_user), ttl=60)
     except Exception as exc:
         logger.exception("Dashboard stats failed; returning safe fallback: %s", exc)
         try:

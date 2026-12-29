@@ -1579,7 +1579,7 @@ export default function DSCRegister() {
     let cancelled = false;
     (async () => {
       try {
-        const r = await api.get('/clients');
+        const r = await api.get('/clients/names');
         if (cancelled) return;
         const list = Array.isArray(r.data) ? r.data : (r.data?.items || r.data?.data || []);
         setClients(list);

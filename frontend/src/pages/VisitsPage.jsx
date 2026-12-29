@@ -117,7 +117,7 @@ const fetchVisits = (p) =>
     const raw = r.data;
     return Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []);
   });
-const fetchClients = () => api.get("/clients").then(r => r.data).catch(e => {
+const fetchClients = () => api.get("/clients/names").then(r => r.data).catch(e => {
   if (e?.response?.status === 403) return [];   // graceful — dropdown stays empty
   throw e;
 });
@@ -1361,7 +1361,7 @@ export default function VisitsPage() {
     staleTime: 0,
   });
 
-  const { data: clients = [] } = useQuery({ queryKey: ["clients"], queryFn: fetchClients });
+  const { data: clients = [] } = useQuery({ queryKey: ["client-names"], queryFn: fetchClients });
   const { data: users = [] } = useQuery({ queryKey: ["users"], queryFn: fetchUsers, enabled: true });
   // Cross-visibility: explicit perms OR backend returned other users (already filtered by cross-vis)
   const hasCrossVisibility = !!(user?.permissions?.view_other_visits?.length || user?.permissions?.can_view_all_visits || users.some(u => u.id !== user?.id));

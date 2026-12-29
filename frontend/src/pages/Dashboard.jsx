@@ -1073,22 +1073,26 @@ export default function Dashboard() {
     setDataLoading(true);
 
     // ── Wave 1: critical path ──
-    let wave1 = {};
+    // Each answer is shown as it arrives: one slow panel no longer keeps the others empty. The loading state
+    // ends once the two calls behind the main figures are in.
+    const wave1 = {};
+    let mainCallsLeft = 2;
     try {
-      const [taskSummary, stats, dueDates, attendance, todos, visits, holidays, deptMembers, reminders] =
-        await Promise.all([
-          apiFetch('/dashboard/task-summary'),
-          apiFetch('/dashboard/stats'),
-          apiFetch('/duedates/upcoming?days=30'),
-          apiFetch('/attendance/today'),
-          apiFetch('/todos'),
-          apiFetch('/visits'),
-          apiFetch('/holidays'),
-          apiFetch('/dashboard/dept-members'),
-          apiFetch('/email/reminders'),
-        ]);
-      wave1 = { taskSummary, stats, dueDates, attendance, todos, visits, holidays, deptMembers, reminders };
-      applyWave1Data(wave1);
+      await Promise.all(Object.entries({
+        taskSummary: '/dashboard/task-summary',
+        stats: '/dashboard/stats',
+        dueDates: '/duedates/upcoming?days=30',
+        attendance: '/attendance/today',
+        todos: '/todos',
+        visits: '/visits',
+        holidays: '/holidays',
+        deptMembers: '/dashboard/dept-members',
+        reminders: '/email/reminders',
+      }).map(async ([name, path]) => {
+        wave1[name] = await apiFetch(path);
+        applyWave1Data({ [name]: wave1[name] });
+        if ((name === 'taskSummary' || name === 'stats') && (mainCallsLeft -= 1) === 0) setDataLoading(false);
+      }));
     } catch (e) {
       console.error('Dashboard wave-1 fetch error:', e);
     }

@@ -769,6 +769,23 @@ async def visible_clients_query(current_user) -> dict:
     return _build_clients_access_query(current_user, permissions, team_ids)
 
 
+_CLIENT_NAME_FIELDS = ("id", "company_name", "client_type", "client_type_label", "email", "phone", "services", "status",
+                       "approval_status", "assigned_to", "assignments")
+
+
+@api_router.get("/clients/names")
+async def get_client_names(current_user: User = Depends(check_module_permission("clients", "view"))):
+    """Every client this person may see, with only what a picker shows: a fraction of GET /clients."""
+    query = await visible_clients_query(current_user)
+
+    async def read():
+        projection = {"_id": 0, **{field: 1 for field in _CLIENT_NAME_FIELDS}}
+        return await db.clients.find(query, projection).sort("company_name", 1).to_list(length=None)
+
+    rows = await client_list_cache.get((records_key("clients", query), "names", 0), read)
+    return [_normalize_client_dates(c) for c in rows]
+
+
 @api_router.get("/clients/count")
 async def count_clients(current_user: User = Depends(check_module_permission("clients", "view"))):
     """Totals that match the Clients page exactly (same visibility rule)."""

@@ -752,7 +752,7 @@ export default function SalarySlips() {
   const fetchClients = useCallback(async () => {
     try {
       // without page_size the server sends the whole list in one answer
-      const r = await api.get('/clients');
+      const r = await api.get('/clients/names');
       setClients(Array.isArray(r.data) ? r.data : (r.data?.items || r.data?.data || []));
     } catch { /* silent — Add Company still works */ }
   }, []);
