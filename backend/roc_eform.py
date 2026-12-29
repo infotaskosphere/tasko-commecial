@@ -11,14 +11,14 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 LEFT, RIGHT = 33.0, 576.0
 AOC_BOX = (417.0, 560.0)                    # the answer box of AOC-4; MGT-7A's starts a little further left
 MGT_BOX = (410.0, 558.0)
-RED = "#c00000"
+MARK = "background-color:#ffff00"                     # worked out or assumed: highlighted yellow
 
 # the page set-up of a draft form; the stamp is added for the company
 SETUP = {"paper": "Letter", "margins": "form", "base_font": "Calibri", "base_size": 10, "frame": True, "page_numbers": False}
 
 
 def setup(form: str, company: str, year: str) -> Dict[str, Any]:
-    return {**SETUP, "stamp": f"DRAFT (not filed) · {form} · {company} · FY {year} · red = check before filing"}
+    return {**SETUP, "stamp": f"DRAFT (not filed) · {form} · {company} · FY {year} · yellow = check before filing"}
 
 
 @dataclass
@@ -158,13 +158,13 @@ def q(label: str, value: str, x: float = 35, edges: Tuple[float, float] = AOC_BO
 
 def circle(text: str, on: bool, sure: bool = True) -> str:
     body = f"{'◉' if on else '○'} {text}"
-    return body if sure else f'<span style="color:{RED}">{body}</span>'
+    return body if sure else f'<span style="{MARK}">{body}</span>'
 
 
 def radios(label: str, options: Sequence[Tuple[str, float]], picked: Optional[str], sure: bool = True, x: float = 35,
            h: float = 14, after: float = 18, to: float = 573) -> str:
     """A question answered by circles. `options` are (words, where the circle stands). `picked` None: nothing is known,
-    so every choice is left open and shown in red."""
+    so every choice is left open and highlighted yellow."""
     cells = [C(label, pad="0pt 6pt 0pt 0pt")]
     edges = [x] + [at for _words, at in options] + [to]
     for words, _at in options:

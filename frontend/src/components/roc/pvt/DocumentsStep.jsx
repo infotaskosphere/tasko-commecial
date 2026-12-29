@@ -10,6 +10,7 @@ import ROCAnnualTab from '../ROCAnnualTab.jsx';
 import PagePreview from '../PagePreview';
 import SidePanel from './SidePanel';
 import ProofPopup from './ProofPopup';
+import { applyFix, retype, wrongOn, yellow } from './proofFix';
 import RelatedPopup from './RelatedPopup';
 import DownloadAll from './DownloadAll';
 import { agmYear, auditorDue, firstYear, needsMgt8, signedLate, smallCompany } from './applies';
@@ -39,10 +40,14 @@ export default function DocumentsStep({ what = 'documents', section, company, co
   const [checks, setChecks] = useState(false);
   const [options, setOptions] = useState({ paper: 'A4', landscape: false, margins: 'normal', page_numbers: false, base_font: DEFAULT_FONT, base_size: 11 });
   const [docs, setDocs] = useState([]);
+  const [marks, setMarks] = useState([]);                // wrong entries on the pages, highlighted yellow
   const [missing, setMissing] = useState([]);
   const [warnings, setWarnings] = useState([]);
   const [, redraw] = useState(0);
-  const [proof, setProof] = useState(null);              // { findings, action, go }
+  const [proof, setProof] = useState(null);              // { findings, pages, job: { action, list, go, documents }, checking }
+  const [recheck, setRecheck] = useState(null);          // the job to proofread again once a correction is in
+  const [mark, setMark] = useState(null);                // words to show on a page: { doc, find }
+  const [jump, setJump] = useState(null);                // a section to open on the right: { tab, section }
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -100,7 +105,7 @@ export default function DocumentsStep({ what = 'documents', section, company, co
         if (n !== seq.current) return;
         // in the order listed on the left
         const order = (d) => wanted.indexOf(d.key.replace(/_\d+$/, ''));
-        setDocs([...(data.documents || [])].sort((a, b) => order(a) - order(b))); setMissing(data.missing || []); setWarnings(data.warnings || []); setError('');
+        setDocs([...(data.documents || [])].sort((a, b) => order(a) - order(b))); setMissing(data.missing || []); setWarnings(data.warnings || []); setMarks(data.marks || []); setError('');
       } catch (e) {
         if (n === seq.current) setError(errMsg(e, 'The preview could not be made just now. Check your connection and try again.'));
       } finally { if (n === seq.current) setLoading(false); }
@@ -120,7 +125,8 @@ export default function DocumentsStep({ what = 'documents', section, company, co
   const pagesOf = (list) => {
     const live = editing && editor.current ? editor.current.getPages() : [];
     return list.map((d) => ({ key: d.key, title: name(d), html: live.find((p) => p.key === d.key)?.html ?? edited.current[d.key] ?? d.html,
-      ...(d.options ? { options: d.options } : {}) }));       // a draft MCA form brings its own page set-up
+      ...(d.options ? { options: d.options } : {}),           // a draft MCA form brings its own page set-up
+      ...(d.folder ? { folder: d.folder } : {}) }));
   };
   const title = `${label(spec)} - ${form.name || 'Company'}`;
 
@@ -129,19 +135,55 @@ export default function DocumentsStep({ what = 'documents', section, company, co
   const details = (documents = wanted) => ({ ...form, certifier, documents, meeting_count: (form.meeting_dates || []).length, details: { ...form.details, form: annual, company_type: companyType },
     appointing, auditor_since: since ? String(since) : '', auditor_unasked: unasked });
   // every way out (PDF, Word, zip, print) is proofread first; a clean set goes straight on
-  const proofThen = async (action, list, go, documents) => {
+  const read = async (body, pages) => (await api.post(`${BASE}/proofread`, { data: body, pages }, { _silent: true })).data.findings;
+  const unread = (e) => toast.error(errMsg(e, 'The papers could not be proofread, so nothing was made. Please try again.'));
+  const proofThen = async (action, list, go, documents = wanted) => {
     if (!list.length || busy) return;
     setBusy('proof');
+    const pages = pagesOf(list);
     let findings = null;
-    try {
-      const { data } = await api.post(`${BASE}/proofread`, { data: details(documents), pages: pagesOf(list) }, { _silent: true });
-      findings = data.findings;
-    } catch (e) { toast.error(errMsg(e, 'The papers could not be proofread, so nothing was made. Please try again.')); }
+    try { findings = await read(details(documents), pages); } catch (e) { unread(e); }
     setBusy('');
     if (!findings) return;                                   // nothing leaves unread
-    if (findings.length) { setProof({ findings, action, go }); return; }
+    if (findings.length) { setProof({ findings, pages, job: { action, list, go, documents } }); return; }
     toast.success('Proofread: nothing to correct.');
-    go();
+    go(pages);
+  };
+  // a correction made in the pop-up: the pages are written again from it and proofread again
+  const correct = (finding, values) => {
+    const next = applyFix(form, finding.fix, values);
+    if (finding.fix.kind === 'figures') edited.current = retype(edited.current, finding.fix, next);
+    onTouch();
+    setForm((f) => applyFix(f, finding.fix, values));
+    setEditing(false);
+    setProof((p) => p && { ...p, checking: true });
+    setRecheck(proof.job);
+  };
+  useEffect(() => {
+    if (!recheck) return;
+    const job = recheck;
+    setRecheck(null);
+    (async () => {
+      try {
+        const body = details(job.documents);
+        const { data } = await api.post(`${BASE}/preview`, body, { _silent: true });
+        const list = job.list.map((d) => ({ ...(data.documents.find((x) => x.key === d.key) || d), folder: d.folder }));
+        const pages = pagesOf(list);
+        const findings = await read(body, pages);
+        setProof((p) => p && { findings, pages, job: { ...job, list } });
+      } catch (e) { unread(e); setProof(null); }
+    })();
+  }, [recheck]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a point that is settled on the screen behind: go to its page, its section or its questions
+  const goTo = (finding) => {
+    setProof(null); setEditing(false);
+    const open = (id) => { if (id !== tab) { setTab(id); setShown(''); setDocs([]); } };
+    if (finding.fix?.kind === 'related') { open('aoc4'); setAsking(Math.max(0, (form.related || []).findIndex((r) => r.answered === false))); return; }
+    if (finding.fix?.kind === 'section') { open(finding.fix.tab); setJump({ ...finding.fix }); return; }
+    const at = tabs.find((t) => t.docs.includes(String(finding.doc).replace(/_\d+$/, '')));
+    if (at) open(at.id);
+    setShown(finding.doc);
+    setMark({ doc: finding.doc, find: finding.find });
   };
   const download = async (format, list, pages, fileName, files) => {
     setBusy(format);
@@ -153,11 +195,11 @@ export default function DocumentsStep({ what = 'documents', section, company, co
     } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
     setBusy('');
   };
-  const exportAs = (format, list) => { const pages = pagesOf(list); return proofThen('downloading', list, () => download(format, list, pages)); };
-  const print = (list) => { const pages = pagesOf(list); return proofThen('printing', list, () => {
+  const exportAs = (format, list) => proofThen('downloading', list, (pages) => download(format, list, pages));
+  const print = (list) => proofThen('printing', list, (pages) => {
     api.post('/document-log/printed', { module: 'ROC Sphere', company: form.name || '', documents: pages.map((p) => p.title) }, { _silent: true }).catch(() => {});
-    printPages(pages.map((p) => (p.options ? { html: p.html, options: p.options } : p.html)), options, title);
-  }); };
+    printPages(pages.map((p) => (p.options ? { html: yellow(p.html), options: p.options } : yellow(p.html))), options, title);
+  });
   // every form together: the ticked papers in one ZIP, a folder for each form
   const everything = () => tabs.filter((t) => t.id !== 'adt' || appointing).flatMap((t) => t.docs).filter(ofStep);
   const folders = { adt: 'ADT-1', aoc4: 'AOC-4', mgt: annual, disclosures: 'MBP-1' };
@@ -176,14 +218,18 @@ export default function DocumentsStep({ what = 'documents', section, company, co
     docs: (all?.docs || []).filter((d) => t.docs.includes(d.key.replace(/_\d+$/, '')))
       .sort((a, b) => t.docs.indexOf(a.key.replace(/_\d+$/, '')) - t.docs.indexOf(b.key.replace(/_\d+$/, ''))) })).filter((g) => g.docs.length);
   const downloadAll = (list, files) => {
-    const pages = pagesOf(list).map((p, i) => ({ ...p, folder: list[i].folder }));
     setAll(null);
     // proofread for the papers chosen, not for those left out
-    proofThen('downloading', list, () => download('zip', list, pages, `${form.name} ${what === 'forms' ? 'MCA forms' : 'documents'}`, files), [...new Set(list.map((d) => d.key.replace(/_\d+$/, '')))]);
+    proofThen('downloading', list, (pages) => download('zip', list, pages, `${form.name} ${what === 'forms' ? 'MCA forms' : 'documents'}`, files), [...new Set(list.map((d) => d.key.replace(/_\d+$/, '')))]);
   };
   const popup = proof && (
-    <ProofPopup findings={proof.findings} action={proof.action} isDark={isDark} onFix={() => setProof(null)}
-      onContinue={() => { const { go } = proof; setProof(null); go(); }} />
+    <ProofPopup findings={proof.findings} action={proof.job.action} form={form} checking={!!proof.checking} isDark={isDark} onFix={() => setProof(null)}
+      onApply={correct} onShow={goTo} onContinue={() => {
+        const { job, pages, findings } = proof;
+        setProof(null);
+        // going ahead with points open: the wrong entries leave highlighted yellow
+        job.go(findings.length ? pages.map((p) => ({ ...p, html: yellow(p.html, wrongOn(findings, p.key)) })) : pages);
+      }} />
   );
 
   const note = (t) => <div className="border px-2.5 py-1.5 text-[11.5px] border-amber-300 bg-amber-50 text-amber-900">{t}</div>;
@@ -260,7 +306,7 @@ export default function DocumentsStep({ what = 'documents', section, company, co
           )}
           {error && <div role="alert" className="border-b border-red-300 bg-red-50 text-red-800 px-3 py-1.5 text-[12px]">{error}</div>}
           <div className="flex-1 min-h-0">
-            {current ? <PagePreview html={edited.current[current.key] ?? current.html} options={current.options || options} /> : (
+            {current ? <PagePreview html={edited.current[current.key] ?? current.html} options={current.options || options} mark={mark?.doc === current.key ? mark : null} wrong={wrongOn(marks, current.key)} /> : (
               <div className={`h-full flex items-center justify-center text-[13px] ${s.muted}`}>{loading ? <Loader2 className="w-4 h-4 animate-spin" /> : tab === 'adt' && !appointing ? 'No ADT-1 this year.' : 'Nothing to show.'}</div>
             )}
           </div>
@@ -271,7 +317,7 @@ export default function DocumentsStep({ what = 'documents', section, company, co
           {missing.length > 0 && note(`Still needed: ${missing.join('; ')}.`)}
           {warnings.map((w) => <React.Fragment key={w}>{note(w)}</React.Fragment>)}
           <SidePanel forms={what === 'forms'} tab={tab} form={form} setForm={(f) => { onTouch(); setForm(f); }} company={company} companies={companies} annual={annual} small={small} companyType={companyType} setKind={setKind}
-            certifier={certifier} onCertifier={onCertifier}
+            certifier={certifier} onCertifier={onCertifier} jump={jump}
             appointing={appointing} setAppointing={setAppointing} since={since} setSince={setSince} agmYear={year} firstYear={first} unasked={unasked} why={why} mgt8={mgt8} onChecks={() => setChecks(true)} onAsk={setAsking} isDark={isDark} />
         </div>
       </div>

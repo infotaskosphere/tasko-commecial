@@ -607,7 +607,8 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
                                                  "authorized_capital", "paid_up_capital", "pan", "auditor_role",
                                                  "date_of_incorporation")}
     details["unit_name"] = "Rupees"      # every figure above is already in full rupees
-    details["tolerance"] = str(max(2, result["unit"] // 50))    # what rounding in the printed accounts can explain
+    # what rounding can explain: two of the last figure the accounts print (Rs. 200 where they are in hundreds)
+    details["tolerance"] = f"{max(2, 2 * result['unit'] / 10 ** (result.get('paise') or 0)):g}"
     report = result.get("report") or {}
     words = {**(report.get("text") or {})}
     if words:

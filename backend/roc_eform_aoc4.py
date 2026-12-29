@@ -1,7 +1,7 @@
 """The draft of Form AOC-4, set out as the MCA form is: the same pages, numbering, boxes, circles and tables.
 
 The figures and answers are worked out in roc_aoc4_forms; this file only places them. Black is what the papers or the
-person said, red was worked out, assumed or faintly read, `__________` is still needed, an empty box does not apply.
+person said, highlighted yellow was worked out, assumed or faintly read, `__________` is still needed, an empty box does not apply.
 The national emblem and the Registrar's own registration lines are left off, and every page says it is a draft.
 """
 from __future__ import annotations
@@ -286,7 +286,7 @@ def aoc4_form(d: Dict[str, Any]) -> str:
         total_of(acc.ASSETS)], after=10))
 
     # ── the break-ups: the balance sheet gives one figure; which sub-line it belongs to is in the notes, so it is
-    #    put in the general line and left red ──
+    #    put in the general line and left highlighted yellow ──
     add(head("II Break-up of figures in Balance sheet (Amount in Rupees)", x=33, after=12))
 
     def pair(key: Optional[str], two: bool = False) -> List[str]:

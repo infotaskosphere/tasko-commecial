@@ -726,7 +726,7 @@ def make_docx(flow: List[Any], opt: PageOptions) -> bytes:
             if rn.br:
                 par.add_run().add_break()
                 continue
-            path = (form_table.radio_image(form_table.RADIOS[rn.text], (rn.st.color or "").lower() == "c00000")
+            path = (form_table.radio_image(form_table.RADIOS[rn.text], (rn.st.bg or "").upper() == "FFFF00")
                     if in_cell[0] and rn.text in form_table.RADIOS else "")
             if path:                              # the form's option button goes in as a picture
                 button = par.add_run()
@@ -1127,7 +1127,7 @@ def make_pdf(flow: List[Any], opt: PageOptions, title: str = "Trademark document
                 size = size * 0.7
             if in_form[0]:
                 t = form_table.with_symbols(_xml_escape("".join(c if c in form_table.SYMBOLS else _pdf_text(c) for c in r.text)),
-                                            size, (s.color or "").lower() == "c00000")
+                                            size, (s.bg or "").upper() == "FFFF00")
             else:
                 t = _xml_escape(_pdf_text(r.text))
             if s.underline:

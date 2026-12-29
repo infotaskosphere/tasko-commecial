@@ -8,6 +8,7 @@ import { downloadBlob, filenameFromDisposition } from '@/lib/purchase';
 import WordEditor, { DEFAULT_FONT, printPages } from '@/components/trademark/wordEditor/WordEditor';
 import PagePreview from '../PagePreview';
 import ProofPopup from '../pvt/ProofPopup';
+import { wrongOn, yellow } from '../pvt/proofFix';
 import DownloadAll from '../pvt/DownloadAll';
 import { NAVY, styles } from '../pvt/ui';
 import { blobError, errMsg } from '../AnnualDocsTab';
@@ -46,13 +47,15 @@ export default function LlpDocumentsStep({ what, form, change, catalog, edited, 
   const [open, setOpen] = useState('');
   const [options, setOptions] = useState({ paper: 'A4', landscape: false, margins: 'normal', page_numbers: false, base_font: DEFAULT_FONT, base_size: 11 });
   const [docs, setDocs] = useState([]);
+  const [marks, setMarks] = useState([]);                // wrong entries on the pages, highlighted yellow
   const [missing, setMissing] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [shown, setShown] = useState('');
   const [editing, setEditing] = useState(false);
-  const [proof, setProof] = useState(null);              // { findings, action, go }
+  const [proof, setProof] = useState(null);              // { findings, action, go, pages }
+  const [mark, setMark] = useState(null);                // words to show on a page: { doc, find }
   const [all, setAll] = useState(null);                  // the download list, while it is open
   const [skipped, setSkipped] = useState([]);
   const [, redraw] = useState(0);
@@ -75,7 +78,7 @@ export default function LlpDocumentsStep({ what, form, change, catalog, edited, 
       try {
         const { data } = await api.post(`${BASE}/preview`, body(wanted), { _silent: true });
         if (n !== seq.current) return;
-        setDocs(data.documents || []); setMissing(data.missing || []); setError('');
+        setDocs(data.documents || []); setMissing(data.missing || []); setMarks(data.marks || []); setError('');
       } catch (e) {
         if (n === seq.current) setError(errMsg(e, 'The preview could not be made just now. Check your connection and try again.'));
       } finally { if (n === seq.current) setLoading(false); }
@@ -99,15 +102,25 @@ export default function LlpDocumentsStep({ what, form, change, catalog, edited, 
     if (!list.length || busy) return;
     setBusy('proof');
     let findings = null;
+    const pages = pagesOf(list);
     try {
-      const { data } = await api.post(`${BASE}/proofread`, { data: body([...new Set(list.map(kindOf))]), pages: pagesOf(list) }, { _silent: true });
+      const { data } = await api.post(`${BASE}/proofread`, { data: body([...new Set(list.map(kindOf))]), pages }, { _silent: true });
       findings = data.findings;
     } catch (e) { toast.error(errMsg(e, 'The papers could not be proofread, so nothing was made. Please try again.')); }
     setBusy('');
     if (!findings) return;                                   // nothing leaves unread
-    if (findings.length) { setProof({ findings, action, go }); return; }
+    if (findings.length) { setProof({ findings, action, go, pages }); return; }
     toast.success('Proofread: nothing to correct.');
-    go();
+    go(pages);
+  };
+  // a point of the proofreading that names a page: open it there
+  const goTo = (finding) => {
+    if (!finding.doc) return;
+    setProof(null); setEditing(false);
+    const kind = finding.doc.replace(/_\d+$/, '');
+    if (forms && tabs.some(([id]) => id === kind) && kind !== tab) { setTab(kind); setDocs([]); setOpen(''); }
+    setShown(finding.doc);
+    setMark({ doc: finding.doc, find: finding.find });
   };
   const download = async (format, pages, fileName, files) => {
     setBusy(format);
@@ -119,14 +132,11 @@ export default function LlpDocumentsStep({ what, form, change, catalog, edited, 
     } catch (e) { toast.error(await blobError(e, 'The file could not be made. Please try again.')); }
     setBusy('');
   };
-  const exportAs = (format, list) => {
-    const pages = pagesOf(list);
-    return proofThen('downloading', list, () => download(format, pages, `${form.name} ${list.length === 1 ? name(list[0]) : tabLabel}`));
-  };
-  const print = (list) => { const pages = pagesOf(list); return proofThen('printing', list, () => {
+  const exportAs = (format, list) => proofThen('downloading', list, (pages) => download(format, pages, `${form.name} ${list.length === 1 ? name(list[0]) : tabLabel}`));
+  const print = (list) => proofThen('printing', list, (pages) => {
     api.post('/document-log/printed', { module: 'ROC Sphere', company: form.name || '', documents: pages.map((p) => p.title) }, { _silent: true }).catch(() => {});
-    printPages(pages.map((p) => p.html), options, title);
-  }); };
+    printPages(pages.map((p) => yellow(p.html)), options, title);
+  });
 
   // Forms: both e-forms together. Documents: every paper of the set on screen.
   const folder = forms ? 'LLP forms' : tab === 'annual' ? 'LLP documents' : 'LLP agreement';
@@ -143,13 +153,17 @@ export default function LlpDocumentsStep({ what, form, change, catalog, edited, 
     }
   };
   const downloadAll = (list, files) => {
-    const pages = pagesOf(list).map((p) => ({ ...p, folder }));
     setAll(null);
-    proofThen('downloading', list, () => download('zip', pages, `${form.name} ${forms ? 'MCA forms' : 'documents'}`, files));
+    proofThen('downloading', list, (pages) => download('zip', pages.map((p) => ({ ...p, folder })), `${form.name} ${forms ? 'MCA forms' : 'documents'}`, files));
   };
   const popup = proof && (
-    <ProofPopup findings={proof.findings} action={proof.action} isDark={isDark} onFix={() => setProof(null)}
-      onContinue={() => { const { go } = proof; setProof(null); go(); }} />
+    <ProofPopup findings={proof.findings} action={proof.action} isDark={isDark} onFix={() => setProof(null)} onShow={goTo}
+      onContinue={() => {
+        const { go, pages, findings } = proof;
+        setProof(null);
+        // going ahead with points open: the wrong entries leave highlighted yellow
+        go(pages.map((p) => ({ ...p, html: yellow(p.html, wrongOn(findings, p.key)) })));
+      }} />
   );
   const section = (id, label, children) => (
     <Section s={s} title={label} open={open === id} onToggle={() => setOpen(open === id ? '' : id)}>{children}</Section>
@@ -215,7 +229,7 @@ export default function LlpDocumentsStep({ what, form, change, catalog, edited, 
           )}
           {error && <div role="alert" className="border-b border-red-300 bg-red-50 text-red-800 px-3 py-1.5 text-[12px]">{error}</div>}
           <div className="flex-1 min-h-0">
-            {current ? <PagePreview html={edited.current[current.key] ?? current.html} options={options} /> : (
+            {current ? <PagePreview html={edited.current[current.key] ?? current.html} options={options} mark={mark?.doc === current.key ? mark : null} wrong={wrongOn(marks, current.key)} /> : (
               <div className={`h-full flex items-center justify-center text-[13px] ${s.muted}`}>{loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Nothing to show.'}</div>
             )}
           </div>

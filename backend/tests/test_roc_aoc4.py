@@ -79,7 +79,7 @@ def _forms(**over):
 
 
 def red(value):
-    return f'<span style="color:#c00000">{value}</span>'
+    return f'<span style="background-color:#ffff00">{value}</span>'
 
 
 def test_the_four_drafts_are_made_and_marked():

@@ -1,7 +1,7 @@
 """The drafts of Form ADT-1 (appointment of auditor), Form MGT-7A (abridged annual return) and Form MGT-7 (annual return).
 
 Every question follows the MCA web form, without the emblem, marked DRAFT. What the papers and the person's own
-entries say is black; what the app worked out or assumed is red, to be checked before filing; what nothing says is a
+entries say is black; what the app worked out or assumed is highlighted yellow, to be checked before filing; what nothing says is a
 blank line. The boxes no paper answers are typed beside the preview (`aoc` in the request).
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.roc_aoc4_forms import (_Accounts, _ask, _day, _fig, _head, _net_worth, _num, _part, _slash, _typed, ans, red)
+from backend.roc_aoc4_forms import (_Accounts, _ask, _day, _fig, _head, _net_worth, _num, _part, _slash, _typed, ans, marked)
 from backend.roc_compliance_text import BLANK, b, p, table, together, v
 
 FORMS = ("adt1_form", "mgt7a_form", "mgt7_form", "mgt8_form")
@@ -63,7 +63,7 @@ def adt1_form(d: Dict[str, Any]) -> str:
     since = d.get("auditor_since")
     if not d["aoc"].get("previous_years") and since and since < first and not d.get("first_year"):
         past = min(10, first - since)                 # the present auditor, appointed again
-    nature_cell = ans(nature) if nature else red("Re-appointment of Auditors in AGM" if past else "Appointment of Auditors in AGM")
+    nature_cell = ans(nature) if nature else marked("Re-appointment of Auditors in AGM" if past else "Appointment of Auditors in AGM")
     signer = d["sign1"]
 
     def of_firm(value: str) -> str:
@@ -109,8 +109,8 @@ def adt1_form(d: Dict[str, Any]) -> str:
         rows = [["(o) S. no.", "(p) Firm Registration Number", "(q) Membership Number", "(r) FY Start Date", "(s) FY End Date"]]
         for i in range(past):
             year = first - past + i
-            rows.append([str(i + 1), of_firm(red(v(frn))) if frn else red("NA"), red(v(auditor.get("mem_no"))),
-                         red(f"01/04/{year}"), red(f"31/03/{year + 1}")])
+            rows.append([str(i + 1), of_firm(marked(v(frn))) if frn else marked("NA"), marked(v(auditor.get("mem_no"))),
+                         marked(f"01/04/{year}"), marked(f"31/03/{year + 1}")])
         out.append(table(rows, [10, 24, 22, 22, 22]))
     out += [
         _ask([("5. Whether the recommendation of the Audit Committee u/s 177 has been considered by the Board", _typed(d, "audit_committee", "Not Applicable")),
@@ -193,7 +193,7 @@ def _break_up(c: Dict[str, Any], full: bool = False) -> str:
              ("i Buy-back of shares", "ii Shares forfeited", "iii Reduction of share capital", "iv Others")]
     rows.append(line("<b>At the end of the year</b>", c["paid"], c["agrees"]))
     rows.append(["<b>(ii) Preference shares</b>", "", "", "", ""])
-    rows += [[x, red("0"), red("0"), red("0"), red("0")] for x in (
+    rows += [[x, marked("0"), marked("0"), marked("0"), marked("0")] for x in (
         "At the beginning of the year", "Increase during the year", "i Issues of shares", "ii Re-issue of forfeited shares", "iii Others",
         "Decrease during the year", "i Redemption of shares", "ii Shares forfeited", "iii Reduction of share capital", "iv Others",
         "At the end of the year")]
@@ -220,7 +220,7 @@ def _sides(d: Dict[str, Any]) -> Dict[bool, List[Dict[str, Any]]]:
 
 
 def _pattern(d: Dict[str, Any], promoters: bool) -> str:
-    """All shareholders are taken as promoters unless typed otherwise; marked red to be checked."""
+    """All shareholders are taken as promoters unless typed otherwise; marked highlighted yellow to be checked."""
     total = sum(m["_n"] for m in d["members"])
     mine_list = _sides(d)[promoters]
     held = {0: 0.0, 12: 0.0}
@@ -230,10 +230,10 @@ def _pattern(d: Dict[str, Any], promoters: bool) -> str:
     for i, label in enumerate(HOLDERS):
         n = held.get(i, 0.0)
         share = f"{n * 100 / total:.2f}" if total else "0.00"
-        rows.append([label, red(_fig(n)) if d["members"] else BLANK, red(share) if d["members"] else BLANK, red("0"), red("0.00")])
+        rows.append([label, marked(_fig(n)) if d["members"] else BLANK, marked(share) if d["members"] else BLANK, marked("0"), marked("0.00")])
     mine = sum(held.values())
-    rows.append(["<b>Total</b>", red(_fig(mine)) if d["members"] else BLANK,
-                 red(f"{mine * 100 / total:.2f}" if total else "0.00") if d["members"] else BLANK, red("0"), red("0.00")])
+    rows.append(["<b>Total</b>", marked(_fig(mine)) if d["members"] else BLANK,
+                 marked(f"{mine * 100 / total:.2f}" if total else "0.00") if d["members"] else BLANK, marked("0"), marked("0.00")])
     return _grid(["Category", "Equity shares", "Equity %", "Pref. shares", "Pref. %"], rows, [44, 16, 14, 14, 12])
 
 
@@ -295,7 +295,7 @@ def _board(d: Dict[str, Any], start: date) -> str:
     def line(label: str, group: List[Dict[str, Any]], known: bool = True) -> List[str]:
         begun = sum(x["name"] not in new for x in group)
         share = sum(_holding_of(d, x["name"]) for x in group) * 100 / total if total else 0.0
-        mark = (lambda v: red(v)) if known else (lambda v: v)
+        mark = (lambda v: marked(v)) if known else (lambda v: v)
         return [label, mark(str(begun)), "0", mark(str(len(group))), "0", mark(f"{share:.2f}" if group else "0"), "0"]
 
     zero = ["0"] * 6
@@ -375,7 +375,7 @@ def mgt7_form(d: Dict[str, Any]) -> str:
     ]
     activity = [d["aoc"].get(k, "") for k in ("activity_group", "activity_group_desc", "activity_code", "activity_desc", "activity_turnover")]
     out += [
-        _ask([("i Number of business activities", ans("1") if any(activity) else red("1"))]),
+        _ask([("i Number of business activities", ans("1") if any(activity) else marked("1"))]),
         _grid(["S. No.", "Main activity group code", "Description of main activity group", "Business activity code",
                "Description of business activity", "% of turnover"],
               [["1"] + [ans(x) if x else BLANK for x in activity]], [8, 14, 24, 14, 24, 16]),
@@ -384,7 +384,7 @@ def mgt7_form(d: Dict[str, Any]) -> str:
     ]
     if holding:
         out.append(_grid(["Name of the company", "CIN / FCRN", "Holding / Subsidiary / Associate / Joint Venture", "% of shares held"],
-                         [[ans(x["name"]), _typed(d, "holding_cin"), red("Holding"), ans(f"{x['percent']:.2f}", False)] for x in holding],
+                         [[ans(x["name"]), _typed(d, "holding_cin"), marked("Holding"), ans(f"{x['percent']:.2f}", False)] for x in holding],
                          [36, 28, 22, 14]))
     out += [
         _part("IV SHARE CAPITAL, DEBENTURES AND OTHER SECURITIES OF THE COMPANY"),
@@ -395,8 +395,8 @@ def mgt7_form(d: Dict[str, Any]) -> str:
               [["Number of equity shares"] + number, ["Nominal value per share (in rupees)"] + [face] * 4,
                ["Total amount of equity shares (in rupees)"] + amount], [32, 17, 17, 17, 17]),
         _caption("(b) Preference share capital"),
-        shares_table("preference", [red("0")] * 4, [red("0.00")] * 4),
-        _ask([("Number of classes", red("0")), ("(c) Unclassified share capital: total amount of unclassified shares", red("0"))]),
+        shares_table("preference", [marked("0")] * 4, [marked("0.00")] * 4),
+        _ask([("Number of classes", marked("0")), ("(c) Unclassified share capital: total amount of unclassified shares", marked("0"))]),
         _caption("(d) Break-up of paid-up share capital"),
         _break_up(c, full=True),
         _ask([("Shares held in dematerialised form (the rest are physical)", _typed(d, "demat_shares", "0")),
@@ -405,12 +405,12 @@ def mgt7_form(d: Dict[str, Any]) -> str:
               ("iii Details of shares / debentures transfers since closure date of last financial year", _typed(d, "transfers", "Nil"))]),
         _caption("iv Debentures (outstanding as at the end of financial year)"),
         _ask([("(a) Non-convertible debentures: number of classes", _typed(d, "debentures_nc", "0")),
-              ("(b) Partly convertible debentures: number of classes", red("0")),
-              ("(c) Fully convertible debentures: number of classes", red("0"))]),
+              ("(b) Partly convertible debentures: number of classes", marked("0")),
+              ("(c) Fully convertible debentures: number of classes", marked("0"))]),
         _grid(["(d) Summary of indebtedness", "Opening", "Increase", "Decrease", "Closing"],
-              [[x] + [red("0.00")] * 4 for x in ("Non-convertible debentures", "Partly convertible debentures", "Fully convertible debentures", "<b>Total</b>")],
+              [[x] + [marked("0.00")] * 4 for x in ("Non-convertible debentures", "Partly convertible debentures", "Fully convertible debentures", "<b>Total</b>")],
               [36, 16, 16, 16, 16]),
-        _ask([("v Securities (other than shares and debentures)", red("0"))]),
+        _ask([("v Securities (other than shares and debentures)", marked("0"))]),
         _part("V TURNOVER AND NET WORTH OF THE COMPANY (as defined in the Companies Act, 2013)"),
         _ask([("i Turnover", _count(turnover)), ("ii Net worth of the Company", _count(worth, acc.tallies[0]))]),
         _part("VI SHARE HOLDING PATTERN"),
@@ -423,13 +423,13 @@ def mgt7_form(d: Dict[str, Any]) -> str:
               ("Total number of shareholders (Promoters + Public / Other than promoters)", ans(members))]),
         _grid(["Break-up of total number of shareholders", "Number"],
               [["1 Individual - Female", _count(females)], ["2 Individual - Male", _count(male, False)],
-               ["3 Individual - Transgender", red("0")], ["4 Other than individuals", ans(str(bodies), False) if n_members else BLANK],
+               ["3 Individual - Transgender", marked("0")], ["4 Other than individuals", ans(str(bodies), False) if n_members else BLANK],
                ["<b>Total</b>", ans(members)]], [70, 30]),
-        _ask([("C Details of Foreign institutional investors (FIIs) holding shares of the company", red("Nil"))]),
+        _ask([("C Details of Foreign institutional investors (FIIs) holding shares of the company", marked("Nil"))]),
         _part("VII NUMBER OF PROMOTERS, MEMBERS, DEBENTURE HOLDERS"),
         _grid(["Details", "At the beginning of the year", "At the end of the year"],
               [["Promoters", ans(promoters, False), ans(promoters, False)], ["Members (other than promoters)", ans(others, False), ans(others, False)],
-               ["Debenture holders", red("0"), red("0")]], [46, 27, 27]),
+               ["Debenture holders", marked("0"), marked("0")]], [46, 27, 27]),
         _part("VIII DETAILS OF DIRECTORS AND KEY MANAGERIAL PERSONNEL"),
         _caption("A Composition of Board of Directors"),
         _board(d, start),
@@ -444,18 +444,18 @@ def mgt7_form(d: Dict[str, Any]) -> str:
     if change:
         out.append(_grid(["Name", "DIN / PAN", "Designation", "Appointed on", "Change"],
                          [[ans(x["name"]), ans(x["din"]), ans(x.get("designation") or "Director", bool(x.get("designation"))),
-                           ans(x["appointed"]), red("Appointment")] for x in change], [29, 16, 19, 18, 18]))
+                           ans(x["appointed"]), marked("Appointment")] for x in change], [29, 16, 19, 18, 18]))
     out += [
         _part("IX MEETINGS OF MEMBERS / CLASS OF MEMBERS / BOARD / COMMITTEES OF THE BOARD OF DIRECTORS"),
         _caption("A Members / class / requisitioned / NCLT / court convened meetings"),
     ]
     if d["first_year"]:
-        out.append(_ask([("Number of meetings held", red("0"))]))
+        out.append(_ask([("Number of meetings held", marked("0"))]))
     else:
         out += [_ask([("Number of meetings held", ans("1", False))]),
                 _grid(["Type of meeting", "Date of meeting", "Members entitled to attend", "Members attended", "% of shares"],
                       [["Annual General Meeting", ans(previous_agm or f"30/09/{fy_end - 1}", bool(previous_agm)),
-                        ans(members, False), ans(members, False), red("100")]], [30, 18, 18, 17, 17])]
+                        ans(members, False), ans(members, False), marked("100")]], [30, 18, 18, 17, 17])]
     out += [
         _caption("B Board meetings"),
         _ask([("Number of meetings held", ans(d["meeting_count"]))]),
@@ -470,7 +470,7 @@ def mgt7_form(d: Dict[str, Any]) -> str:
               [[ans(x["name"]), ans(str(attendance["people"][x["name"]][0]) if meetings else ""),
                 ans(str(attendance["people"][x["name"]][1]) if meetings else ""),
                 ans(_percent(attendance["people"][x["name"]][1], attendance["people"][x["name"]][0]) if meetings else ""),
-                red("0"), red("0"), red("0"), red("Yes") if held else BLANK] for x in d["people"]] or [[BLANK] * 8],
+                marked("0"), marked("0"), marked("0"), marked("Yes") if held else BLANK] for x in d["people"]] or [[BLANK] * 8],
               [23, 9, 9, 12, 9, 9, 9, 20]),
         _part("X REMUNERATION OF DIRECTORS AND KEY MANAGERIAL PERSONNEL"),
         _ask([("Remuneration", _typed(d, "remuneration", "Nil")),
@@ -495,7 +495,7 @@ def mgt7_form(d: Dict[str, Any]) -> str:
                          ("Certificate of practice number", ans(certifier.get("cp_no"))),
                          ("Date and place", BLANK)]))
     else:
-        out.append(p(red("Not applicable: not a listed company, paid-up capital below Rs. 10 crore and turnover below Rs. 50 crore.")))
+        out.append(p(marked("Not applicable: not a listed company, paid-up capital below Rs. 10 crore and turnover below Rs. 50 crore.")))
     out += [
         _part("XVI DECLARATION UNDER RULE 9(4) OF THE COMPANIES (MANAGEMENT AND ADMINISTRATION) RULES, 2014"),
         _ask([("(a) DIN / PAN / Membership number of Designated Person", ans(signer.get("din"), False)),
@@ -522,7 +522,7 @@ def mgt7_form(d: Dict[str, Any]) -> str:
 
 def mgt8_form(d: Dict[str, Any]) -> str:
     """The certificate of a company secretary in practice (rule 11(2)). Every point follows what is known of the company
-    and is red until typed: the secretary certifies it only after seeing the registers and records."""
+    and is highlighted yellow until typed: the secretary certifies it only after seeing the registers and records."""
     acc = _Accounts(d)
     details = d["details"]
     c = _capital(d, acc)

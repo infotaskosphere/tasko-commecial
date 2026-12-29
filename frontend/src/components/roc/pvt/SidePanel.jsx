@@ -1,5 +1,5 @@
 // Right of the preview: every detail that is printed on the papers of the open tab, each in a section that folds away.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
@@ -8,7 +8,7 @@ import DateFields from './DateFields';
 import { NAVY, styles, money } from './ui';
 
 const ATTACH = ['Financial statements', 'Audit report', 'Signed directors’ report', 'AOC-2, if there are related party contracts'];
-// boxes of the ADT-1 draft; a box with choices is a list, and an empty one keeps what the app worked out (shown in red)
+// boxes of the ADT-1 draft; a box with choices is a list, and an empty one keeps what the app worked out (highlighted yellow)
 const ADT_BOXES = [
   ['Appointment', [['appointment_nature', 'Nature of appointment', ['Appointment of Auditors in AGM', 'Re-appointment of Auditors in AGM', 'First auditor appointed by the Board', 'First auditor appointed by members', 'Appointment to fill a casual vacancy']],
     ['auditor_category', 'Category of auditor', ['Auditor\u2019s firm', 'Individual']], ['previous_years', 'Years this auditor has already audited'], ['audit_committee', 'Audit Committee’s recommendation considered', ['Not Applicable', 'Yes', 'No']],
@@ -61,9 +61,9 @@ export const interestsFrom = (companies, company, din) => {
     .map((c) => ({ ...NO_INTEREST, cin: c.cin || c.llpin || '', name: c.company_name || '', nature: c.llpin && !c.cin ? 'Designated partner' : 'Director' }));
 };
 
-function Section({ title, note, open, onToggle, s, children }) {
+function Section({ id, title, note, open, onToggle, s, children }) {
   return (
-    <section className={`border ${s.line}`}>
+    <section data-section={id} className={`border ${s.line}`}>
       <button type="button" aria-expanded={open} onClick={onToggle} className={`w-full flex items-center gap-1.5 px-2 py-1.5 text-left ${s.soft}`}>
         {open ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
         <span className={`text-[11.5px] font-semibold mr-auto ${s.text}`}>{title}</span>
@@ -74,14 +74,22 @@ function Section({ title, note, open, onToggle, s, children }) {
   );
 }
 
-export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, since, setSince, agmYear, firstYear, unasked, why, mgt8, onChecks, onAsk, isDark, companyType, certifier, onCertifier, forms }) {
+export default function SidePanel({ tab, form, setForm, company, companies, annual, small, setKind, appointing, setAppointing, since, setSince, agmYear, firstYear, unasked, why, mgt8, onChecks, onAsk, isDark, companyType, certifier, onCertifier, forms, jump }) {
   const s = styles(isDark);
   // each step remembers its own open section; on the Forms step the boxes of the form are open first
   const [opened, setOpened] = useState({ adt: 'appoint', aoc4: 'dates', mgt: 'dates', disclosures: 'interests', adt_forms: 'boxes', aoc4_forms: 'boxes', mgt_forms: 'boxes' });
   const at = forms ? `${tab}_forms` : tab;
   const section = (id, title, children, note) => (
-    <Section key={id} s={s} title={title} note={note} open={opened[at] === id} onToggle={() => setOpened((o) => ({ ...o, [at]: o[at] === id ? '' : id }))}>{children}</Section>
+    <Section key={id} id={id} s={s} title={title} note={note} open={opened[at] === id} onToggle={() => setOpened((o) => ({ ...o, [at]: o[at] === id ? '' : id }))}>{children}</Section>
   );
+
+  // a proofreading point opens the section it is about
+  useEffect(() => {
+    if (!jump) return undefined;
+    setOpened((o) => ({ ...o, [forms ? `${jump.tab}_forms` : jump.tab]: jump.section }));
+    const id = setTimeout(() => document.querySelector(`[data-section="${jump.section}"]`)?.scrollIntoView({ block: 'nearest' }), 80);
+    return () => clearTimeout(id);
+  }, [jump]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (p) => setForm((f) => ({ ...f, ...p }));
   const field = (label, value, onChange, extra = {}) => (
@@ -242,7 +250,7 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
   );
   const boxes = (groups, extra) => section('boxes', 'Boxes of this form', (
     <>
-      <p className={`text-[11px] ${s.muted}`}>Red on the page is worked out or assumed; a red line is still blank. What you type here shows in black.</p>
+      <p className={`text-[11px] ${s.muted}`}>Yellow on the page is worked out or assumed; a yellow line is still blank. What you type here shows without yellow.</p>
       {extra}
       {groups.map(([title, rows]) => (
         <div key={title} className="space-y-1">
@@ -317,7 +325,7 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
             {!form.report?.opinion && !form.report?.legal && <p className={`text-[11px] ${s.muted}`}>Not read yet. Upload the signed audit report in step 1, or type the sections here.</p>}
             {REPORT_PARTS.filter(([k]) => form.report?.[k] !== undefined || ['opinion', 'basis', 'management', 'auditor_resp', 'rule11', 'legal', 'ifc'].includes(k)).map(([k, label]) => (
               <label key={k} className="block min-w-0">
-                <span className={`block text-[11px] font-semibold mb-0.5 ${s.muted}`}>{label}{form.report_unsure?.[k]?.length ? <span className="text-red-600"> · check the red words</span> : null}</span>
+                <span className={`block text-[11px] font-semibold mb-0.5 ${s.muted}`}>{label}{form.report_unsure?.[k]?.length ? <span className="bg-yellow-200 text-slate-900 px-1"> check the yellow words</span> : null}</span>
                 <textarea rows={3} className={`${s.input} !h-auto resize-y`} value={form.report?.[k] || ''} onChange={(e) => set({ report: { ...form.report, [k]: e.target.value } })} />
               </label>
             ))}

@@ -2,7 +2,7 @@
 
 Every question and number follows the MCA web forms, without the emblem, marked DRAFT. What comes from the signed
 papers, the master data, the app's own Directors' report or was typed is black. What the app worked out, assumed or
-read from a faint scan is red, to be checked before filing. What nothing says is a blank line.
+read from a faint scan is highlighted yellow, to be checked before filing. What nothing says is a blank line.
 """
 from __future__ import annotations
 
@@ -14,20 +14,19 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from backend import roc_compliance_text as text
 from backend.roc_compliance_text import BLANK, b, p, table, together, v
 
-RED = "#c00000"
-RED_MARK = f"color:{RED}"
+MARK = "background-color:#ffff00"                     # the yellow highlight, on screen and in Word and PDF
 FORMS = ("aoc4_form", "aoc2_form", "audit_extract", "board_extract")
 CRORE = 10_000_000
 
 
-def red(body: str) -> str:
-    return f'<span style="{RED_MARK}">{body}</span>'
+def marked(body: str) -> str:
+    return f'<span style="{MARK}">{body}</span>'
 
 
 def ans(value: Any, sure: bool = True) -> str:
-    """An answer: red when it is worked out, assumed or faintly read."""
+    """An answer: highlighted when it is worked out, assumed or faintly read."""
     body = v(value)
-    return body if sure or body == BLANK else red(body)
+    return body if sure or body == BLANK else marked(body)
 
 
 def _num(value: Any) -> Optional[float]:
@@ -65,7 +64,7 @@ def _slash(value: Any) -> str:
 
 
 def _typed(d: Dict[str, Any], key: str, default: str = "", sure: bool = False) -> str:
-    """What the person typed for this box; else the default, red unless it is certain."""
+    """What the person typed for this box; else the default, highlighted unless it is certain."""
     typed = d["aoc"].get(key, "")
     return ans(typed) if typed else (ans(default, sure) if default else BLANK)
 
@@ -73,10 +72,10 @@ def _typed(d: Dict[str, Any], key: str, default: str = "", sure: bool = False) -
 # ── layout ─────────────────────────────────────────────────────────────────────
 
 def _head(d: Dict[str, Any], form: str, title: str, rule_text: str) -> str:
-    running = (f'<div data-running-head="1">' + p(red(b("DRAFT")) + f" &middot; {form} &middot; {v(d['name'])} &middot; FY {v(d['fy'])}",
+    running = (f'<div data-running-head="1">' + p(marked(b("DRAFT")) + f" &middot; {form} &middot; {v(d['name'])} &middot; FY {v(d['fy'])}",
                                                   "right", 0) + text.rule() + "</div>")
     return (running + text.center(b(title), 4) + text.center(rule_text, 6) +
-            text.center("Shown in " + red("red") + ": worked out, assumed or faintly read. Check each one before filing.", 10))
+            text.center("Highlighted in " + marked("yellow") + ": worked out, assumed or faintly read. Check each one before filing.", 10))
 
 
 def _part(title: str) -> str:
@@ -88,19 +87,19 @@ def _ask(rows: Sequence[Tuple[str, str]], widths: Tuple[int, int] = (60, 40)) ->
 
 
 def _paragraphs(d: Dict[str, Any], key: str, missing: str = "NA") -> str:
-    """A section of the auditor's report as printed, the faintly read words in red."""
+    """A section of the auditor's report as printed, the faintly read words highlighted."""
     report = d["report"]
     body = report.get(key, "")
     if not body:
         if not report.get("opinion") and not report.get("legal"):
             return p(BLANK, "left", 8)
-        return p(missing if not report.get("scanned") else red(missing), "left", 8)
+        return p(missing if not report.get("scanned") else marked(missing), "left", 8)
     unsure = sorted((w for w in d["unsure"].get(key, []) if w), key=len, reverse=True)
     pattern = re.compile("(" + "|".join(rf"(?<!\w){re.escape(w)}(?!\w)" for w in unsure) + ")") if unsure else None
     out = []
     for line in body.split("\n"):
         pieces = pattern.split(line) if pattern else [line]
-        out.append(p("".join(red(html.escape(x, quote=False)) if i % 2 else html.escape(x, quote=False)
+        out.append(p("".join(marked(html.escape(x, quote=False)) if i % 2 else html.escape(x, quote=False)
                              for i, x in enumerate(pieces)), "justify", 4))
     return "".join(out)
 

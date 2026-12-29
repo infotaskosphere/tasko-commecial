@@ -198,7 +198,7 @@ export default function MeetingWorkbench({ company, docs, tab, onTab, isDark, ch
     const typed = JSON.parse(mine.key);
     const names = spec && !spec.meeting ? [] : Object.entries(NEEDED).filter(([k]) => k in typed && !String(typed[k] || '').trim()).map(([, n]) => n);
     const blanks = (html.match(/(?<!_)_{10}(?!_)/g) || []).length;
-    if (blanks) names.push(`${blanks} blank ${blanks === 1 ? 'place' : 'places'} on the page (red boxes)`);
+    if (blanks) names.push(`${blanks} blank ${blanks === 1 ? 'place' : 'places'} on the page (highlighted yellow)`);
     return names;
   };
   const missing = still();

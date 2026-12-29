@@ -44,6 +44,7 @@ from backend import answer_cache
 from backend import docx_preview, roc_resolution_formats
 from backend import roc_compliance_text as pages
 from backend.tm_doc_render import PageOptions, make_docx, parse_pages
+from backend.roc_proofread import yellow_blanks
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
@@ -703,7 +704,7 @@ def edited_doc(req: EditedPage) -> Optional[bytes]:
     if not re.sub(r"<[^>]*>|&nbsp;|\s", "", req.edited_html or ""):
         return None
     try:
-        return make_docx(parse_pages([req.edited_html]), PageOptions.read(req.edited_options))
+        return make_docx(parse_pages([yellow_blanks(req.edited_html)]), PageOptions.read(req.edited_options))
     except ValueError as e:
         raise HTTPException(422, str(e))
 
@@ -4224,7 +4225,7 @@ def _certified_html(company: Dict[str, Any], req, passed: str) -> str:
 
 
 def _html_doc(page: str) -> bytes:
-    return make_docx(parse_pages([page]), PageOptions.read({}))
+    return make_docx(parse_pages([yellow_blanks(page)]), PageOptions.read({}))
 
 
 def board_resolution_html(company: Dict[str, Any], req: BoardResolutionRequest) -> str:

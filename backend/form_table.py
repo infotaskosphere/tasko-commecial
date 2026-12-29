@@ -158,10 +158,13 @@ def radio_image(on: Any, doubtful: bool = False) -> str:
         picture = Image.new("RGBA", (int(RADIO_PT * big),) * 2, (255, 255, 255, 0))
         draw = ImageDraw.Draw(picture)
         button = isinstance(on, bool)
+        yellow = (255, 255, 0, 255)                               # an answer to check before filing
         if button:
-            draw.ellipse((0, 0, RADIO_PT * big - 1, RADIO_PT * big - 1), fill=(255, 255, 255, 255))
+            draw.ellipse((0, 0, RADIO_PT * big - 1, RADIO_PT * big - 1), fill=yellow if doubtful else (255, 255, 255, 255))
         else:
-            colour = (192, 0, 0, 255) if doubtful else (0, 0, 0, 255)
+            if doubtful:
+                draw.rectangle((0, 0, RADIO_PT * big - 1, RADIO_PT * big - 1), fill=yellow)
+            colour = (0, 0, 0, 255)
             if on is not None:                                    # the box itself
                 draw.rectangle((0.8 * big, 0.8 * big, 11.2 * big, 11.2 * big), outline=colour, width=int(0.9 * big))
             if on != "box":
@@ -169,13 +172,11 @@ def radio_image(on: Any, doubtful: bool = False) -> str:
                 draw.line([(x * big, y * big) for x, y in points], fill=colour, width=int((2.0 if on is None else 1.6) * big),
                           joint="curve")
         for left, top, across, grey in _RINGS if button else ():
-            if doubtful:                                      # red all through: an answer to check before filing
-                grey = (192, 0, 0)
             half = 0.25                                       # half of the 0.5 pt line
             draw.ellipse(((left - half) * big, (top - half) * big, (left + across + half) * big, (top + across + half) * big),
                          outline=grey + (255,), width=int(0.5 * big))
         if on is True:
-            draw.ellipse((3.6 * big, 3.6 * big, 8.4 * big, 8.4 * big), fill=(192, 0, 0, 255) if doubtful else (0, 0, 0, 255))
+            draw.ellipse((3.6 * big, 3.6 * big, 8.4 * big, 8.4 * big), fill=(0, 0, 0, 255))
         picture = picture.resize((int(RADIO_PT * scale),) * 2, Image.LANCZOS)
         handle, path = tempfile.mkstemp(prefix="sign-", suffix=".png")
         os.close(handle)

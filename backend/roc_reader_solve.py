@@ -145,6 +145,16 @@ def profit(options: Dict[str, List[Option]], seen_on: Dict[float, Set[int]], lab
     def found_for(key):
         return options[key][0].found if options.get(key) else places.get(key)
 
+    # a tax credit is often printed without its brackets or minus sign, so either sign of these lines may be meant;
+    # the one the printed profit agrees with is taken
+    for key in ("deferred_tax", "earlier_tax"):
+        read = options.get(key) or []
+        for option in [o for o in read if o.value]:
+            if all(o.value != -option.value for o in options[key]):
+                other = Option(-option.value, option.found, option.order)
+                other.score, other.sources = option.score - 0.25, set(option.sources)
+                options[key] = options[key] + [other]
+
     for _ in range(2):
         for result, parts in PROFIT:
             names = [result] + [k for _, k in parts]

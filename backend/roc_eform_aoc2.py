@@ -2,7 +2,7 @@
 
 Every piece is put at its position on the form (points from the top left of a Letter page, measured on the form):
 `Sheet` adds the space down to it and one row holding it. The national emblem is left off and every page says it
-is a draft. Black is what the papers or the person said, red was worked out or assumed, an empty box does not apply.
+is a draft. Black is what the papers or the person said, highlighted yellow was worked out or assumed, an empty box does not apply.
 """
 from __future__ import annotations
 

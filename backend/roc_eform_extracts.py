@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 from backend import roc_compliance_text as text
 from backend.roc_aoc4_forms import (CARO_ROWS, CRORE, _Accounts, _day, _fig, _figures, _is_csr, _net_worth, _num, _paragraphs,
-                                    _qualified, _typed, ans, red)
+                                    _qualified, _typed, ans, marked)
 from backend.roc_compliance_text import BLANK, v
 from backend.roc_eform import B, C, H, box, circle, grid, head, line, q, radios, rule, space
 
@@ -18,7 +18,7 @@ FORMS = ("audit_extract", "board_extract")
 
 
 def _say(body: str, sure: bool = True) -> str:
-    return body if sure else red(body)
+    return body if sure else marked(body)
 
 
 def _title(name: str, about: str) -> str:
@@ -65,7 +65,7 @@ def audit_extract(d: Dict[str, Any]) -> str:
                              "Rules, 2014 and Rule 11 of the<br>Companies (Audit and Auditors) Rules, 2014 </i>]")]
     add = out.append
     if not have:
-        add(line(red("The auditor's report has not been read for this company yet. Upload it in step 1 (Upload documents) "
+        add(line(marked("The auditor's report has not been read for this company yet. Upload it in step 1 (Upload documents) "
                      "to fill this extract."), x=33))
 
     def said(key: str, missing: str = "NA") -> str:
@@ -111,7 +111,7 @@ def audit_extract(d: Dict[str, Any]) -> str:
             second, third = "", ""
         elif words:
             body = html.escape(words, quote=False).replace("\n", "<br>")
-            second, third = f"Clause 3({clause})", red(body) if d["unsure"].get(f"caro_{clause}") else body
+            second, third = f"Clause 3({clause})", marked(body) if d["unsure"].get(f"caro_{clause}") else body
         else:
             second, third = BLANK, BLANK
         rows.append((24, [C(label, "all"), C(second, "all"), C(third, "all")]))
@@ -228,8 +228,8 @@ def board_extract(d: Dict[str, Any]) -> str:
     add(line("7 Auditor's Remarks", x=33, after=12))
     add(_ruled([37, 64, 300, 576], ["S. No.", "Auditors' qualifications, reservations or adverse<br>remarks or disclaimer in the auditors' report",
                                     "Directors' comments on qualifications, reservations or adverse<br>remarks or disclaimer of the auditors as per Board's report"],
-               [(33, [B("1"), B(red(html.escape((d["report"].get("qualified_basis") or qualified)[:600], quote=False)) if qualified else "NIL"),
-                      B(red(words["comment"]) if qualified else "NIL")])]))
+               [(33, [B("1"), B(marked(html.escape((d["report"].get("qualified_basis") or qualified)[:600], quote=False)) if qualified else "NIL"),
+                      B(marked(words["comment"]) if qualified else "NIL")])]))
     add(line("8 Secretarial auditor's remarks", x=33, after=2))
 
     # ── page 3 ──
@@ -325,7 +325,7 @@ def board_extract(d: Dict[str, Any]) -> str:
     add(_beside("(a) Details regarding technology absorption as per Rule 8(3)(B)", energy, mid, x=47))
     add(_beside("(b) Details regarding energy conservation as per Rule 8(3)(A)", energy, mid, x=47))
     add(_beside("(c) Details regarding foreign exchange earnings and outgo as per Rule 8(3)(C)",
-                red("There were no Foreign Exchange Earnings and Outgo during the year."), mid, x=47))
+                marked("There were no Foreign Exchange Earnings and Outgo during the year."), mid, x=47))
     add(_beside("(d) Report on highlights on performance of subsidiaries, associates and joint venture<br>companies and their contribution to "
                 "overall performance of the companies during the period under report", by("Details of Subsidiary"), mid, x=47, height=36))
 
@@ -341,9 +341,9 @@ def board_extract(d: Dict[str, Any]) -> str:
              "(1) of section 148 of the Companies Act,<br>&nbsp;&nbsp;&nbsp;2013, is required by the Company and accordingly such accounts and records "
              "are<br>&nbsp;&nbsp;&nbsp;made and maintained.", words["cost"], 44),
             ("(v) The details of application made or any proceeding pending under the Insolvency<br>&nbsp;&nbsp;&nbsp;and Bankruptcy Code, 2016 (31 of "
-             "2016) during the year along with their status as<br>&nbsp;&nbsp;&nbsp;at the end of the financial year", red("NA"), 40),
+             "2016) during the year along with their status as<br>&nbsp;&nbsp;&nbsp;at the end of the financial year", marked("NA"), 40),
             ("(vi) The details of difference between amount of the valuation done at the time of one<br>&nbsp;&nbsp;&nbsp;time settlement and the valuation "
-             "done while taking loan from the Banks or<br>&nbsp;&nbsp;&nbsp;Financial Institutions along with the reasons thereof", red("NA"), 40),
+             "done while taking loan from the Banks or<br>&nbsp;&nbsp;&nbsp;Financial Institutions along with the reasons thereof", marked("NA"), 40),
             ("(vii) *Disclosure of financial summary or highlights", state, 24),
             ("(viii) *Disclosure of change in nature of business", words["business"], 24),
             ("(ix) *Details of directors or key managerial personnel who were appointed or have<br>&nbsp;&nbsp;&nbsp;resigned during year",
@@ -366,7 +366,7 @@ def board_extract(d: Dict[str, Any]) -> str:
                          ("(iii) Number of Sexual Harassment Complaints beyond 90 days.", _say(v(d["posh"][2]), not complaints))):
         add(q(label, value, x=47, edges=wide, h=24, after=14))
     add(_beside("(b) Statement that the company has complied with Maternity Benefit Act.",
-                words["maternity"] if d["maternity"] else red("NA"), wide, x=47))
+                words["maternity"] if d["maternity"] else marked("NA"), wide, x=47))
     add(line("(j) Number of employees as on the closure of financial year", x=47, after=14))
     for label, key in (("Female", "employees_female"), ("Male", "employees_male"), ("Transgender", "employees_transgender")):
         add(q(label, _typed(d, key), x=90, edges=wide, h=24))

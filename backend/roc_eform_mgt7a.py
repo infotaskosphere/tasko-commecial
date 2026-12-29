@@ -1,7 +1,7 @@
 """The draft of Form MGT-7A (abridged annual return), set out as the MCA form is.
 
 Where everything stands is in eform_specs/mgt7a.json, measured on the form; this file only says what goes in each
-place. What it shares with Form MGT-7 comes from roc_eform_mgt7. Black is what the papers or the person said, red was
+place. What it shares with Form MGT-7 comes from roc_eform_mgt7. Black is what the papers or the person said, highlighted yellow was
 worked out or assumed, `__________` is still needed, an empty box does not apply.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ from datetime import date
 from typing import Any, Dict, List
 
 from backend import eform_sheet
-from backend.roc_aoc4_forms import _Accounts, _day, _num, _typed, ans, red
+from backend.roc_aoc4_forms import _Accounts, _day, _num, _typed, ans, marked
 from backend.roc_compliance_text import BLANK
 from backend.roc_eform_mgt7 import CRORE, annual_values, sheet
 from backend.roc_mgt_forms import _attendance, _capital, _count
@@ -39,7 +39,7 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
                 "subcategory": _typed(d, "company_subcategory", "Non-government company"),
                 "holding_count": _typed(d, "associates", "0")})
     out["filed_opc"] = "◉" if opc else "○"
-    out["filed_small"] = "○" if opc else red("◉")                       # small is taken for granted: shown in red
+    out["filed_small"] = "○" if opc else marked("◉")                       # small is taken for granted: shown in highlighted yellow
     if opc:
         out["agm_due"] = ""
 
@@ -48,7 +48,7 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
     exact = lambda value, sure=True: BLANK if value is None else ans(f"{value:.2f}", sure)
     put("eq", "auth_n iss_n sub_n paid_n", count)
     put("eq", "auth_a iss_a sub_a paid_a", [exact(c["authorised"])] + [exact(c["paid"])] * 3)
-    put("pref", "auth_n iss_n sub_n paid_n", [red("0")] * 4)
+    put("pref", "auth_n iss_n sub_n paid_n", [marked("0")] * 4)
 
     # ── how the paid-up capital moved ──
     rise = c["paid"] - c["before"] if c["paid"] is not None and c["before"] is not None else None
@@ -69,10 +69,10 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
                  "areduce", "adecoth"):
         put(name, "s n a", [ans("0") if same or c["first"] else BLANK] * 3)
     for name in ("apbeg", "apissue", "apreissue", "apincoth", "apredeem", "apforfeit", "apreduce", "apdecoth"):
-        put(name, "s n a", [red("0")] * 3)
+        put(name, "s n a", [marked("0")] * 3)
     for name in ("apinc", "apdec"):
-        put(name, "s n a x", [red("0.00")] * 3 + [red("0")])
-    put("apend", "s n a", [red("0.00")] * 3)
+        put(name, "s n a x", [marked("0.00")] * 3 + [marked("0")])
+    put("apend", "s n a", [marked("0.00")] * 3)
     if c["first"]:
         moved("aoth", rise, same, False)
     out.update({"aoth_name": "Subscribers to the Memorandum" if c["first"] and rise else "NIL",
@@ -81,7 +81,7 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
 
     # ── meetings and attendance ──
     if opc:                                     # a one person company holds no general meetings
-        out["mm_count"] = red("0")
+        out["mm_count"] = marked("0")
         out.update({f"mm0.{key}": "" for key in ("type", "date", "there", "came", "percent")})
     attendance = _attendance(d)
     meetings = attendance["meetings"]
@@ -95,15 +95,15 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
         there, came = attendance["people"][person["name"]] if meetings else ("", "")
         put(f"att{i}", "sn din name bh bc bp agm",
             [str(i + 1), ans(person["din"]), ans(person["name"]), ans(str(there)), ans(str(came)),
-             share(came, there) if meetings else BLANK, red("Yes") if held else BLANK])
+             share(came, there) if meetings else BLANK, marked("Yes") if held else BLANK])
 
     # ── pay, attachments ──
     paid = "" if nil("remuneration") else ans(typed("remuneration"))
     turnover = _num((d["fin"] or {}).get("revenue"))
     needs = (c["paid"] or 0) >= 10 * CRORE or (turnover or 0) >= 50 * CRORE
-    out.update({"rem_md": BLANK if paid else red("0"), "rem_other": BLANK if paid else red("0"), "rem_text": paid,
+    out.update({"rem_md": BLANK if paid else marked("0"), "rem_other": BLANK if paid else marked("0"), "rem_text": paid,
                 "attach_list": "List of shareholders",
-                "attach_other": red("Form MGT-8: certificate of a company secretary in practice") if needs else ""})
+                "attach_other": marked("Form MGT-8: certificate of a company secretary in practice") if needs else ""})
 
     lists["mmeets"] = 1 if opc else lists["mmeets"]
     return eform_sheet.render(sheet("mgt7a"), out, lists)

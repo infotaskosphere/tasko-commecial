@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from backend import document_log
 from backend.roc_errors import ExplainedRoute
-from backend.roc_proofread import proofread
+from backend.roc_proofread import proofread, rounding, yellow_blanks
 from backend import roc_aoc4_forms as forms
 from backend import roc_eform as eform
 from backend import roc_eform_aoc2 as eform_aoc2
@@ -352,6 +352,25 @@ def _figures(f: Figures) -> Dict[str, Any]:
     return out
 
 
+def _as_printed(fin: Optional[Dict[str, Any]], statements: List[List[str]], column: int, slack: float) -> None:
+    """The accounts add up in their own unit, so the profit they print can be a unit or two away from the sum of the
+    lines in rupees. The papers quote the printed profit whenever rounding explains the difference."""
+    printed = {str(r[0]).strip().lower(): _number(r[column]) for r in statements if len(r) > column}
+    if not fin or not fin["pat"]:
+        return
+    for label, key, same in (("profit before tax", "pbt", ("pbt_before_prior", "pbt_before_exceptional")),
+                             ("profit after tax", "pat", ())):
+        worked, shown = _number(fin[key]), printed.get(label)
+        if worked is None or shown is None or not 0 < abs(worked - shown) <= slack:
+            continue
+        for other in same:
+            if fin[other] == fin[key]:
+                fin[other] = _money(shown)
+        fin[key] = _money(shown)
+        if key == "pat":
+            fin["pat_abs"], fin["is_loss"] = _money(abs(shown)), shown < 0
+
+
 def _meetings(body: ComplianceIn):
     """The year's board meetings in date order, undated ones last, with the directors absent from each."""
     rows = [(day if _date(day) else "", {_clean(n).upper() for n in (body.meeting_absent[i] if i < len(body.meeting_absent) else [])})
@@ -410,7 +429,7 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
     for x in people:
         x["attended"] = str(held - sum(x["name"] in away for away in absent)) if held else ""
         x["attendance"] = f"{int(x['attended']) * 100 / held:.0f}%" if held else ""
-    return {
+    data = {
         "name": _clean(body.name).upper(), "cin": _clean(body.cin).upper(), "office": _clean(body.office).upper(), "email": _clean(body.email),
         "id_label": "LLPIN" if llp else "CIN", "din_label": "DPIN" if llp else "DIN", "title": "DESIGNATED PARTNER" if llp else "DIRECTOR",
         "place": _clean(body.place).upper(), "report_date": _slash(body.report_date), "request_date": _slash(body.request_date),
@@ -451,6 +470,11 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "accounts": {k: [str(c)[:24] for c in x[:3]] for k, x in body.accounts.items()},
         "aoc": {k: _clean(x)[:600 if k.startswith("m8_") else 200] for k, x in body.aoc.items()},
     }
+    slack = rounding(data)
+    _as_printed(data["fin"], data["statements"], 1, slack)
+    _as_printed(data["prev"], data["statements"], 2, slack)
+    data["is_loss"] = data["fin"]["is_loss"]
+    return data
 
 
 def _related(body: ComplianceIn) -> Dict[str, List[Dict[str, Any]]]:
@@ -689,7 +713,12 @@ def _part(body: ComplianceIn) -> str:
 @router.post("/preview")
 async def preview(body: ComplianceIn, user: User = Depends(VIEW)):
     need_part(user, _part(body))
-    return {"documents": build_documents(body), "missing": missing_details(body), "warnings": warnings(body)}
+    documents, missing = build_documents(body), missing_details(body)
+    # what is wrong on these pages, for the screen to highlight
+    marks = [{"doc": f.get("doc", ""), "find": f["find"]}
+             for f in proofread(body, {**_data(body), "missing": missing}, documents)
+             if f["level"] == "fix" and f.get("find") and set(f["find"]) != {"_"}]
+    return {"documents": documents, "missing": missing, "warnings": warnings(body), "marks": marks}
 
 
 class SinceIn(BaseModel):
@@ -737,7 +766,10 @@ async def proof(body: ProofIn, user: User = Depends(VIEW)):
     if sum(len(p["html"]) for p in pages) > 3_000_000:
         raise HTTPException(422, "Too much to proofread at once. Download fewer documents at a time.")
     findings = proofread(body.data, {**_data(body.data), "missing": missing_details(body.data)}, pages)
-    findings += [{"level": "check", "where": "", "text": text} for text in warnings(body.data)]
+    # a meeting outside the year that the proofreading lists, with the date to correct, is not said twice
+    listed = any(" is outside FY " in f["text"] for f in findings)
+    findings += [{"level": "check", "where": "", "text": text} for text in warnings(body.data)
+                 if not (listed and text.startswith("A board meeting date is outside"))]
     return {"findings": findings, "pages": len(pages)}
 
 
@@ -748,6 +780,8 @@ async def download(body: DownloadIn, format: str = Query("docx", pattern="^(docx
     if body.part in PARTS:
         need_part(user, body.part, "export")
     chosen = [p for p in body.pages if _clean(re.sub(r"<[^>]*>", " ", p.html))]
+    for page in chosen:
+        page.html = yellow_blanks(page.html)
     pages = [p.html for p in chosen]
     if not pages:
         raise HTTPException(422, "There is nothing to download yet. Choose a company and at least one document.")

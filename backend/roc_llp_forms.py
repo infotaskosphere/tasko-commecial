@@ -1,7 +1,7 @@
 """The drafts of LLP Form 8 (Statement of Account and Solvency) and Form 11 (annual return).
 
 Every line follows the MCA web form, without the emblem, marked DRAFT. Figures of Form 8 are typed beside the preview,
-both years in rupees; totals and profit are worked out here, so they always add up. What the app assumed is red.
+both years in rupees; totals and profit are worked out here, so they always add up. What the app assumed is highlighted yellow.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.roc_aoc4_forms import _ask, _day, _fig, _head, _num, _part, _slash, _typed, ans, red
+from backend.roc_aoc4_forms import _ask, _day, _fig, _head, _num, _part, _slash, _typed, ans, marked
 from backend.roc_compliance_text import BLANK, p, table, together, v
 
 FORMS = ("llp_form8", "llp_form11")
@@ -115,7 +115,7 @@ def problems(accounts: Dict[str, List[str]]) -> List[str]:
 def _money(s: Statement, value: float, assumed: bool = False) -> str:
     if not s.entered:
         return BLANK
-    return red(_fig(value)) if assumed else _fig(value)
+    return marked(_fig(value)) if assumed else _fig(value)
 
 
 def _two(head: str, rows: List[List[str]]) -> str:
@@ -195,7 +195,7 @@ def llp_form8(d: Dict[str, Any]) -> str:
              [line("<b>Total</b>", lambda s: s.liabilities)]),
         _two("Particulars: assets",
              rows(assets[:2]) + [line("Net fixed assets", lambda s: s.net_fixed)] + rows(assets[2:]) + [line("<b>Total</b>", lambda s: s.assets)]),
-        _ask([("6 (a) Whether there are any contingent liabilities to report?", ans("Yes") if contingent else red("No"))]),
+        _ask([("6 (a) Whether there are any contingent liabilities to report?", ans("Yes") if contingent else marked("No"))]),
     ]
     if contingent:
         out.append(table([["S. No.", "Description of contingent liability", "Amount"],
@@ -265,7 +265,7 @@ def llp_form11(d: Dict[str, Any]) -> str:
               ("(b) Total number of partners", ans(str(len(everyone) - designated))),
               ("(c) Total obligation of contribution of partners of the LLP (in Rs.)", ans(_fig(contribution) if contribution else "")),
               ("(d) Total contribution received from all the partners of the LLP (in Rs.)",
-               ans(_fig(received)) if received is not None else (red(_fig(contribution)) if contribution else BLANK))]),
+               ans(_fig(received)) if received is not None else (marked(_fig(contribution)) if contribution else BLANK))]),
         _part("7. Detail of individual(s) as partners"),
     ]
     for x in persons:
@@ -280,10 +280,10 @@ def llp_form11(d: Dict[str, Any]) -> str:
                   ("(f) Date of change in designation", "-"), ("(g) Previous Designation", "-"), ("(h) Previous Name, if any", "-"),
                   ("(i) Obligation of contribution", ans(_fig(x["_contribution"]) if x["_contribution"] else "")),
                   ("(j) Contribution received and accounted for",
-                   red(_fig(x["_contribution"])) if x["_contribution"] else BLANK),
-                  ("(k) Whether resident in India", red("Yes")),
-                  ("(l) Number of limited liability partnership(s) in which he/she is a partner", red(str(len(llps) + 1))),
-                  ("(m) Number of company(s) in which he/she is a director", red(str(len(companies))))]),
+                   marked(_fig(x["_contribution"])) if x["_contribution"] else BLANK),
+                  ("(k) Whether resident in India", marked("Yes")),
+                  ("(l) Number of limited liability partnership(s) in which he/she is a partner", marked(str(len(llps) + 1))),
+                  ("(m) Number of company(s) in which he/she is a director", marked(str(len(companies))))]),
             table([["S. no.", "CIN / LLPIN", "Name of Company / LLP"]] +
                   [[str(n), ans(i["cin"], n == 1), ans(i["name"], n == 1)] for n, i in enumerate(listed, 1)], [10, 30, 60])))
     if not persons:
@@ -292,17 +292,17 @@ def llp_form11(d: Dict[str, Any]) -> str:
     if bodies:
         out.append(table([["Name of the body corporate", "Obligation of contribution", "Contribution received", "Registration number and address"]] +
                          [[ans(x["name"]), ans(_fig(x["_contribution"]) if x["_contribution"] else ""),
-                           red(_fig(x["_contribution"])) if x["_contribution"] else BLANK, BLANK] for x in bodies], [34, 20, 20, 26]))
+                           marked(_fig(x["_contribution"])) if x["_contribution"] else BLANK, BLANK] for x in bodies], [34, 20, 20, 26]))
     else:
-        out.append(p(red("Nil")))
+        out.append(p(marked("Nil")))
     resident = str(len(persons))
     out += [
         p("9. Summary of designated partner / partner(s) as on 31st March", "left", 3, keep=True),
         table([["Category", "Number of partners (not designated)", "Designated partners resident in India", "Others", "Total"],
-               ["Individuals", str(sum(not x["designated"] for x in persons)), red(str(sum(x["designated"] for x in persons))), red("0"), resident],
+               ["Individuals", str(sum(not x["designated"] for x in persons)), marked(str(sum(x["designated"] for x in persons))), marked("0"), resident],
                ["LLPs, companies and other bodies", str(sum(not x["designated"] for x in bodies)),
-                str(sum(x["designated"] for x in bodies)), red("0"), str(len(bodies))],
-               ["<b>Total</b>", str(len(everyone) - designated), red(str(designated)), red("0"), str(len(everyone))]],
+                str(sum(x["designated"] for x in bodies)), marked("0"), str(len(bodies))],
+               ["<b>Total</b>", str(len(everyone) - designated), marked(str(designated)), marked("0"), str(len(everyone))]],
               [32, 22, 22, 12, 12], aligns=["left"] + ["center"] * 4),
         _ask([("10. Penalties imposed on the LLP and on partners / designated partners", _typed(d, "penalties", "Nil")),
               ("11. Particulars of compounding offences", _typed(d, "compounding", "Nil")),

@@ -418,7 +418,7 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             "related": related,
             "borrowings": [{"key": key, "secured": state, "lender": lender, "current": f.value}
                            for key, parts in (fin.get("borrowings") or {}).items() for (state, lender), f in parts.items()],
-            "unit": fin["unit"], "unit_name": fin["unit_name"], "face_value": face,
+            "unit": fin["unit"], "unit_name": fin["unit_name"], "paise": fin.get("paise", 0), "face_value": face,
             # what the AOC-4 drafts quote: the report's own words and the lines only that form asks for
             "report": aoc4.report_sections(audit_pages or fin_pages),
             "caro_applies": audit["caro_applies"].value if audit.get("caro_applies") else None,
