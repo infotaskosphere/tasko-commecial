@@ -171,7 +171,9 @@ def board_extract(d: Dict[str, Any]) -> str:
     held = any(acc.balance(k, 0) for k in ("non_current_investments", "current_investments", "long_term_loans", "short_term_loans"))
     pat = now["pat"]
     fy_end = int(d["year_end"][-4:])
-    joined = any(date(fy_end - 1, 4, 1) <= (_day(x["appointed"]) or date.min) <= date(fy_end, 3, 31) for x in d["people"])
+    born = _day(d["details"].get("date_of_incorporation"))        # first directors did not "change" the Board
+    joined = any(date(fy_end - 1, 4, 1) <= (_day(x["appointed"]) or date.min) <= date(fy_end, 3, 31) and _day(x["appointed"]) != born
+                 for x in d["people"])
     complaints = any(_num(x) for x in d["posh"])
     csr = BLANK if applies else ""          # nothing under CSR is asked when section 135 does not apply
     out: List[str] = [_title("Extract of Board's Report", "<b>[Pursunat to Section 134 of the Companies Act 2013<br>and Rule 8, 8A and 12 of the "

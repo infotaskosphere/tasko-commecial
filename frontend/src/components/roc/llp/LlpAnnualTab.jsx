@@ -1,16 +1,20 @@
 // ROC Sphere → LLP Compliance. The same four steps and layout as the company tabs: 1. upload the year's papers,
 // 2. check what was read, 3. the documents (annual papers or a deed), 4. the drafts of Form 8 and Form 11.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ClipboardCheck, FileSpreadsheet, FileText, Upload } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, FileSpreadsheet, FileText, RefreshCw, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import EntityFrame from '../EntityFrame';
+import MeetingsRead from '../MeetingsRead';
 import NewClientButton from '../NewClientButton';
 import useRocDraft, { DraftNote } from '../useRocDraft';
 import { AUDITOR, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
 import { interestsFrom } from '../pvt/SidePanel';
 import { styles } from '../pvt/ui';
-import LlpUploadStep, { useLlpRead } from './LlpUploadStep';
+import LlpUploadStep, { SLOTS, said, secondReading, useLlpRead } from './LlpUploadStep';
+import Rectify, { Rectified } from '../pvt/Rectify';
+import { allRead, listPapers, mainChanged, newBase, paperId, papersAfter, toRead } from '../pvt/rectify';
+import { forgetPapers, loadPapers, paperKey, savePapers } from '../pvt/papers';
 import LlpCheckStep from './LlpCheckStep';
 import LlpDocumentsStep from './LlpDocumentsStep';
 
@@ -18,6 +22,11 @@ const BASE = '/roc-sphere/compliance';
 
 // Kept outside the component so moving to another tab and back loses nothing.
 const DRAFTS = {};
+
+const STEPS = [{ id: 1, label: '1. Upload documents', icon: Upload }, { id: 2, label: '2. Check the details', icon: ClipboardCheck },
+  { id: 3, label: '3. Documents', icon: FileText }, { id: 4, label: '4. Forms', icon: FileSpreadsheet },
+  { id: 5, label: 'Rectification of documents', icon: RefreshCw }];
+const CARDS = SLOTS.map((slot) => ({ ...slot, single: !slot.many }));
 
 export default function LlpAnnualTab({ companies, onReload, onSync, syncing, isDark }) {
   const s = styles(isDark);
@@ -28,7 +37,13 @@ export default function LlpAnnualTab({ companies, onReload, onSync, syncing, isD
   const [missing, setMissing] = useState([]);
   const [done, setDone] = useState({});                   // LLPs whose papers for this year are marked done
   const edited = useRef(DRAFTS.llp?.edited || {});
+  const [read, setRead] = useState(null);                 // meeting dates the last reading found
+  const [held, setHeld] = useState([]);                   // partners' meetings of the year in the records
   const reader = useLlpRead(companyId, DRAFTS.llp?.files, errMsg);
+  const fix = useRef(null);                               // a reading started from "Rectification of documents"
+  const [summary, setSummary] = useState(null);           // what a second reading changed
+  const [kept, setKept] = useState({ at: '', list: [] });   // the company papers this computer still has
+  const [registerAt, setRegisterAt] = useState(0);        // the records are read again after a paper is taken out
   useEffect(() => { DRAFTS.llp = { form, companyId, step, edited: edited.current, files: reader.files }; }, [form, companyId, step, reader.files]);
 
   useEffect(() => {
@@ -79,13 +94,68 @@ export default function LlpAnnualTab({ companies, onReload, onSync, syncing, isD
     return () => { on = false; clearTimeout(id); };
   }, [form, step, companyId, catalog]);
 
+  const paperAt = companyId ? paperKey('llp', companyId, form.fy_start) : '';
+  useEffect(() => {
+    if (step !== 5 || !paperAt) return undefined;
+    let on = true;
+    loadPapers(paperAt).then((list) => on && setKept({ at: paperAt, list }));
+    return () => { on = false; };
+  }, [step, paperAt]);
+  const recorded = (form.read_fy ?? form.fy_start) === form.fy_start ? form.papers || [] : [];
+  const entries = listPapers(recorded, reader.files, kept.at === paperAt ? kept.list : [], true);
+
+  // meetings that only a paper taken out stated leave the records
+  const unread = async (names, keep) => {
+    if (!names?.length) return;
+    try {
+      const { data } = await api.post(`/roc-sphere/meeting-link/${companyId}/unread`, { files: names, keep }, { _silent: true });
+      if (data.removed.length) toast(`Taken off the meeting records: ${data.removed.map((m) => m.date.split('-').reverse().join('/')).join(', ')}`, { duration: 12000 });
+      setRegisterAt((n) => n + 1);
+    } catch (e) { toast.error(errMsg(e, 'The meeting dates of the removed document could not be taken off. Please check them in ROC Yearly Compliance.')); }
+  };
+
+  // a reading that failed takes nothing out: what was marked is asked for again on the next try
+  useEffect(() => { if (reader.error) fix.current = null; }, [reader.error]);
+
   // a finished reading is shown for checking
-  useEffect(() => { if (reader.result) setStep(2); }, [reader.result]);
+  useEffect(() => {
+    const result = reader.result;
+    if (!result || result.applied) return;
+    setStep(2);
+    setRead({ companyId, list: result.meetings || [], elsewhere: result.meetings_elsewhere || [] });
+    const from = fix.current;
+    fix.current = null;
+    const sent = reader.files;
+    const second = !!form.read_base && Object.keys(form.read_base).length > 0 && form.read_fy === form.fy_start;
+    const full = allRead(form.papers, sent, from?.removed);
+    const papers = papersAfter(form.papers, sent, from?.removed);
+    const read_base = newBase(second ? form.read_base : null, said(result), full);
+    if (second) {
+      // what the corrected papers say differently is put in; the rest stays as it is on screen
+      const merged = secondReading(form, result, full);
+      change({ ...merged.form, papers, read_base, read_fy: form.fy_start });
+      setSummary({ companyId, changed: merged.changed, pages: Object.keys(edited.current).length });
+      reader.setResult({ ...result, applied: true });      // its warnings stay; nothing is left to tick
+    } else change({ ...form, papers, read_base, read_fy: form.fy_start });
+    savePapers(paperAt, sent, from?.removed);
+    if (from) unread(from.names, result.meetings || []);
+  }, [reader.result]);                                    // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let on = true;
+    setHeld([]);
+    if (companyId) {
+      api.get(`/roc-sphere/meeting-link/${companyId}`, { params: { fy: form.fy_start }, _silent: true, cache: false })
+        .then(({ data }) => on && setHeld(data.partner_meetings || [])).catch(() => {});
+    }
+    return () => { on = false; };
+  }, [companyId, form.fy_start, read, registerAt]);
 
   const pick = async (id, added) => {
     const c = added || companies.find((x) => String(x.id) === id);
     setCompanyId(id);
     setStep(1); setMissing([]);
+    fix.current = null;
     // a new LLP: drop the pages edited for the previous one
     Object.keys(edited.current).forEach((k) => delete edited.current[k]);
     if (!c) return;
@@ -106,6 +176,7 @@ export default function LlpAnnualTab({ companies, onReload, onSync, syncing, isD
     if (!window.confirm('Remove the saved details for this company and year?')) return;
     try {
       await draft.startAgain();
+      await forgetPapers(paperAt);
       pick(companyId);
     } catch (e) { toast.error(errMsg(e, 'Could not remove the saved details.')); }
   };
@@ -126,13 +197,30 @@ export default function LlpAnnualTab({ companies, onReload, onSync, syncing, isD
     } catch (e) { toast.error(errMsg(e, 'Could not reopen it. Please try again.')); }
   };
 
+  const readNow = (files) => reader.read(form.people.map((p) => p.name).filter(Boolean), form.fy_start, files);
+
+  // "Proceed" on the rectification list
+  const rectify = async (removed, added) => {
+    const out = entries.filter((e) => removed.includes(paperId(e.kind, e)));
+    const files = toRead(entries, removed, added);
+    const names = out.map((e) => e.name).filter((name) => !Object.values(files).flat().some((f) => f.name === name));
+    setSummary(null);
+    if (Object.keys(files).length) { fix.current = { removed, names }; await readNow(files); return; }
+    // only taking documents out: nothing to read
+    change({ ...form, papers: papersAfter(form.papers, {}, removed) });
+    reader.setFiles((x) => Object.fromEntries(Object.entries(x).map(([k, f]) => [k, [].concat(f || []).filter((file) => !removed.includes(paperId(k, file)))])));
+    await savePapers(paperAt, {}, removed);
+    setKept({ at: paperAt, list: await loadPapers(paperAt) });
+    await unread(out.map((e) => e.name), []);
+    toast.success(mainChanged(removed, added) ? 'Removed. Details already read from it stay in the form until the correct document is read.' : 'Removed.');
+  };
+
   const applyRead = (items) => {
     change((f) => items.reduce((acc, it) => it.apply(acc), f));
     reader.setResult(null);
     toast.success('Filled in. Please check the details.');
   };
 
-  const STEPS = [{ id: 1, label: '1. Upload documents', icon: Upload }, { id: 2, label: '2. Check the details', icon: ClipboardCheck }, { id: 3, label: '3. Documents', icon: FileText }, { id: 4, label: '4. Forms', icon: FileSpreadsheet }];
   const at = company ? step : 1;
   const years = (
     <select className={`${s.input} !h-9 !w-32`} value={form.fy_start} onChange={(e) => setForm((f) => ({ ...f, fy_start: Number(e.target.value) }))} aria-label="Financial year">
@@ -156,16 +244,27 @@ export default function LlpAnnualTab({ companies, onReload, onSync, syncing, isD
           </div>
         )}
         {company && <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} />}
+        {company && read?.companyId === companyId && <MeetingsRead found={read.list} elsewhere={read.elsewhere} fy={form.fy_start} isDark={isDark} onClose={() => setRead(null)} />}
+        {company && held.length > 0 && (
+          <p className={`border px-2.5 py-1.5 text-[12px] ${s.card} ${s.text}`} data-testid="partner-meetings">
+            <b>Partners’ meetings</b> in the records for this year: {held.map((d) => d.split('-').reverse().join('/')).join(', ')}
+          </p>
+        )}
+
+        {company && summary?.companyId === companyId && at >= 2 && <Rectified summary={summary} isDark={isDark} onClose={() => setSummary(null)} />}
 
         {at === 1 && (
-          <LlpUploadStep reader={reader} chosen={!!company} isDark={isDark} onByHand={() => setStep(3)}
-            onRead={() => reader.read(form.people.map((p) => p.name).filter(Boolean), form.fy_start)} />
+          <LlpUploadStep reader={reader} chosen={!!company} isDark={isDark} onByHand={() => setStep(3)} onRead={() => readNow()} />
+        )}
+        {at === 5 && (
+          <Rectify key={`${companyId}-${form.fy_start}-${entries.map((e) => paperId(e.kind, e)).join()}`} slots={CARDS} entries={entries} isDark={isDark}
+            onProceed={rectify} reading={reader.reading} progress={reader.progress} error={reader.error} />
         )}
         {at === 2 && (
           <LlpCheckStep form={form} change={change} result={reader.result} onApply={applyRead} missing={missing}
             onBack={() => setStep(1)} onNext={() => setStep(3)} isDark={isDark} />
         )}
-        {at >= 3 && (
+        {(at === 3 || at === 4) && (
           <LlpDocumentsStep key={at} what={at === 4 ? 'forms' : 'documents'} form={form} change={change} catalog={catalog} edited={edited}
             onTouch={draft.touch} isDark={isDark} done={!!done[companyId]} onDone={finish} onNext={() => setStep(4)} />
         )}

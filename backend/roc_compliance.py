@@ -170,6 +170,7 @@ class Related(BaseModel):
     advance: str = ""
     justification: str = ""                  # asked only when not at arm's length
     special_resolution: str = ""             # asked only when not at arm's length
+    read: Optional[str] = None               # the amount as the papers gave it; None: the row was added by hand
 
 
 class Deed(BaseModel):
@@ -206,6 +207,8 @@ class ComplianceIn(BaseModel):
     meeting_absent: List[List[str]] = Field(default_factory=list, max_length=20)   # per meeting_dates row: directors away
     linked_meetings: Dict[str, List[str]] = Field(default_factory=dict, max_length=60)   # what came from Yearly Compliance
     linked_agm: str = ""                                                                 # (so typing over it, or removing it, sticks)
+    egm_dates: List[str] = Field(default_factory=list, max_length=20)     # extra-ordinary general meetings of the year
+    linked_egms: List[str] = Field(default_factory=list, max_length=60)
     meeting_date: str = ""                   # LLP partners' meeting
     meeting_time: str = "11:00"
     disclosure_date: str = ""                # MBP-1; empty: the first board meeting of the year
@@ -235,6 +238,15 @@ class ComplianceIn(BaseModel):
     accounts: Dict[str, List[str]] = Field(default_factory=dict, max_length=80)     # LLP: the figures of Form 8
     aoc: Dict[str, str] = Field(default_factory=dict, max_length=100)
     deed: Deed = Field(default_factory=Deed)
+    # Rectification of documents. The names of the papers read (the files stay on the office computer), what they said
+    # (so a correction is told apart from a detail typed by hand) and the answers typed on the check screen
+    papers: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
+    read_base: Dict[str, Any] = Field(default_factory=dict, max_length=60)
+    read_typed: Dict[str, List[Any]] = Field(default_factory=dict, max_length=80)
+    read_filed: Dict[str, str] = Field(default_factory=dict, max_length=100)
+    read_figures: Optional[Dict[str, str]] = Field(None, max_length=60)
+    read_previous: Optional[Dict[str, str]] = Field(None, max_length=60)
+    read_fy: Optional[int] = None
 
 
 # ── helpers ────────────────────────────────────────────────────────────────────
@@ -408,6 +420,7 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "meeting_present": [str(sum(x["name"] not in away for x in people)) for away in absent],
         "meeting_away": absent,
         "meetings": [_slash(x) if x else "" for x in meetings], "meeting_days": [_day_of(x) if x else "" for x in meetings],
+        "egms": [_slash(x) for x in sorted({d for d in body.egm_dates if _date(d) and date(start, 4, 1) <= _date(d) <= date(start + 1, 3, 31)})],
         "meeting_time": _clock(body.meeting_time),
         "disclosure_date": _slash(body.disclosure_date) or (_slash(meetings[0]) if meetings and meetings[0] else ""),
         "disclosure_place": _clean(body.disclosure_place or body.place).upper(),
@@ -421,7 +434,8 @@ def _data(body: ComplianceIn) -> Dict[str, Any]:
         "appointing": body.appointing, "auditor_since": since,
         "certifier": {k: _clean(x)[:120] for k, x in body.certifier.model_dump().items()},
         "prev": _figures(body.previous) if any(_clean(x) for x in body.previous.model_dump().values()) else None,
-        "first_year": bool((born := _date(body.details.get("date_of_incorporation"))) and born >= date(start, 4, 1)),
+        # a company formed on or after 1 January has its first year end on 31 March of the following year (section 2(41))
+        "first_year": bool((born := _date(body.details.get("date_of_incorporation"))) and born >= date(start, 4 if llp else 1, 1)),
         "prev_year_end_mixed": f"31st March, {start}",
         "details": {k: _clean(x)[:200] for k, x in body.details.items()},
         "statements": [[_clean(c)[:120] for c in row[:3]] for row in body.statements],
@@ -522,8 +536,11 @@ def warnings(body: ComplianceIn) -> List[str]:
     if small and len(days) == held == 2 and gaps and gaps[0] < 90:
         out.append("A small company's two board meetings must be at least 90 days apart (section 173).")
     agm = _date(body.agm_date)
-    if agm and agm > date(start + 1, 9, 30):
-        out.append(f"The AGM is after 30 September {start + 1}. Check for an extension, or a first AGM (section 96).")
+    born = _date(body.details.get("date_of_incorporation"))
+    first = bool(born) and born >= date(start, 1, 1)          # the first AGM has nine months from the year end (section 96)
+    if agm and agm > (date(start + 1, 12, 31) if first else date(start + 1, 9, 30)):
+        out.append(f"The first AGM is after 31 December {start + 1}. It must be held within nine months of the year end (section 96)."
+                   if first else f"The AGM is after 30 September {start + 1}. Check for an extension (section 96).")
     if agm and agm <= last:
         out.append("The AGM date is inside the financial year it reports on.")
     signed = _date(body.report_date)

@@ -15,10 +15,11 @@ export default function LlpCheckStep({ form, change, result, onApply, missing, o
   const [picked, setTab] = useState('');
   const [ticks, setTicks] = useState({});
   useEffect(() => { setTicks({}); setTab(''); }, [result]);
-  const items = choices(result, form);
+  const offered = result && !result.applied ? result : null;       // a second reading is put in already
+  const items = choices(offered, form);
   const ticked = (it) => ticks[it.key] ?? !String(it.now || '').trim();       // a different value changes only when ticked
   const use = items.filter(ticked);
-  const tabs = [...(result ? [['read', `From files (${items.length})`]] : []), ['llp', 'LLP'], ['partners', `Partners (${form.people.length})`],
+  const tabs = [...(offered ? [['read', `From files (${items.length})`]] : []), ['llp', 'LLP'], ['partners', `Partners (${form.people.length})`],
     ['meeting', 'Meeting'], ['figures', 'Figures']];
   const tab = tabs.some(([id]) => id === picked) ? picked : tabs[0][0];
 

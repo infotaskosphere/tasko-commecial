@@ -51,13 +51,13 @@ export const withFiled = (form, filed, freshAuditor = () => false) => {
 const TYPED = ['related_approval', 'request_date', 'consent_date', 'agm_time', 'meeting_time', 'meeting_count', 'disclosure_date',
   'disclosure_place', 'posh_received', 'posh_disposed', 'posh_pending', 'maternity', 'signer1', 'signer2', 'place', 'auditor_since', 'appointing'];
 // also asked on the check screen, so what comes from there is newer; the old one only fills a blank
-const DATES = ['agm_date', 'meeting_dates', 'meeting_absent', 'auditor_bm_date', 'report_date'];
+const DATES = ['agm_date', 'meeting_dates', 'meeting_absent', 'auditor_bm_date', 'report_date', 'egm_dates'];
 const blank = (v) => (Array.isArray(v) ? v.every(blank) : v === '' || v == null);
 
 /** Leaving the documents: the check screen must show what was last typed beside them, not what it had before. */
 export const backFromDocuments = (state) => {
   const form = state.form;
-  if (state.step < 3 || !form) return {};
+  if (![3, 4].includes(state.step) || !form) return {};
   return {
     dates: Object.fromEntries(Object.keys(NO_DATES).map((k) => [k, form[k] ?? NO_DATES[k]])),
     directors: state.directors.map((d) => {
@@ -70,30 +70,48 @@ export const backFromDocuments = (state) => {
 /** A figure typed over what was read stays; otherwise the newly checked one is used. */
 const figures = (old, read, fresh) => Object.fromEntries(Object.entries(fresh || {}).map(([k, v]) => [k, read && old?.[k] !== read[k] ? old?.[k] : v]));
 
-const related = (old = [], fresh = []) => {
+/** `legacy`: saved before the amount each row was read with was kept, so a read row looks like one added by hand. */
+const related = (old = [], fresh = [], legacy = false) => {
   const left = [...old];
+  const read = (o) => o.read !== undefined && o.read !== null;
   const rows = fresh.map((row) => {
-    const i = left.findIndex((o) => o.read !== undefined && same(o.party, row.party) && same(o.nature, row.nature));
+    const i = left.findIndex((o) => (read(o) || legacy) && same(o.party, row.party) && same(o.nature, row.nature));
     if (i < 0) return row;
     const [kept] = left.splice(i, 1);
-    return { ...kept, amount: kept.amount === kept.read ? row.amount : kept.amount, read: row.read };
+    return { ...kept, amount: !read(kept) || kept.amount === kept.read ? row.amount : kept.amount, read: row.read };
   });
-  return [...rows, ...left.filter((o) => o.read === undefined)];     // the ones added by hand
+  // the ones added by hand; of an old save, a row never answered can only have come from a reading
+  return [...rows, ...left.filter((o) => !read(o) && !(legacy && o.answered === false))];
 };
+
+/** The dates on the check screen are newer than those in the form; a blank one leaves what the form has. */
+export const newerDates = (form, fresh) => ({
+  ...form, ...Object.fromEntries([...DATES, 'linked_meetings', 'linked_agm', 'linked_egms'].filter((k) => !blank(fresh[k])).map((k) => [k, fresh[k]])),
+});
+
+/** The directors and shareholders are the ones on the check screen; what else was typed for each stays with them. */
+export const settledPeople = (old, fresh) => fresh.map((p) => {
+  const was = (old || []).find(person(p));
+  return was ? { ...was, ...filled(p), interests: was.interests?.length ? was.interests : p.interests } : p;
+});
+export const settledMembers = (old, fresh) => fresh.map((m) => {
+  const was = (old || []).find((o) => same(o.name, m.name));
+  return was ? { ...was, ...filled(m) } : m;
+});
 
 export function keepTyped(old, fresh) {
   if (!old) return fresh;
   const out = { ...fresh };
   TYPED.forEach((k) => { if (!blank(old[k])) out[k] = old[k]; });
   DATES.forEach((k) => { if (blank(fresh[k]) && !blank(old[k])) out[k] = old[k]; });
-  out.people = fresh.people.map((p) => { const was = (old.people || []).find(person(p)); return was ? { ...was, ...filled(p), interests: was.interests?.length ? was.interests : p.interests } : p; });
+  out.people = settledPeople(old.people, fresh.people);
   // another year's papers: the people stay, that year's meetings, figures and transactions do not
   if (old.read_fy && old.read_fy !== fresh.read_fy) return { ...fresh, people: out.people };
-  out.members = fresh.members.map((m) => { const was = (old.members || []).find((o) => same(o.name, m.name)); return was ? { ...was, ...filled(m) } : m; });
+  out.members = settledMembers(old.members, fresh.members);
   out.auditor = { ...old.auditor, ...filled(fresh.auditor) };
   out.figures = figures(old.figures, old.read_figures, fresh.figures);
   out.previous = figures(old.previous, old.read_previous, fresh.previous);
-  out.related = related(old.related, fresh.related);
+  out.related = related(old.related, fresh.related, !old.read_fy);
   // the boxes of the AOC-4 drafts typed by hand stay; a reading with no audit report leaves the one already read
   out.aoc = { ...fresh.aoc, ...filled(old.aoc) };          // what was typed wins; last year's forms fill the blanks
   if (!Object.keys(fresh.report || {}).length) { out.report = old.report || {}; out.report_unsure = old.report_unsure || {}; }

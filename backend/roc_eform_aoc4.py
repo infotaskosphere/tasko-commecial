@@ -170,7 +170,7 @@ def aoc4_form(d: Dict[str, Any]) -> str:
     picked, known = _answer(d, "agm_held", "Yes" if d["agm"] else None, held)
     add(radios("", (("Yes", 72.0), ("No", 260.0), ("Not Applicable", 430.0)), picked, known, x=72, after=14))
     add(q("(b) If yes, date of AGM (DD/MM/YYYY)", ans(d["agm"]), x=42))
-    add(q("(c) Due date of AGM (DD/MM/YYYY)", ans(agm_due, not d["first_year"]), x=42, after=14))
+    add(q("(c) Due date of AGM (DD/MM/YYYY)", ans(agm_due), x=42, after=14))
     add(radios("(d) Whether any extension for AGM granted", YES_NO, "No", True, x=42))
     add(q("(e) SRN of GNL-1", "", x=42))
     add(q("(f) Due date of AGM after grant of extension (DD/MM/YYYY)", "", x=42))

@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from backend import roc_filed_forms
+from backend import roc_meeting_link
 from backend import roc_other_papers
 from backend import roc_reader_learn as learn
 from backend import roc_reader_review as review_of
@@ -230,11 +231,32 @@ async def _run(job_id: str, uploads: Dict[str, tuple], cards: List[tuple]) -> No
     try:
         async with _ONE_AT_A_TIME:
             job["result"] = await asyncio.to_thread(_read, job, uploads, cards, await _learned())
+        await _keep_meetings(job)
         job.update(status="done", progress="")
     except Exception:
         logger.exception("roc reader: a job failed")
         job.update(status="failed", progress="",
                    error="The documents could not be read. Check that they open and are not password-protected.")
+
+
+async def _keep_meetings(job: Dict[str, Any]) -> None:
+    """The meetings the uploaded papers state go into this company's register, without anybody typing them."""
+    result = job.get("result") or {}
+    try:
+        filed = result.get("filed")                                     # papers read on their own, or an LLP's, are
+        found, strangers = None, None                                           # matched already
+        if isinstance(filed, dict):
+            found, strangers = filed.get("meetings"), filed.get("meetings_elsewhere")
+        if found is None and result.get("papers"):                      # the year's papers: matched to this company here
+            company = await roc_sphere.COMPANIES.find_one({"id": job["company"]}) or {}
+            found, strangers = roc_other_papers.meetings_of(result["papers"], {"name": company.get("company_name"),
+                                                                               "cin": company.get("cin")})
+        result["meetings_elsewhere"] = strangers or []
+        result["meetings"] = []
+        if found:
+            result["meetings"] = await roc_meeting_link.record(job["company"], found, job.get("by") or "")
+    except Exception:                                                   # the reading itself must not be lost
+        logger.exception("roc reader: the meeting dates could not be saved")
 
 
 @router.post("/companies/{company_id}/jobs")
@@ -251,7 +273,7 @@ async def start(company_id: str,
         raise HTTPException(404, "Company not found")
     need_part(user, part_of(company.get("category")), "edit")
     allowed = {"master": (".pdf", ".xlsx", ".xlsm"), "certificate": (".pdf",), "audit": (".pdf",),
-               "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm"), "other": (".pdf", ".jpg", ".jpeg", ".png")}
+               "financials": (".pdf",), "shareholders": (".docx", ".xlsx", ".xlsm"), "other": (".pdf", ".docx", ".jpg", ".jpeg", ".png")}
     uploads: Dict[str, Any] = {}
     for kind, added in (("master", master), ("certificate", certificate), ("audit", audit),
                         ("financials", financials), ("shareholders", shareholders), ("other", other)):
@@ -341,8 +363,8 @@ async def start_llp(company_id: str,
         files = []
         for upload in other:
             name = upload.filename or "other"
-            if not name.lower().endswith((".pdf", ".jpg", ".jpeg", ".png")):
-                raise HTTPException(400, f"{name}: use PDF, JPG or PNG here.")
+            if not name.lower().endswith((".pdf", ".docx", ".jpg", ".jpeg", ".png")):
+                raise HTTPException(400, f"{name}: use PDF, Word (.docx), JPG or PNG here.")
             raw = await upload.read(MAX_FILE + 1)
             if not raw or len(raw) > MAX_FILE:
                 raise HTTPException(400, f"{name}: the file is empty or larger than 25 MB.")
@@ -380,7 +402,7 @@ def _begin(user: User, company_id: str, uploads: Dict[str, Any], cards: List[tup
         if (job["user"], job["company"], job.get("same")) == (user.id, company_id, same) and job["status"] != "failed":
             return {"job_id": job_id}
     job_id = uuid.uuid4().hex
-    JOBS[job_id] = {"at": time.time(), "user": user.id, "company": company_id, "status": "reading",
+    JOBS[job_id] = {"at": time.time(), "user": user.id, "company": company_id, "status": "reading", "by": roc_sphere._who(user),
                     "progress": "Waiting to start", "same": same}
     task = asyncio.create_task(_run(job_id, uploads, cards))
     _RUNNING.add(task)
@@ -471,6 +493,8 @@ async def move_company(job_id: str, body: Move, user: User = Depends(EDIT)):
     if not await roc_sphere.COMPANIES.find_one({"id": body.company_id}):
         raise HTTPException(404, "Company not found")
     job["company"] = body.company_id
+    if job.get("status") == "done":
+        await _keep_meetings(job)
     return {"job_id": job_id}
 
 
@@ -507,6 +531,11 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
     for key in ("authorized_capital", "paid_up_capital"):
         if values.get(key) not in (None, ""):
             changes[key] = roc_sphere._num(values[key])
+    # shares issued after the year being filed: an older balance sheet must not take the record back
+    row = next((r for r in result["balance"] if r["key"] == "share_capital"), None)
+    if row and row["current"] and changes.get("paid_up_capital") == roc_sphere._num(row["current"] * result["unit"]):
+        if roc_sphere._num(company.get("paid_up_capital")) > changes["paid_up_capital"]:
+            del changes["paid_up_capital"]
     revenue = review_of.figure_inputs(result, values).get("revenue")
     if revenue:
         changes["last_year_turnover"] = roc_sphere._num(revenue)
@@ -541,13 +570,18 @@ async def approve(job_id: str, body: Approved, user: User = Depends(EDIT)):
         "people": [{"name": d["name"], "din": d["din"], "appointed": d.get("date_of_appointment") or "",
                     "contribution": "", "designation": d.get("designation") or "", "relative": d.get("relative") or "",
                     "address": d.get("address") or ""} for d in directors],
-        "members": [{"name": h["name"], "folio": h["folio"], "shares": f"{h['shares']:g}",
+        "members": [{"name": h["name"], "folio": h["folio"], "shares": _cell(h["shares"]),
                      # a shareholder who is a director lives where the director's KYC says
                      "address": h.get("address") or review_of.address_of(h["name"], directors)} for h in holders],
         "figures": review_of.figure_inputs(result, values),
         "previous": review_of.previous_inputs(result),
+        # a dealing section 188 does not cover is listed, left out of Form AOC-2 and not asked about
         "related": [{"party": r["party"], "relation": r["relation"], "nature": r["nature"],
-                     "amount": review_of.in_rupees(r["amount"], result["unit"])} for r in result.get("related") or []],
+                     "amount": review_of.in_rupees(r["amount"], r.get("unit") or result["unit"]),
+                     "include": not r.get("why"), "why": r.get("why", ""), "unsure": not r.get("sure", True),
+                     "advance": review_of.in_rupees(r["amount"], r.get("unit") or result["unit"])
+                                if re.search(r"\badvance\b", r["nature"], re.I) and not r.get("why") else ""}
+                    for r in result.get("related") or []],
         "auditor": ({"name": auditor if auditor.upper().startswith("CA ") else f"CA {auditor}",
                      "mem_no": values.get("membership_no") or ""} if auditor else {}),
     }

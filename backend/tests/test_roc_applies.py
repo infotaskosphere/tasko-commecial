@@ -48,3 +48,8 @@ def test_mgt8_from_ten_crore_of_capital_or_fifty_of_turnover():
     need = lambda **k: run(f"a.needsMgt8({json.dumps(k)})")
     assert need(capital="100000000") and need(turnover="500000000") and need(asked="Yes")
     assert not need(capital="99999999", turnover="499999999") and not need()
+
+
+def test_the_first_year_counts_a_company_formed_from_1_january():
+    said = run("['2025-06-10', '2025-02-10', '10/02/2025', '2024-12-31', '', 'N/A'].map((d) => a.firstYear(d, 2025))")
+    assert said == [True, True, True, False, False, False]

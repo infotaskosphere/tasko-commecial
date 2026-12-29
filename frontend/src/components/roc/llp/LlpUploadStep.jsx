@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Loader2, Plus, Upload, X } from 'lucide-react';
 import api, { upload } from '@/lib/api';
 import { BALANCE, BOXES, INCOME } from './LlpForms';
+import { rectified } from '../pvt/rectify';
 import { NAVY, styles } from '../pvt/ui';
 
 const READER = '/roc-sphere/reader';
@@ -14,7 +15,7 @@ export const SLOTS = [
   { key: 'deed', title: 'LLP agreement in force', tag: 'For the partners’ shares', hint: 'PDF or Word', accept: '.pdf,.docx' },
   { key: 'accounts', title: 'Balance sheet and P&L', tag: 'For Form 8', hint: 'PDF, Word or Excel', accept: '.pdf,.doc,.docx,.xlsx,.xlsm' },
   { key: 'kyc', title: 'Partners’ KYC', tag: 'For addresses', hint: 'PAN and Aadhaar of each', accept: '.pdf,.jpg,.jpeg,.png', many: true },
-  { key: 'other', title: 'Other documents', tag: 'Optional', hint: 'Old forms, KYC, certificates · PDF or photo', accept: '.pdf,.jpg,.jpeg,.png', many: true },
+  { key: 'other', title: 'Other documents', tag: 'Optional', hint: 'Resolutions, old forms, KYC · PDF, Word or photo', accept: '.pdf,.docx,.jpg,.jpeg,.png', many: true },
 ];
 const PICKED = [
   ['LLP', 'Name, LLPIN, registered office, email, incorporation date', 'Master data, certificate'],
@@ -37,9 +38,11 @@ export function useLlpRead(companyId, saved, errMsg) {
   useEffect(() => { reset(); }, [companyId, reset]);       // a reading belongs to the LLP it was made for
   useEffect(() => () => { poll.current += 1; }, []);
 
-  const read = async (names, fyStart) => {
+  // `sending`: other files than those on the cards, from "Rectification of documents"
+  const read = async (names, fyStart, sending) => {
+    if (sending) setFiles(sending);
     const data = new FormData();
-    Object.entries(files).forEach(([k, f]) => [].concat(f || []).forEach((one) => data.append(k, one)));
+    Object.entries(sending || files).forEach(([k, f]) => [].concat(f || []).forEach((one) => data.append(k, one)));
     data.append('names', JSON.stringify(names));
     data.append('fy_start', fyStart);
     const n = ++poll.current;
@@ -112,6 +115,29 @@ const fillBlanks = (accounts, found) => blanks(found, accounts).reduce((out, c) 
   row[c.y] = c.v;
   return { ...out, [c.k]: row };
 }, { ...(accounts || {}) });
+
+/** What the papers say, shaped like the form, so a second reading is compared with the first (pvt/rectify.js). */
+export function said(result) {
+  const found = result.found || {};
+  return {
+    name: found.name || '', cin: found.cin || '', office: found.office || '', email: found.email || '',
+    details: { date_of_incorporation: found.date_of_incorporation || '' }, accounts: result.accounts || {},
+    deed_original: result.original_date || '', deed_business: result.business || '',
+    people: mergePartners([], result.partners || []), aoc: { ...result.filed?.boxes },       // the same rows as go into the form
+  };
+}
+
+/** A second reading for the same LLP and year: only what the papers now say differently is changed. */
+export function secondReading(form, result, full) {
+  const cur = { ...form, deed_original: form.deed?.original_date || '', deed_business: form.deed?.business || '' };
+  const { form: merged, changed } = rectified(cur, form.read_base, said(result), full);
+  const { deed_original: original, deed_business: business, ...next } = merged;
+  next.deed = { ...form.deed, original_date: original, business };
+  // last year's forms fill what is blank, as on a first reading
+  if (result.filed?.partners?.length) next.people = fillPartners(next.people, result.filed.partners);
+  if (result.filed?.accounts) next.accounts = fillBlanks(next.accounts, result.filed.accounts);
+  return { form: next, changed: changed.map((c) => ({ ...c, what: c.what.replace(/^Director /, 'Partner ') })) };
+}
 
 /** What could go into the form: each item with what is there now. */
 export function choices(result, form) {
@@ -215,7 +241,7 @@ export default function LlpUploadStep({ reader, chosen, onRead, onByHand, isDark
       {!chosen && <p className={`text-[11.5px] ${st.muted}`}>Choose an LLP on the left first.</p>}
       {error && <div role="alert" className="border border-red-300 bg-red-50 text-red-800 px-3 py-2 text-[12px]">{error}</div>}
       <div className="flex flex-wrap items-center gap-2 justify-between">
-        <p className={`text-[11.5px] ${st.muted}`}>The files are read, then discarded. Only the details you approve are saved.</p>
+        <p className={`text-[11.5px] ${st.muted}`}>The server reads the files, then discards them. Copies of the LLP’s papers stay on this computer, for Rectification of documents.</p>
         <div className="flex flex-wrap items-center gap-2">
           {reading && <span className={`inline-flex items-center gap-1.5 text-[12px] ${st.muted}`} role="status"><Loader2 className="w-4 h-4 animate-spin" />{progress || 'Reading…'} A long scan can take a few minutes.</span>}
           <button type="button" className={st.btn} disabled={!chosen || reading} onClick={onByHand}>Fill by hand instead</button>

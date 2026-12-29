@@ -77,12 +77,9 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
                 "holders_total": ans(members) if members else BLANK})
 
     # ── meetings and attendance ──
-    if d["first_year"] or opc:
+    if opc:                                     # a one person company holds no general meetings
         out["mm_count"] = red("0")
-    else:
-        put("mm0", "type date there came percent",
-            [out.get("mm_type", ""), out.get("mm_date", ""), out.get("mm_entitled", ""), out.get("mm_attended", ""),
-             out.get("mm_percent", "")])
+        out.update({f"mm0.{key}": "" for key in ("type", "date", "there", "came", "percent")})
     attendance = _attendance(d)
     meetings = attendance["meetings"]
 
@@ -105,5 +102,5 @@ def mgt7a_form(d: Dict[str, Any]) -> str:
                 "attach_list": "List of shareholders",
                 "attach_other": red("Form MGT-8: certificate of a company secretary in practice") if needs else ""})
 
-    lists["mmeets"] = 1
+    lists["mmeets"] = 1 if opc else lists["mmeets"]
     return eform_sheet.render(sheet("mgt7a"), out, lists)

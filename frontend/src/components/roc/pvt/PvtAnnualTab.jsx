@@ -1,21 +1,25 @@
 // ROC Sphere → Pvt Annual Compliance. 1. upload the year's papers, 2. check what was read, 3. make the documents.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ClipboardCheck, FileSpreadsheet, FileText, Upload } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, FileSpreadsheet, FileText, RefreshCw, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
 import { AUDITOR, FIGURES, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
 import NewClientButton from '../NewClientButton';
 import EntityFrame from '../EntityFrame';
-import UploadStep from './UploadStep';
+import UploadStep, { SLOTS } from './UploadStep';
 import CheckStep, { DirectoryStep } from './CheckStep';
 import DoubtPopup from './DoubtPopup';
 import DocumentsStep from './DocumentsStep';
+import MeetingsRead from '../MeetingsRead';
 import { NO_DATES } from './DateFields';
 import { interestsFrom } from './SidePanel';
-import { backFromDocuments, keepTyped, withCards, withFiled, withSavedCards } from './keep';
+import { backFromDocuments, keepTyped, newerDates, settledMembers, settledPeople, withCards, withFiled, withSavedCards } from './keep';
 import { withMeetings } from './link';
 import useRocDraft, { DraftNote } from '../useRocDraft';
 import { agmYear, auditorDue, firstYear } from './applies';
+import Rectify, { Rectified } from './Rectify';
+import { allRead, answered, asDirector, asMember, asPerson, carried, checkRows, listPapers, mainChanged, newBase, needsMain, paperId, papersAfter, rectified, refiled, rowsChanged, toRead } from './rectify';
+import { forgetPapers, loadPapers, paperKey, savePapers } from './papers';
 import { NAVY, styles } from './ui';
 
 const READER = '/roc-sphere/reader';
@@ -25,8 +29,19 @@ const DRAFTS = {};
 
 const blank = (form) => ({
   step: 1, files: {}, jobId: '', review: null, values: {}, directors: [], holders: [], dates: null, changes: [], linked: true, ticked: [],
-  directory: false, form: form || null,
+  directory: false, form: form || null, rectify: null, summary: null, unsaved: false,
 });
+
+/** The directors and shareholders as the papers give them, shaped like the form's rows. */
+const saidRows = (review) => {
+  const people = withCards(review).map(asPerson);
+  const home = (name) => people.find((p) => p.name.trim().toUpperCase() === String(name).trim().toUpperCase())?.address || '';
+  return { people, members: review.shareholders.map((h) => ({ ...asMember(h), address: h.address || home(h.name) })) };
+};
+
+const STEPS = [{ id: 1, label: '1. Upload documents', icon: Upload }, { id: 2, label: '2. Check the details', icon: ClipboardCheck },
+  { id: 3, label: '3. Documents', icon: FileText }, { id: 4, label: '4. Forms', icon: FileSpreadsheet },
+  { id: 5, label: 'Rectification of documents', icon: RefreshCw }];
 
 export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onSync, syncing, isDark }) {
   const s = styles(isDark);
@@ -43,9 +58,11 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(null);          // index of the doubt the pop-up shows
   const poll = useRef(0);
-  const [register, setRegister] = useState(null);      // meetings prepared in ROC Yearly Compliance for this company and year
+  const [register, setRegister] = useState(null);      // this company's meeting records for the year
+  const [registerAt, setRegisterAt] = useState(0);        // read again after uploaded papers have added to them
   const edited = useRef(DRAFTS[section]?.edited || {});
   const [done, setDone] = useState({});                // companies whose papers for this year are marked done
+  const [kept, setKept] = useState({ at: '', list: [] });   // the company papers this computer still has
   const patch = (p) => setState((x) => ({ ...x, ...p }));
 
   useEffect(() => { DRAFTS[section] = { companyId, fy, state, edited: edited.current }; }, [section, companyId, fy, state]);
@@ -67,6 +84,16 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
 
   const mine = useMemo(() => companies.filter((c) => belongs(section, c)).sort((a, b) => String(a.company_name).localeCompare(String(b.company_name))), [companies, section]);
   const company = companies.find((c) => String(c.id) === companyId);
+  const paperAt = companyId ? paperKey('pvt', companyId, fy) : '';
+  useEffect(() => {
+    if (state.step !== 5 || !paperAt) return undefined;
+    let on = true;
+    loadPapers(paperAt).then((list) => on && setKept({ at: paperAt, list }));
+    return () => { on = false; };
+  }, [state.step, paperAt]);
+  // the papers read for this company and year; another year's are not listed against this one
+  const recorded = (state.form?.read_fy ?? fy) === fy ? state.form?.papers || [] : [];
+  const entries = listPapers(recorded, state.files, kept.at === paperAt ? kept.list : [], !state.review);
 
   const draft = useRocDraft({
     entity: 'pvt', companyId, fy, form: state.form, edited,
@@ -76,7 +103,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       setState((x) => ({ ...x, step: moved.current ? x.step : 3, form: d.form }));
     },
   });
-  // board meetings (and the AGM) prepared in Yearly Compliance fill the dates, on the check screen and beside the papers
+  // board meetings, EGMs and the AGM in the records fill the dates, on the check screen and beside the papers
   useEffect(() => {
     if (!companyId) return undefined;
     let on = true;
@@ -84,20 +111,20 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     api.get(`/roc-sphere/meeting-link/${companyId}`, { params: { fy }, _silent: true, cache: false })
       .then(({ data }) => on && setRegister({ ...data, companyId })).catch(() => {});
     return () => { on = false; };
-  }, [companyId, fy]);
+  }, [companyId, fy, registerAt]);
   useEffect(() => {
     if (!register || register.companyId !== companyId || register.fy !== fy) return;
     setState((x) => {
       const dates = withMeetings(x.dates || { ...NO_DATES, report_date: config?.today || '' }, register, (x.directors || []).map((d) => d.name));
       const form = x.form && x.form.fy_start === fy ? withMeetings(x.form, register, (x.form.people || []).map((p) => p.name)) : x.form;
-      const unchanged = form === x.form && (dates === x.dates || (!x.dates && !register.meetings.length && !register.agm_date));
+      const unchanged = form === x.form && (dates === x.dates || (!x.dates && !register.meetings.length && !register.agm_date && !register.egms?.length));
       return unchanged ? x : { ...x, dates, form };
     });
   }, [register, companyId, fy, state.form, state.dates, state.directors, config]);
 
   const startAgain = async () => {
     if (!window.confirm('Remove the saved details for this company and year?')) return;
-    try { await draft.startAgain(); choose(companyId); } catch (e) { toast.error(errMsg(e, 'Could not remove the saved details.')); }
+    try { await draft.startAgain(); await forgetPapers(paperAt); choose(companyId); } catch (e) { toast.error(errMsg(e, 'Could not remove the saved details.')); }
   };
 
   const choose = (id) => {
@@ -145,10 +172,16 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     const known = fromCompany('pvt', next);
     // everything read and typed stays; only whose it is changes
     setState((x) => ({ ...x, ...backFromDocuments(x), step: x.review ? 2 : 1, directory: false, ticked: [], changes: [],
+      rectify: null, summary: null,
       form: x.form && { ...x.form, name: known.name, cin: known.cin, office: known.office, email: known.email,
+        read_base: {}, read_typed: {}, read_filed: {}, papers: [],
         people: x.form.people.map((p) => ({ ...p, interests: interestsFrom(companies, next, p.din) })) } }));
     if (!state.jobId) return;
-    try { await api.post(`${READER}/jobs/${state.jobId}/company`, { company_id: id }, { _silent: true }); } catch {
+    try {
+      await api.post(`${READER}/jobs/${state.jobId}/company`, { company_id: id }, { _silent: true });
+      const { data } = await api.get(`${READER}/jobs/${state.jobId}`, { _silent: true });
+      keepRead(data.result, id);                  // the dates of the papers that name the right company
+    } catch {
       setState((x) => ({ ...x, step: 1, jobId: '', review: null }));
       setError('The earlier reading has expired. Your files are still here: press “Read documents”.');
     }
@@ -177,18 +210,39 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     return form.appointing === true || (!!from && auditorDue({ since: from, year, first: false }));
   };
   const tell = (filed) => (filed?.notes || []).forEach((n) => toast(n, { duration: 12000 }));
+  // the meeting dates the papers gave are already in the records: show them, and bring them into the lists
+  const keepRead = (result, id) => {
+    patch({ meetingsRead: { companyId: id, list: result?.meetings || [], elsewhere: result?.meetings_elsewhere || [] } });
+    setRegisterAt((n) => n + 1);
+  };
 
-  const read = async () => {
+  // meetings that only a paper taken out stated leave the records, once the corrected papers are read
+  const unread = async (names, keep) => {
+    if (!names.length) return;
+    try {
+      const { data } = await api.post(`/roc-sphere/meeting-link/${companyId}/unread`, { files: names, keep }, { _silent: true });
+      if (data.removed.length) toast(`Taken off the meeting records: ${data.removed.map((m) => `${m.kind.toUpperCase()} ${m.date.split('-').reverse().join('/')}`).join(', ')}`, { duration: 12000 });
+      setRegisterAt((n) => n + 1);
+    } catch (e) { toast.error(errMsg(e, 'The meeting dates of the removed document could not be taken off. Please check them in ROC Yearly Compliance.')); }
+  };
+
+  // `fix`: from "Rectification of documents": which papers were taken out, and the files to read now
+  const read = async (files = state.files, fix = null) => {
     const data = new FormData();
-    Object.entries(state.files).forEach(([k, f]) => [].concat(f || []).forEach((one) => data.append(k, one)));
+    Object.entries(files).forEach(([k, f]) => [].concat(f || []).forEach((one) => data.append(k, one)));
     // only KYC cards or other documents: they are read on their own and filled into the details already on file
-    const sideOnly = ![].concat(state.files.master || [], state.files.audit || []).length;
+    const sideOnly = ![].concat(files.master || [], files.audit || []).length;
     if (sideOnly) {
       data.append('names', JSON.stringify([...(state.form?.people || []), ...(state.form?.members || [])].map((p) => p.name).filter(Boolean)));
       data.append('fy_start', fy);
       data.append('mem_no', state.form?.auditor?.mem_no || '');
       data.append('frn', state.form?.details?.frn || '');
     }
+    // a second reading of the same company and year changes only what the papers now say differently
+    const second = !!state.form?.read_base && Object.keys(state.form.read_base).length > 0 && state.form.read_fy === fy;
+    const removed = fix?.removed || [];
+    const full = allRead(entries, files, removed);
+    const merge = second ? { removed, full } : null;
     const n = ++poll.current;
     setReading(true); setError(''); setProgress('Sending the files…');
     try {
@@ -224,22 +278,47 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         if (now.status === 'failed') throw Object.assign(new Error(), { response: { data: { detail: now.error } } });
         if (now.status === 'done' && sideOnly) {
           const known = state.form || baseForm();
-          const { form, filled } = withSavedCards(known, now.result.matched);
-          const unread = now.result.kyc?.unmatched || [];
+          const boxes = refiled(known.aoc, known.read_filed, now.result.filed?.boxes);
+          const { form: carded, filled } = withSavedCards({ ...known, aoc: boxes.aoc }, now.result.matched);
+          const unmatched = now.result.kyc?.unmatched || [];
           const hadCards = data.has('kyc');
+          const form = {
+            ...withFiled(carded, now.result.filed, freshAuditor(carded)),
+            papers: papersAfter(known.papers, files, removed), read_filed: { ...known.read_filed, ...now.result.filed?.boxes },
+          };
           draft.touch();
-          setState((x) => ({ ...x, step: 3, form: withFiled(form, now.result.filed, freshAuditor(form)), files: { ...x.files, kyc: [], other: [] } }));
+          setState((x) => ({ ...x, step: 3, form, files: { ...(fix ? files : x.files), kyc: [], other: [] },
+            summary: fix ? { companyId, changed: [...boxes.changed, ...filled.map((name) => ({ what: name, from: '', to: 'updated from the KYC card' }))], pages: 0 } : null }));
+          savePapers(paperAt, files, removed);
           if (filled.length) toast.success(`Filled from the cards: ${filled.join(', ')}. Please compare with the cards.`);
           else if (hadCards) toast.error('Nothing could be filled from these cards. Please type the details.');
-          if (unread.length) toast.error(`Not matched to any director or shareholder: ${unread.join(', ')}`);
+          if (unmatched.length) toast.error(`Not matched to any director or shareholder: ${unmatched.join(', ')}`);
           tell(now.result.filed);
+          keepRead(now.result, companyId);
+          if (fix) unread(fix.names, now.result.meetings || []);
           break;
         }
         if (now.status === 'done') {
           const review = now.result;
-          Object.keys(edited.current).forEach((k) => delete edited.current[k]);
-          patch({ step: 2, jobId, review, values: {}, directors: withCards(review), holders: review.shareholders, directory: false, ticked: [] });     // what was typed for this company stays
-          if (review.doubts.length) setAsking(0);
+          let directors = withCards(review);
+          let holders = review.shareholders;
+          const before = state.unsaved && state.review;          // a reading not approved yet
+          // the answers given last time are not asked again, where the paper still says the same
+          const values = carried(review, { ...state.form?.read_typed, ...(before ? answered(before, state.values) : {}) });
+          if (before || merge) {
+            // people typed in, corrected or removed by hand stay so
+            const form = state.form;
+            directors = checkRows(before ? state.directors.map(asPerson) : form.people || [], before ? withCards(before).map(asPerson) : form.read_base.people || [],
+              directors.map(asPerson), 'people', full).map(asDirector);
+            holders = checkRows(before ? state.holders.map(asMember) : form.members || [], before ? before.shareholders.map(asMember) : form.read_base.members || [],
+              holders.map(asMember), 'members', full);
+          }
+          if (!merge) Object.keys(edited.current).forEach((k) => delete edited.current[k]);
+          patch({ step: 2, jobId, review, values, directors, holders, directory: false, ticked: [], rectify: merge, summary: null, files, unsaved: true });     // what was typed for this company stays
+          keepRead(review, companyId);
+          if (fix) unread(fix.names, review.meetings || []);
+          const ask = review.doubts.findIndex((d) => String(values[d.key] ?? '').trim() === '');
+          if (ask >= 0) setAsking(ask);
           break;
         }
         setProgress(now.progress);
@@ -248,6 +327,25 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
       if (n === poll.current) setError(errMsg(e, 'The documents could not be read just now. Check your connection and try again.'));
     }
     if (n === poll.current) setReading(false);
+  };
+
+  // "Proceed" on the rectification list
+  const rectify = async (removed, added) => {
+    const out = entries.filter((e) => removed.includes(paperId(e.kind, e)));
+    const main = mainChanged(removed, added);
+    const files = toRead(entries, removed, added);
+    const names = out.map((e) => e.name).filter((name) => !Object.values(files).flat().some((f) => f.name === name));
+    if (Object.keys(files).length) { await read(files, { removed, names }); return; }
+    // only taking documents out: nothing to read
+    draft.touch();
+    setState((x) => ({
+      ...x, files: Object.fromEntries(Object.entries(x.files).map(([k, f]) => [k, [].concat(f || []).filter((file) => !removed.includes(paperId(k, file)))])),
+      form: x.form && { ...x.form, papers: papersAfter(x.form.papers, {}, removed) },
+    }));
+    await savePapers(paperAt, {}, removed);
+    setKept({ at: paperAt, list: await loadPapers(paperAt) });
+    await unread(out.map((e) => e.name), []);
+    toast.success(main ? 'Removed. Details already read from it stay in the form until the correct document is read.' : 'Removed.');
   };
 
   const review = state.review;
@@ -288,11 +386,34 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
           ...p, people, members: p.members.length ? p.members : fromCompany('pvt', company).members,
           auditor: { ...AUDITOR, ...(config?.auditor || {}), ...p.auditor }, figures: { ...FIGURES, ...p.figures }, previous: { ...FIGURES, ...p.previous },
           details: data.details, statements: data.statements, report: data.report || {}, report_unsure: data.report_unsure || {}, accounts: data.accounts || {},
-          related: (data.prefill.related || []).map((r) => ({ ...r, read: r.amount, answered: false, include: true, arms_length: true, cin: '', terms: '', duration: '', approval_date: '', advance: '', justification: '', special_resolution: '' })),
+          // what section 188 does not cover (a loan, shares) comes in unticked and is not asked about
+          related: (data.prefill.related || []).map((r) => ({ ...r, read: r.amount, answered: r.include === false, include: r.include !== false, arms_length: true, cin: '', terms: '', duration: '', approval_date: '', advance: r.advance || '', justification: '', special_resolution: '' })),
       });
       fresh.read_figures = fresh.figures; fresh.read_previous = fresh.previous; fresh.read_fy = fy;
-      // blanks only, so what was typed for this company stays over what last year's forms say
-      setState((x) => { const next = keepTyped(x.form, fresh); return { ...x, step: 3, form: withFiled(next, data.filed, freshAuditor(next)) }; });
+      setState((x) => {
+        const merge = x.rectify && x.form?.read_base ? x.rectify : null;
+        let next;
+        let changed = [];
+        if (merge) {
+          const second = rectified(x.form, x.form.read_base, fresh, merge.full, ['people', 'members']);
+          const boxes = refiled(second.form.aoc, x.form.read_filed, data.filed?.boxes);
+          const people = settledPeople(x.form.people, fresh.people);
+          const members = settledMembers(x.form.members, fresh.members);
+          next = newerDates({ ...second.form, aoc: boxes.aoc, people, members }, fresh);
+          changed = [...rowsChanged('people', x.form.people, people), ...rowsChanged('members', x.form.members, members), ...second.changed, ...boxes.changed];
+        } else next = keepTyped(x.form, fresh);
+        // blanks only, so what was typed for this company stays over what last year's forms say
+        next = {
+          ...withFiled(next, data.filed, freshAuditor(next)),
+          read_fy: fy, read_figures: fresh.figures, read_previous: fresh.previous,
+          // who the papers themselves name, not what was corrected on the check screen: so those corrections stay yours
+          read_base: newBase(merge ? x.form.read_base : null, { ...fresh, ...saidRows(x.review) }, merge?.full),
+          papers: papersAfter(x.form?.papers, x.files, merge?.removed), read_typed: answered(x.review, x.values),
+          read_filed: { ...(merge ? x.form.read_filed : {}), ...data.filed?.boxes },
+        };
+        savePapers(paperAt, x.files, merge?.removed);
+        return { ...x, step: 3, form: next, rectify: null, unsaved: false, summary: merge ? { companyId, changed, pages: Object.keys(edited.current).length } : null };
+      });
       tell(data.filed);
       onReload();                  // the card above shows the CIN, capital and shareholders just saved
       toast.success(data.client_updated.length ? 'Saved. The client directory is updated.' : 'Saved.');
@@ -314,13 +435,14 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     setTimeout(() => URL.revokeObjectURL(url), 600000);
   };
 
-  const STEPS = [{ id: 1, label: '1. Upload documents', icon: Upload }, { id: 2, label: '2. Check the details', icon: ClipboardCheck }, { id: 3, label: '3. Documents', icon: FileText }, { id: 4, label: '4. Forms', icon: FileSpreadsheet }];
   const go = (n) => {
     if (n === state.step || !companyId) return;
     const back = backFromDocuments(state);
+    setError('');
     if (n === 1) patch({ step: 1, ...back });
     else if (n === 2 && review) patch({ step: 2, directory: false, ...back });
-    else if (n >= 3 && state.form) patch({ step: n });
+    else if (n === 5) patch({ step: 5, ...back });
+    else if ((n === 3 || n === 4) && state.form) patch({ step: n });
   };
 
   const years = (
@@ -362,10 +484,17 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         </div>
       )}
       {company && <DraftNote draft={draft} onStartAgain={startAgain} isDark={isDark} />}
+      {company && state.step < 4 && state.meetingsRead?.companyId === companyId && (
+        <MeetingsRead found={state.meetingsRead.list} elsewhere={state.meetingsRead.elsewhere} fy={fy} isDark={isDark} onClose={() => patch({ meetingsRead: null })} />
+      )}
+
+      {company && state.summary?.companyId === companyId && state.step >= 3 && (
+        <Rectified summary={state.summary} isDark={isDark} onClose={() => patch({ summary: null })} />
+      )}
 
       {(state.step === 1 || !company) && (
         <UploadStep files={state.files} saved={!!state.form?.people?.length} isDark={isDark} disabled={!company} reading={reading} progress={progress} error={error}
-          onFile={(k, f) => patch({ files: { ...state.files, [k]: f } })} onRead={read}
+          onFile={(k, f) => patch({ files: { ...state.files, [k]: f } })} onRead={() => read()}
           onByHand={() => patch({ step: 3, form: state.form || baseForm() })} />
       )}
       {company && state.step === 2 && review && !state.directory && (
@@ -377,7 +506,11 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         <DirectoryStep changes={state.changes} linked={state.linked} ticked={state.ticked} setTicked={(t) => patch({ ticked: t })}
           onBack={() => patch({ directory: false })} onSkip={() => approve(false)} onSave={() => approve(true)} busy={busy} isDark={isDark} />
       )}
-      {company && state.step >= 3 && state.form && (
+      {company && state.step === 5 && (
+        <Rectify key={`${companyId}-${fy}-${entries.map((e) => paperId(e.kind, e)).join()}`} slots={SLOTS} entries={entries} isDark={isDark}
+          needs={(files) => needsMain(files, !!state.form?.people?.length)} onProceed={rectify} reading={reading} progress={progress} error={error} />
+      )}
+      {company && (state.step === 3 || state.step === 4) && state.form && (
         <DocumentsStep what={state.step === 4 ? 'forms' : 'documents'} section={section} company={company} companies={companies} form={state.form} setForm={(f) => setState((x) => ({ ...x, form: typeof f === 'function' ? f(x.form) : f }))}
           catalog={config?.documents || []} savedCertifier={config?.certifier} onCertifier={(c) => setConfig((x) => ({ ...x, certifier: c }))} edited={edited} onTouch={draft.touch} isDark={isDark}
           done={!!done[companyId]} onDone={finish} onNext={() => go(4)} />

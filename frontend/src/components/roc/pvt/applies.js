@@ -15,7 +15,14 @@ export function agmYear(agmDate, fyStart) {
   return Number(m[2]) >= 4 ? Number(m[1]) : Number(m[1]) - 1;
 }
 
-export const firstYear = (incorporated, fyStart) => String(incorporated || '') >= `${fyStart}-04-01`;
+/** The company's first financial year, so its first AGM. A company formed on or after 1 January has that year end on
+ * 31 March of the following year (section 2(41)). */
+export const firstYear = (incorporated, fyStart) => {
+  const text = String(incorporated || '').trim();
+  const typed = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text);
+  const iso = typed ? `${typed[3]}-${typed[2].padStart(2, '0')}-${typed[1].padStart(2, '0')}` : /^\d{4}-/.test(text) ? text : '';
+  return !!iso && iso >= `${fyStart}-01-01`;
+};
 
 /** `since`: the year of the AGM at which the present auditor was appointed (0: not said). `override`: the person's own answer. */
 export function auditorDue({ since, year, first, override }) {

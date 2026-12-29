@@ -83,7 +83,7 @@ def annual_values(d: Dict[str, Any]):
         "doi": ans(_slash(details.get("date_of_incorporation"))), "class": ans(klass, klass_sure),
         "category": _typed(d, "company_category", "Company limited by shares"),
         "subcategory": _typed(d, "company_subcategory", "Indian Non-Government company"), "rta_count": _typed(d, "rta", "0"),
-        "agm_date": ans(agm, held), "agm_due": ans(f"30/09/{fy_end}", not d["first_year"]), "gnl1_srn": given("gnl1_srn"),
+        "agm_date": ans(agm, held), "agm_due": ans(f"31/12/{fy_end}" if d["first_year"] else f"30/09/{fy_end}"), "gnl1_srn": given("gnl1_srn"),
         "extended_agm": given("extended_agm_date"), "agm_not_held": given("agm_not_held"),
     })
     revised = "revis" in typed("filing_type").lower()
@@ -231,14 +231,15 @@ def annual_values(d: Dict[str, Any]):
              red("Appointment")])
 
     # ── meetings ──
+    # the general meetings held in the year: last year's AGM, and any EGM
     previous = _slash(d["aoc"].get("previous_agm_date", ""))
-    if d["first_year"]:
-        out["mm_count"] = red("0")
-    else:
-        everyone = ans(members, False) if members else BLANK
-        out.update({"mm_count": ans("1", False), "mm_type": "ANNUAL GENERAL MEETING",
-                    "mm_date": ans(previous or f"30/09/{fy_end - 1}", bool(previous)), "mm_entitled": everyone,
-                    "mm_attended": everyone, "mm_percent": red("100")})
+    everyone = ans(members, False) if members else BLANK
+    general = [] if d["first_year"] else [("ANNUAL GENERAL MEETING", ans(previous or f"30/09/{fy_end - 1}", bool(previous)))]
+    general += [("EXTRA-ORDINARY GENERAL MEETING", ans(day)) for day in d.get("egms") or []]
+    # a first year's only meetings are its EGMs; no meeting at all is left to be confirmed
+    out["mm_count"] = ans(str(len(general)), bool(d.get("egms"))) if general else red("0")
+    for i, (kind, day) in enumerate(general):
+        put(f"mm{i}", "type date there came percent", [kind, day, everyone, everyone, red("100")])
     out.update({"board_count": ans(d["meeting_count"]), "committee_count": _typed(d, "committee_meetings", "0")})
     for i, (day, there, came) in enumerate(meetings):
         put(f"meet{i}", "sn date there came percent", [str(i + 1), ans(day), ans(str(there)), ans(str(came)), ans(_percent(came, there))])
@@ -283,5 +284,6 @@ def annual_values(d: Dict[str, Any]):
     option("cert_cs", secretary and not in_practice)
     option("cert_pcs", secretary and in_practice)
 
-    lists = {"holdings": len(holding), "dirs": len(d["people"]), "meetings": len(meetings), "changes": len(changes)}
+    lists = {"holdings": len(holding), "dirs": len(d["people"]), "meetings": len(meetings), "changes": len(changes),
+             "mmeets": len(general)}
     return out, lists

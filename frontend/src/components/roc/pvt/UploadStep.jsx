@@ -12,7 +12,7 @@ export const SLOTS = [
   { key: 'financials', title: 'Financial statements', tag: 'Only if a separate file', accept: '.pdf', hint: 'PDF' },
   { key: 'shareholders', title: 'List of shareholders', tag: 'Optional', accept: '.docx,.xlsx,.xlsm', hint: 'Word or Excel' },
   { key: 'kyc', title: 'Director and shareholder KYC', tag: 'For MBP-1 and addresses', accept: '.pdf,.jpg,.jpeg,.png', hint: 'PAN and Aadhaar of each' },
-  { key: 'other', title: 'Other documents', tag: 'Optional', accept: '.pdf,.jpg,.jpeg,.png', hint: 'Old forms, KYC, certificates · PDF or photo' },
+  { key: 'other', title: 'Other documents', tag: 'Optional', accept: '.pdf,.docx,.jpg,.jpeg,.png', hint: 'Resolutions, minutes, notices, old forms, KYC · PDF, Word or photo' },
 ];
 
 const PICKED = [
@@ -89,7 +89,7 @@ export default function UploadStep({ files, onFile, onRead, onByHand, reading, p
 
       {error && <div role="alert" className="border border-red-300 bg-red-50 text-red-800 px-3 py-2 text-[12px]">{error}</div>}
       <div className="flex flex-wrap items-center gap-2 justify-between">
-        <p className={`text-[11.5px] ${s.muted}`}>The files are read, then discarded. Only the details you approve are saved.</p>
+        <p className={`text-[11.5px] ${s.muted}`}>The server reads the files, then discards them. Copies of the company papers stay on this computer, for Rectification of documents.</p>
         <div className="flex flex-wrap items-center gap-2">
           {reading && <span className={`inline-flex items-center gap-1.5 text-[12px] ${s.muted}`} role="status"><Loader2 className="w-4 h-4 animate-spin" />{progress || 'Reading…'} A long scanned report can take several minutes.</span>}
           <button type="button" className={s.btn} disabled={disabled || reading} onClick={onByHand}>Fill by hand instead</button>

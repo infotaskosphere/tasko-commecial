@@ -67,6 +67,8 @@ export default function RelatedPopup({ rows, start, approval, onSave, onClose, i
           <div>
             <p className={`text-[14px] font-semibold ${s.text}`}>{r.party || 'Related party'} <span className={`text-[12px] font-normal ${s.muted}`}>{r.relation}</span></p>
             <p className={`text-[12.5px] ${s.text}`}>{r.nature}{r.amount ? `: Rs. ${money(r.amount)}` : ''}</p>
+            {r.unsure && <p className="text-[12px] font-semibold text-red-600">Check this amount against the page: the scan was not clear.</p>}
+            {r.why && <p className={`text-[12px] ${s.muted}`}>Section 188 does not cover {r.why}, so this is left out of AOC-2 unless you choose Yes.</p>}
           </div>
           {pick('include', 'Show this in Form AOC-2?')}
           {a.include === 'yes' && (

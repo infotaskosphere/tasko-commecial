@@ -2,6 +2,8 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Loader2, Plus, Trash2 } from 'lucide-react';
 import DateFields from './DateFields';
+import { VerifyUdin } from './DoubtPopup';
+import { firstYear } from './applies';
 import { NAVY, ROW_INPUT, isFigure, money, styles } from './ui';
 
 // "Asha Sample" and "SAMPLE ASHA RAVI": every word of the shorter name is in the longer one
@@ -33,7 +35,7 @@ export default function CheckStep({ review, values, setValue, directors, setDire
     <tr key={key} className={`border-t ${s.line}`}>
       <td className={`px-2.5 py-1 font-semibold whitespace-nowrap ${s.text}`}>{f.label}</td>
       <td className="px-2 py-1"><input style={ROW_INPUT} className={`${s.input}`} value={values[key] ?? f.value ?? ''} aria-label={f.label} onChange={(e) => setValue(key, e.target.value)} /></td>
-      <td className={`px-2 py-1 text-[11px] ${s.muted}`}>{f.sources.join(', ') || 'Not found'}</td>
+      <td className={`px-2 py-1 text-[11px] ${s.muted}`}>{f.sources.join(', ') || 'Not found'}{key === 'udin' && <VerifyUdin />}</td>
       <td className="px-2 py-1 text-center">{mark(key, f.sure, String(values[key] ?? f.value ?? ''))}</td>
     </tr>
   ));
@@ -155,7 +157,8 @@ export default function CheckStep({ review, values, setValue, directors, setDire
             <div className="p-2.5 space-y-2 max-w-[640px]">
               <p className={`text-[11.5px] ${s.muted}`}>These go into the AOC-4 and MGT-7 / MGT-7A papers. You can also fill or change them there.</p>
               <DateFields value={dates} onChange={setDates} people={directors} fy={fy} auditor wide isDark={isDark}
-                auditSigned={values.signed_on ?? review.fields.signed_on?.value} />
+                auditSigned={values.signed_on ?? review.fields.signed_on?.value}
+                firstAgm={firstYear(values.date_of_incorporation ?? review.fields.date_of_incorporation?.value, fy)} />
             </div>
           )}
           {tab === 'figures' && (

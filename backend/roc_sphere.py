@@ -3861,7 +3861,13 @@ def build_cs_practice_plan(company: Dict[str, Any], financial_year: Optional[str
         is_small = _is_small_company(company)
         is_section8 = category == "section_8"
         mgt_form = "MGT-7A" if is_small or is_opc else "MGT-7"
-        agm_due = date(fy_end.year, 9, 30)
+        # the first AGM has nine months from the first year end (section 96); a company formed on or after 1 January
+        # has that year end on 31 March of the following year (section 2(41))
+        try:
+            born = date.fromisoformat(str(company.get("date_of_incorporation") or "")[:10])
+        except ValueError:
+            born = None
+        agm_due = date(fy_end.year, 12, 31) if born and born >= date(fy_start.year, 1, 1) else date(fy_end.year, 9, 30)
         items.extend([
             _plan_item("dpt3", "DPT-3 readiness & filing", "Collect deposit / loan / outstanding transaction data and verify applicability.", date(fy_end.year, 6, 30), "Annual ROC", "Annual", "high", "DPT-3"),
             _plan_item("dir3_kyc", "DIR-3 KYC review", "Verify DIN status, KYC declarations and supporting records for every director.", date(fy_end.year, 9, 30), "Annual ROC", "Annual", "high", "DIR-3 KYC"),

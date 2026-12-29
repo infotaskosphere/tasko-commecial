@@ -4,6 +4,11 @@ import { createPortal } from 'react-dom';
 import { ExternalLink, X } from 'lucide-react';
 import { NAVY, isFigure, money, styles } from './ui';
 
+/** ICAI gives no open interface to check a UDIN, so the person checks it on ICAI's own page. */
+export const VerifyUdin = () => (
+  <a href="https://udin.icai.org/" target="_blank" rel="noreferrer" className="underline whitespace-nowrap ml-1">Verify on ICAI portal</a>
+);
+
 export default function DoubtPopup({ doubts, start, values, unit, onAnswer, onClose, onOpenPage, isDark }) {
   const s = styles(isDark);
   const [at, setAt] = useState(start || 0);
@@ -44,6 +49,7 @@ export default function DoubtPopup({ doubts, start, values, unit, onAnswer, onCl
           <div>
             <p className={`text-[14px] font-semibold ${s.text}`}>{d.label}</p>
             {(d.file || d.money) && <p className={`text-[11.5px] ${s.muted}`}>{[d.file && `${d.file}, page ${d.page}`, d.money && `₹ in ${String(unit || 'rupees').toLowerCase()}`].filter(Boolean).join(' · ')}</p>}
+            {d.key === 'udin' && <p className={`text-[11.5px] ${s.muted}`}><VerifyUdin /></p>}
           </div>
           {d.crop && <div className={`border ${s.line} bg-white p-1`}><img src={`data:image/png;base64,${d.crop}`} alt={`The part of the page where ${d.label} was read`} className="w-full h-auto" /></div>}
           <p className="text-[12px] border border-red-300 bg-red-50 text-red-800 px-2.5 py-1.5">{d.reason}</p>

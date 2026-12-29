@@ -137,7 +137,11 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         say("check", f"An ICAI membership number has 6 digits; check {member}.")
     udin = str(data["details"].get("udin") or "").replace(" ", "")
     if udin and (len(udin) != 18 or (member and udin[2:8] != member)):
-        say("check", "The UDIN does not agree with the auditor's membership number.")
+        said = f"it has {len(udin)} characters, not 18" if len(udin) != 18 else f"it carries {udin[2:8]}, not {member}"
+        say("check", f"The UDIN does not agree with the auditor's membership number: {said}. Check it against the audit report.")
+    signed_in = _day(data["details"].get("signed_on"))
+    if len(udin) == 18 and signed_in and udin[:2] not in (f"{signed_in.year % 100:02d}", f"{(signed_in.year + 1) % 100:02d}"):
+        say("check", f"The UDIN starts with {udin[:2]}, but the audit report was signed in {signed_in.year}. Check both.")
 
     year_end = date(int(data["fy_long"][-4:]), 3, 31)
     signed, report, audit = _day(body.report_date), "directors_report" in kinds, _day(data["details"].get("signed_on"))
@@ -171,7 +175,9 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         if body.related and not any(r.include for r in body.related):
             say("check", "The accounts list related party transactions, but none is included in Form AOC-2.", where)
         start = date(year_end.year - 1, 4, 1)
-        joined = [p["name"] for p in data["people"] if start <= (_day(p["appointed"]) or date.min) <= year_end]
+        born = _day(data["details"].get("date_of_incorporation"))          # first directors did not "change" the Board
+        joined = [p["name"] for p in data["people"]
+                  if start <= (_day(p["appointed"]) or date.min) <= year_end and _day(p["appointed"]) != born]
         if joined and SAYS_NO_CHANGE_IN_BOARD in report_text:
             say("fix", f"{', '.join(joined)} joined during the year, but the report says the Board did not change. "
                        "Reword that sentence with Edit.", where)
@@ -189,7 +195,9 @@ def proofread(body, data: Dict[str, Any], pages: List[Dict[str, str]]) -> List[D
         elif any(posh) and SAYS_NO_COMPLAINTS in report_text:
             say("fix", "Complaints are counted, but the report also says none were filed. Reword that sentence with Edit.", where)
 
-    paid, face = _number(data["details"].get("paid_up_capital")), _number(body.face_value)
+    # the capital at the year end, as the accounts show it: shares issued after formation may not be in the master data
+    printed = next((_number(row[1]) for row in data["statements"] if len(row) > 1 and row[0].lower() == "share capital"), None)
+    paid, face = printed or _number(data["details"].get("paid_up_capital")), _number(body.face_value)
     shares = sum(m["_n"] for m in data["members"])
     if kinds & {"list_shareholders", "return_sheet"} and paid and face and shares and abs(shares * face - paid) > 0.5:
         say("check", f"Shareholders hold Rs. {shares * face:,.0f}, but the paid-up capital is Rs. {paid:,.0f}.")

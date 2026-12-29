@@ -151,7 +151,7 @@ def test_other_documents_can_be_sent_on_their_own(monkeypatch):
     assert started[0]["facts"] == {"cin": CIN, "name": "Sample Care Foundation", "mem_no": "000123", "frn": "", "fy_end": 2026}
     assert started[0]["cards_for"] == [] and started[0]["other"][0][0] == "last year.pdf"
     try:
-        send("last year.docx")
+        send("last year.xlsx")
         raise AssertionError("accepted")
     except HTTPException as e:
         assert e.status_code == 400

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from backend import roc_aoc4_parse as aoc4
 from backend import roc_reader_learn as learn
 from backend import roc_reader_parse as parse
+from backend import roc_related
 from backend.roc_reader_parse import CIN_RE, PAN_RE, SURE, TAN_RE, Found
 
 FILE_LABELS = {"master": "Master data", "certificate": "Certificate", "audit": "Audit report",
@@ -90,6 +91,13 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
     certificate = parse.parse_certificate(files["certificate"]["pages"]) if "certificate" in files else {}
     audit_pages = files.get("audit", {}).get("pages", [])
     audit = parse.parse_audit_report(audit_pages) if audit_pages else {}
+    unread_udin = None
+    if audit_pages:
+        close = parse.read_udin_closely(files["audit"]["raw"], audit_pages, audit.get("udin"))
+        if close is not None and close.value:
+            audit["udin"] = close
+        elif close is not None and "udin" not in audit:
+            unread_udin = close
     fin_kind = "financials" if "financials" in files else "audit"
     fin_pages = files.get(fin_kind, {}).get("pages", [])
     fin = parse.parse_financials(fin_pages, learned["labels"]) if fin_pages else {"rows": {}, "totals": [], "unit": 1, "lines": [],
@@ -139,7 +147,8 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                 candidates.append(got)
         if key == "paid_up_capital" and "share_capital" in fin["rows"]:
             row = fin["rows"]["share_capital"]["current"]
-            candidates.append((row.value * fin["unit"], fin_kind, row))
+            # shares can be issued at any time after formation, so the balance sheet at the year end is what these papers show
+            candidates.insert(0 if row.value else len(candidates), (row.value * fin["unit"], fin_kind, row))
         if not candidates:
             fields[key] = {"label": label, "group": group, "value": "", "sources": [], "sure": not needed}
             if needed and (audit_pages or group != "auditor"):
@@ -156,13 +165,17 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
         fields[key] = {"label": label, "group": group, "value": value, "sources": sources, "sure": True}
 
         money = key in MONEY_FIELDS
-        low = found is not None and scanned(kind, found.page) and found.conf < SURE
+        again = found is not None and found.note.startswith("Also read as")
+        low = found is not None and scanned(kind, found.page) and found.conf < SURE and not again
         options = [{"value": value, "why": f"as read from the {FILE_LABELS[kind].lower()}"}]
         # documents that disagree
         same = (lambda v: _iso(v)) if key == "date_of_incorporation" else _key_text
         for other, other_kind, other_found in candidates[1:]:
             different = abs(float(other) - float(value)) > 1 if money else same(other) != same(value)
-            if different and key in ("cin", "company_name", "date_of_incorporation", "paid_up_capital", "pan", "udin", "frn"):
+            if different and key == "paid_up_capital":
+                options.append({"value": other, "why": f"as read from the {FILE_LABELS[other_kind].lower()}"})
+                _capital_moved(checks, other, value, FILE_LABELS[other_kind].lower())
+            elif different and key in ("cin", "company_name", "date_of_incorporation", "pan", "udin", "frn"):
                 options.append({"value": _iso(other) or other if key == "date_of_incorporation" else other,
                                 "why": f"as read from the {FILE_LABELS[other_kind].lower()}"})
                 doubt(key, label, f"The {FILE_LABELS[kind].lower()} and the {FILE_LABELS[other_kind].lower()} "
@@ -171,6 +184,12 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
                 fields[key]["sure"] = False
         if low:
             doubt(key, label, "The print here is faint or covered, so the reading is not certain.", options, found, kind, money)
+            fields[key]["sure"] = False
+        if again:
+            others = [x.strip() for x in found.note[len("Also read as "):].split(",") if x.strip()]
+            doubt(key, label, "This was read several times and the readings differ. Compare it with the picture, "
+                              "character by character.",
+                  options + [{"value": x, "why": "another reading"} for x in others], found, kind)
             fields[key]["sure"] = False
         if found is not None and found.note.startswith("Also printed as"):
             others = [x.strip() for x in found.note[len("Also printed as "):].split(",")]
@@ -199,6 +218,22 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
               f"The UDIN belongs to member {udin[2:8]}, but {member} is printed beside the signature.",
               [{"value": member, "why": "as printed"}, {"value": udin[2:8], "why": "from the UDIN"}], found, "audit")
         fields["membership_no"]["sure"] = False
+    # ... and starts with the year it was made, which is the year of signing or the next (it is made within 60 days)
+    signed = _iso(value("signed_on"))[:4]
+    if len(udin) == 18 and signed.isdigit() and udin[:2] not in (signed[2:], f"{(int(signed) + 1) % 100:02d}"):
+        doubt("udin", "UDIN", f"The UDIN starts with {udin[:2]}, but the report was signed in {signed}. Check both.",
+              [{"value": udin, "why": "as read"}], audit.get("udin"), "audit")
+        fields["udin"]["sure"] = False
+    if unread_udin is not None and not udin:
+        doubt("udin", "UDIN", "A UDIN is written on this page but could not be read. Please type it from the picture.",
+              [], unread_udin, "audit")
+        fields["udin"]["sure"] = False
+    # an O and a 0, or an I and a 1, look the same on a scan and a UDIN has no check digit: the person looks once
+    got = audit.get("udin")
+    if got is not None and udin == str(got.value) and scanned("audit", got.page) and not any(d["key"] == "udin" for d in doubts):
+        doubt("udin", "UDIN", "Read from a scan. Compare it with the picture once, character by character.",
+              [{"value": udin, "why": "as read"}], got, "audit")
+        fields["udin"]["sure"] = False
     # the CIN carries the year of incorporation
     cin, born = str(value("cin")), _iso(value("date_of_incorporation"))
     if len(cin) == 21 and born and cin[8:12] != born[:4]:
@@ -333,7 +368,12 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             checks.append({"level": "amber", "title": "Shareholders do not add up to the paid-up capital.",
                            "text": f"Listed: {total_shares:,.0f} shares. Capital: Rs. {paid:,.0f} (at Rs. {face:g} a share)."})
 
-    related = parse.parse_related_parties(fin_pages) if fin_pages else []
+    related = _related_rows(files, fin_kind, fin["unit"], checks)
+    for r in related:                   # a director is written as the MCA master data spells the name
+        # a scan can turn one letter ("Niray" for "Nirav"), so the whole name is compared, not word by word
+        who = card_of(r["party"], directors, "name") or next((d for d in directors if roc_related.alike(r["party"], d.get("name") or "") >= 0.9), None)
+        if who:
+            r["party"] = who["name"]
     full = [d["name"].split() for d in directors if d.get("name")]
     for r in related:                   # a director who is named only as key managerial personnel
         words = r["party"].upper().split()
@@ -349,6 +389,57 @@ def build_review(files: Dict[str, Dict[str, Any]], master: Dict[str, Any], share
             "report": aoc4.report_sections(audit_pages or fin_pages),
             "caro_applies": audit["caro_applies"].value if audit.get("caro_applies") else None,
             "accounts": aoc4.account_lines(fin_pages, fin.get("columns", 2), fin.get("paise", False))}
+
+
+def _capital_moved(checks: List[Dict[str, str]], before: Any, at_year_end: Any, source: str) -> None:
+    """The paid-up capital the balance sheet shows differs from the one on record."""
+    was, now = float(before or 0), float(at_year_end or 0)
+    if not was or not now or any(c["title"].startswith("Paid-up capital") for c in checks):
+        return
+    said = f"Rs. {was:,.0f} in the {source}, Rs. {now:,.0f} in the balance sheet."
+    if now > was:
+        checks.append({"level": "green", "title": "Paid-up capital went up.",
+                       "text": f"{said} The balance sheet figure is used. Shares issued after formation need Form PAS-3; check it is filed."})
+    else:
+        checks.append({"level": "amber", "title": "Paid-up capital is lower in the balance sheet.",
+                       "text": f"{said} The balance sheet figure is used: check it, or whether shares were issued after the year end."})
+
+
+def _related_rows(files: Dict[str, Any], fin_kind: str, unit: int, checks: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """The transactions of the related party note, from whichever file holds it, and what a person should look at."""
+    rows: List[Dict[str, Any]] = []
+    printed, noted = 0, False
+    for kind in dict.fromkeys((fin_kind, "financials", "audit")):
+        pages = files.get(kind, {}).get("pages", [])
+        if not pages:
+            continue
+        noted = noted or any(re.search(r"related\s+part(?:y|ies)\s+(?:transaction|disclosure)", p.text, re.I) for p in pages)
+        table = roc_related.read(files[kind].get("raw"), pages)
+        printed = table["printed"]
+        rows = table["rows"] or parse.parse_related_parties(pages)
+        if rows:
+            for row in rows:
+                said = parse.unit_said(next((p.text for p in pages if p.number == row.get("page")), ""))
+                row["unit"] = table["unit"] or said or unit
+            break
+    for row in rows:
+        row["why"] = roc_related.outside_188(row["nature"], row["relation"])
+        row["sure"] = row.get("sure", True) and row.get("conf", 100) >= parse.SURE
+    if rows:
+        wanted = sum(not r["why"] for r in rows)
+        doubtful = [f"{r['party']} ({r['nature']})" for r in rows if not r["sure"]]
+        short = printed > len(rows)
+        text = f"{wanted} may go into Form AOC-2; {len(rows) - wanted} are loans, shares or the like, which section 188 does not cover."
+        if doubtful:
+            text += f" Check the amount against the page for: {', '.join(doubtful[:6])}."
+        if short:
+            text += f" The table numbers {printed} rows: compare with the page and add any that is missing."
+        checks.append({"level": "amber" if doubtful or short else "green",
+                       "title": f"Related party note: {len(rows)} transaction{'s' if len(rows) != 1 else ''} read.", "text": text})
+    elif noted:
+        checks.append({"level": "amber", "title": "No related party transaction could be read.",
+                       "text": "The accounts have a related party note. Compare it, and add the transactions under Related parties (AOC-2)."})
+    return rows
 
 
 # ── the KYC cards ─────────────────────────────────────────────────────────────

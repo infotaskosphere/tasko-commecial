@@ -1,4 +1,5 @@
-// Board meetings and the AGM prepared in ROC Yearly Compliance, carried into the annual papers' dates.
+// Board meetings, EGMs and the AGM in the company's meeting records (prepared in ROC Yearly Compliance, or read from
+// uploaded papers), carried into the annual papers' dates.
 // What a person typed, changed or removed here stays theirs; what was only brought in follows the register.
 
 const norm = (name) => String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -40,12 +41,26 @@ export function withMeetings(value, source, names = []) {
     linkedAgm = source.agm_date;
   }
 
+  // EGMs: the same rule, dates only
+  const egmsFound = source.egms || [];
+  let egms = [...(value.egm_dates || [])];
+  let linkedEgms = [...(value.linked_egms || [])];
+  const gone = linkedEgms.filter((d) => !egmsFound.includes(d));
+  egms = egms.filter((d) => !gone.includes(d));
+  linkedEgms = linkedEgms.filter((d) => !gone.includes(d));
+  egmsFound.filter((d) => !linkedEgms.includes(d)).forEach((d) => {
+    if (!egms.includes(d)) egms = [...egms, d].filter(Boolean).sort();
+    linkedEgms.push(d);
+  });
+
   const next = {
+    egm_dates: egms, linked_egms: linkedEgms,
     meeting_dates: rows.map((r) => r.date),
     meeting_absent: rows.some((r) => r.absent.length) ? rows.map((r) => r.absent) : [],
     agm_date: agm, linked_meetings: linked, linked_agm: linkedAgm,
   };
   const before = {
+    egm_dates: value.egm_dates || [], linked_egms: value.linked_egms || [],
     meeting_dates: value.meeting_dates || [],
     meeting_absent: (value.meeting_absent || []).some((a) => a?.length) ? (value.meeting_dates || []).map((_, i) => value.meeting_absent[i] || []) : [],
     agm_date: value.agm_date || '', linked_meetings: value.linked_meetings || {}, linked_agm: value.linked_agm || '',

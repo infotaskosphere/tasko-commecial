@@ -7,7 +7,8 @@ Each function returns editable-page HTML. A missing detail shows as a blank line
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, List
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional
 
 BLANK = "__________"
 LINE = "1.15"
@@ -208,6 +209,49 @@ def _year_of(d: Dict[str, Any]) -> int:
     return int(d["until_year"]) - 5 if d.get("until_year") else int(d["year_end"][-4:])
 
 
+def _when(value: Any) -> Optional[date]:
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(str(value or "").strip()[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _board_words(d: Dict[str, Any]) -> str:
+    """A company in its first year has first directors, appointed by the incorporation itself."""
+    born, people = _when(d["details"].get("date_of_incorporation")), d.get("people") or []
+    if d.get("first_year") and born and people and all(_when(x.get("appointed")) == born for x in people):
+        names = [v(x["name"]) for x in people]
+        who = f"{', '.join(names[:-1])} and {names[-1]} are its first directors" if len(names) > 1 else f"{names[0]} is its first director"
+        return f"The Company was incorporated on {born:%d/%m/%Y} and {who}. There has been no change in the constitution of Board since then."
+    return "There has been no change in the constitution of Board during the year under review i.e. the structure of the Board remains same."
+
+
+def _capital_words(d: Dict[str, Any]) -> str:
+    """What the balance sheet shows: shares may be issued at any time after the company is formed."""
+    def figure(value: Any) -> Optional[float]:
+        try:
+            return float(str(value or "").replace(",", "").strip())
+        except ValueError:
+            return None
+
+    row = next((r for r in d.get("statements") or [] if r and str(r[0]).strip().lower() == "share capital"), [])
+    now = figure(row[1]) if len(row) > 1 else None
+    before = figure(row[2]) if len(row) > 2 else None
+    fy = v(d["fy"])
+    if d.get("first_year"):
+        paid = now or figure(d["details"].get("paid_up_capital"))
+        if paid:
+            return f"The paid-up share capital of the Company as on {v(d['year_end_long'])} was Rs. {paid:.0f}/-."
+    elif now is not None and before is not None and abs(now - before) >= 1:
+        moved = "increased" if now > before else "reduced"
+        how = " by the issue of further shares" if now > before else ""
+        return (f"During the Financial Year {fy}, the paid-up share capital of the Company was {moved} "
+                f"from Rs. {before:.0f}/- to Rs. {now:.0f}/-{how}.")
+    return f"During the Financial Year {fy}, there was no change in the share capital of the Company."
+
+
 def report_words(d: Dict[str, Any]) -> Dict[str, Any]:
     """The wording of the Directors' report, so the Board's report extract of AOC-4 says the same thing."""
     f = d["fin"]
@@ -251,7 +295,8 @@ def report_words(d: Dict[str, Any]) -> Dict[str, Any]:
              ("As the Company being a Section 8 Company, " if s8 else "As the Company being a Public Company, " if public else
               "As the Company being a Private Company, ") + "the element of risk threatening the Company’s existence is very minimal and does not have any Risk management Policy. However regular measures have been taken by the Company depending upon the scale and operations of the Company."),
         ],
-        "board_change": "There has been no change in the constitution of Board during the year under review i.e. the structure of the Board remains same.",
+        "board_change": _board_words(d),
+        "capital": _capital_words(d),
         "independent": "The provisions of Section 149 pertaining to the appointment of Independent Directors does not apply to our Company.",
         "csr": "The Company is not required to constitute a Corporate Social Responsibility Committee as it does not fall within purview of Section 135(1) of the Companies Act, 2013 and hence it is not required to formulate policy on corporate social responsibility.",
         "s178": "The provisions of Section 178(1) relating to constitution of Nomination and Remuneration Committee are not applicable to the Company and hence the Company has not devised any policy relating to appointment of Directors, payment of Managerial remuneration, Directors qualifications, positive attributes, independence of Directors and other related matters as provided under Section 178(3) of the Companies Act, 2013.",
@@ -322,7 +367,7 @@ def directors_report(d: Dict[str, Any]) -> str:
            heading(5, "Amounts Transferred to Reserves"),
            p(w["reserves"]),
            heading(6, "Changes in Share Capital, If Any"),
-           p(f"During the Financial Year {fy}, there was no change in the share capital of the Company."),
+           p(w["capital"]),
            heading(7, "Web link of Annual Return"),
            p("The Company doesn’t have any website. The extract of the Annual Return of the Company is attached with the Board’s Report."),
            heading(8, "Meetings"), left(b("Board Meetings:"), 6, keep=True),

@@ -11,6 +11,7 @@ import difflib
 import io
 import logging
 import re
+from collections import Counter
 import subprocess
 from dataclasses import dataclass, field
 from datetime import date
@@ -493,6 +494,98 @@ def _signature_names(pages: List[Page]) -> Dict[str, str]:
     return {din: max(names, key=lambda n: (names.count(n), len(n.split()))) for din, names in found.items()}
 
 
+# ── UDIN, read with every care ────────────────────────────────────────────────
+
+UDIN_LABEL = re.compile(r"\bU\s?[DO0]\s?[I1l|]\s?[NM]\b", re.I)
+_AS_DIGIT = str.maketrans("OQDILZSBG", "000112586")
+
+
+def _udin_after_label(text: str) -> str:
+    """The 18 characters written after "UDIN", or "" when they cannot be made out. The first eight are digits (the year
+    and the membership number), so a letter there that only looks like one is read as the digit."""
+    m = UDIN_LABEL.search(text)
+    if not m:
+        return ""
+    tail = re.sub(r"^[\s:.\-=]*(?:no\b\.?|number)?[\s:.\-=]*", "", text[m.end():], flags=re.I)
+    got = ""
+    for token in tail.split():
+        got += re.sub(r"[^A-Z0-9]", "", token.upper())
+        if len(got) >= 18:
+            break
+    if len(got) != 18:
+        return ""
+    head = got[:8].translate(_AS_DIGIT)
+    return head + got[8:] if head.isdigit() else ""
+
+
+def _udin_readings(raw: bytes, page: Page, box: Tuple[int, int, int, int]) -> List[str]:
+    """One place where the UDIN is written, drawn twice as large and read in several ways: each way slips on
+    different letters."""
+    import cv2
+    import numpy as np
+    import pytesseract
+    from pdf2image import convert_from_bytes
+    from PIL import Image
+    sheet = convert_from_bytes(raw, dpi=DPI * 2, size=page.size * 2 if page.size else None, first_page=page.number,
+                               last_page=page.number, grayscale=True, thread_count=1)[0]
+    if page.turned:
+        sheet = sheet.rotate(-page.turned, expand=True)
+    left, top, right, bottom = (v * 2 for v in box)
+    high = max(bottom - top, 24)
+    right = max(right, min(sheet.width, left + sheet.width // 2))          # the number may run past what was seen
+    found = []
+    only = " -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:."
+    for below, ways in ((high // 2, ("--psm 7", "--psm 7" + only)), (high * 3, ("--psm 6",))):      # or on the next line
+        piece = sheet.crop((max(0, left - high), max(0, top - high // 2),
+                            min(sheet.width, right + high), min(sheet.height, bottom + below)))
+        piece = piece.resize((piece.width * 2, piece.height * 2), Image.LANCZOS)
+        flat = np.asarray(_evened(piece))
+        _, black = cv2.threshold(flat, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        dot = np.ones((3, 3), np.uint8)
+        for picture in (piece, Image.fromarray(black), Image.fromarray(cv2.erode(black, dot)),
+                        Image.fromarray(cv2.dilate(black, dot))):                  # as is, sharp, thicker, thinner
+            for config in ways:
+                text = pytesseract.image_to_string(picture, config=config, timeout=60)
+                found.append(_udin_after_label(" ".join(text.split())))
+    return [x for x in found if x]
+
+
+def read_udin_closely(raw: bytes, pages: List[Page], first: Optional[Found] = None) -> Optional[Found]:
+    """The UDIN of a scanned report, read again from every place it is written. None: no scanned page writes one, so
+    the first reading stands. An empty value: it is written there but cannot be read. A note starting "Also read as":
+    the readings differ, so the person is asked."""
+    places = [x for page in pages if page.scanned for x in page.lines if UDIN_LABEL.search(x.text)][:4]
+    if not places:
+        return None
+    by_number = {p.number: p for p in pages}
+    seen: List[Tuple[str, Line]] = []
+    for line in places:
+        try:
+            seen += [(r, line) for r in _udin_readings(raw, by_number[line.page], line.box)]
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            logger.warning("roc reader: the UDIN on page %s could not be read again: %s", line.page, exc)
+    if first and len(str(first.value)) == 18:
+        seen.append((str(first.value), places[0]))
+    if not seen:
+        return Found("", 0.0, places[0].page, places[0].box)
+    main = Counter(r for r, _ in seen).most_common(1)[0][0]
+    # another report in the same file has its own UDIN: only readings of this one vote
+    same = [(r, x) for r, x in seen if sum(a != b for a, b in zip(r, main)) <= 5]
+    votes = [Counter(r[i] for r, _ in same).most_common(1)[0] for i in range(18)]
+    value = "".join(c for c, _ in votes)
+    members = {f.value for f in _scan(pages, MEM_RE, lambda s: re.sub(r"\s", "", s))}
+    if members and value[2:8] not in members:          # a reading the membership number bears out
+        borne = Counter(r[:8] for r, _ in same if r[2:8] in members)
+        if borne:
+            value = borne.most_common(1)[0][0] + value[8:]
+    weak = [i for i, (_, n) in enumerate(votes) if n < 0.75 * len(same) and not (value[2:8] in members and 2 <= i < 8)]
+    line = same[0][1]
+    if not weak and len(same) >= 4:
+        return Found(value, 100.0, line.page, line.box)
+    others = [r for r, _ in Counter(r for r, _ in same).most_common() if r != value][:3]
+    return Found(value, SURE - 30.0, line.page, line.box, "Also read as " + ", ".join(others))
+
+
 # ── auditor's report ──────────────────────────────────────────────────────────
 
 def parse_audit_report(pages: List[Page]) -> Dict[str, Any]:
@@ -734,17 +827,33 @@ def statement_pages(pages: List[Page]) -> Dict[str, List[Page]]:
     return found
 
 
+def _unit_word(text: str) -> str:
+    """"hundred", "thousand", "lakh" ... where the text says its figures are in those; "" for plain rupees."""
+    m = (re.search(r"\b(?:in|amounts?\s*in)\b[^\n]{0,20}?\b(hundred|thousand|lakh|lac|crore|million)s?\b", text, re.I)
+         or re.search(r"\b(hundred|thousand|lakh|lac|crore|million)s?\b", text, re.I))
+    word = m[1].lower() if m else ""
+    if not word:       # written as figures instead: (₹ in '000), Rs. in 00
+        zeros = re.search(r"(?:₹|\brs\b\.?|\binr\b|\brupees\b|\bamounts?\b)\s*(?:in\s*)?['’‘`]?\s*(000|00)(?:['’]?s\b|(?![\d,.]))", text, re.I)
+        word = {"000": "thousand", "00": "hundred"}[zeros[1]] if zeros else ""
+    return "lakh" if word == "lac" else word
+
+
+def unit_said(text: str) -> int:
+    """Rupees in one unit of a note's own figures, 0 when it does not say. A unit must be said as one: "(Rs. in
+    lakhs)", "Amt (Rs. '000)"; a sum written out in words ("one lakh shares") is not a unit."""
+    m = re.search(r"(?:₹|\brs\b\.?|\binr\b|\brupees\b|\bamounts?\b|\bamt\b\.?|\bfigures\b)[^\n\d]{0,24}?"
+                  r"(?:\b(hundred|thousand|lakh|lac|crore|million)s?\b|['’‘`]?\s*\b(000|00)(?:['’]?s\b|(?![\d,.])))", text, re.I)
+    if not m:
+        return 0
+    word = (m[1] or {"000": "thousand", "00": "hundred"}[m[2]]).lower()
+    return UNITS["lakh" if word == "lac" else word]
+
+
 def parse_financials(pages: List[Page], labels: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """`labels`: line names learnt from earlier corrections, label -> row (see roc_reader_learn)."""
     where = statement_pages(pages)
     whole = " ".join(p.text for p in where["bs"] + where["pl"]) or " ".join(p.text for p in pages[:30])
-    m = (re.search(r"\b(?:in|amounts?\s*in)\b[^\n]{0,20}?\b(hundred|thousand|lakh|lac|crore|million)s?\b", whole, re.I)
-         or re.search(r"\b(hundred|thousand|lakh|lac|crore|million)s?\b", whole, re.I))
-    word = m[1].lower() if m else ""
-    if not word:       # written as figures instead: (₹ in '000), Rs. in 00
-        zeros = re.search(r"(?:₹|\brs\b\.?|\binr\b|\brupees\b|\bamounts?\b)\s*(?:in\s*)?['’‘`]?\s*(000|00)(?:['’]?s\b|(?![\d,.]))", whole, re.I)
-        word = {"000": "thousand", "00": "hundred"}[zeros[1]] if zeros else ""
-    word = "lakh" if word == "lac" else word
+    word = _unit_word(whole)
     out: Dict[str, Any] = {"unit": UNITS[word] if word else 1, "unit_name": (word.title() + "s") if word else "Rupees",
                            "rows": {}, "lines": [], "has_statements": bool(where["bs"] or where["pl"])}
     # two year columns? read it from the headings, and failing that from how most rows are laid out

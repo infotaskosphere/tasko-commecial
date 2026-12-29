@@ -74,11 +74,15 @@ def _unpack(text: str):
     return json.loads(zlib.decompress(base64.b64decode(text)))
 
 
+_PACKED = ("report", "read_base")
+
+
 def _public(row: dict) -> dict:
     out = {k: row.get(k) for k in ("form", "edited", "saved_at", "saved_by")}
-    if out["form"] and out["form"].get("report_z"):
-        out["form"] = {**out["form"], "report": _unpack(out["form"]["report_z"])}
-        del out["form"]["report_z"]
+    for name in _PACKED:
+        if out["form"] and out["form"].get(f"{name}_z"):
+            out["form"] = {**out["form"], name: _unpack(out["form"][f"{name}_z"])}
+            del out["form"][f"{name}_z"]
     if row.get("edited_z"):
         out["edited"] = _unpack(row["edited_z"])
     return out
@@ -97,8 +101,9 @@ async def save(body: DraftIn, company_id: str, entity: str = ENTITY, fy: int = F
     if old and old.get("saved_at") and old["saved_at"] != body.base:     # a row may hold only the "done" mark
         raise HTTPException(409, f"{old.get('saved_by') or 'Someone'} saved newer details for this company.")
     form, left_out = body.form.model_dump(), False
-    if form.get("report"):
-        form["report_z"], form["report"] = _pack(form["report"]), {}
+    for name in _PACKED:
+        if form.get(name):
+            form[f"{name}_z"], form[name] = _pack(form[name]), {}
     edited = _pack(body.edited) if body.edited else ""
     if len(json.dumps([form, edited])) > MAX_BYTES:
         edited, left_out = "", True                           # the details matter more than the hand edits

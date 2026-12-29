@@ -362,7 +362,7 @@ def mgt7_form(d: Dict[str, Any]) -> str:
               ("vii (a) Whether shares listed on recognized Stock Exchange(s)", _yes(False, klass_sure and klass.startswith("Private"))),
               ("viii Number of Registrar and Transfer Agent", _typed(d, "rta", "0")),
               ("ix (a) Whether Annual General Meeting (AGM) held", _yes(True, held) if agm else BLANK),
-              ("(b) If yes, date of AGM", ans(agm, held)), ("(c) Due date of AGM", ans(f"30/09/{fy_end}", not d["first_year"])),
+              ("(b) If yes, date of AGM", ans(agm, held)), ("(c) Due date of AGM", ans(f"31/12/{fy_end}" if d["first_year"] else f"30/09/{fy_end}")),
               ("(d) Whether any extension for AGM granted", _typed(d, "agm_extension", "No")),
               ("(e) SRN of the GNL-1 application for extension", "NA"), ("(f) Extended due date of AGM", "NA"),
               ("(g) Reasons for not holding the AGM", "NA")]),

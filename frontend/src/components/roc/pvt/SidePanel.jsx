@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import api from '@/lib/api';
 import { FIGURE_LABELS } from '../AnnualDocsTab';
 import DateFields from './DateFields';
-import { NAVY, styles } from './ui';
+import { NAVY, styles, money } from './ui';
 
 const ATTACH = ['Financial statements', 'Audit report', 'Signed directors’ report', 'AOC-2, if there are related party contracts'];
 // boxes of the ADT-1 draft; a box with choices is a list, and an empty one keeps what the app worked out (shown in red)
@@ -215,7 +215,7 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
   ));
   const dates = (withAuditor) => section('dates', 'Board meetings and dates', (
     <>
-      <DateFields value={form} onChange={set} people={form.people} auditor={withAuditor} auditSigned={form.details?.signed_on} fy={form.fy_start} isDark={isDark} />
+      <DateFields value={form} onChange={set} people={form.people} auditor={withAuditor} auditSigned={form.details?.signed_on} fy={form.fy_start} firstAgm={firstYear} isDark={isDark} />
       {two(of('meeting_time', 'Meeting time', { type: 'time' }), of('agm_time', 'AGM time', { type: 'time' }))}
     </>
   ), form.meeting_dates?.length ? `${form.meeting_dates.length} meetings` : 'to fill');
@@ -361,6 +361,10 @@ export default function SidePanel({ tab, form, setForm, company, companies, annu
                     </label>
                     <button type="button" className={`${s.btn} !h-6 !px-1.5`} aria-label={`Remove transaction ${i + 1}`} onClick={() => set({ related: form.related.filter((_, k) => k !== i) })}><Trash2 className="w-3 h-3" /></button>
                   </div>
+                  {r.unsure && <p className="text-[11px] font-semibold text-red-600">Check this amount against the page: the scan was not clear.</p>}
+                  {r.include === false && (
+                    <p className={`text-[11px] ${s.muted}`}>{[r.party, r.nature, r.amount && `Rs. ${money(r.amount)}`].filter(Boolean).join(' · ')}{r.why ? `. Left out: section 188 does not cover ${r.why}.` : ''}</p>
+                  )}
                   {r.include !== false && (
                     <>
                       {two(cell('party', 'Related party'), cell('relation', 'Relationship'))}
