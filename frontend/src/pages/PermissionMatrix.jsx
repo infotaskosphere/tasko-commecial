@@ -56,6 +56,7 @@ export default function PermissionMatrix() {
   const [baseline, setBaseline] = useState({});
   const [permissionsLoading, setPermissionsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [matching, setMatching] = useState(false);
 
   const go = useCallback((next) => {
     const p = new URLSearchParams(params);
@@ -85,9 +86,18 @@ export default function PermissionMatrix() {
   const selectedUser = personId ? rowById.get(personId) || null : null;
   const roleChoices = useMemo(() => roles.filter((r) => r.key !== 'super_admin'), [roles]);
 
+  // An administrator always has full access: show that, not old ticks saved on their record.
+  const adminAccess = (selectedUser?.role || '').toLowerCase() === 'admin' ? selectedUser.permissions : null;
+  const personReady = !!selectedUser;
+
   // load the chosen person's own permissions (the same call the Users window makes)
   useEffect(() => {
-    if (!personId) return undefined;
+    if (!personId || !personReady) return undefined;
+    if (adminAccess) {
+      setPermissions(withInherited(adminAccess));
+      setBaseline(withInherited(adminAccess));
+      return undefined;
+    }
     let alive = true;
     setPermissionsLoading(true);
     (async () => {
@@ -104,7 +114,7 @@ export default function PermissionMatrix() {
       }
     })();
     return () => { alive = false; };
-  }, [personId]);
+  }, [personId, personReady, adminAccess]);
 
   const changes = useMemo(() => countChanges(permissions, baseline), [permissions, baseline]);
 
@@ -147,6 +157,27 @@ export default function PermissionMatrix() {
     }
   };
 
+  const differing = useMemo(() => rows.filter((r) => r.hasRole && r.diffCount > 0), [rows]);
+
+  const matchEveryone = async () => {
+    const names = differing.map((r) => `• ${r.full_name || r.email} (${r.role_label}): ${r.diffCount} change${r.diffCount === 1 ? '' : 's'}`);
+    const list = names.length > 15 ? [...names.slice(0, 15), `… and ${names.length - 15} more`] : names;
+    if (!window.confirm(
+      `Give ${differing.length} ${differing.length === 1 ? 'person' : 'people'} exactly what their role has?\n\n${list.join('\n')}\n\n`
+      + 'Pages the role has are switched on and pages it does not have are switched off. The people and clients picked for them stay.',
+    )) return;
+    setMatching(true);
+    try {
+      const { data } = await api.post('/role-admin/apply-roles');
+      toast.success(data?.message || 'Everyone now matches their role');
+      await loadAll();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || 'Could not apply the roles');
+    } finally {
+      setMatching(false);
+    }
+  };
+
   const stats = useMemo(() => {
     const withRole = rows.filter((r) => r.hasRole);
     return {
@@ -186,11 +217,13 @@ export default function PermissionMatrix() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <MatchChip row={selectedUser} />
-                <select value={selectedUser.roleKey} onChange={(e) => changeRole(e.target.value)} disabled={isAdminUser && selectedUser.roleKey === 'super_admin'} aria-label="Change role"
+                {selectedUser.is_super_admin ? (
+                  <span className="bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white dark:bg-slate-200 dark:text-slate-900">Super Admin · licence owner</span>
+                ) : <select value={selectedUser.roleKey} onChange={(e) => changeRole(e.target.value)} aria-label="Change role"
                   className="border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">
                   {!roleChoices.some((r) => r.key === selectedUser.roleKey) && <option value={selectedUser.roleKey}>{selectedUser.role_label || selectedUser.roleKey}</option>}
                   {roleChoices.map((r) => <option key={r.key} value={r.key}>Role: {r.label}</option>)}
-                </select>
+                </select>}
               </div>
             </div>
             {permissionsLoading ? (
@@ -198,11 +231,11 @@ export default function PermissionMatrix() {
             ) : (
               <PersonPermissionEditor key={personId} permissions={permissions} setPermissions={setPermissions} surface={surface} grants={grants}
                 users={users} clients={clients} userId={personId} roleKey={selectedUser.roleKey}
-                name={selectedUser.full_name?.split(' ')[0] || 'they'} isAdminUser={isAdminUser} />
+                name={selectedUser.full_name?.split(' ')[0] || 'they'} isAdminUser={isAdminUser} disabled={isAdminUser} />
             )}
           </div>
         )}
-        {changes > 0 && (
+        {changes > 0 && !isAdminUser && (
           <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 bg-[#0f2a5c] px-5 py-3 text-white shadow-xl">
             <div className="text-sm"><b>{changes} unsaved change{changes === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {name}</span></div>
             <div className="flex gap-2">
@@ -227,6 +260,12 @@ export default function PermissionMatrix() {
             { icon: CheckCircle2, label: 'Match their role', value: stats.match, color: '#059669' },
             { icon: AlertTriangle, label: 'Differ from role', value: stats.differ, color: '#D97706' },
           ]} />
+          {differing.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-testid="match-everyone">
+              <span><b>{differing.length} {differing.length === 1 ? 'person has' : 'people have'} access that differs from their role.</b> The role is the benchmark: bring everyone in line in one step.</span>
+              <button type="button" onClick={matchEveryone} disabled={matching} className="bg-[#0f2a5c] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">{matching ? 'Applying…' : 'Make everyone match their role'}</button>
+            </div>
+          )}
           <div className="onx-tabs flex flex-wrap gap-2 border-b border-slate-200 pb-2 dark:border-slate-700" role="tablist">
             {TABS.map((t) => {
               const Icon = t.icon;
@@ -242,8 +281,8 @@ export default function PermissionMatrix() {
             })}
           </div>
           {tab === 'roles'
-            ? <RolesPanel roles={roles} surface={surface} rows={rows} reload={loadAll} onOpenPerson={(id) => go({ tab: 'people', person: id })} />
-            : <PeopleTable rows={rows} roles={roleChoices} onOpen={(id) => go({ tab: 'people', person: id })} />}
+            ? <RolesPanel roles={roles} grants={grants} surface={surface} rows={rows} reload={loadAll} onOpenPerson={(id) => go({ tab: 'people', person: id })} />
+            : <PeopleTable rows={rows} roles={[{ key: 'super_admin', label: 'Super Admin' }, ...roleChoices]} onOpen={(id) => go({ tab: 'people', person: id })} />}
         </>
       )}
     </PageShell>

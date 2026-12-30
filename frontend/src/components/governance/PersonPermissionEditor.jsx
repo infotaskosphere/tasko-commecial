@@ -195,7 +195,7 @@ function RoleBar({ permissions, setPermissions, surface, grants, roleKey, isAdmi
             <select value="" aria-label="Copy from another role" onChange={(e) => { const g = grants.find((x) => x.key === e.target.value); if (g) take(g); }}
               className="border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">
               <option value="">Copy from role…</option>
-              {grants.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
+              {grants.filter((g) => g.key !== 'super_admin').map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
             </select>
           )}
         </div>

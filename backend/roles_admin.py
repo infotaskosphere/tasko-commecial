@@ -240,6 +240,91 @@ async def _role_permissions_for(user: Dict[str, Any], grant: Dict[str, Any], act
     return await _cap_permissions_to_license(_enforce_module_hierarchy(merged), actor)
 
 
+# ── Super Admin and Admin always have everything the licence includes ─────
+SUPER_ADMIN = "super_admin"
+_FULL_REACH = {"view": "office", "create": "office", "edit": "office", "delete": "office"}
+
+
+async def _full_access_grant(actor: User, super_admin: bool = False) -> Dict[str, Any]:
+    """What an administrator really has: every page the licence includes and the whole Admin menu, with full
+    office reach. Ticks saved on an administrator's record are never used to limit them, so they are not
+    compared either. Backup & Restore belongs to the super admin alone."""
+    from backend.commercial_licensee_admin import get_all_admin_permissions
+    from backend.permission_governance import _cap_permissions_to_license, _has_commercial_markers, _resolve_actor_license
+
+    flags = {f: True for f in GOVERNABLE_FLAGS}
+    if _has_commercial_markers(actor):
+        license_doc = await _resolve_actor_license(actor)
+        if license_doc:
+            licensed = get_all_admin_permissions(license_doc)
+            admin_flags = {MODULE_HIERARCHY["admin"]["flag"], *(p["flag"] for p in MODULE_HIERARCHY["admin"]["pages"])}
+            flags = {f: f in admin_flags or bool(licensed.get(f)) for f in GOVERNABLE_FLAGS}
+    else:
+        capped = await _cap_permissions_to_license(dict(flags), actor)
+        flags = {f: bool(capped.get(f)) for f in GOVERNABLE_FLAGS}
+    if "can_view_backup_restore" in flags:
+        flags["can_view_backup_restore"] = super_admin
+    return role_grant({"permissions": flags, "data_scope": _FULL_REACH})
+
+
+async def _licensed_grant(role: Dict[str, Any], actor: User) -> Dict[str, Any]:
+    """The role as it lands on a person: a page the licence does not include is never given, so it must not
+    show as a difference either."""
+    from backend.permission_governance import _cap_permissions_to_license, _enforce_module_hierarchy
+
+    grant = role_grant(role)
+    try:
+        capped = await _cap_permissions_to_license(_enforce_module_hierarchy(
+            {**grant["permissions"], "governance_matrix": grant["governance_matrix"], "data_scope": grant["data_scope"]}), actor)
+    except HTTPException:
+        return grant                                   # licence not readable: nothing can be saved then anyway
+    return {
+        "permissions": {f: bool(capped.get(f)) for f in grant["permissions"]},
+        "governance_matrix": {k: v for k, v in (capped.get("governance_matrix") or {}).items() if k in grant["governance_matrix"]},
+        "data_scope": grant["data_scope"],
+    }
+
+
+async def _role_grants(actor: User) -> List[Dict[str, Any]]:
+    """The benchmark for every permission screen, Super Admin first."""
+    out = [{"key": SUPER_ADMIN, "label": "Super Admin", "base_role": "admin", **await _full_access_grant(actor, True)}]
+    full = await _full_access_grant(actor)
+    for r in await _all_roles():
+        grant = full if r["base_role"] == "admin" else await _licensed_grant(r, actor)
+        out.append({"key": r["key"], "label": r["label"], "base_role": r["base_role"], **grant})
+    return out
+
+
+async def _licence_owner_email(actor: User) -> str:
+    """The email the licence was issued to."""
+    customer_id = str(getattr(actor, "commercial_customer_id", None) or "").strip()
+    if not customer_id or customer_id == "platform-owner":
+        return ""
+    from backend import dependencies
+
+    raw = getattr(dependencies, "_raw_db", db)
+    try:
+        doc = await raw.commercial_license_customers.find_one({"id": customer_id}, {"_id": 0, "email": 1})
+    except Exception:
+        return ""
+    return str((doc or {}).get("email") or "").strip().lower()
+
+
+def _role_key_of(user: Dict[str, Any], roles: Dict[str, dict], owner_email: str = "") -> str:
+    """The role a person is compared with. The licence owner is the Super Admin; a custom role counts only while
+    it still belongs to the person's plain role (that one can be changed on Users)."""
+    from backend.super_admin import is_super_admin
+
+    plain = str(user.get("role") or "staff")
+    email = str(user.get("email") or "").strip().lower()
+    if plain == "admin" and (is_super_admin(user) or (owner_email and email == owner_email)):
+        return SUPER_ADMIN
+    chosen = user.get("role_key")
+    if chosen in roles and roles[chosen].get("base_role") == plain:
+        return chosen
+    return plain
+
+
 async def role_default_permissions(role_key: str, fallback: Dict[str, Any]) -> Dict[str, Any]:
     """Starting permissions for a new user of this role: the code defaults, overlaid with whatever
     an admin saved for the role on Admin > Roles (flags and per-page actions)."""
@@ -284,10 +369,7 @@ async def list_role_grants(current_user: User = Depends(get_current_user)):
     own = _plain_permissions({"permissions": getattr(current_user, "permissions", None)})
     if current_user.role != "admin" and not (current_user.role == "manager" and own.get("can_manage_users")):
         raise HTTPException(status_code=403, detail="Not allowed")
-    return [
-        {"key": r["key"], "label": r["label"], "base_role": r["base_role"], **role_grant(r)}
-        for r in await _all_roles()
-    ]
+    return await _role_grants(current_user)
 
 
 @router.get("/roles")
@@ -440,23 +522,47 @@ async def reset_role(key: str, current_user: User = Depends(get_current_user)):
     return role
 
 
+async def _apply_roles(current_user: User, only_key: Optional[str] = None) -> int:
+    """Put each person's own role on them. Administrators are left out: they always have full access."""
+    roles = {r["key"]: r for r in await _all_roles()}
+    owner_email = await _licence_owner_email(current_user)
+    users = await db.users.find(
+        await _tenant_users_query(current_user),
+        {"_id": 0, "id": 1, "email": 1, "role": 1, "role_key": 1, "identity_type": 1, "permissions": 1},
+    ).to_list(5000)
+    count = 0
+    for u in users:
+        key = _role_key_of(u, roles, owner_email)
+        role = roles.get(key)
+        if not role or role["base_role"] == "admin" or (only_key and key != only_key):
+            continue
+        permissions = await _role_permissions_for(u, role_grant(role), current_user)
+        await db.users.update_one({"id": u["id"]}, {"$set": {
+            "permissions": permissions, "permissions_inherited_from_licensee_admin": False}})
+        await create_audit_log(current_user, "UPDATE_PERMISSIONS", "user", record_id=u["id"],
+                               old_data=_plain_permissions(u), new_data=permissions)
+        count += 1
+    return count
+
+
+@router.post("/apply-roles")
+async def apply_all_roles(current_user: User = Depends(get_current_user)):
+    """Bring every Manager, Staff and custom-role person of this firm in line with their role."""
+    _require_admin(current_user)
+    count = await _apply_roles(current_user)
+    await create_audit_log(current_user, "UPDATE", "roles", record_id="all", new_data={"applied_to": count})
+    return {"message": f"{count} user(s) now match their role.", "count": count}
+
+
 @router.post("/roles/{key}/apply-to-users")
 async def apply_role_to_users(key: str, current_user: User = Depends(get_current_user)):
     """Push this role's default permissions onto every user holding it."""
     _require_admin(current_user)
-    role = next((r for r in await _all_roles() if r["key"] == key), None)
-    if not role:
+    if not any(r["key"] == key for r in await _all_roles()):
         raise HTTPException(status_code=404, detail="Role not found.")
-    query = {"role_key": key} if key not in BUILTIN_ROLES else {
-        "$or": [{"role_key": key}, {"role_key": {"$exists": False}, "role": key}, {"role_key": None, "role": key}]
-    }
-    users = await db.users.find(query, {"_id": 0, "id": 1, "permissions": 1}).to_list(5000)
-    grant = role_grant(role)
-    for u in users:
-        permissions = await _role_permissions_for(u, grant, current_user)
-        await db.users.update_one({"id": u["id"]}, {"$set": {"permissions": permissions}})
-    await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"applied_to": len(users)})
-    return {"message": f"Applied to {len(users)} user(s).", "count": len(users)}
+    count = await _apply_roles(current_user, key)
+    await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"applied_to": count})
+    return {"message": f"Applied to {count} user(s).", "count": count}
 
 
 # ── Users ──────────────────────────────────────────────────────────────────
@@ -472,10 +578,8 @@ def _slim_permissions(user: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in dict(perms).items() if isinstance(v, (bool, dict))}
 
 
-@router.get("/users")
-async def list_users(with_permissions: bool = False, current_user: User = Depends(get_current_user)):
-    _require_admin(current_user)
-
+async def _tenant_users_query(current_user: User) -> Dict[str, Any]:
+    """The people of the signed-in administrator's own firm."""
     # Scope users by company / tenant
     raw_lic_comps = await db.companies.find(
         {"$or": [
@@ -513,27 +617,42 @@ async def list_users(with_permissions: bool = False, current_user: User = Depend
         }
         if licensee_comp_ids:
             user_query["company_id"] = {"$nin": list(licensee_comp_ids)}
+    return user_query
 
+
+@router.get("/users")
+async def list_users(with_permissions: bool = False, current_user: User = Depends(get_current_user)):
+    _require_admin(current_user)
+    user_query = await _tenant_users_query(current_user)
     users = await db.users.find(user_query, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0}).to_list(5000)
     roles = {r["key"]: r for r in await _all_roles()}
+    owner_email = await _licence_owner_email(current_user)
+    full = {}
+    if with_permissions:
+        for key in ("admin", SUPER_ADMIN):
+            grant = await _full_access_grant(current_user, key == SUPER_ADMIN)
+            full[key] = {**grant["permissions"], "governance_matrix": grant["governance_matrix"], "data_scope": grant["data_scope"]}
     out = []
     for u in users:
-        key = u.get("role_key") or u.get("role") or "staff"
+        key = _role_key_of(u, roles, owner_email)
+        is_super = key == SUPER_ADMIN
+        admin_access = full.get(SUPER_ADMIN if is_super else "admin") if u.get("role") == "admin" else None
         out.append({
             "id": u.get("id"),
             "full_name": u.get("full_name") or u.get("email"),
             "email": u.get("email"),
             "role": u.get("role", "staff"),
             "role_key": key,
-            "role_label": roles.get(key, {}).get("label", key),
+            "role_label": "Super Admin" if is_super else roles.get(key, {}).get("label", key),
+            "is_super_admin": is_super,
             "departments": u.get("departments", []),
             "status": u.get("status", "active"),
             "is_active": bool(u.get("is_active", True)),
             "profile_picture": u.get("profile_picture"),
             "created_at": u.get("created_at"),
-            **({"permissions": _slim_permissions(u)} if with_permissions else {}),
+            **({"permissions": admin_access or _slim_permissions(u)} if with_permissions else {}),
         })
-    out.sort(key=lambda x: (x["role"] != "admin", (x["full_name"] or "").lower()))
+    out.sort(key=lambda x: (not x["is_super_admin"], x["role"] != "admin", (x["full_name"] or "").lower()))
     return out
 
 

@@ -12,7 +12,7 @@ def _page(module="taskosphere", flag="can_view_tasks"):
 
 def _role(**extra):
     perms = ra._clean_permissions({"can_access_taskosphere": True, "can_view_tasks": True, "can_view_dashboard": True})
-    return {"key": "staff", "permissions": perms, "governance_matrix": {}, "data_scope": {}, **extra}
+    return {"key": "staff", "base_role": "staff", "permissions": perms, "governance_matrix": {}, "data_scope": {}, **extra}
 
 
 def test_pages_without_saved_ticks_get_the_ticks_the_roles_page_shows():
@@ -69,6 +69,10 @@ def test_apply_to_users_writes_the_same_set_the_screens_compare_against(monkeypa
         return None
 
     monkeypatch.setattr(ra, "db", SimpleNamespace(users=Users()))
+
+    async def everyone(_user):
+        return {}
+    monkeypatch.setattr(ra, "_tenant_users_query", everyone)
     monkeypatch.setattr(ra, "_all_roles", roles)
     monkeypatch.setattr(ra, "create_audit_log", nothing)
     admin = SimpleNamespace(id="a", role="admin", company_id=None, license_id=None, commercial_customer_id=None)

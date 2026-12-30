@@ -52,8 +52,7 @@ function RoleCard({ role, people, pages, total, selected, busy, editing, roleEdi
               {!role.is_builtin && role.key !== SUPER && <Button size="icon" variant="ghost" title="Delete role" onClick={onDelete}><Trash2 className="h-4 w-4 text-red-500" /></Button>}
             </div>
           </div>
-          {role.key !== SUPER && (
-            <>
+          <>
               <div className="mt-3 flex items-end justify-between">
                 <div><div className="text-2xl font-extrabold leading-none text-slate-800 dark:text-slate-100">{people.length}</div><div className="text-[11px] text-slate-500">{people.length === 1 ? 'person' : 'people'}</div></div>
                 <div className="text-right"><div className="text-sm font-bold text-slate-700 dark:text-slate-200">{pages} <span className="font-medium text-slate-400">of {total}</span></div><div className="text-[11px] text-slate-500">pages on</div></div>
@@ -66,8 +65,7 @@ function RoleCard({ role, people, pages, total, selected, busy, editing, roleEdi
                 <span className="font-semibold text-emerald-700 dark:text-emerald-400">{match} match</span>
                 <span className={differ ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-slate-400'}>{differ} differ</span>
               </div>
-            </>
-          )}
+          </>
           <div className="mt-3 flex gap-2">
             <button type="button" onClick={onOpen} aria-pressed={selected}
               className={`inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-semibold ${selected ? 'border-blue-600 bg-blue-600 text-white' : 'border-[#0f2a5c] text-[#0f2a5c] dark:border-slate-400 dark:text-slate-100'}`}>
@@ -81,7 +79,7 @@ function RoleCard({ role, people, pages, total, selected, busy, editing, roleEdi
   );
 }
 
-export default function RolesPanel({ roles, surface, rows, reload, onOpenPerson, initialOpen = null }) {
+export default function RolesPanel({ roles, grants = [], surface, rows, reload, onOpenPerson, initialOpen = null }) {
   const [busy, setBusy] = useState(false);
   const [selectedKey, setSelectedKey] = useState(initialOpen);
   const [draftPerms, setDraftPerms] = useState({});
@@ -231,6 +229,8 @@ export default function RolesPanel({ roles, surface, rows, reload, onOpenPerson,
   };
 
   const allCards = [superRole, ...roles];
+  // what a person with the role ends up with (inside the licence), the same set people are compared with
+  const grantOf = (key) => grants.find((g) => g.key === key);
 
   return (
     <div className="mt-4">
@@ -263,9 +263,9 @@ export default function RolesPanel({ roles, surface, rows, reload, onOpenPerson,
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {allCards.map((r) => {
-          const pc = r.key === SUPER ? { on: 0, total: 0 } : pageCount(surface, r.permissions);
+          const pc = pageCount(surface, (grantOf(r.key) || r).permissions);
           return (
-            <RoleCard key={r.key} role={r} people={r.key === SUPER ? [] : peopleOf(r.key)} pages={pc.on} total={pc.total}
+            <RoleCard key={r.key} role={r} people={peopleOf(r.key)} pages={pc.on} total={pc.total}
               selected={selectedKey === r.key} busy={busy} editing={editingRole === r.key} roleEdit={roleEdit} setRoleEdit={setRoleEdit}
               onOpen={() => open(r.key)}
               onClone={() => { setNewRole({ label: `${r.label} (copy)`, description: r.description || '', base_role: r.base_role, clone_from: r.key }); setAddingRole(true); setEditingRole(null); }}
@@ -298,11 +298,10 @@ export default function RolesPanel({ roles, surface, rows, reload, onOpenPerson,
             )}
           </div>
 
-          {selected.key !== SUPER && (
-            <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+          <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 dark:border-slate-800">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100"><UsersIcon className="h-4 w-4 text-[#1F6FB2]" />People with this role <span className="text-xs font-bold text-slate-400">{folks.length}</span></div>
-                {folks.length > 0 && <span className="text-[11px] text-slate-500"><b className="text-emerald-700 dark:text-emerald-400">{folks.filter((p) => !p.diffCount).length} match</b> · <b className="text-amber-700 dark:text-amber-400">{folks.filter((p) => p.diffCount).length} differ</b> · click a person to change them</span>}
+                {folks.length > 0 && <span className="text-[11px] text-slate-500"><b className="text-emerald-700 dark:text-emerald-400">{folks.filter((p) => !p.diffCount).length} match</b> · <b className="text-amber-700 dark:text-amber-400">{folks.filter((p) => p.diffCount).length} differ</b> · click a person to {readOnly ? 'see their access' : 'change them'}</span>}
               </div>
               {folks.length === 0 ? (
                 <p className="px-4 py-3 text-xs text-slate-500">No one has this role yet.</p>
@@ -322,15 +321,14 @@ export default function RolesPanel({ roles, surface, rows, reload, onOpenPerson,
                   {folks.length > 16 && <span className="flex items-center px-2 text-xs font-semibold text-slate-400">+ {folks.length - 16} more (see the People tab)</span>}
                 </div>
               )}
-            </div>
-          )}
+          </div>
 
           {readOnly ? (
             <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
               <EmptyState icon={selectedKey === SUPER ? Lock : ShieldCheck}
                 title={selectedKey === SUPER ? 'Super Admin always has full access' : 'Admin always has full access'}
                 hint={selectedKey === SUPER
-                  ? 'Super Admin is the licence owner. Access is everything the licence includes, and it cannot be edited, removed or demoted by other admins. Pick Manager, Staff, or a custom role to edit access.'
+                  ? 'Super Admin is the person whose name and email the licence was issued to. Access is everything the licence includes, and it cannot be edited, removed or demoted by other admins. Pick Manager, Staff, or a custom role to edit access.'
                   : 'The Admin role is protected so an administrator cannot accidentally remove their own management access. Pick Manager, Staff, or a custom role to edit access.'} />
             </div>
           ) : (
