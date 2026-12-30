@@ -21,7 +21,7 @@ const SUPER = 'super_admin';
 function RoleCard({ role, people, pages, total, selected, busy, editing, roleEdit, setRoleEdit, onOpen, onClone, onEdit, onDelete, onSaveEdit, onCancelEdit }) {
   const match = people.filter((p) => p.hasRole && !p.diffCount).length;
   const differ = people.filter((p) => p.hasRole && p.diffCount).length;
-  const locked = role.key === SUPER || role.key === 'admin';
+  const locked = role.editable === false;
   return (
     <div className={`border bg-white p-4 dark:bg-slate-900 ${selected ? 'border-blue-600 ring-2 ring-blue-600/25' : 'border-slate-200 dark:border-slate-700'}`}
       data-testid={`role-card-${role.key}`}>
@@ -93,7 +93,9 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
 
   const selected = useMemo(() => roles.find((r) => r.key === selectedKey) || null, [roles, selectedKey]);
   const peopleOf = (key) => rows.filter((p) => p.roleKey === key);
-  const readOnly = selectedKey === 'admin' || selectedKey === SUPER;
+  // Super Admin is never edited; Admin-type roles are edited by the Super Admin only (the server decides)
+  const readOnly = !!selected && selected.editable === false;
+  const adminType = !!selected && selected.base_role === 'admin';
 
   useEffect(() => {
     const src = selected && selected.key !== SUPER ? selected : null;
@@ -139,12 +141,15 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
   const savePermissions = async ({ apply = false } = {}) => {
     if (!selected || readOnly) return;
     if (apply && !confirmApply(selected)) return;
+    if (adminType && !window.confirm(`Change what ${selected.label} can do?\n\nThis applies straight away to the ${folks.length} Admin(s) with this role. Your own Super Admin access does not change.`)) return;
     setBusy(true);
     try {
       const { data } = await api.put(`/role-admin/roles/${selected.key}`, { permissions: draftPerms, governance_matrix: draftMatrix, data_scope: draftScope });
       if (apply) {
         const applied = await api.post(`/role-admin/roles/${data.key}/apply-to-users`);
         toast.success(`${data.label} saved. ${applied.data.message}`);
+      } else if (adminType) {
+        toast.success(`${data.label} saved. It applies to its Admins straight away.`);
       } else if (folks.length) {
         toast.success(`${data.label} saved. The ${folks.length} person(s) with this role are not changed until you press “Apply to ${folks.length} people”.`);
       } else {
@@ -284,14 +289,14 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
               <span className="flex h-10 w-10 items-center justify-center bg-[#0f2a5c] text-white">{readOnly ? <Lock className="h-5 w-5" /> : <Fingerprint className="h-5 w-5" />}</span>
               <div>
                 <div className="text-base font-extrabold text-slate-800 dark:text-slate-100">{selected.label} <span className="text-xs font-medium text-slate-400">· what this role can do by default</span></div>
-                <div className="text-xs text-slate-500">{readOnly ? 'This role is protected and cannot be changed.' : <>Changes here do not touch people until you press <b>Save and apply</b>.</>}</div>
+                <div className="text-xs text-slate-500">{readOnly ? (selectedKey === SUPER ? 'The licence owner’s rights cannot be changed.' : 'Only the Super Admin can change this role.') : adminType ? <>Only you, the Super Admin, can change this. Changes apply to its Admins <b>as soon as you save</b>.</> : <>Changes here do not touch people until you press <b>Save and apply</b>.</>}</div>
               </div>
             </div>
             {!readOnly && (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">{pagesOn.on} of {pagesOn.total} pages on</span>
                 {selected.is_builtin && <button type="button" onClick={resetRole} disabled={busy} className="inline-flex items-center gap-1 border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:border-slate-600 dark:text-slate-300"><RotateCcw className="h-3.5 w-3.5" />Reset to default</button>}
-                <button type="button" onClick={applyToUsers} disabled={busy || folks.length === 0} className="inline-flex items-center gap-1 border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-50 dark:border-slate-600 dark:text-slate-300"><UsersIcon className="h-3.5 w-3.5" />Apply to {folks.length} {folks.length === 1 ? 'person' : 'people'}</button>
+                {!adminType && <button type="button" onClick={applyToUsers} disabled={busy || folks.length === 0} className="inline-flex items-center gap-1 border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-50 dark:border-slate-600 dark:text-slate-300"><UsersIcon className="h-3.5 w-3.5" />Apply to {folks.length} {folks.length === 1 ? 'person' : 'people'}</button>}
               </div>
             )}
           </div>
@@ -299,7 +304,7 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
           <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 dark:border-slate-800">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100"><UsersIcon className="h-4 w-4 text-[#1F6FB2]" />People with this role <span className="text-xs font-bold text-slate-400">{folks.length}</span></div>
-                {folks.length > 0 && <span className="text-[11px] text-slate-500"><b className="text-emerald-700 dark:text-emerald-400">{folks.filter((p) => !p.diffCount).length} match</b> · <b className="text-amber-700 dark:text-amber-400">{folks.filter((p) => p.diffCount).length} differ</b> · click a person to {readOnly ? 'see their access' : 'change them'}</span>}
+                {folks.length > 0 && <span className="text-[11px] text-slate-500"><b className="text-emerald-700 dark:text-emerald-400">{folks.filter((p) => !p.diffCount).length} match</b> · <b className="text-amber-700 dark:text-amber-400">{folks.filter((p) => p.diffCount).length} differ</b> · click a person to {readOnly || adminType ? 'see their access' : 'change them'}</span>}
               </div>
               {folks.length === 0 ? (
                 <p className="px-4 py-3 text-xs text-slate-500">No one has this role yet.</p>
@@ -324,15 +329,17 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
           {readOnly ? (
             <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
               <EmptyState icon={selectedKey === SUPER ? Lock : ShieldCheck}
-                title={selectedKey === SUPER ? 'Super Admin always has full access' : 'Admin always has full access'}
+                title={selectedKey === SUPER ? 'Super Admin always has full access' : `Only the Super Admin can change ${selected.label}`}
                 hint={selectedKey === SUPER
                   ? 'Super Admin is the person whose name and email the licence was issued to. Access is everything the licence includes, and it cannot be edited, removed or demoted by other admins. Pick Manager, Staff, or a custom role to edit access.'
-                  : 'The Admin role is protected so an administrator cannot accidentally remove their own management access. Pick Manager, Staff, or a custom role to edit access.'} />
+                  : 'Super Admin and Admin have the same rights until the Super Admin changes this role. Ask the Super Admin if something should be switched off.'} />
             </div>
           ) : (
             <>
               <RoleActionMatrix surface={surface} perms={draftPerms} setPerms={setDraftPerms} matrix={draftMatrix} setMatrix={setDraftMatrix} disabled={busy} />
-              <DataScopeTable perms={draftPerms} setPerms={setDraftPerms} scope={draftScope} setScope={setDraftScope} disabled={busy} name="this role" forRole />
+              {adminType
+                ? <p className="border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900">Admins always work with the whole office’s records, so there is no data reach to choose here. Backup &amp; Restore and Delete all tasks belong to the Super Admin only.</p>
+                : <DataScopeTable perms={draftPerms} setPerms={setDraftPerms} scope={draftScope} setScope={setDraftScope} disabled={busy} name="this role" forRole />}
             </>
           )}
 
@@ -341,8 +348,8 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
               <div className="text-sm"><b>{changeCount} unsaved change{changeCount === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {selected.label}</span></div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => { setDraftPerms({ ...selected.permissions }); setDraftMatrix({ ...(selected.governance_matrix || {}) }); setDraftScope({ ...(selected.data_scope || {}) }); }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
-                <button type="button" onClick={() => savePermissions()} disabled={busy} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-60">{folks.length ? 'Save role only' : (busy ? 'Saving…' : 'Save changes')}</button>
-                {folks.length > 0 && <button type="button" onClick={() => savePermissions({ apply: true })} disabled={busy} className="border border-white bg-white px-4 py-1.5 text-sm font-semibold text-[#0f2a5c] disabled:opacity-60">{busy ? 'Saving…' : `Save and apply to ${folks.length} ${folks.length === 1 ? 'person' : 'people'}`}</button>}
+                <button type="button" onClick={() => savePermissions()} disabled={busy} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-60">{folks.length && !adminType ? 'Save role only' : (busy ? 'Saving…' : 'Save changes')}</button>
+                {folks.length > 0 && !adminType && <button type="button" onClick={() => savePermissions({ apply: true })} disabled={busy} className="border border-white bg-white px-4 py-1.5 text-sm font-semibold text-[#0f2a5c] disabled:opacity-60">{busy ? 'Saving…' : `Save and apply to ${folks.length} ${folks.length === 1 ? 'person' : 'people'}`}</button>}
               </div>
             </div>
           )}

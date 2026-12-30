@@ -19,7 +19,8 @@ const MANAGE_ACTIONS = new Set(["create", "edit", "delete", "approve", "print", 
 
 export function useGovernance() {
   const { user, hasPermission } = useAuth();
-  const isAdmin = user?.role?.toLowerCase() === "admin";
+  // an Admin limited by the Super Admin follows the ticks of the Admin role, like everyone else
+  const isAdmin = user?.role?.toLowerCase() === "admin" && user?.admin_limited !== true;
   const isCommercialAdmin = isAdmin && !!user?.company_id;
   const perms = user?.permissions || {};
 
@@ -27,7 +28,7 @@ export function useGovernance() {
     if (moduleKey === "aiweave") {
       return perms.can_access_aiweave === true && perms.can_view_aiweave === true;
     }
-    if (moduleKey === "admin") return isAdmin;
+    if (moduleKey === "admin") return isAdmin || user?.admin_limited === true;
     const flag = MODULE_FLAGS[moduleKey];
     if (!flag) return false;
     return hasPermission(flag);

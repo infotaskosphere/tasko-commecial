@@ -167,7 +167,7 @@ function RoleBar({ permissions, setPermissions, surface, grants, roleKey, isAdmi
   const [open, setOpen] = useState(false);
   const own = grants.find((g) => g.key === roleKey);
   if (isAdminUser) {
-    return <div className="border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">Administrators always have full access, whatever is ticked here.</div>;
+    return <div className="border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">{roleKey === 'super_admin' ? 'The Super Admin is the licence owner. These rights cannot be edited.' : 'An Admin’s access follows their Admin role. The Super Admin changes it on the Roles tab, for all Admins with that role.'}</div>;
   }
   if (!grants.length || !surface.length) return null;
   const take = (grant) => {

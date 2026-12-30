@@ -45,7 +45,7 @@ export function PageGuard({ module, page, children }) {
   // commercially licensed operational modules. Admin-only routes are already
   // role-gated by AppRoutes and must not be redirected through an operational
   // module fallback.
-  if (module === 'admin' && isAdmin) return children;
+  if (module === 'admin' && isAdmin) return user?.admin_limited === true && page && user.permissions?.[page] !== true ? <EntitledHome /> : children;
 
   if (isCommercialAdmin) {
     // The central commercial matrix is the license ceiling. The backend has
@@ -73,7 +73,7 @@ export function ActionGuard({ module, page, action, fallback = null, children })
     return children;
   }
 
-  if (isCommercialAdmin) {
+  if (isCommercialAdmin && user?.admin_limited !== true) {
     // Actions are bounded by the selected page. Commercial license selection
     // does not create a second action-grant system; once a page is selected,
     // the existing application action permissions remain authoritative.

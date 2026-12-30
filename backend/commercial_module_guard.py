@@ -609,7 +609,7 @@ def _matrix_denied_action(
 
     # The tenant administrator manages their own users and is governed by the
     # active license's module/page ceiling, not by a staff user's action matrix.
-    if _is_admin_role(user):
+    if _full_admin(user):
         return None
 
     permissions = getattr(user, "permissions", None)
@@ -879,6 +879,19 @@ def _hydrate_tenant_user(user: User, license_doc: dict) -> User:
     return hydrated_user
 
 
+def _full_admin(user: User) -> bool:
+    """An administrator with full access. One whose role the Super Admin has limited (backend/admin_role.py) is
+    checked page by page and action by action like a Manager."""
+    return _is_admin_role(user) and getattr(user, "admin_limited", False) is not True
+
+
+def _limited_master_data(user: User, method: str) -> bool:
+    from backend import admin_role
+
+    action = {"POST": "create", "PUT": "edit", "DELETE": "delete"}.get(method)
+    return action is None or admin_role._allowed(user, "can_manage_master_data", action)
+
+
 def _hydrate_admin(user: User, license_doc: dict) -> User:
     return _hydrate_tenant_user(user, license_doc)
 
@@ -940,7 +953,7 @@ def _permission_flag(
     # was actually issued to — receives every page inside that module, exactly
     # like an internal admin account. The narrower "selected_features" page
     # list is a restriction that only applies to non-admin licensee users.
-    is_admin = _is_admin_role(user)
+    is_admin = _full_admin(user)
 
     if module == "finix" and flag == "can_read_finix_report_data":
         selected_pages = _selected_license_features(license_doc, "finix")
@@ -1107,7 +1120,7 @@ def _shared_client_read_allowed(user: User, license_doc: dict) -> bool:
         selected_pages = _selected_license_features(license_doc, module_id)
         if not selected_pages:
             continue
-        if _is_admin_role(user):
+        if _full_admin(user):
             return True
         module_flag = module_def.get("flag")
         if module_flag and permissions.get(module_flag) is False:
@@ -1196,6 +1209,14 @@ async def get_current_user_with_commercial_guard(
             except Exception as exc:
                 logger.warning("Tenant user permission inheritance skipped: %s", exc)
 
+        # What the Super Admin left out of the Admin role is refused here, on every request.
+        if _is_admin_role(user):
+            from backend import admin_role
+
+            user = await admin_role.with_limits(user)
+            limited_path = str(request.url.path or "").split("?", 1)[0]
+            await admin_role.gate(request, user, (limited_path[4:] if limited_path.startswith("/api") else limited_path).rstrip("/") or "/")
+
         # Licensee Admin control-plane/shared-master-data APIs must remain available
         # even when the customer purchased only one operational module. These routes
         # back Admin Dashboard, User Administration and tenant-wide reporting.
@@ -1246,7 +1267,7 @@ async def get_current_user_with_commercial_guard(
         request_method = str(request.method or "GET").upper()
         shared_kind = (
             admin_master_data_kind(request_method, normalized_request_path)
-            if _is_admin_role(user)
+            if _full_admin(user) or (_is_admin_role(user) and _limited_master_data(user, request_method))
             else shared_master_data_kind(request_method, normalized_request_path)
         )
         if shared_kind and _shared_master_data_allowed(user, commercial):
@@ -1347,7 +1368,7 @@ async def get_current_user_with_commercial_guard(
                 )
 
         core_gate = _longest_prefix(normalized_without_api, CORE_READ_GATES)
-        if core_gate and not feature and method in _SAFE_METHODS and not _is_admin_role(user):
+        if core_gate and not feature and method in _SAFE_METHODS and not _full_admin(user):
             core_flag = CORE_READ_GATES[core_gate]
             permissions = getattr(user, "permissions", None)
             if hasattr(permissions, "model_dump"):

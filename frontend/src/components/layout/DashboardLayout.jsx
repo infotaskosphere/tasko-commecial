@@ -349,9 +349,11 @@ const DashboardLayout = ({ children }) => {
     // matrix as a second signal so the shared Settings navigation cannot hide
     // Message Automation after the session payload is refreshed.
     const canManageSettings = hasEffectivePermission(user, 'can_manage_settings') || user?.permissions?.can_access_admin === true;
+    if (isSettingsPage && user?.admin_limited === true) return user.permissions?.can_manage_settings === true;
     if (isSettingsPage && (isPlatformOwner || isAdminUser || canManageSettings)) return true;
     // An admin-menu page a staff member has been ticked for in the Permission Matrix.
     if (item.grant && !isAdminUser && !isPlatformOwner) return isCommercialTenant(user) ? canAccessPath(user, item.path) : user?.permissions?.[item.grant] === true;
+    if (user?.admin_limited === true && isAdminUser && !canAccessPath(user, item.path)) return false;
     if (item.adminOnly && !isAdminUser && !isPlatformOwner) return false;
     if (item.path === '/admin/backup-restore' && !isSuperAdminUser(user) && !isPlatformOwnerUser(user)) return false;
     if (item.adminOnly && item.relatedModule) {

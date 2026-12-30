@@ -214,7 +214,18 @@ export function normalizedSelectedFeatures(user) {
 
 export function isCommercialTenant(user) { return Boolean(user) && !isPlatformOwner(user) && Boolean(user.company_id || user.license_id || user.commercial_customer_id || (Array.isArray(user.licensed_modules) && user.licensed_modules.length > 0) || user.company?.commercial_customer_id || user.company?.license_id); }
 
+// The Admin menu, page by page. Used only for an Admin whose role the Super Admin has limited.
+const LIMITED_ADMIN_PATHS = Object.freeze({
+  "/admin-dashboard": "can_view_admin_dashboard", "/permission-matrix": "can_manage_permissions", "/roles": "can_manage_permissions",
+  "/master-data": "can_view_master_data", "/admin/users": "can_view_user_page",
+});
+
+/** An Admin whose role the Super Admin has limited (the server says so on every request, backend/admin_role.py). */
+export const isLimitedAdmin = (user) => user?.admin_limited === true;
+
 function isAdminRole(user) {
+  // a limited Admin is checked page by page, exactly like a Manager
+  if (isLimitedAdmin(user)) return false;
   const rawRole = user?.role?.value ?? user?.role?.name ?? user?.role;
   const role = String(rawRole || "").trim().toLowerCase().replaceAll("-", "_").replaceAll(" ", "_");
   return ["admin", "licensee_admin", "tenant_admin"].includes(role) ||
@@ -435,6 +446,11 @@ export function canAccessPath(user, pathname) {
       return hasModuleAccess(user, linked.module) &&
         (linked.flags || [linked.flag]).some((flag) => hasEffectivePermission(user, flag));
     }
+  }
+
+  if (isLimitedAdmin(user)) {
+    const page = Object.entries(LIMITED_ADMIN_PATHS).find(([prefix]) => normalizedPath === prefix || normalizedPath.startsWith(prefix + "/"))?.[1];
+    if (page) return user.permissions?.[page] === true;
   }
 
   const moduleId = moduleForPath(normalizedPath);

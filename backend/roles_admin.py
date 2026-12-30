@@ -43,7 +43,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dependencies import db, get_current_user, create_audit_log
-from backend import role_settings
+from backend import admin_role, role_settings
 from backend.models import User, DEFAULT_ROLE_PERMISSIONS
 from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY, follow_parents
 
@@ -89,6 +89,16 @@ _FULL_REACH = {"view": "office", "create": "office", "edit": "office", "delete":
 def _refuse_super_admin(key: str, action: str) -> None:
     if key == SUPER_ADMIN:
         raise HTTPException(status_code=400, detail=f"Super Admin is a standard role held by the licence owner and cannot be {action}.")
+
+
+def admin_flags(doc: Optional[dict]) -> Dict[str, bool]:
+    """The switches of an Admin-type role: everything on, less what the Super Admin switched off. Settings saved
+    before Admin could be limited never had an effect, so they are not read. Backup & Restore is not an Admin page."""
+    saved = (doc or {}).get("permissions") if (doc or {}).get(admin_role.MARK) else None
+    flags = {f: bool((saved or {}).get(f, True)) for f in GOVERNABLE_FLAGS}
+    if "can_view_backup_restore" in flags:
+        flags["can_view_backup_restore"] = False
+    return _enforce_hierarchy(flags)
 
 
 def _require_admin(user: User):
@@ -163,8 +173,12 @@ async def _user_counts() -> Dict[str, int]:
 
 def _compose(key: str, doc: Optional[dict], builtin: bool, base_role: str) -> dict:
     meta = BUILTIN_ROLES.get(key, {})
-    permissions = _base_template(base_role)
-    if doc and doc.get("permissions"):
+    limited = bool(doc and doc.get(admin_role.MARK))
+    if base_role == "admin":
+        permissions, doc_rows = admin_flags(doc), (doc or {}).get("governance_matrix") if limited else None
+    else:
+        permissions, doc_rows = _base_template(base_role), (doc or {}).get("governance_matrix")
+    if base_role != "admin" and doc and doc.get("permissions"):
         permissions.update(_clean_permissions({**permissions, **follow_parents(doc["permissions"])}))
         permissions = _enforce_hierarchy(permissions)
     return {
@@ -173,10 +187,10 @@ def _compose(key: str, doc: Optional[dict], builtin: bool, base_role: str) -> di
         "description": (doc or {}).get("description") or meta.get("description") or "",
         "base_role": base_role,
         "is_builtin": builtin,
-        "is_customized": bool(doc and (doc.get("permissions") or doc.get("governance_matrix") or doc.get("data_scope"))),
+        "is_customized": limited if base_role == "admin" else bool(doc and (doc.get("permissions") or doc.get("governance_matrix") or doc.get("data_scope"))),
         "permissions": permissions,
-        "governance_matrix": _clean_matrix((doc or {}).get("governance_matrix"), permissions),
-        "data_scope": clean_data_scope((doc or {}).get("data_scope")),
+        "governance_matrix": _clean_matrix(doc_rows, permissions),
+        "data_scope": dict(_FULL_REACH) if base_role == "admin" else clean_data_scope((doc or {}).get("data_scope")),
         "updated_at": (doc or {}).get("updated_at"),
     }
 
@@ -262,10 +276,10 @@ async def _role_permissions_for(user: Dict[str, Any], grant: Dict[str, Any], act
 
 # ── Super Admin and Admin always have everything the licence includes ─────
 
-async def _full_access_grant(actor: User, super_admin: bool = False) -> Dict[str, Any]:
+async def _full_access_grant(actor: User, role: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """What an administrator really has: every page the licence includes and the whole Admin menu, with full
-    office reach. Ticks saved on an administrator's record are never used to limit them, so they are not
-    compared either. Backup & Restore belongs to the super admin alone."""
+    office reach, less what the Super Admin switched off in their role. Ticks saved on an administrator's own
+    record are never used, so they are not compared either. Backup & Restore belongs to the super admin alone."""
     from backend.commercial_licensee_admin import get_all_admin_permissions
     from backend.permission_governance import _cap_permissions_to_license, _has_commercial_markers, _resolve_actor_license
 
@@ -279,9 +293,11 @@ async def _full_access_grant(actor: User, super_admin: bool = False) -> Dict[str
     else:
         capped = await _cap_permissions_to_license(dict(flags), actor)
         flags = {f: bool(capped.get(f)) for f in GOVERNABLE_FLAGS}
-    if "can_view_backup_restore" in flags:
-        flags["can_view_backup_restore"] = super_admin
-    return role_grant({"permissions": flags, "data_scope": _FULL_REACH})
+    rows = None
+    if role is not None:
+        flags = {f: on and bool(role["permissions"].get(f)) for f, on in flags.items()}
+        rows = role.get("governance_matrix")
+    return role_grant({"permissions": flags, "governance_matrix": rows, "data_scope": _FULL_REACH})
 
 
 async def _licensed_grant(role: Dict[str, Any], actor: User) -> Dict[str, Any]:
@@ -305,26 +321,17 @@ async def _licensed_grant(role: Dict[str, Any], actor: User) -> Dict[str, Any]:
 async def _role_grants(actor: User) -> List[Dict[str, Any]]:
     """The benchmark for every permission screen, Super Admin first."""
     out: List[Dict[str, Any]] = []
-    top, full = await _full_access_grant(actor, True), await _full_access_grant(actor)
     for r in await _all_roles():
-        grant = top if r["key"] == SUPER_ADMIN else full if r["base_role"] == "admin" else await _licensed_grant(r, actor)
+        if r["base_role"] == "admin":
+            grant = await _full_access_grant(actor, None if r["key"] == SUPER_ADMIN else r)
+        else:
+            grant = await _licensed_grant(r, actor)
         out.append({"key": r["key"], "label": r["label"], "base_role": r["base_role"], **grant})
     return out
 
 
 async def _licence_owner_email(actor: User) -> str:
-    """The email the licence was issued to."""
-    customer_id = str(getattr(actor, "commercial_customer_id", None) or "").strip()
-    if not customer_id or customer_id == "platform-owner":
-        return ""
-    from backend import dependencies
-
-    raw = getattr(dependencies, "_raw_db", db)
-    try:
-        doc = await raw.commercial_license_customers.find_one({"id": customer_id}, {"_id": 0, "email": 1})
-    except Exception:
-        return ""
-    return str((doc or {}).get("email") or "").strip().lower()
+    return await admin_role.licence_owner_email(getattr(actor, "commercial_customer_id", None))
 
 
 def _role_key_of(user: Dict[str, Any], roles: Dict[str, dict], owner_email: str = "") -> str:
@@ -392,7 +399,9 @@ async def list_role_grants(current_user: User = Depends(get_current_user)):
 @router.get("/roles")
 async def list_roles(current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
-    return await _all_roles()
+    owner = await admin_role.is_licence_owner(current_user)
+    # Super Admin is never edited; Admin-type roles are edited by the Super Admin only
+    return [{**r, "editable": r["key"] != SUPER_ADMIN and (r["base_role"] != "admin" or owner)} for r in await _all_roles()]
 
 
 from backend.data_scope import clean_data_scope
@@ -434,6 +443,8 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
     key = _slug(payload.key or payload.label)
     if key in STANDARD_ROLES:
         raise HTTPException(status_code=400, detail="That role name is reserved.")
+    if payload.base_role == "admin":
+        await admin_role.require_super_admin(current_user)
     if await role_settings.get(key):
         raise HTTPException(status_code=400, detail="A role with that name already exists.")
 
@@ -464,6 +475,8 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
         "created_at": _now(),
         "updated_at": _now(),
     }
+    if payload.base_role == "admin":
+        doc[admin_role.MARK] = True
     await role_settings.add(doc)
     await create_audit_log(current_user, "CREATE", "roles", record_id=key, new_data=doc)
     doc.pop("_id", None)
@@ -478,22 +491,20 @@ async def update_role(key: str, payload: RoleUpdate, current_user: User = Depend
     is_builtin = key in BUILTIN_ROLES
     if not existing and not is_builtin:
         raise HTTPException(status_code=404, detail="Role not found.")
-    if key == "admin" and payload.permissions is not None:
-        raise HTTPException(
-            status_code=400,
-            detail="The Admin role always keeps full access and cannot be restricted.",
-        )
-
     base_role = (existing or {}).get("base_role", key if is_builtin else "staff")
+    if base_role == "admin":
+        await admin_role.require_super_admin(current_user)
     updates: Dict[str, Any] = {"updated_at": _now(), "base_role": base_role, "key": key}
     if payload.label is not None:
         updates["label"] = payload.label.strip()
     if payload.description is not None:
         updates["description"] = payload.description.strip()
     if payload.permissions is not None:
-        merged = _base_template(base_role)
+        merged = {f: True for f in GOVERNABLE_FLAGS} if base_role == "admin" else _base_template(base_role)
         merged.update(follow_parents({k: bool(v) for k, v in payload.permissions.items() if k in GOVERNABLE_FLAGS}))
         updates["permissions"] = _enforce_hierarchy(merged)
+        if base_role == "admin":
+            updates[admin_role.MARK] = True
     if payload.permissions is not None or payload.governance_matrix is not None:
         final_perms = updates.get("permissions") or _compose(key, existing, is_builtin, base_role)["permissions"]
         matrix_src = payload.governance_matrix if payload.governance_matrix is not None else (existing or {}).get("governance_matrix")
@@ -523,6 +534,8 @@ async def delete_role(key: str, current_user: User = Depends(get_current_user)):
     existing = await role_settings.get(key)
     if not existing:
         raise HTTPException(status_code=404, detail="Role not found.")
+    if existing.get("base_role") == "admin":
+        await admin_role.require_super_admin(current_user)
     await role_settings.remove(key)
     await create_audit_log(current_user, "DELETE", "roles", record_id=key, old_data=existing)
     return {"message": "Role deleted"}
@@ -534,6 +547,8 @@ async def reset_role(key: str, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
     if key not in BUILTIN_ROLES:
         raise HTTPException(status_code=400, detail="Only the Admin, Manager and Staff roles can be reset.")
+    if key == "admin":
+        await admin_role.require_super_admin(current_user)
     await role_settings.remove(key)
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"reset": True})
     role = _compose(key, None, True, key)
@@ -646,16 +661,13 @@ async def list_users(with_permissions: bool = False, current_user: User = Depend
     users = await db.users.find(user_query, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0}).to_list(5000)
     roles = {r["key"]: r for r in await _all_roles()}
     owner_email = await _licence_owner_email(current_user)
-    full = {}
-    if with_permissions:
-        for key in ("admin", SUPER_ADMIN):
-            grant = await _full_access_grant(current_user, key == SUPER_ADMIN)
-            full[key] = {**grant["permissions"], "governance_matrix": grant["governance_matrix"], "data_scope": grant["data_scope"]}
+    full = {g["key"]: {**g["permissions"], "governance_matrix": g["governance_matrix"], "data_scope": g["data_scope"]}
+            for g in (await _role_grants(current_user) if with_permissions else []) if g["base_role"] == "admin"}
     out = []
     for u in users:
         key = _role_key_of(u, roles, owner_email)
         is_super = key == SUPER_ADMIN
-        admin_access = full.get(SUPER_ADMIN if is_super else "admin") if u.get("role") == "admin" else None
+        admin_access = full.get(key)
         out.append({
             "id": u.get("id"),
             "full_name": u.get("full_name") or u.get("email"),
@@ -694,6 +706,10 @@ async def assign_role(user_id: str, payload: AssignRoleIn, current_user: User = 
     from backend.super_admin import guard as _guard_super_admin
 
     _guard_super_admin(current_user, user, "change the role of")
+    if role["base_role"] == "admin":
+        admin_role.refuse_limited(current_user)
+        if user.get("role") == "admin" and payload.role_key != user.get("role_key"):
+            await admin_role.require_super_admin(current_user)      # moving an Admin between Admin-type roles
     if user_id == current_user.id and role["base_role"] != "admin":
         raise HTTPException(
             status_code=400,
@@ -740,6 +756,8 @@ async def create_employee(payload: EmployeeIn, current_user: User = Depends(get_
     role = next((r for r in await _all_roles() if r["key"] == payload.role_key), None)
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
+    if role["base_role"] == "admin":
+        admin_role.refuse_limited(current_user)
 
     base_template = with_role(DEFAULT_ROLE_PERMISSIONS.get(role["base_role"], {}), role_grant(role))
 

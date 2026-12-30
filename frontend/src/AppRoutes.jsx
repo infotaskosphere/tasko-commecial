@@ -208,7 +208,10 @@ function PublicOnly({ children }) {
 
 function AdminOnly({ children }) {
   const { user } = useAuth();
+  const { pathname } = useLocation();
   if (user?.role?.toLowerCase() !== 'admin') return <Navigate to="/dashboard" replace />;
+  // an Admin limited by the Super Admin opens only the Admin pages left on
+  if (user.admin_limited === true && !canAccessPath(user, pathname)) return <Navigate to={firstAccessiblePath(user)} replace />;
   return children;
 }
 
@@ -218,7 +221,7 @@ function AdminOrGranted({ flag, children }) {
   const { user, loading } = useAuth();
   if (loading) return <AuthLoading />;
   if (!user) return <Navigate to="/login" replace />;
-  if (user.role?.toLowerCase() === 'admin') return children;
+  if (user.role?.toLowerCase() === 'admin' && user.admin_limited !== true) return children;
   const granted = isCommercialTenant(user) ? hasEffectivePermission(user, flag) : user.permissions?.[flag] === true;
   return granted ? children : <Navigate to="/dashboard" replace />;
 }
@@ -240,6 +243,7 @@ function SettingsAdminGate({ children }) {
   if (!user) return <Navigate to="/login" replace />;
   const role = String(user?.role?.value || user?.role?.name || user?.role || '').trim().toLowerCase().replace(/[-\s]+/g, '_');
   const isAdmin = ['admin', 'licensee_admin', 'tenant_admin'].includes(role) || role.endsWith('.admin') || String(user?.identity_type || '').trim().toLowerCase() === 'licensee_admin';
+  if (user.admin_limited === true && user.permissions?.can_manage_settings !== true) return <Navigate to="/dashboard" replace />;
   if (isPlatformOwner || isAdmin) return children;
   return <Navigate to="/dashboard" replace />;
 }

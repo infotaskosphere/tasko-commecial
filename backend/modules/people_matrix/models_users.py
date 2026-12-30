@@ -732,6 +732,8 @@ class User(BaseModel):
     # Optional custom-role key (see backend/roles_admin.py). `role` always
     # stays one of admin/manager/staff so every existing role check works.
     role_key: Optional[str] = None
+    # Set on every request by backend/admin_role.py, never stored: an Admin whose role the Super Admin has limited.
+    admin_limited: bool = False
     # The stored bcrypt hash. Never serialised: /auth/me and every other
     # response built from this model used to return it.
     password: Optional[str] = Field(default=None, exclude=True)

@@ -7,6 +7,8 @@ never written again. The firm comes from the signed-in person's licence, never f
 """
 from __future__ import annotations
 
+import copy
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -16,6 +18,8 @@ BUILTIN = ("admin", "manager", "staff")
 _READY = "__copied__"                 # row that says "this firm has its own set", so a deleted role stays deleted
 _HIDDEN = {"_id": 0, "firm": 0}
 _ready_firms: set[str] = set()
+_REMEMBER_SECONDS = 15.0              # sign-in checks only; another server process sees a change within this time
+_remembered: Dict[str, tuple] = {}
 
 
 def _col():
@@ -70,13 +74,18 @@ async def _firm_to_change() -> str:
     return firm
 
 
-async def all_docs() -> Dict[str, dict]:
+async def all_docs(remembered: bool = False) -> Dict[str, dict]:
     firm = current_firm()
     if not firm:
         return {}                     # no firm: the built-in defaults, never somebody else's settings
+    hit = _remembered.get(firm) if remembered else None
+    if hit and hit[0] > time.monotonic():
+        return copy.deepcopy(hit[1])
     await _own_set(firm)
     docs = await _col().find({"firm": firm, "key": {"$ne": _READY}}, _HIDDEN).to_list(500)
-    return {d["key"]: d for d in docs}
+    out = {d["key"]: d for d in docs}
+    _remembered[firm] = (time.monotonic() + _REMEMBER_SECONDS, copy.deepcopy(out))
+    return out
 
 
 async def get(key: str) -> Optional[dict]:
@@ -90,13 +99,16 @@ async def get(key: str) -> Optional[dict]:
 async def add(doc: Dict[str, Any]) -> None:
     firm = await _firm_to_change()
     await _col().insert_one({**doc, "_id": f"{firm}|{doc['key']}", "firm": firm})
+    _remembered.pop(firm, None)
 
 
 async def change(key: str, fields: Dict[str, Any]) -> None:
     firm = await _firm_to_change()
     await _col().update_one({"_id": f"{firm}|{key}"}, {"$set": {**fields, "key": key, "firm": firm}}, upsert=True)
+    _remembered.pop(firm, None)
 
 
 async def remove(key: str) -> None:
     firm = await _firm_to_change()
     await _col().delete_one({"_id": f"{firm}|{key}"})
+    _remembered.pop(firm, None)

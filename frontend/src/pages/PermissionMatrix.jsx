@@ -23,6 +23,15 @@ const TABS = [
   { key: 'people', label: 'People', icon: UsersIcon },
 ];
 
+// A server that has not been updated yet sends neither Super Admin nor `editable`: show the four standard roles anyway.
+function standardRoles(list) {
+  const withOwner = list.some((r) => r.key === 'super_admin') ? list : [{
+    key: 'super_admin', label: 'Super Admin', is_builtin: true, base_role: 'admin', permissions: {},
+    description: 'Licence owner: the person whose name and email the licence was issued to. Full access to everything the licence includes.',
+  }, ...list];
+  return withOwner.map((r) => ({ ...r, editable: r.editable ?? !['super_admin', 'admin'].includes(r.key) }));
+}
+
 function countChanges(permissions, baseline) {
   const keys = new Set([...Object.keys(permissions || {}), ...Object.keys(baseline || {})]);
   let count = 0;
@@ -71,7 +80,7 @@ export default function PermissionMatrix() {
       fetchRoleGrants(),
     ]);
     if (u.status === 'fulfilled') setUsers(Array.isArray(u.value.data) ? u.value.data : u.value.data?.users || []); else toast.error('Could not load the people');
-    if (r.status === 'fulfilled') setRoles(Array.isArray(r.value.data) ? r.value.data : r.value.data?.roles || []); else toast.error('Could not load the roles');
+    if (r.status === 'fulfilled') setRoles(standardRoles(Array.isArray(r.value.data) ? r.value.data : r.value.data?.roles || [])); else toast.error('Could not load the roles');
     if (g.status === 'fulfilled') setGrants(g.value || []);
   }, []);
 
