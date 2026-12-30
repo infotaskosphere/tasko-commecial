@@ -72,7 +72,7 @@ export default function AdminDashboard() {
     { path: '/permission-matrix', icon: ShieldCheck, label: 'Permission Matrix', description: 'Review module, page and action access.', color: HUB_COLORS.emeraldGreen },
     { path: '/admin/backup-restore', icon: Database, label: 'Backup & Restore', description: 'System database state snapshots and restore utilities.', color: '#6366F1' },
     { path: '/master-data', icon: Database, label: 'Master Data', description: 'Manage company profiles, clients and staff master records.', color: '#7C3AED' },
-    { path: '/roles', icon: Fingerprint, label: 'Roles', description: 'Define roles and their default permission templates.', color: '#DB2777' },
+    { path: '/permission-matrix?tab=roles', icon: Fingerprint, label: 'Roles', description: 'Define roles and their default permission templates.', color: '#DB2777' },
     { path: '/departments', icon: Layers, label: 'Departments', description: 'Add, rename, archive or restore the departments used across every module.', color: '#0F766E' },
     { path: '/admin/business-partners', icon: Handshake, label: 'Business Partners', description: 'Referrers and auditors used in client and lead forms, with their clients and leads.', color: '#7C3AED' },
     { path: '/contact-details', icon: Phone, label: 'Contact Details', description: 'Manage company and department contact information.', color: '#0EA5E9' },

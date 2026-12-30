@@ -66,3 +66,20 @@ export function roleDifferences(perms, grant, surface) {
   });
   return out;
 }
+
+/** One row per person for Permission Matrix: their role's grant, how many pages they have on, their reach for
+ *  View / Create / Edit / Delete and where they differ from the role (the same comparison the person editor shows). */
+export function buildPeopleRows(users, grants, surface, scopeLevel) {
+  const byKey = new Map((grants || []).map((g) => [g.key, g]));
+  return (users || []).map((u) => {
+    const key = u.role_key || u.role;
+    const grant = byKey.get(key) || null;
+    const perms = withInherited(u.permissions || {});
+    const pages = pageCount(surface, perms);
+    const diff = grant ? roleDifferences(perms, grant, surface) : { pages: [], actions: [], reach: [] };
+    const count = diff.pages.length + diff.actions.length + diff.reach.length;
+    const reach = {};
+    ['view', 'create', 'edit', 'delete'].forEach((a) => { reach[a] = scopeLevel(perms, perms.data_scope, a); });
+    return { ...u, roleKey: key, hasRole: !!grant, pagesOn: pages.on, pagesTotal: pages.total, reach, diff, diffCount: count };
+  });
+}

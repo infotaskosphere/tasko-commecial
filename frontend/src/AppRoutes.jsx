@@ -80,7 +80,6 @@ const Recruitment = lazy(() => import('./pages/governed/Recruitment.jsx'));
 const Performance = lazy(() => import('./pages/governed/Performance.jsx'));
 const ClientDiscussion = lazy(() => import('./pages/governed/ClientDiscussion.jsx'));
 const MasterData = lazy(() => import('./pages/governed/MasterData.jsx'));
-const Roles = lazy(() => import('./pages/governed/Roles.jsx'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard.jsx'));
 const PermissionMatrix = lazy(() => import('./pages/PermissionMatrix.jsx'));
 const ContactDetails = lazy(() => import('./pages/ContactDetails.jsx'));
@@ -420,7 +419,7 @@ export default function AppRoutes() {
           <Route path="/permission-matrix" element={<AdminOnly><PermissionMatrix /></AdminOnly>} />
           <Route path="/master-data" element={<AdminOnly><PageGuard module="admin" page="can_view_master_data"><MasterData /></PageGuard></AdminOnly>} />
           <Route path="/admin/users" element={<AdminOnly><PeopleMatrixPageFrame page="users"><Users /></PeopleMatrixPageFrame></AdminOnly>} />
-          <Route path="/roles" element={<AdminOnly><PageGuard module="admin" page="can_view_roles"><Roles /></PageGuard></AdminOnly>} />
+          <Route path="/roles" element={<Navigate to="/permission-matrix?tab=roles" replace />} />
           <Route path="/contact-details" element={<AdminOrGranted flag="can_view_contact_details"><ContactDetails /></AdminOrGranted>} />
           <Route path="/departments" element={<AdminOrGranted flag="can_view_departments"><Departments /></AdminOrGranted>} />
           <Route path="/admin/business-partners" element={<AdminOrGranted flag="can_view_business_partners"><BusinessPartners /></AdminOrGranted>} />

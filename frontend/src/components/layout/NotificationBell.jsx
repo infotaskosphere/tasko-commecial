@@ -91,7 +91,7 @@ const TYPE_ROUTE_MAP = {
   recruitment: "/recruitment",
   payroll: "/payroll",
   leave: "/leave",
-  roles: "/roles",
+  roles: "/permission-matrix?tab=roles",
 
   // Admin / automation / system
   approval_request: "/automation/approvals",

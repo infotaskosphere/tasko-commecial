@@ -1,122 +1,145 @@
 // PermissionMatrix.jsx — Admin → Permission Matrix.
-// One person at a time. The editor is the same component Users uses (PersonPermissionEditor) and saves the
-// same /users/{id}/permissions payload, with Admin > Roles as the benchmark.
+// One page for all access: the Roles tab (set access once on a role and give it to everyone with that role), the
+// People tab (everyone at a glance and who differs from their role) and a person's own editor. Saves the same
+// /users/{id}/permissions payload as before, with the role as the benchmark.
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { Search, ShieldCheck, KeyRound } from 'lucide-react';
-import { Input } from '@/components/ui/input';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { ShieldCheck, Fingerprint, Users as UsersIcon, CheckCircle2, AlertTriangle, ArrowLeft } from 'lucide-react';
 import api from '@/lib/api';
 import { toast } from 'sonner';
-import { PageShell, PageBanner, LoadingState, EmptyState } from '@/components/ui/PageKit';
+import { PageShell, PageBanner, StatRow, LoadingState } from '@/components/ui/PageKit';
 import PersonPermissionEditor from '@/components/governance/PersonPermissionEditor';
+import RolesPanel from '@/components/governance/RolesPanel';
+import PeopleTable, { MatchChip } from '@/components/governance/PeopleTable';
+import { scopeLevel } from '@/components/governance/DataScopeTable';
 import { HIGH_RISK_FLAGS } from '@/lib/permissionGuidance';
 import { currentDepartments } from '@/lib/departments';
-import { roleLabel } from '@/lib/userIdentity';
-import { fetchRoleGrants, pageCount, withInherited } from '@/lib/roleTemplates';
+import { buildPeopleRows, fetchRoleGrants, pageCount, withInherited } from '@/lib/roleTemplates';
 import UserAvatar from '@/components/UserAvatar';
 
+const TABS = [
+  { key: 'roles', label: 'Roles', icon: Fingerprint },
+  { key: 'people', label: 'People', icon: UsersIcon },
+];
+
+function countChanges(permissions, baseline) {
+  const keys = new Set([...Object.keys(permissions || {}), ...Object.keys(baseline || {})]);
+  let count = 0;
+  keys.forEach((key) => {
+    const a = permissions?.[key];
+    const b = baseline?.[key];
+    if ((a && typeof a === 'object' && !Array.isArray(a)) || (b && typeof b === 'object' && !Array.isArray(b))) {
+      if (JSON.stringify(a || {}) !== JSON.stringify(b || {})) count += 1;
+    } else if (Array.isArray(a) || Array.isArray(b)) {
+      const aa = Array.isArray(a) ? [...a].sort() : [];
+      const bb = Array.isArray(b) ? [...b].sort() : [];
+      if (JSON.stringify(aa) !== JSON.stringify(bb)) count += 1;
+    } else if ((a ?? false) !== (b ?? false)) count += 1;
+  });
+  return count;
+}
+
 export default function PermissionMatrix() {
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'people' ? 'people' : 'roles';
+  const personId = params.get('person') || null;
+
   const [users, setUsers] = useState([]);
-  const [clients, setClients] = useState([]);
-  const [selectedUserId, setSelectedUserId] = useState(null);
-  const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [permissionsLoading, setPermissionsLoading] = useState(false);
-  const [permissions, setPermissions] = useState({});
-  const [baseline, setBaseline] = useState({});
-  const [saving, setSaving] = useState(false);
+  const [roles, setRoles] = useState([]);
   const [grants, setGrants] = useState([]);
   const [surface, setSurface] = useState([]);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  useEffect(() => { api.get('/role-admin/permission-surface').then(({ data }) => setSurface(data?.modules || data || [])).catch(() => {}); }, []);
-  useEffect(() => { fetchRoleGrants().then(setGrants).catch(() => toast.error('Could not load the roles')); }, []);
+  const [clients, setClients] = useState([]);
+  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const [{ data: userData }, { data: clientData }] = await Promise.all([
-          api.get('/users'),
-          api.get('/clients/names'),
-        ]);
-        const list = Array.isArray(userData) ? userData : userData?.users || [];
-        setUsers(list);
-        setClients(Array.isArray(clientData) ? clientData : clientData?.data || []);
-        if (list.length) setSelectedUserId(list[0].id);
-      } catch {
-        // Keep user loading resilient if clients endpoint is unavailable.
-        try {
-          const { data } = await api.get('/users');
-          const list = Array.isArray(data) ? data : data?.users || [];
-          setUsers(list);
-          if (list.length) setSelectedUserId(list[0].id);
-        } catch {
-          toast.error('Could not load users');
-        }
-      } finally {
-        setLoading(false);
-      }
-    })();
+  const [permissions, setPermissions] = useState({});
+  const [baseline, setBaseline] = useState({});
+  const [permissionsLoading, setPermissionsLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const go = useCallback((next) => {
+    const p = new URLSearchParams(params);
+    Object.entries(next).forEach(([k, v]) => { if (v) p.set(k, v); else p.delete(k); });
+    setParams(p, { replace: false });
+  }, [params, setParams]);
+
+  const loadAll = useCallback(async () => {
+    const [u, r, g] = await Promise.allSettled([
+      api.get('/role-admin/users', { params: { with_permissions: true } }),
+      api.get('/role-admin/roles'),
+      fetchRoleGrants(),
+    ]);
+    if (u.status === 'fulfilled') setUsers(Array.isArray(u.value.data) ? u.value.data : u.value.data?.users || []); else toast.error('Could not load the people');
+    if (r.status === 'fulfilled') setRoles(Array.isArray(r.value.data) ? r.value.data : r.value.data?.roles || []); else toast.error('Could not load the roles');
+    if (g.status === 'fulfilled') setGrants(g.value || []);
   }, []);
 
   useEffect(() => {
-    if (!selectedUserId) return;
+    api.get('/role-admin/permission-surface').then(({ data }) => setSurface(data?.modules || data || [])).catch(() => {});
+    api.get('/clients/names').then(({ data }) => setClients(Array.isArray(data) ? data : data?.data || [])).catch(() => {});
+    loadAll().finally(() => setLoading(false));
+  }, [loadAll]);
+
+  const rows = useMemo(() => buildPeopleRows(users, grants, surface, scopeLevel), [users, grants, surface]);
+  const rowById = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
+  const selectedUser = personId ? rowById.get(personId) || null : null;
+  const roleChoices = useMemo(() => roles.filter((r) => r.key !== 'super_admin'), [roles]);
+
+  // load the chosen person's own permissions (the same call the Users window makes)
+  useEffect(() => {
+    if (!personId) return undefined;
     let alive = true;
     setPermissionsLoading(true);
     (async () => {
       try {
-        const { data } = await api.get(`/users/${selectedUserId}/permissions`);
+        const { data } = await api.get(`/users/${personId}/permissions`);
         if (!alive) return;
         const next = withInherited(data);
         setPermissions(next);
         setBaseline(next);
-        
       } catch {
-        if (alive) toast.error('Could not load this user\'s permissions');
+        if (alive) toast.error('Could not load this person\'s permissions');
       } finally {
         if (alive) setPermissionsLoading(false);
       }
     })();
     return () => { alive = false; };
-  }, [selectedUserId]);
+  }, [personId]);
 
-  const selectedUser = users.find((u) => u.id === selectedUserId);
-  const isAdminUser = (selectedUser?.role || '').toLowerCase() === 'admin';
+  const changes = useMemo(() => countChanges(permissions, baseline), [permissions, baseline]);
 
-  const filteredUsers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter((u) => `${u.full_name || ''} ${u.email || ''}`.toLowerCase().includes(q));
-  }, [users, search]);
+  const leavePerson = () => {
+    if (changes > 0 && !window.confirm('Discard the unsaved changes for this person?')) return;
+    go({ person: null });
+  };
 
-  const editingName = selectedUser ? (selectedUser.full_name || selectedUser.email) : '—';
-
-  const changes = useMemo(() => {
-    const keys = new Set([...Object.keys(permissions || {}), ...Object.keys(baseline || {})]);
-    let count = 0;
-    keys.forEach((key) => {
-      const a = permissions?.[key];
-      const b = baseline?.[key];
-      if ((a && typeof a === 'object' && !Array.isArray(a)) || (b && typeof b === 'object' && !Array.isArray(b))) {
-        if (JSON.stringify(a || {}) !== JSON.stringify(b || {})) count += 1;
-      } else if (Array.isArray(a) || Array.isArray(b)) {
-        const aa = Array.isArray(a) ? [...a].sort() : [];
-        const bb = Array.isArray(b) ? [...b].sort() : [];
-        if (JSON.stringify(aa) !== JSON.stringify(bb)) count += 1;
-      } else if ((a ?? false) !== (b ?? false)) count += 1;
-    });
-    return count;
-  }, [permissions, baseline]);
+  const changeRole = async (roleKey) => {
+    const target = roleChoices.find((r) => r.key === roleKey);
+    if (!selectedUser || !target || roleKey === selectedUser.roleKey) return;
+    if (!window.confirm(`Change ${selectedUser.full_name || selectedUser.email} to ${target.label}?\n\nThey get this role's pages, ticks and data reach. Clients and people picked for them stay.`)) return;
+    try {
+      const { data } = await api.put(`/role-admin/users/${selectedUser.id}/role`, { role_key: roleKey, apply_defaults: true });
+      toast.success(data?.message || 'Role updated');
+      await loadAll();
+      const { data: stored } = await api.get(`/users/${selectedUser.id}/permissions`);
+      setPermissions(withInherited(stored));
+      setBaseline(withInherited(stored));
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || 'Could not change role');
+    }
+  };
 
   const handleSave = async () => {
-    if (!selectedUserId || saving) return;
+    if (!personId || saving) return;
     setSaving(true);
     try {
-      await api.put(`/users/${selectedUserId}/permissions`, permissions);
+      await api.put(`/users/${personId}/permissions`, permissions);
       // show what was really stored (the licence can hold a page back)
-      const { data: stored } = await api.get(`/users/${selectedUserId}/permissions`);
+      const { data: stored } = await api.get(`/users/${personId}/permissions`);
       setPermissions(withInherited(stored));
       setBaseline(withInherited(stored));
       toast.success('Permissions updated');
+      loadAll();
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not save permissions');
     } finally {
@@ -124,80 +147,104 @@ export default function PermissionMatrix() {
     }
   };
 
-  const pageStats = useMemo(() => pageCount(surface, permissions), [surface, permissions]);
-  const risky = useMemo(() => [...HIGH_RISK_FLAGS].filter((f) => permissions?.[f] === true), [permissions]);
+  const stats = useMemo(() => {
+    const withRole = rows.filter((r) => r.hasRole);
+    return {
+      people: rows.length,
+      roles: roles.length + 1,
+      match: withRole.filter((r) => !r.diffCount).length,
+      differ: withRole.filter((r) => r.diffCount).length,
+    };
+  }, [rows, roles]);
 
-  const deptLabels = (selectedUser?.departments || []).map((d) => currentDepartments().label(d)).filter(Boolean);
-  return (
-    <PageShell>
-      <PageBanner icon={ShieldCheck} eyebrow="Admin" title="Permission Governance" subtitle="Pick a person, tick what they can do. Everything else is optional." />
-
-      {loading ? (
-        <LoadingState label="Loading permission matrix…" />
-      ) : (
-        <div className="grid grid-cols-1 gap-4 pb-20 min-w-0 items-start ">
-          <div className="min-w-0 space-y-4">
-            {!selectedUserId ? (
-              <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"><EmptyState icon={KeyRound} title="Pick a person" hint="Select someone on the left to review and change what they can reach." /></div>
-            ) : permissionsLoading ? (
-              <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"><LoadingState label="Loading permissions…" /></div>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
-                  <div className="flex items-center gap-3 min-w-0">
-                    {selectedUser ? <UserAvatar user={selectedUser} size={48} /> : <span className="h-12 w-12 bg-[#0f2a5c]" />}
-                    <div className="min-w-0">
-                      <div className="relative">
-                        <button type="button" onClick={() => setPickerOpen((v) => !v)} aria-expanded={pickerOpen} aria-label="Choose person"
-                          className="flex min-w-[260px] items-center justify-between gap-3 border border-[#0f2a5c] bg-white px-3 py-1.5 text-left text-base font-bold dark:bg-slate-900">
-                          <span className="truncate">{editingName}</span><span className="text-xs">▾</span>
-                        </button>
-                        {pickerOpen && (
-                          <div className="absolute left-0 top-full z-30 mt-1 w-[340px] border border-slate-300 bg-white shadow-xl dark:border-slate-600 dark:bg-slate-900">
-                            <div className="relative border-b border-slate-100 p-2 dark:border-slate-800">
-                              <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                              <Input autoFocus className="pl-8" placeholder="Search people…" value={search} onChange={(e) => setSearch(e.target.value)} />
-                            </div>
-                            <div className="max-h-[320px] overflow-y-auto">
-                              {filteredUsers.length === 0 && <p className="py-5 text-center text-xs text-slate-400">No one matches &ldquo;{search}&rdquo;.</p>}
-                              {filteredUsers.map((u) => (
-                                <button key={u.id} type="button" onClick={() => { setSelectedUserId(u.id); setPickerOpen(false); setSearch(''); }}
-                                  className={`flex w-full items-center gap-3 border-l-[3px] px-3 py-2 text-left ${u.id === selectedUserId ? 'border-[#0f2a5c] bg-blue-50/70 dark:bg-slate-800' : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/60'}`}>
-                                  <UserAvatar user={u} size={28} />
-                                  <span className="min-w-0 flex-1 truncate text-sm font-semibold">{u.full_name || u.email}</span>
-                                  <span className="shrink-0 text-[11px] capitalize text-slate-400">{roleLabel(u)}</span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {selectedUser ? roleLabel(selectedUser) : ''}{deptLabels.length ? ` · ${deptLabels.join(', ')}` : ''}
-                        {pageStats.total > 0 && <> · <b className="text-emerald-700">{pageStats.on} of {pageStats.total} pages on</b></>}
-                        {' · '}{risky.length === 0 ? <b className="text-emerald-700">No high-risk access</b> : <b className="text-amber-700">{risky.length} high-risk on</b>}
-                      </div>
-                    </div>
+  /* ───────── one person ───────── */
+  if (personId) {
+    const isAdminUser = (selectedUser?.role || '').toLowerCase() === 'admin';
+    const pageStats = pageCount(surface, permissions);
+    const risky = [...HIGH_RISK_FLAGS].filter((f) => permissions?.[f] === true);
+    const deptLabels = (selectedUser?.departments || []).map((d) => currentDepartments().label(d)).filter(Boolean);
+    const name = selectedUser ? (selectedUser.full_name || selectedUser.email) : '—';
+    return (
+      <PageShell>
+        <PageBanner icon={ShieldCheck} eyebrow="Admin" title="Permission Matrix" subtitle="Set access once on a role, give it to everyone with that role, and see who differs." />
+        <button type="button" onClick={leavePerson} className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:underline dark:text-blue-300"><ArrowLeft className="h-4 w-4" />All people</button>
+        {loading || (!selectedUser && users.length === 0) ? <LoadingState label="Loading…" /> : !selectedUser ? (
+          <p className="border border-slate-200 bg-white p-6 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900">This person could not be found.</p>
+        ) : (
+          <div className="min-w-0 space-y-4 pb-20">
+            <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900" data-testid="person-header">
+              <div className="flex min-w-0 items-center gap-3">
+                <UserAvatar user={selectedUser} size={52} />
+                <div className="min-w-0">
+                  <div className="truncate text-lg font-extrabold text-slate-800 dark:text-slate-100">{name}</div>
+                  <div className="text-xs text-slate-500">
+                    {selectedUser.email} · {selectedUser.role_label || selectedUser.roleKey}{deptLabels.length ? ` · ${deptLabels.join(', ')}` : ''}
+                    {pageStats.total > 0 && <> · <b className="text-emerald-700 dark:text-emerald-400">{pageStats.on} of {pageStats.total} pages on</b></>}
+                    {' · '}{risky.length === 0 ? <b className="text-emerald-700 dark:text-emerald-400">No high-risk access</b> : <b className="text-amber-700 dark:text-amber-400">{risky.length} high-risk on</b>}
                   </div>
                 </div>
-
-                <PersonPermissionEditor key={selectedUserId} permissions={permissions} setPermissions={setPermissions} surface={surface} grants={grants}
-                  users={users} clients={clients} userId={selectedUserId} roleKey={selectedUser?.role_key || selectedUser?.role}
-                  name={selectedUser?.full_name?.split(' ')[0] || 'they'} isAdminUser={isAdminUser} />
-              </>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <MatchChip row={selectedUser} />
+                <select value={selectedUser.roleKey} onChange={(e) => changeRole(e.target.value)} disabled={isAdminUser && selectedUser.roleKey === 'super_admin'} aria-label="Change role"
+                  className="border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">
+                  {!roleChoices.some((r) => r.key === selectedUser.roleKey) && <option value={selectedUser.roleKey}>{selectedUser.role_label || selectedUser.roleKey}</option>}
+                  {roleChoices.map((r) => <option key={r.key} value={r.key}>Role: {r.label}</option>)}
+                </select>
+              </div>
+            </div>
+            {permissionsLoading ? (
+              <div className="border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"><LoadingState label="Loading permissions…" /></div>
+            ) : (
+              <PersonPermissionEditor key={personId} permissions={permissions} setPermissions={setPermissions} surface={surface} grants={grants}
+                users={users} clients={clients} userId={personId} roleKey={selectedUser.roleKey}
+                name={selectedUser.full_name?.split(' ')[0] || 'they'} isAdminUser={isAdminUser} />
             )}
           </div>
-        </div>
-      )}
-
-      {changes > 0 && selectedUserId && (
-        <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 bg-[#0f2a5c] px-5 py-3 text-white shadow-xl">
-          <div className="text-sm"><b>{changes} unsaved change{changes === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {editingName}</span></div>
-          <div className="flex gap-2">
-            <button type="button" onClick={() => { setPermissions(baseline);  }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
-            <button type="button" onClick={handleSave} disabled={saving} className="border px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-60">{saving ? 'Saving…' : 'Save permissions'}</button>
+        )}
+        {changes > 0 && (
+          <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 bg-[#0f2a5c] px-5 py-3 text-white shadow-xl">
+            <div className="text-sm"><b>{changes} unsaved change{changes === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {name}</span></div>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setPermissions(baseline)} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
+              <button type="button" onClick={handleSave} disabled={saving} className="border px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-60">{saving ? 'Saving…' : 'Save permissions'}</button>
+            </div>
           </div>
-        </div>
+        )}
+      </PageShell>
+    );
+  }
+
+  /* ───────── roles + people ───────── */
+  return (
+    <PageShell>
+      <PageBanner icon={ShieldCheck} eyebrow="Admin" title="Permission Matrix" subtitle="Set access once on a role, give it to everyone with that role, and see who differs." />
+      {loading ? <LoadingState label="Loading permission matrix…" /> : (
+        <>
+          <StatRow items={[
+            { icon: UsersIcon, label: 'People', value: stats.people, color: '#1F6FB2' },
+            { icon: Fingerprint, label: 'Roles', value: stats.roles, color: '#7C3AED' },
+            { icon: CheckCircle2, label: 'Match their role', value: stats.match, color: '#059669' },
+            { icon: AlertTriangle, label: 'Differ from role', value: stats.differ, color: '#D97706' },
+          ]} />
+          <div className="onx-tabs flex flex-wrap gap-2 border-b border-slate-200 pb-2 dark:border-slate-700" role="tablist">
+            {TABS.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.key;
+              const count = t.key === 'roles' ? stats.roles : stats.people;
+              return (
+                <button key={t.key} type="button" role="tab" aria-selected={active} onClick={() => go({ tab: t.key })}
+                  className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold ${active ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>
+                  <Icon className="h-4 w-4" />{t.label}
+                  <span className={`px-1.5 text-[11px] font-bold ${active ? 'bg-white/20' : 'bg-slate-100 text-slate-500 dark:bg-slate-800'}`}>{count}</span>
+                </button>
+              );
+            })}
+          </div>
+          {tab === 'roles'
+            ? <RolesPanel roles={roles} surface={surface} rows={rows} reload={loadAll} onOpenPerson={(id) => go({ tab: 'people', person: id })} />
+            : <PeopleTable rows={rows} roles={roleChoices} onOpen={(id) => go({ tab: 'people', person: id })} />}
+        </>
       )}
     </PageShell>
   );

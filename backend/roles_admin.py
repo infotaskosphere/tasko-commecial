@@ -460,8 +460,20 @@ async def apply_role_to_users(key: str, current_user: User = Depends(get_current
 
 
 # ── Users ──────────────────────────────────────────────────────────────────
+def _slim_permissions(user: Dict[str, Any]) -> Dict[str, Any]:
+    """What Permission Matrix compares with a role: the on/off switches, the ticks of each page and the data
+    reach, as the person's own editor loads them. Long lists (assigned clients, people picked for team view)
+    are left out so a table of everyone stays small."""
+    from backend.dependencies import _normalize_permissions
+
+    perms = _normalize_permissions(dict(user)).get("permissions") or {}
+    if hasattr(perms, "model_dump"):
+        perms = perms.model_dump()
+    return {k: v for k, v in dict(perms).items() if isinstance(v, (bool, dict))}
+
+
 @router.get("/users")
-async def list_users(current_user: User = Depends(get_current_user)):
+async def list_users(with_permissions: bool = False, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
 
     # Scope users by company / tenant
@@ -519,6 +531,7 @@ async def list_users(current_user: User = Depends(get_current_user)):
             "is_active": bool(u.get("is_active", True)),
             "profile_picture": u.get("profile_picture"),
             "created_at": u.get("created_at"),
+            **({"permissions": _slim_permissions(u)} if with_permissions else {}),
         })
     out.sort(key=lambda x: (x["role"] != "admin", (x["full_name"] or "").lower()))
     return out
