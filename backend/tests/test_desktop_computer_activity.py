@@ -33,7 +33,14 @@ def api(env):
 
 
 def stamp(minutes_ago: int = 5) -> str:
-    return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+    """A moment earlier today. Just after midnight the gaps are squeezed, so nothing falls on yesterday's record."""
+    now = datetime.now(timezone.utc)
+    since_midnight = now - datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    ago = timedelta(minutes=minutes_ago)
+    day_needed = timedelta(hours=8)                     # no test here goes back further than this
+    if since_midnight < day_needed:
+        ago *= since_midnight / day_needed
+    return (now - ago).isoformat()
 
 
 def ev(kind, minutes_ago=5, **kw):
