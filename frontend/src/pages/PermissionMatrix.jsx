@@ -1,207 +1,36 @@
-// Permission Matrix: canonical governance UI shared with Users permissions.
 // PermissionMatrix.jsx — Admin → Permission Matrix.
-// Uses the same Access Governance module tree as Users → Permissions and exposes
-// the same six permission scopes: Modules, View, Operations, Edit, Cross-User, Clients.
-// The admin page edits the same /users/{id}/permissions payload used by Users.jsx.
+// One person at a time. The editor is the same component Users uses (PersonPermissionEditor) and saves the
+// same /users/{id}/permissions payload, with Admin > Roles as the benchmark.
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Search, ShieldCheck, Users as UsersIcon, KeyRound, UserCog,
-  Zap, Eye, Settings, Pencil, Briefcase, Layers, Fingerprint, FileText,
-  Calendar, BarChart2, CheckCircle, Activity, Target, Star, User as UserIcon,
-  Receipt, MessageSquare, MessageCircle, Shield, ArrowUpRight, Clock, Bell,
-  Download, Trash2, XCircle, Inbox, MapPin, Edit, Check, X, Loader2,
-} from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Search, ShieldCheck, KeyRound } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Button } from '@/components/ui/button';
 import api from '@/lib/api';
 import { toast } from 'sonner';
-import useDark from '@/hooks/useDark';
-import {
-  PageShell, PageBanner, StatRow, LoadingState, EmptyState, HUB_COLORS,
-} from '@/components/ui/PageKit';
-import AccessGovernancePanel, { GovCard } from '@/components/governance/AccessGovernancePanel';
-import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/ActivityScopePicker';
-import { DEFAULT_ROLE_PERMISSIONS, PERMISSION_TEMPLATE_ROLES } from '@/lib/permissionTemplates';
-import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
+import { PageShell, PageBanner, LoadingState, EmptyState } from '@/components/ui/PageKit';
+import PersonPermissionEditor from '@/components/governance/PersonPermissionEditor';
 import { HIGH_RISK_FLAGS } from '@/lib/permissionGuidance';
 import { currentDepartments } from '@/lib/departments';
 import { roleLabel } from '@/lib/userIdentity';
-import { fetchRoleTemplates } from '@/lib/roleTemplates';
+import { fetchRoleGrants, pageCount, withInherited } from '@/lib/roleTemplates';
 import UserAvatar from '@/components/UserAvatar';
-import RoleActionMatrix from '@/components/governance/RoleActionMatrix';
-import DataScopeTable from '@/components/governance/DataScopeTable';
-
-const SCOPE_LISTS = ['view_other_tasks', 'view_other_attendance', 'view_other_reports', 'view_other_todos', 'view_other_activity', 'view_other_visits'];
-const OFFICE_FLAGS = ['can_view_all_tasks', 'can_view_all_clients', 'can_view_all_leads'];
-const SCOPE_FLAGS = new Set(OFFICE_FLAGS);
-
-const TXT = { overflowWrap: 'break-word', wordBreak: 'normal' };
-const PERMISSION_ICON_MAP = {
-  Layers, Briefcase, Fingerprint, FileText, Calendar, BarChart2, CheckCircle,
-  Activity, Target, UsersIcon, Eye, Star, UserIcon, ShieldCheck, Receipt,
-  MessageSquare, MessageCircle, ArrowUpRight, Clock, Edit, Bell, Download,
-  Settings, Trash2, XCircle, Inbox, MapPin, Pencil, Zap,
-};
-
-const initialOf = (u) => (u.full_name || u.email || '?').trim().charAt(0).toUpperCase();
-
-function PermToggleRow({ item, permissions, setPermissions, disabled }) {
-  const Icon = PERMISSION_ICON_MAP[item.icon] || FileText;
-  const enabled = permissions?.[item.key] === true;
-  return (
-    <div className="flex items-start gap-3 p-3 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800/60">
-      <Checkbox
-        checked={enabled}
-        disabled={disabled}
-        onCheckedChange={(checked) => setPermissions((prev) => ({ ...prev, [item.key]: !!checked }))}
-        className="mt-0.5 h-[18px] w-[18px]"
-        aria-label={item.label}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <Icon className="h-4 w-4 text-[#1F6FB2] shrink-0" />
-          <span style={TXT} className="text-sm font-semibold text-slate-800 dark:text-slate-100">{item.label}</span>
-          {enabled && <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">Enabled</span>}
-        </div>
-        <p style={TXT} className="text-[11px] mt-1 text-slate-500 dark:text-slate-400">{item.desc}</p>
-      </div>
-    </div>
-  );
-}
-
-function SectionHeader({ icon: Icon, title, color, count }) {
-  return (
-    <div className="flex items-center justify-between gap-3 mb-3">
-      <div className="flex items-center gap-2">
-        <span className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: `${color}18` }}>
-          <Icon className="h-4 w-4" style={{ color }} />
-        </span>
-        <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">{title}</h3>
-      </div>
-      {count !== undefined && <span className="text-xs font-bold text-slate-400">{count} enabled</span>}
-    </div>
-  );
-}
-
-function CrossUserTab({ permissions, users, selectedUserId, setPermissions, isDark, disabled }) {
-  const sections = [
-    { key: 'view_other_tasks', label: 'Tasks', icon: Layers },
-    { key: 'view_other_attendance', label: 'Attendance', icon: Clock },
-    { key: 'view_other_reports', label: 'Reports', icon: BarChart2 },
-    { key: 'view_other_todos', label: 'Todos', icon: CheckCircle },
-    { key: 'view_other_activity', label: 'Activity', icon: Activity },
-    { key: 'view_other_visits', label: 'Visits', icon: MapPin },
-  ];
-  return (
-    <div className="space-y-4">
-      <SectionHeader icon={UsersIcon} title="Cross-User Data Access" color={HUB_COLORS.emeraldGreen} />
-      <p className="text-sm text-slate-500 dark:text-slate-400">Select users whose data this user can view. Cross-visibility is explicit — only selected users will be visible.</p>
-      {sections.map((section) => {
-        const Icon = section.icon;
-        const selected = permissions?.[section.key] || [];
-        if (section.key === 'view_other_activity') {
-          const everyone = selected.includes(ALL_PEOPLE);
-          return (
-            <GovCard key={section.key} icon={Icon} title="Activity Tracker" badge={everyone ? 'All' : selected.length} color={HUB_COLORS.emeraldGreen}>
-              <div className="p-3">
-                <ActivityScopePicker compact value={selected} users={users} excludeId={selectedUserId} disabled={disabled}
-                  onChange={(list) => setPermissions((prev) => ({ ...prev, view_other_activity: list }))} />
-              </div>
-            </GovCard>
-          );
-        }
-        return (
-          <GovCard key={section.key} icon={Icon} title={section.label} badge={selected.length} color={HUB_COLORS.emeraldGreen}>
-            <div className="p-3 flex flex-wrap gap-2">
-              {users.filter((u) => u.id !== selectedUserId).map((u) => {
-                const active = selected.includes(u.id);
-                return (
-                  <button key={u.id} type="button" disabled={disabled}
-                    onClick={() => setPermissions((prev) => ({ ...prev, [section.key]: active ? selected.filter((id) => id !== u.id) : [...selected, u.id] }))}
-                    className="px-3 py-2 text-xs font-semibold border rounded-xl transition-all disabled:opacity-50"
-                    style={active ? { background: HUB_COLORS.emeraldGreen, color: '#fff', borderColor: HUB_COLORS.emeraldGreen } : isDark ? { background: '#1e293b', color: '#94a3b8', borderColor: '#334155' } : { background: '#f8fafc', color: '#475569', borderColor: '#e2e8f0' }}>
-                    {active ? '✓ ' : ''}{u.full_name || u.email}
-                  </button>
-                );
-              })}
-            </div>
-          </GovCard>
-        );
-      })}
-    </div>
-  );
-}
-
-function ClientsTab({ permissions, clients, setPermissions, search, setSearch, disabled }) {
-  const assigned = permissions?.assigned_clients || [];
-  const q = search.trim().toLowerCase();
-  const filtered = clients.filter((c) => !q || `${c.company_name || ''} ${c.phone || ''} ${c.email || ''}`.toLowerCase().includes(q));
-  const allSelected = filtered.length > 0 && filtered.every((c) => assigned.includes(c.id));
-  const toggleAll = () => setPermissions((prev) => {
-    const current = prev.assigned_clients || [];
-    if (allSelected) {
-      const remove = new Set(filtered.map((c) => c.id));
-      return { ...prev, assigned_clients: current.filter((id) => !remove.has(id)) };
-    }
-    return { ...prev, assigned_clients: [...new Set([...current, ...filtered.map((c) => c.id)])] };
-  });
-  return (
-    <div className="space-y-4">
-      <SectionHeader icon={Briefcase} title="Client Portfolio" color="#0F766E" count={assigned.length} />
-      <div className="flex flex-wrap items-center gap-2">
-        <Input placeholder="Search clients…" value={search} onChange={(e) => setSearch(e.target.value)} className="flex-1 min-w-[220px]" />
-        <Button type="button" variant="outline" onClick={toggleAll} disabled={disabled || !filtered.length}>
-          {allSelected ? <><X className="h-3.5 w-3.5" /> Deselect filtered</> : <><Check className="h-3.5 w-3.5" /> Select filtered</>}
-        </Button>
-        {assigned.length > 0 && <Button type="button" variant="outline" onClick={() => setPermissions((p) => ({ ...p, assigned_clients: [] }))} disabled={disabled}>Clear All</Button>}
-      </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        {filtered.map((client) => {
-          const active = assigned.includes(client.id);
-          return (
-            <button key={client.id} type="button" disabled={disabled}
-              onClick={() => setPermissions((prev) => ({ ...prev, assigned_clients: active ? (prev.assigned_clients || []).filter((id) => id !== client.id) : [...new Set([...(prev.assigned_clients || []), client.id])] }))}
-              className={`text-left p-3 border rounded-xl transition-all ${active ? 'border-teal-400 bg-teal-50 dark:bg-teal-950/20' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60'} disabled:opacity-50`}>
-              <div className="flex items-center gap-2">
-                <Checkbox checked={active} readOnly className="h-[18px] w-[18px]" />
-                <span style={TXT} className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{client.company_name || client.name || client.email || 'Unnamed client'}</span>
-              </div>
-              <p className="text-[11px] text-slate-400 mt-1 ml-6">{client.client_type || 'Client'}</p>
-            </button>
-          );
-        })}
-        {!filtered.length && <p className="text-sm text-slate-400 py-6 text-center col-span-full">No clients match the search.</p>}
-      </div>
-    </div>
-  );
-}
 
 export default function PermissionMatrix() {
-  const isDark = useDark();
   const [users, setUsers] = useState([]);
   const [clients, setClients] = useState([]);
   const [selectedUserId, setSelectedUserId] = useState(null);
   const [search, setSearch] = useState('');
-  const [clientSearch, setClientSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [permissionsLoading, setPermissionsLoading] = useState(false);
   const [permissions, setPermissions] = useState({});
   const [baseline, setBaseline] = useState({});
-  const [activePermTab, setActivePermTab] = useState('open');
   const [saving, setSaving] = useState(false);
-  const [roleTemplates, setRoleTemplates] = useState([]);
+  const [grants, setGrants] = useState([]);
   const [surface, setSurface] = useState([]);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   useEffect(() => { api.get('/role-admin/permission-surface').then(({ data }) => setSurface(data?.modules || data || [])).catch(() => {}); }, []);
-  useEffect(() => { fetchRoleTemplates().then(setRoleTemplates); }, []);
+  useEffect(() => { fetchRoleGrants().then(setGrants).catch(() => toast.error('Could not load the roles')); }, []);
 
-  // Refs for the six always-visible governance sections. These power the
-  // "Quick Reset" row's tab strip below as an in-page jump-to nav — every
-  // section stays rendered on screen at once (no tab hides a category); the
-  // buttons just scroll the already-visible section into view.
   useEffect(() => {
     (async () => {
       try {
@@ -237,7 +66,7 @@ export default function PermissionMatrix() {
       try {
         const { data } = await api.get(`/users/${selectedUserId}/permissions`);
         if (!alive) return;
-        const next = data || {};
+        const next = withInherited(data);
         setPermissions(next);
         setBaseline(next);
         
@@ -259,7 +88,6 @@ export default function PermissionMatrix() {
     return users.filter((u) => `${u.full_name || ''} ${u.email || ''}`.toLowerCase().includes(q));
   }, [users, search]);
 
-  const adminCount = users.filter((u) => (u.role || '').toLowerCase() === 'admin').length;
   const editingName = selectedUser ? (selectedUser.full_name || selectedUser.email) : '—';
 
   const changes = useMemo(() => {
@@ -284,7 +112,10 @@ export default function PermissionMatrix() {
     setSaving(true);
     try {
       await api.put(`/users/${selectedUserId}/permissions`, permissions);
-      setBaseline(permissions);
+      // show what was really stored (the licence can hold a page back)
+      const { data: stored } = await api.get(`/users/${selectedUserId}/permissions`);
+      setPermissions(withInherited(stored));
+      setBaseline(withInherited(stored));
       toast.success('Permissions updated');
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not save permissions');
@@ -293,31 +124,10 @@ export default function PermissionMatrix() {
     }
   };
 
-  const isEditingDisabled = false;
-
-  const applyPermissionTemplate = (key) => {
-    const t = roleTemplates.find((r) => r.key === key);
-    const template = t?.permissions || DEFAULT_ROLE_PERMISSIONS?.[key] || {};
-    setPermissions({ ...template });
-    toast.info(`Started from the ${t?.label || key} template — press Save permissions to apply`);
-  };
-
-  const matrix = permissions?.governance_matrix || {};
-  const setMatrix = (fn) => setPermissions((prev) => {
-    const cur = prev?.governance_matrix || {};
-    return { ...prev, governance_matrix: typeof fn === 'function' ? fn(cur) : fn };
-  });
-
-  const pageStats = useMemo(() => {
-    const pages = (Array.isArray(surface) ? surface : []).flatMap((m) => m.pages || []);
-    return { on: pages.filter((pg) => permissions?.[pg.flag]).length, total: pages.length };
-  }, [surface, permissions]);
+  const pageStats = useMemo(() => pageCount(surface, permissions), [surface, permissions]);
   const risky = useMemo(() => [...HIGH_RISK_FLAGS].filter((f) => permissions?.[f] === true), [permissions]);
 
-  const setScopeMap = (fn) => setPermissions((prev) => ({ ...prev, data_scope: typeof fn === 'function' ? fn(prev?.data_scope || {}) : fn }));
-
   const deptLabels = (selectedUser?.departments || []).map((d) => currentDepartments().label(d)).filter(Boolean);
-  const otherPerms = [...GLOBAL_PERMS.filter((i) => !SCOPE_FLAGS.has(i.key)), ...OPS_PERMS, ...EDIT_PERMS];
   return (
     <PageShell>
       <PageBanner icon={ShieldCheck} eyebrow="Admin" title="Permission Governance" subtitle="Pick a person, tick what they can do. Everything else is optional." />
@@ -369,47 +179,11 @@ export default function PermissionMatrix() {
                       </div>
                     </div>
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-slate-500">
-                    Copy from template
-                    <select value="" onChange={(e) => { if (e.target.value) applyPermissionTemplate(e.target.value); }}
-                      className="border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">
-                      <option value="">Choose…</option>
-                      {(roleTemplates.length ? roleTemplates : PERMISSION_TEMPLATE_ROLES.map((k) => ({ key: k, label: k.charAt(0).toUpperCase() + k.slice(1) }))).map((r) => <option key={r.key} value={r.key}>{r.label} template</option>)}
-                    </select>
-                  </label>
                 </div>
 
-                <section className="space-y-2">
-                  <div><h3 className="text-sm font-bold">1 · Pages and actions</h3><p className="text-xs text-slate-500">Switch a page on, then tick what this person can do on it.</p></div>
-                  {surface.length ? (
-                    <RoleActionMatrix surface={surface} perms={permissions} setPerms={setPermissions} matrix={matrix} setMatrix={setMatrix} />
-                  ) : <LoadingState label="Loading pages…" />}
-                </section>
-
-                <DataScopeTable title="2 · Whose data can they see and change?" perms={permissions} setPerms={setPermissions} scope={permissions?.data_scope || {}} setScope={setScopeMap} users={users} selectedUserId={selectedUserId} allowPeople name={selectedUser?.full_name || 'they'} />
-
-                <section className="border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
-                  <button type="button" onClick={() => setAdvancedOpen((v) => !v)} aria-expanded={advancedOpen} className="flex w-full items-center justify-between p-4 text-left">
-                    <span><span className="block text-sm font-bold">{advancedOpen ? '▾' : '▸'} Advanced</span><span className="block text-xs text-slate-500">Fine-tune cross view per data type, pick specific clients, approvals, assigning and other options</span></span>
-                    <span className="border border-slate-300 px-3 py-1 text-xs font-semibold">{advancedOpen ? 'Hide' : 'Show'}</span>
-                  </button>
-                  {advancedOpen && (
-                    <div className="space-y-5 border-t border-slate-200 p-4 dark:border-slate-700">
-                      <div>
-                        <SectionHeader icon={UsersIcon} title="Cross view, per data type" color={HUB_COLORS.emeraldGreen} />
-                        <CrossUserTab permissions={permissions} users={users} selectedUserId={selectedUserId} setPermissions={setPermissions} isDark={isDark} disabled={false} />
-                      </div>
-                      <div>
-                        <SectionHeader icon={Briefcase} title="Specific clients" color="#0F766E" count={(permissions?.assigned_clients || []).length} />
-                        <ClientsTab permissions={permissions} clients={clients} setPermissions={setPermissions} search={clientSearch} setSearch={setClientSearch} disabled={false} />
-                      </div>
-                      <div>
-                        <SectionHeader icon={Settings} title="Other options" color="#7C3AED" count={otherPerms.filter((i) => permissions[i.key]).length} />
-                        <div className="grid gap-2 lg:grid-cols-2">{otherPerms.map((item) => <PermToggleRow key={item.key} item={item} permissions={permissions} setPermissions={setPermissions} disabled={false} />)}</div>
-                      </div>
-                    </div>
-                  )}
-                </section>
+                <PersonPermissionEditor key={selectedUserId} permissions={permissions} setPermissions={setPermissions} surface={surface} grants={grants}
+                  users={users} clients={clients} userId={selectedUserId} roleKey={selectedUser?.role_key || selectedUser?.role}
+                  name={selectedUser?.full_name?.split(' ')[0] || 'they'} isAdminUser={isAdminUser} />
               </>
             )}
           </div>

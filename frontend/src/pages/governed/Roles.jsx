@@ -22,6 +22,7 @@ import { toast } from 'sonner';
 import {
   PageShell, PageBanner, StatRow, SectionCard, EmptyState, LoadingState, HUB_COLORS,
 } from '@/components/ui/PageKit';
+import { pageCount } from '@/lib/roleTemplates';
 
 const TABS = [
   { key: 'roles', label: 'Roles', icon: Fingerprint },
@@ -143,8 +144,14 @@ export default function Roles() {
     });
   };
 
-  const savePermissions = async () => {
+  const confirmApply = (role) => window.confirm(
+    `Give ${role.user_count} user(s) the ${role.label} role's pages, ticks and data reach?\n\n`
+    + 'Page or tick changes made for these people one by one are replaced. The people and clients picked for them stay.',
+  );
+
+  const savePermissions = async ({ apply = false } = {}) => {
     if (!selected || readOnly) return;
+    if (apply && !confirmApply(selected)) return;
     setBusy(true);
     try {
       const { data } = await api.put(`/role-admin/roles/${selected.key}`, { permissions: draftPerms, governance_matrix: draftMatrix, data_scope: draftScope });
@@ -152,7 +159,14 @@ export default function Roles() {
       setDraftPerms({ ...data.permissions });
       setDraftMatrix({ ...(data.governance_matrix || {}) });
       setDraftScope({ ...(data.data_scope || {}) });
-      toast.success(`${data.label} permissions saved — new users and templates use them now. Press “Apply to users” to update people who already have this role.`);
+      if (apply) {
+        const applied = await api.post(`/role-admin/roles/${data.key}/apply-to-users`);
+        toast.success(`${data.label} saved. ${applied.data.message}`);
+      } else if (selected.user_count) {
+        toast.success(`${data.label} saved. The ${selected.user_count} user(s) with this role are not changed until you press “Apply to ${selected.user_count} user(s)”.`);
+      } else {
+        toast.success(`${data.label} saved`);
+      }
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not save permissions');
     } finally { setBusy(false); }
@@ -175,6 +189,8 @@ export default function Roles() {
 
   const applyToUsers = async () => {
     if (!selected) return;
+    if (dirty) return toast.error('Save the changes first, or use “Save and apply”.');
+    if (!confirmApply(selected)) return;
     setBusy(true);
     try {
       const { data } = await api.post(`/role-admin/roles/${selected.key}/apply-to-users`);
@@ -256,9 +272,7 @@ export default function Roles() {
     return users.filter((u) => `${u.full_name} ${u.email} ${u.role_label}`.toLowerCase().includes(q));
   }, [users, userSearch]);
 
-  const grantedCount = useMemo(
-    () => Object.values(draftPerms).filter(Boolean).length, [draftPerms],
-  );
+  const pagesOn = useMemo(() => pageCount(surface, draftPerms), [surface, draftPerms]);
 
   if (loading) return <PageShell width="wide" className="roles-page-shell"><LoadingState label="Loading roles…" /></PageShell>;
 
@@ -332,7 +346,7 @@ export default function Roles() {
                   ) : (
                     <>
                       <div className="flex items-start justify-between gap-2"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2 font-semibold break-words"><span className="break-words">{r.label}</span><span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">{r.is_builtin ? 'Built-in' : `Custom · like ${r.base_role}`}</span></div><p className="mt-1 break-words text-xs text-slate-500">{r.description || 'No description'}</p></div><div className="flex shrink-0 items-center gap-1">{r.key !== 'admin' && <Button size="icon" variant="ghost" title="Edit role" onClick={() => startEditRole(r)}><Pencil className="h-4 w-4" /></Button>}{!r.is_builtin && <Button size="icon" variant="ghost" title="Delete role" onClick={() => deleteRole(r)}><Trash2 className="h-4 w-4 text-red-500" /></Button>}</div></div>
-                      <div className="mt-3 flex items-center justify-between text-xs text-slate-500"><span>{r.user_count} user{r.user_count === 1 ? '' : 's'}</span><span>{Object.values(r.permissions).filter(Boolean).length} permissions</span></div>
+                      <div className="mt-3 flex items-center justify-between text-xs text-slate-500"><span>{r.user_count} user{r.user_count === 1 ? '' : 's'}</span><span>{pageCount(surface, r.permissions).on} of {pageCount(surface, r.permissions).total} pages on</span></div>
                       <div className="mt-3 flex gap-2"><Button size="sm" variant="outline" onClick={() => { setSelectedKey(r.key); setTab('permissions'); }}><ShieldCheck className="mr-1 h-4 w-4" />Permissions</Button><Button size="sm" variant="ghost" onClick={() => { setNewRole({ label: `${r.label} (copy)`, description: r.description, base_role: r.base_role, clone_from: r.key }); setAddingRole(true); setEditingRole(null); }}> <Copy className="mr-1 h-4 w-4" />Clone</Button></div>
                     </>
                   )}
@@ -355,7 +369,7 @@ export default function Roles() {
             </div>
             {selected && !isSuperSel && (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">{grantedCount} permissions on</span>
+                <span className="bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">{pagesOn.on} of {pagesOn.total} pages on</span>
                 <span className="bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">{selected.user_count || 0} user{selected.user_count === 1 ? '' : 's'}</span>
                 {selected.is_builtin && !readOnly && <Button size="sm" variant="outline" onClick={resetRole} disabled={busy}><RotateCcw className="mr-1 h-4 w-4" />Reset to default</Button>}
                 {!readOnly && <Button size="sm" variant="outline" onClick={applyToUsers} disabled={busy}><UsersIcon className="mr-1 h-4 w-4" />Apply to {selected.user_count || 0} user(s)</Button>}
@@ -369,7 +383,7 @@ export default function Roles() {
           ) : (
             <div className="space-y-4">
               <RoleActionMatrix surface={surface} perms={draftPerms} setPerms={setDraftPerms} matrix={draftMatrix} setMatrix={setDraftMatrix} disabled={busy} />
-              <DataScopeTable perms={draftPerms} setPerms={setDraftPerms} scope={draftScope} setScope={setDraftScope} disabled={busy} name="this role" />
+              <DataScopeTable perms={draftPerms} setPerms={setDraftPerms} scope={draftScope} setScope={setDraftScope} disabled={busy} name="this role" forRole />
             </div>
           )}
           {dirty && !readOnly && (
@@ -377,7 +391,8 @@ export default function Roles() {
               <div className="text-sm"><b>{changeCount} unsaved change{changeCount === 1 ? '' : 's'}</b><span className="ml-2 opacity-75">for {selected?.label}</span></div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => { setDraftPerms({ ...selected.permissions }); setDraftMatrix({ ...(selected.governance_matrix || {}) }); setDraftScope({ ...(selected.data_scope || {}) }); }} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10">Discard</button>
-                <button type="button" onClick={savePermissions} disabled={busy} className="border border-white bg-white px-4 py-1.5 text-sm font-semibold text-[#0f2a5c] disabled:opacity-60">{busy ? 'Saving…' : 'Save changes'}</button>
+                <button type="button" onClick={() => savePermissions()} disabled={busy} className="border border-white/50 px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-60">{selected?.user_count ? 'Save role only' : (busy ? 'Saving…' : 'Save changes')}</button>
+                {selected?.user_count > 0 && <button type="button" onClick={() => savePermissions({ apply: true })} disabled={busy} className="border border-white bg-white px-4 py-1.5 text-sm font-semibold text-[#0f2a5c] disabled:opacity-60">{busy ? 'Saving…' : `Save and apply to ${selected.user_count} user(s)`}</button>}
               </div>
             </div>
           )}

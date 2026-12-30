@@ -293,14 +293,9 @@ def _enforce_module_hierarchy(permissions: dict) -> dict:
 @router.get("/permission-governance/module-tree")
 async def get_module_hierarchy(current_user: User = Depends(get_current_user)):
     """
-    The main permission modules and their nested pages (each page now also
-    carries its declared `actions` — see backend/governance_core.py), for the
-    Users → Permissions → Modules tab AND the Admin → Permission Matrix page
-    to render — both are driven by this single endpoint (via the shared
-    <AccessGovernancePanel/>), so they can never show a different set of
-    modules from one another. Available to any authenticated user (read-only)
-    so the permissions dialog can display it consistently for whoever is
-    viewing it.
+    The main permission modules and their nested pages (each page also carries
+    its declared `actions` — see backend/governance_core.py). Available to any
+    authenticated user (read-only).
 
     Commercial licensee tenants (an admin account capped by an active
     commercial license — see backend/commercial_module_guard.py, which

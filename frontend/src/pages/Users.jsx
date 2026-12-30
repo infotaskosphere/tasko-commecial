@@ -39,11 +39,9 @@ import {
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useFormMinimizer } from '@/contexts/MinimizedFormsContext';
-import AccessGovernancePanel from '@/components/governance/AccessGovernancePanel';
-import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/ActivityScopePicker';
-import { DEFAULT_ROLE_PERMISSIONS, EMPTY_PERMISSIONS } from '@/lib/permissionTemplates';
-import { fetchRoleTemplates } from '@/lib/roleTemplates';
-import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS, permTabs, MODULE_PERM_KEYS } from '@/lib/permissionCatalog';
+import PersonPermissionEditor from '@/components/governance/PersonPermissionEditor';
+import { EMPTY_PERMISSIONS } from '@/lib/permissionTemplates';
+import { fetchRoleGrants, pageCount, withInherited } from '@/lib/roleTemplates';
 import { INHERITED_PERMISSION_FLAGS, isCommercialTenant, isPlatformOwner as checkIsPlatformOwner } from '@/lib/commercialPermissionMatrix';
 
 // ── Brand Colors ─────────────────────────────────────────────────────────────
@@ -274,38 +272,6 @@ const ModuleAccessBadges = ({ userData }) => {
           </span>
         );
       })}
-    </div>
-  );
-};
-
-const PermissionMatrixSummary = ({ permissions }) => {
-  // Include module-level perms (managed from the Modules tab) so coverage % is accurate
-  const allPerms = [...GLOBAL_PERMS, ...OPS_PERMS, ...EDIT_PERMS];
-  const moduleOnly = MODULE_PERM_KEYS.filter(k => !allPerms.some(p => p.key === k));   // count each switch once
-  const granted  = allPerms.filter(p => permissions[p.key]).length
-                 + moduleOnly.filter(k => permissions[k]).length;
-  const total    = allPerms.length + moduleOnly.length;
-  const pct      = Math.round((granted / total) * 100);
-  return (
-    <div className="flex gap-5 p-5 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700">
-      <div className="relative w-18 h-18 flex-shrink-0" style={{ width: 72, height: 72 }}>
-        <svg className="w-full h-full -rotate-90" viewBox="0 0 48 48">
-          <circle cx="24" cy="24" r="20" fill="none" stroke="#e2e8f0" strokeWidth="5" />
-          <circle cx="24" cy="24" r="20" fill="none" stroke={COLORS.emeraldGreen} strokeWidth="5"
-            strokeDasharray={`${2 * Math.PI * 20}`}
-            strokeDashoffset={`${2 * Math.PI * 20 * (1 - pct / 100)}`}
-            strokeLinecap="round" />
-        </svg>
-        <div className="absolute inset-0 flex items-center justify-center font-black text-xl text-slate-700 dark:text-slate-100">{pct}%</div>
-      </div>
-      <div className="flex-1">
-        <p className="font-bold text-xl tracking-tight text-slate-900 dark:text-white">Permission Coverage</p>
-        <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">{granted} of {total} permissions enabled</p>
-        <div className="mt-3 h-1.5 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-700">
-          <div className="h-full rounded-full transition-all duration-700"
-            style={{ width: `${pct}%`, background: GRAD_GREEN }} />
-        </div>
-      </div>
     </div>
   );
 };
@@ -1717,16 +1683,14 @@ const PendingUserCard = ({ userData, onApprove, onReject, approving }) => (
   </motion.div>
 );
 
-const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApprove, onReject, currentUserId, isAdmin, isManager, canEditUsers, canManagePermissions, approving }) => {
+const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApprove, onReject, currentUserId, isAdmin, isManager, canEditUsers, canManagePermissions, approving, surface }) => {
   const [hovered, setHovered] = useState(false);
   const isPending = userData.status === 'pending_approval';
   // the admin the licence was issued to: only they can delete, deactivate or demote their own account
   const isSuperAdmin = isSuperAdminUser(userData);
   const roleCfg   = isSuperAdmin ? SUPER_ADMIN_CFG : (ROLE_CONFIG[userData.role?.toLowerCase()] || ROLE_CONFIG.staff);
   const RoleIcon  = roleCfg.icon;
-  const permCount = useMemo(() =>
-    userData.permissions ? Object.entries(userData.permissions).filter(([k, v]) => k.startsWith('can_') && v === true).length : 0
-  , [userData.permissions]);
+  const permCount = useMemo(() => pageCount(surface, userData.permissions), [surface, userData.permissions]);
 
   return (
     <motion.div variants={itemVariants} layout whileHover={{ y: -5, transition: springPhysics.lift }} whileTap={{ scale: 0.99 }}
@@ -1818,12 +1782,12 @@ const UserCard = ({ userData, onEdit, onDelete, onOffboard, onPermissions, onApp
             Joined {userData.created_at ? format(new Date(userData.created_at), 'dd MMM yyyy') : 'N/A'}
           </div>
         </div>
-        {userData.role !== 'admin' && userData.permissions && (
+        {userData.role !== 'admin' && userData.permissions && permCount.total > 0 && (
           <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between">
             <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">Permissions</span>
             <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold"
               style={{ background: `${COLORS.mediumBlue}10`, color: COLORS.mediumBlue }}>
-              <ShieldCheck className="h-3 w-3" />{permCount} active
+              <ShieldCheck className="h-3 w-3" />{permCount.on} of {permCount.total} pages
             </div>
           </div>
         )}
@@ -2361,217 +2325,6 @@ function OffboardingDialog({ open, onClose, targetUser, allUsers, onComplete }) 
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════════
-// CLIENT PORTFOLIO TAB — extracted from IIFE to fix Rules-of-Hooks violation
-// (useMemo + useState cannot be called inside IIFEs or regular functions)
-// ════════════════════════════════════════════════════════════════════════════════
-function ClientsPermTab({ permissions, clients, isDark, setPermissions, clientSearch, setClientSearch }) {
-  const assignedClients = permissions.assigned_clients || [];
-
-  const CLIENT_TYPE_LABELS = {
-    pvt_ltd: 'Pvt Ltd', llp: 'LLP', partnership: 'Partnership',
-    huf: 'HUF', trust: 'Trust', proprietor: 'Proprietor', other: 'Other',
-  };
-  const CLIENT_TYPE_COLORS = {
-    pvt_ltd:     { bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE' },
-    llp:         { bg: '#F5F3FF', text: '#6D28D9', border: '#DDD6FE' },
-    partnership: { bg: '#FFFBEB', text: '#B45309', border: '#FDE68A' },
-    huf:         { bg: '#F0FDFA', text: '#0F766E', border: '#99F6E4' },
-    trust:       { bg: '#FFF1F2', text: '#BE123C', border: '#FECDD3' },
-    proprietor:  { bg: '#F8FAFC', text: '#475569', border: '#CBD5E1' },
-    other:       { bg: '#F0F9FF', text: '#0369A1', border: '#BAE6FD' },
-  };
-  const ALL_SERVICES = ['GST', 'Trademark', 'Income Tax', 'ROC', 'Audit', 'Compliance',
-    'Company Registration', 'Tax Planning', 'Accounting', 'Payroll', 'Other'];
-
-  // Hooks called at the top level of this proper component — no violations
-  const presentServices = useMemo(() => {
-    const s = new Set();
-    clients.forEach(c => (c.services || []).forEach(sv => s.add(sv.replace('Other: ', 'Other'))));
-    return ALL_SERVICES.filter(sv => s.has(sv));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clients]);
-
-  const [cpSvcFilter,  setCpSvcFilter]  = useState('');
-  const [cpTypeFilter, setCpTypeFilter] = useState('');
-
-  const filteredForTab = clients.filter(c => {
-    const q = clientSearch.toLowerCase();
-    if (q && !(c.company_name || '').toLowerCase().includes(q) &&
-        !(c.phone || '').includes(clientSearch) &&
-        !(c.email || '').toLowerCase().includes(q)) return false;
-    if (cpSvcFilter && !(c.services || []).some(s => s === cpSvcFilter || s.replace('Other: ', 'Other') === cpSvcFilter)) return false;
-    if (cpTypeFilter && (c.client_type || 'proprietor') !== cpTypeFilter) return false;
-    return true;
-  });
-
-  const allFilteredSelected  = filteredForTab.length > 0 && filteredForTab.every(c => assignedClients.includes(c.id));
-  const someFilteredSelected = filteredForTab.some(c => assignedClients.includes(c.id));
-
-  const toggleAll = () => {
-    if (allFilteredSelected) {
-      const toRemove = new Set(filteredForTab.map(c => c.id));
-      setPermissions(p => ({ ...p, assigned_clients: (p.assigned_clients || []).filter(id => !toRemove.has(id)) }));
-    } else {
-      const toAdd = filteredForTab.map(c => c.id);
-      setPermissions(p => ({ ...p, assigned_clients: [...new Set([...(p.assigned_clients || []), ...toAdd])] }));
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      {/* Header row */}
-      <div className="flex items-center justify-between">
-        <SectionHeader icon={Briefcase} title="Client Portfolio" color={COLORS.teal} />
-        {assignedClients.length > 0 && (
-          <button onClick={() => setPermissions(p => ({ ...p, assigned_clients: [] }))}
-            className="text-xs font-semibold text-red-500 hover:text-red-600 dark:text-red-400 transition-colors -mt-5">
-            Clear All
-          </button>
-        )}
-      </div>
-
-      {/* Stats bar */}
-      <div className={`flex items-center gap-3 px-4 py-3 rounded-xl border ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
-        <div className="flex items-center gap-1.5">
-          <span className="text-xl font-bold" style={{ color: COLORS.teal }}>{assignedClients.length}</span>
-          <span className="text-sm text-slate-500 dark:text-slate-400">assigned</span>
-        </div>
-        <div className={`w-px h-5 ${isDark ? 'bg-slate-600' : 'bg-slate-200'}`} />
-        <div className="flex items-center gap-1.5">
-          <span className="text-xl font-bold text-slate-400">{clients.length - assignedClients.length}</span>
-          <span className="text-sm text-slate-500 dark:text-slate-400">unassigned</span>
-        </div>
-        <div className={`w-px h-5 ${isDark ? 'bg-slate-600' : 'bg-slate-200'}`} />
-        <span className="text-xs text-slate-400">{clients.length} total</span>
-        {filteredForTab.length > 0 && filteredForTab.length < clients.length && (
-          <button onClick={toggleAll}
-            className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all"
-            style={allFilteredSelected
-              ? { background: '#fef2f2', borderColor: '#fecaca', color: '#dc2626' }
-              : { background: isDark ? 'rgba(15,118,110,0.15)' : '#f0fdfa', borderColor: '#5eead4', color: COLORS.teal }}>
-            {allFilteredSelected
-              ? <><XCircle className="h-3 w-3" /> Deselect filtered ({filteredForTab.length})</>
-              : <><CheckCircle className="h-3 w-3" /> Select filtered ({filteredForTab.length})</>}
-          </button>
-        )}
-      </div>
-
-      {/* Search */}
-      <div className="relative">
-        <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-        <Input placeholder="Search by name, phone, email…" value={clientSearch} onChange={e => setClientSearch(e.target.value)} className="pl-11 h-10 rounded-xl" />
-        {clientSearch && (
-          <button onClick={() => setClientSearch('')} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-
-      {/* Filters row */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <select value={cpTypeFilter} onChange={e => setCpTypeFilter(e.target.value)}
-          className={`h-8 px-3 rounded-xl border text-xs font-semibold appearance-none outline-none cursor-pointer transition-colors ${isDark ? 'bg-slate-700 border-slate-600 text-slate-200' : 'bg-white border-slate-200 text-slate-700'}`}
-          style={cpTypeFilter ? { borderColor: COLORS.teal, color: COLORS.teal } : {}}>
-          <option value="">All Types</option>
-          {Object.entries(CLIENT_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
-        <div className={`w-px h-5 flex-shrink-0 ${isDark ? 'bg-slate-600' : 'bg-slate-200'}`} />
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button onClick={() => setCpSvcFilter('')}
-            className="px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all"
-            style={!cpSvcFilter
-              ? { background: GRADIENT, color: '#fff', borderColor: 'transparent' }
-              : isDark ? { background: '#1e293b', color: '#94a3b8', borderColor: '#334155' } : { background: '#f8fafc', color: '#64748b', borderColor: '#e2e8f0' }}>
-            All
-          </button>
-          {presentServices.map(svc => (
-            <button key={svc} onClick={() => setCpSvcFilter(prev => prev === svc ? '' : svc)}
-              className="px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all"
-              style={cpSvcFilter === svc
-                ? { background: GRADIENT, color: '#fff', borderColor: 'transparent' }
-                : isDark ? { background: '#1e293b', color: '#94a3b8', borderColor: '#334155' } : { background: '#f8fafc', color: '#64748b', borderColor: '#e2e8f0' }}>
-              {svc}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Select-all / deselect-all row */}
-      {filteredForTab.length === clients.length && filteredForTab.length > 0 && (
-        <div className="flex items-center gap-3">
-          <button onClick={toggleAll}
-            className="flex items-center gap-1.5 text-xs font-semibold transition-colors"
-            style={{ color: allFilteredSelected ? '#dc2626' : COLORS.teal }}>
-            {allFilteredSelected
-              ? <><XCircle className="h-3.5 w-3.5" /> Deselect All ({clients.length})</>
-              : <><CheckCircle className="h-3.5 w-3.5" /> Select All ({clients.length})</>}
-          </button>
-          {someFilteredSelected && !allFilteredSelected && (
-            <span className="text-[10px] text-slate-400">{assignedClients.length} of {clients.length} selected</span>
-          )}
-        </div>
-      )}
-
-      {/* Client grid */}
-      <div className="users-slim max-h-[380px] overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1" style={slimScroll}>
-        {filteredForTab.length === 0 && (
-          <div className="col-span-2 flex flex-col items-center justify-center py-10 text-slate-400">
-            <Briefcase className="h-8 w-8 mb-2 opacity-30" />
-            <p className="text-sm font-medium">No clients match filters</p>
-            <button onClick={() => { setClientSearch(''); setCpSvcFilter(''); setCpTypeFilter(''); }}
-              className="mt-2 text-xs font-semibold" style={{ color: COLORS.teal }}>Clear filters</button>
-          </div>
-        )}
-        {filteredForTab.map(client => {
-          const isAssigned = assignedClients.includes(client.id);
-          const typeCfg = CLIENT_TYPE_COLORS[client.client_type] || CLIENT_TYPE_COLORS.proprietor;
-          const typeLabel = CLIENT_TYPE_LABELS[client.client_type] || 'Other';
-          const svcCount = (client.services || []).length;
-          return (
-            <button key={client.id}
-              onClick={() => setPermissions(prev => ({ ...prev, assigned_clients: isAssigned ? (prev.assigned_clients || []).filter(id => id !== client.id) : [...(prev.assigned_clients || []), client.id] }))}
-              className="flex items-start gap-3 p-3.5 rounded-xl border-2 text-left transition-all hover:shadow-sm"
-              style={isAssigned
-                ? { borderColor: '#1FAF5A', background: isDark ? 'rgba(31,175,90,0.12)' : '#f0fdf4' }
-                : isDark ? { borderColor: '#334155', background: '#1e293b' } : { borderColor: '#e2e8f0', background: '#f8fafc' }}>
-              <div className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 text-white text-sm font-bold mt-0.5 ${isAssigned ? 'bg-emerald-500' : ''}`}
-                style={isAssigned ? {} : { background: `linear-gradient(135deg, ${['#0D3B66','#065f46','#7c2d12','#4c1d95','#831843'][client.company_name?.charCodeAt(0) % 5] || '#0D3B66'}, #1F6FB2)` }}>
-                {isAssigned ? <CheckCircle className="h-4 w-4" /> : client.company_name?.charAt(0).toUpperCase()}
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className={`font-semibold text-sm leading-tight truncate ${isAssigned ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-800 dark:text-slate-100'}`}>
-                  {client.company_name}
-                </p>
-                <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                  <span className="inline-flex items-center text-[9px] font-bold px-1.5 py-0.5 rounded-full border"
-                    style={{ background: typeCfg.bg, color: typeCfg.text, borderColor: typeCfg.border }}>
-                    {typeLabel}
-                  </span>
-                  {svcCount > 0 && (
-                    <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${isDark ? 'bg-slate-700 text-slate-400' : 'bg-slate-100 text-slate-500'}`}>
-                      {svcCount} svc{svcCount !== 1 ? 's' : ''}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Footer summary */}
-      {(cpSvcFilter || cpTypeFilter || clientSearch) && (
-        <p className="text-[11px] text-slate-400 text-right">
-          Showing {filteredForTab.length} of {clients.length} clients
-          {filteredForTab.filter(c => assignedClients.includes(c.id)).length > 0 && (
-            <> · <span style={{ color: COLORS.teal }}>{filteredForTab.filter(c => assignedClients.includes(c.id)).length} selected in view</span></>
-          )}
-        </p>
-      )}
-    </div>
-  );
-}
 
 // ════════════════════════════════════════════════════════════════════════════════
 // MAIN COMPONENT
@@ -2634,8 +2387,10 @@ export default function Users() {
   const [selectedUserForPerms, setSelectedUserForPerms] = useState(null);
   const [approvingId,          setApprovingId]          = useState(null);
   const [loading,              setLoading]              = useState(false);
-  const [clientSearch,         setClientSearch]         = useState('');
-  const [activePermTab,        setActivePermTab]        = useState('modules');
+  // Admin > Roles is the benchmark: the pages that exist and what each role puts on a person.
+  const [permSurface, setPermSurface] = useState([]);
+  const [roleGrants,  setRoleGrants]  = useState([]);
+  useEffect(() => { api.get('/role-admin/permission-surface').then(({ data }) => setPermSurface(Array.isArray(data) ? data : [])).catch(() => {}); }, []);
   const [pwSearch,             setPwSearch]             = useState('');
 
   const [offboardDialogOpen, setOffboardDialogOpen] = useState(false);
@@ -2834,10 +2589,12 @@ export default function Users() {
   const fetchPermissions = useCallback(async (userId) => {
     try {
       const res = await api.get(`/users/${userId}/permissions`);
-      setPermissions({ ...EMPTY_PERMISSIONS, ...(res.data || {}) });
+      setPermissions(withInherited(res.data));   // exactly what Permission Governance shows
+      return true;
     } catch {
-      toast.error('Using default permission template');
-      setPermissions({ ...EMPTY_PERMISSIONS });
+      // never open on a blank set: saving it would take everything away from the person
+      toast.error('Could not load this user\u2019s permissions. Please try again.');
+      return false;
     }
   }, []);
 
@@ -2960,11 +2717,13 @@ export default function Users() {
       return;
     }
     setSelectedUserForPerms(userData);
-    setActivePermTab('modules');
+    // read each time, so a role changed a moment ago is what gets compared and copied
+    fetchRoleGrants()
+      .then((list) => setRoleGrants(isAdmin ? list : list.filter((g) => g.base_role === 'staff')))
+      .catch(() => { setRoleGrants([]); toast.error('Could not load the roles'); });
     setModuleMatrixSearch('');
     setCopyFromUserId('');
-    await fetchPermissions(userData.id);
-    setPermDialogOpen(true);
+    if (await fetchPermissions(userData.id)) setPermDialogOpen(true);
   }, [isAdmin, isManager, fetchPermissions]);
 
   const handleSavePermissions = useCallback(async () => {
@@ -2999,13 +2758,6 @@ export default function Users() {
       toast.error(err.response?.data?.detail || 'Failed to update permissions');
     } finally { setLoading(false); }
   }, [isAdmin, isManager, canManagePermissions, permissions, selectedUserForPerms?.id, selectedUserForPerms?.role, user?.id, refreshUser, fetchUsers]);
-
-  const resetPermissionsToRole = useCallback(async (role) => {
-    // Use what an admin saved for this role on Admin > Roles (falls back to the built-in defaults).
-    const live = (await fetchRoleTemplates()).find((r) => r.key === role);
-    setPermissions({ ...(live?.permissions || DEFAULT_ROLE_PERMISSIONS[role] || EMPTY_PERMISSIONS) });
-    toast.info(`Reset to ${role} defaults — click Save to apply`);
-  }, []);
 
   // "Copy Permissions From Another User" — reuses the existing
   // GET /users/{id}/permissions endpoint (same one used to load the dialog
@@ -3090,7 +2842,6 @@ export default function Users() {
     } finally { setExportingUsers(false); }
   }, [activeTab, searchQuery, filteredUsers, users.length]);
 
-  const enabledPermCount = Object.entries(permissions).filter(([k, v]) => k.startsWith('can_') && v === true).length;
 
   if (!canViewUserPage) {
     return (
@@ -3420,7 +3171,7 @@ export default function Users() {
                   <UserCard key={u.id} userData={u} onEdit={handleEdit} onDelete={handleDelete}
                     onOffboard={handleOffboard} onPermissions={openPermissionsDialog} onApprove={handleApprove} onReject={handleReject}
                     currentUserId={user?.id || ''} isAdmin={isAdmin} isManager={isManager} canEditUsers={canEditUsers}
-                    canManagePermissions={canManagePermissions} approving={approvingId} />
+                    canManagePermissions={canManagePermissions} approving={approvingId} surface={permSurface} />
                 ))
               : (
                 <motion.div variants={itemVariants} className="col-span-full">
@@ -4208,7 +3959,7 @@ export default function Users() {
 
       {/* ════ PERMISSIONS DIALOG ════ */}
       <Dialog open={permDialogOpen} onOpenChange={setPermDialogOpen}>
-        <DialogContent hideClose className="w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-2rem)] max-w-5xl max-h-[92vh] overflow-x-hidden overflow-y-auto users-slim rounded-2xl p-0 border-0 shadow-2xl gap-0">
+        <DialogContent hideClose className="w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-2rem)] max-w-[1240px] max-h-[92vh] overflow-x-hidden overflow-y-auto users-slim rounded-2xl p-0 border-0 shadow-2xl gap-0">
           <DialogHeader className="sr-only">
             <DialogTitle>{`Permissions — ${selectedUserForPerms?.full_name || 'User'}`}</DialogTitle>
             <DialogDescription>Configure access levels and module permissions for this user.</DialogDescription>
@@ -4217,8 +3968,7 @@ export default function Users() {
             title={`Permissions — ${selectedUserForPerms?.full_name || ''}`}
             subtitle="Configure access levels and module permissions"
             onClose={() => setPermDialogOpen(false)} />
-          <div className="p-6 space-y-5 bg-white dark:bg-slate-900">
-            <PermissionMatrixSummary permissions={permissions} />
+          <div className="p-6 space-y-4 bg-white dark:bg-slate-900">
             {/* Manager scope notice */}
             {isManager && !isAdmin && (
               <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
@@ -4228,137 +3978,14 @@ export default function Users() {
                 </p>
               </div>
             )}
-            {/* Stale-permissions notice — shown for non-admin targets */}
-            {isAdmin && selectedUserForPerms?.role !== 'admin' && (
-              <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
-                <AlertCircle className="h-4 w-4 text-blue-500 flex-shrink-0 mt-0.5" />
-                <p className="text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
-                  <strong>Tip:</strong> If this user can't access pages their permissions allow, use <strong>Quick Reset → {selectedUserForPerms?.role} Template</strong> then re-apply any custom grants and Save. This fixes stale or missing permission flags from older accounts.
-                </p>
-              </div>
-            )}
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Quick Reset:</span>
-              {(isAdmin ? ['staff', 'manager', 'admin'] : ['staff']).map(role => {
-                const cfg = ROLE_CONFIG[role]; const RIcon = cfg.icon;
-                return (
-                  <button key={role} onClick={() => resetPermissionsToRole(role)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border-2 transition-all hover:shadow-sm capitalize"
-                    style={{ borderColor: `${cfg.hex}40`, color: cfg.hex, background: `${cfg.hex}08` }}>
-                    <RIcon className="h-3 w-3" />{role} Template
-                  </button>
-                );
-              })}
-            </div>
-            <div className="onx-tabs flex flex-wrap gap-1.5 pb-1 w-full min-w-0">
-              {permTabs.map(tab => {
-                const TabIcon = PERMISSION_ICON_MAP[tab.icon] || FileText;
-                return (
-                  <button data-on={activePermTab === tab.id} key={tab.id} onClick={() => setActivePermTab(tab.id)}
-                    className={`flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold text-xs transition-all whitespace-nowrap ${
-                      activePermTab === tab.id ? 'text-white shadow-md' : isDark ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:text-slate-200 hover:border-slate-600' : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
-                    }`}
-                    style={activePermTab === tab.id ? { background: GRADIENT } : {}}>
-                    <TabIcon className="h-3.5 w-3.5" />{tab.label}
-                  </button>
-                );
-              })}
-            </div>
-            {activePermTab === 'modules' && (
-              <AccessGovernancePanel
-                userId={selectedUserForPerms?.id}
-                value={permissions}
-                onChange={setPermissions}
-                isAdminUser={selectedUserForPerms?.role === 'admin'}
-                readOnly={!canManagePermissions}
-                showSave={false}
-              />
-            )}
-            {activePermTab === 'view' && (
-              <div>
-                <SectionHeader icon={Eye} title="View Permissions" color="#3B82F6" count={GLOBAL_PERMS.filter(p => permissions[p.key]).length} />
-                <div className="space-y-2">{GLOBAL_PERMS.map(p => <PermToggleRow key={p.key} permKey={p.key} label={p.label} desc={p.desc} icon={PERMISSION_ICON_MAP[p.icon] || FileText} permissions={permissions} setPermissions={setPermissions} />)}</div>
-              </div>
-            )}
-            {activePermTab === 'ops' && (
-              <div>
-                <SectionHeader icon={Settings} title="Operational Controls" color="#8B5CF6" count={OPS_PERMS.filter(p => permissions[p.key]).length} />
-                <div className="space-y-2">{OPS_PERMS.map(p => <PermToggleRow key={p.key} permKey={p.key} label={p.label} desc={p.desc} icon={p.icon} permissions={permissions} setPermissions={setPermissions} />)}</div>
-              </div>
-            )}
-            {activePermTab === 'edit' && (
-              <div>
-                <SectionHeader icon={Pencil} title="Modification Rights" color="#F59E0B" count={EDIT_PERMS.filter(p => permissions[p.key]).length} />
-                <div className="space-y-2">{EDIT_PERMS.map(p => <PermToggleRow key={p.key} permKey={p.key} label={p.label} desc={p.desc} icon={p.icon} permissions={permissions} setPermissions={setPermissions} />)}</div>
-              </div>
-            )}
-            {activePermTab === 'cross' && (
-              <div className="space-y-5">
-                <SectionHeader icon={UsersIcon} title="Cross-User Data Access" color={COLORS.emeraldGreen} />
-                <p className="text-sm text-slate-500 dark:text-slate-400 -mt-2">Select users whose data this user can view. Cross-visibility is fully explicit — only users selected below will be visible.</p>
-                {[
-                  { key: 'view_other_tasks',      label: 'Tasks',      icon: Layers,      color: '#3B82F6' },
-                  { key: 'view_other_attendance', label: 'Attendance', icon: Clock,       color: '#8B5CF6' },
-                  { key: 'view_other_reports',    label: 'Reports',    icon: BarChart2,   color: '#F59E0B' },
-                  { key: 'view_other_todos',      label: 'Todos',      icon: CheckCircle, color: '#10B981' },
-                  { key: 'view_other_activity',   label: 'Activity',   icon: Activity,    color: '#EF4444' },
-                  { key: 'view_other_visits',     label: 'Visits',     icon: MapPin,      color: '#0F766E' },
-                ].map(section => {
-                  const SIcon = section.icon;
-                  const everyone = (permissions[section.key] || []).includes(ALL_PEOPLE);
-                  const selectedCount = (permissions[section.key] || []).filter(id => id !== ALL_PEOPLE).length;
-                  if (section.key === 'view_other_activity') {
-                    return (
-                      <SectionCard key={section.key}>
-                        <CardHeaderRow iconBg={isDark ? 'bg-slate-700' : 'bg-slate-50'} icon={<SIcon className="h-4 w-4" style={{ color: section.color }} />}
-                          title="Activity Tracker"
-                          subtitle={!permissions.can_view_staff_activity ? 'Team Activity is off — they see nothing until it is ticked in Modules' : everyone ? 'Everyone in the firm' : `${selectedCount} member${selectedCount !== 1 ? 's' : ''} selected`}
-                          badge={everyone ? 'All' : (selectedCount || undefined)} />
-                        <div className="p-4">
-                          <ActivityScopePicker compact value={permissions.view_other_activity} users={users}
-                            excludeId={selectedUserForPerms?.id} disabled={!canManagePermissions}
-                            onChange={list => setPermissions(prev => ({ ...prev, view_other_activity: list }))} />
-                        </div>
-                      </SectionCard>
-                    );
-                  }
-                  return (
-                    <SectionCard key={section.key}>
-                      <CardHeaderRow iconBg={isDark ? 'bg-slate-700' : 'bg-slate-50'} icon={<SIcon className="h-4 w-4" style={{ color: section.color }} />}
-                        title={section.label} subtitle={`${selectedCount} member${selectedCount !== 1 ? 's' : ''} selected`} badge={selectedCount || undefined} />
-                      <div className="p-4 flex flex-wrap gap-2">
-                        {users.filter(u => u.id !== selectedUserForPerms?.id).map(u => {
-                          const isSel = (permissions[section.key] || []).includes(u.id);
-                          return (
-                            <button key={u.id}
-                              onClick={() => setPermissions(prev => ({ ...prev, [section.key]: isSel ? (prev[section.key] || []).filter(id => id !== u.id) : [...(prev[section.key] || []), u.id] }))}
-                              className="px-3.5 py-2 rounded-xl text-xs font-semibold border-2 transition-all hover:shadow-sm"
-                              style={isSel ? { background: section.color, color: 'white', borderColor: section.color } : isDark ? { background: '#1e293b', color: '#94a3b8', borderColor: '#334155' } : { background: '#f8fafc', color: '#475569', borderColor: '#e2e8f0' }}>
-                              {isSel ? '✓ ' : ''}{u.full_name}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </SectionCard>
-                  );
-                })}
-              </div>
-            )}
-            {activePermTab === 'clients' && (
-              <ClientsPermTab
-                permissions={permissions}
-                clients={clients}
-                isDark={isDark}
-                setPermissions={setPermissions}
-                clientSearch={clientSearch}
-                setClientSearch={setClientSearch}
-              />
-            )}
+            <PersonPermissionEditor key={selectedUserForPerms?.id} permissions={permissions} setPermissions={setPermissions} surface={permSurface} grants={roleGrants}
+              users={users} clients={clients} userId={selectedUserForPerms?.id} roleKey={selectedUserForPerms?.role_key || selectedUserForPerms?.role}
+              name={selectedUserForPerms?.full_name?.split(' ')[0] || 'they'} isAdminUser={selectedUserForPerms?.role === 'admin'} disabled={!canManagePermissions} />
           </div>
           <div className={`px-6 py-4 border-t flex items-center justify-between gap-4 rounded-b-2xl ${isDark ? 'border-slate-700 bg-slate-900' : 'border-slate-100 bg-slate-50'}`}>
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>{enabledPermCount} permissions enabled</span>
+              <span>{pageCount(permSurface, permissions).on} of {pageCount(permSurface, permissions).total} pages on</span>
             </div>
             <div className="flex gap-3">
               <Button variant="outline" onClick={() => setPermDialogOpen(false)} className="h-10 px-6 rounded-xl text-sm">Cancel</Button>

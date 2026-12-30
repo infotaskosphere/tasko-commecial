@@ -6,6 +6,7 @@ import React, { useMemo, useState } from 'react';
 import { Check, Search, Minus } from 'lucide-react';
 import { isHighRisk, actionNote } from '@/lib/permissionGuidance';
 import { startingActions } from '@/lib/pageActions';
+import { actionsOn } from '@/lib/roleTemplates';
 
 export const ACTION_COLUMNS = ['view', 'create', 'edit', 'delete', 'export', 'print', 'share', 'approve'];
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -58,12 +59,8 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
   const current = surface.find((m) => m.module === (moduleKey || surface[0]?.module)) || surface[0];
   const keyOf = (mod, page) => `${mod.module}.${page.flag}`;
 
-  // Actions a page currently grants: the explicit row, or everything it declares while the page is on.
-  const actionsOf = (mod, page) => {
-    const explicit = matrix[keyOf(mod, page)];
-    if (Array.isArray(explicit)) return new Set(explicit);
-    return perms[page.flag] ? new Set(page.actions || []) : new Set();   // no row saved: nothing is held back
-  };
+  // Actions a page currently grants: the saved ticks, or what the server allows while none are saved.
+  const actionsOf = (mod, page) => new Set(actionsOn({ ...perms, governance_matrix: matrix }, keyOf(mod, page), page));
 
   // A page's parts (ROC Sphere's annual compliance) go on and off with it; a part switched on needs its page.
   const setPageOn = (mod, page, on) => {
@@ -113,7 +110,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
   const toggleAction = (mod, page, action) => {
     if (!perms[page.flag]) return;
     setMatrix((prev) => {
-      const cur = new Set(Array.isArray(prev[keyOf(mod, page)]) ? prev[keyOf(mod, page)] : (page.actions || []));
+      const cur = new Set(Array.isArray(prev[keyOf(mod, page)]) ? prev[keyOf(mod, page)] : actionsOf(mod, page));
       if (cur.has(action)) cur.delete(action); else cur.add(action);
       return { ...prev, [keyOf(mod, page)]: (page.actions || []).filter((a) => cur.has(a)) };
     });
@@ -127,7 +124,7 @@ export default function RoleActionMatrix({ surface, perms, setPerms, matrix, set
     setMatrix((prev) => {
       const next = { ...prev };
       pages.forEach((p) => {
-        const cur = new Set(Array.isArray(next[keyOf(mod, p)]) ? next[keyOf(mod, p)] : (p.actions || []));
+        const cur = new Set(Array.isArray(next[keyOf(mod, p)]) ? next[keyOf(mod, p)] : actionsOf(mod, p));
         if (allOn) cur.delete(action); else cur.add(action);
         next[keyOf(mod, p)] = (p.actions || []).filter((a) => cur.has(a));
       });

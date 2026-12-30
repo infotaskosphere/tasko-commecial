@@ -33,13 +33,22 @@ const legacyLevel = (perms, action) => {
 };
 export const scopeLevel = (perms, scope, action) => (scope && scope[action]) || legacyLevel(perms, action);
 
-export default function DataScopeTable({ perms, setPerms, scope, setScope, users = [], selectedUserId, allowPeople = false, disabled = false, name = 'they', title }) {
-  const level = (action) => scopeLevel(perms, scope, action);
+export default function DataScopeTable({ perms, setPerms, scope, setScope, users = [], selectedUserId, allowPeople = false, disabled = false, name = 'they', title, forRole = false }) {
+  // A role only holds the reach an admin has picked for it; anything left unpicked is not changed on people.
+  const level = (action) => (forRole ? scope?.[action] : scopeLevel(perms, scope, action));
   const teamOn = ROWS.some((r) => level(r.id) === 'team');
   const teamIds = perms?.view_other_tasks || [];
 
   const choose = (action, next) => {
     if (disabled) return;
+    if (forRole) {
+      setScope((prev) => {
+        const out = { ...(prev || {}), [action]: next };
+        if (prev?.[action] === next) delete out[action];   // click the picked box again to leave it unpicked
+        return out;
+      });
+      return;
+    }
     setScope((prev) => ({ ...(prev || {}), [action]: next }));
     setPerms((prev) => {
       const out = { ...prev };
@@ -90,7 +99,7 @@ export default function DataScopeTable({ perms, setPerms, scope, setScope, users
           <tbody>
             {ROWS.map((r) => (
               <tr key={r.id} className="border-t border-slate-100 dark:border-slate-800">
-                <td className="px-5 py-3"><span className="font-semibold">{r.title}</span><span className="ml-2 text-[11px] text-slate-400">{r.note}</span></td>
+                <td className="px-5 py-3"><span className="font-semibold">{r.title}</span><span className="ml-2 text-[11px] text-slate-400">{r.note}</span>{forRole && !level(r.id) && <span className="block text-[11px] text-amber-700">Not picked: each person keeps their own</span>}</td>
                 {LEVELS.map((l) => {
                   const on = level(r.id) === l.id;
                   return (

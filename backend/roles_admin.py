@@ -179,6 +179,67 @@ async def _all_roles() -> List[dict]:
     return roles
 
 
+# ── What a role puts on a person ───────────────────────────────────────────
+# The one rule used by "Apply to users", a role change, a new employee and the role choice on Permission
+# Governance and Users, so every screen ends up showing what Admin > Roles shows.
+def _reach_flags(scope: Dict[str, str]) -> Dict[str, bool]:
+    """The older on/off flags that go with a data reach (same as the reach table on screen)."""
+    out: Dict[str, bool] = {}
+    if "view" in scope:
+        for flag in ("can_view_all_tasks", "can_view_all_clients", "can_view_all_leads"):
+            out[flag] = scope["view"] == "office"
+    if "create" in scope:
+        out["can_assign_tasks"] = scope["create"] in ("team", "office")
+    if "edit" in scope:
+        out["can_edit_tasks"] = out["can_edit_clients"] = scope["edit"] == "office"
+    if "delete" in scope:
+        out["can_delete_tasks"] = out["can_delete_data"] = scope["delete"] == "office"
+    return out
+
+
+def role_grant(role: Dict[str, Any]) -> Dict[str, Any]:
+    """Every page switch of the role, the ticks of each page that is on (all of them where the role
+    never narrowed them, as the Roles table shows) and the data reach the role has chosen."""
+    flags = dict(role.get("permissions") or {})
+    saved = role.get("governance_matrix") or {}
+    rows = {
+        key: list(saved.get(key, actions))
+        for key, actions in _PAGE_ACTIONS.items()
+        if flags.get(_PAGE_FLAG_BY_KEY[key])
+    }
+    scope = clean_data_scope(role.get("data_scope"))
+    return {"permissions": {**flags, **_reach_flags(scope)}, "governance_matrix": rows, "data_scope": scope}
+
+
+def with_role(current: Optional[Dict[str, Any]], grant: Dict[str, Any]) -> Dict[str, Any]:
+    """A person's permissions after taking a role. What the Roles page does not show (the people and
+    clients picked for them, password departments, other options) stays as it was."""
+    out = dict(current or {})
+    out.update(grant["permissions"])
+    # the platform owner's console rows are not part of any role
+    rows = {k: v for k, v in (out.get("governance_matrix") or {}).items() if str(k).startswith("platform_console.")}
+    rows.update(grant["governance_matrix"])
+    out["governance_matrix"] = rows
+    if grant["data_scope"]:
+        out["data_scope"] = {**(out.get("data_scope") or {}), **grant["data_scope"]}
+    return out
+
+
+def _plain_permissions(user: Dict[str, Any]) -> Dict[str, Any]:
+    perms = user.get("permissions") or {}
+    if hasattr(perms, "model_dump"):
+        perms = perms.model_dump()
+    return dict(perms) if isinstance(perms, dict) else {}
+
+
+async def _role_permissions_for(user: Dict[str, Any], grant: Dict[str, Any], actor: User) -> Dict[str, Any]:
+    """The same ceilings a save from Permission Governance has (module switches and the licence)."""
+    from backend.permission_governance import _cap_permissions_to_license, _enforce_module_hierarchy
+
+    merged = with_role(_plain_permissions(user), grant)
+    return await _cap_permissions_to_license(_enforce_module_hierarchy(merged), actor)
+
+
 async def role_default_permissions(role_key: str, fallback: Dict[str, Any]) -> Dict[str, Any]:
     """Starting permissions for a new user of this role: the code defaults, overlaid with whatever
     an admin saved for the role on Admin > Roles (flags and per-page actions)."""
@@ -191,12 +252,8 @@ async def role_default_permissions(role_key: str, fallback: Dict[str, Any]) -> D
         return merged
     saved = follow_parents({k: bool(v) for k, v in (doc.get("permissions") or {}).items() if k in GOVERNABLE_FLAGS})
     start = follow_parents(merged)
-    merged.update(_enforce_hierarchy({**{f: bool(start.get(f, False)) for f in GOVERNABLE_FLAGS}, **saved}))
-    if doc.get("governance_matrix"):
-        merged["governance_matrix"] = doc["governance_matrix"]
-    if doc.get("data_scope"):
-        merged["data_scope"] = clean_data_scope(doc["data_scope"])
-    return merged
+    flags = _enforce_hierarchy({**{f: bool(start.get(f, False)) for f in GOVERNABLE_FLAGS}, **saved})
+    return with_role(merged, role_grant({**doc, "permissions": flags}))
 
 
 # ── Catalog ────────────────────────────────────────────────────────────────
@@ -218,6 +275,18 @@ async def permission_surface(current_user: User = Depends(get_current_user)):
             ],
         }
         for key, m in MODULE_HIERARCHY.items()
+    ]
+
+
+@router.get("/role-grants")
+async def list_role_grants(current_user: User = Depends(get_current_user)):
+    """What each role puts on a person, for Permission Governance and the permission window on Users."""
+    own = _plain_permissions({"permissions": getattr(current_user, "permissions", None)})
+    if current_user.role != "admin" and not (current_user.role == "manager" and own.get("can_manage_users")):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    return [
+        {"key": r["key"], "label": r["label"], "base_role": r["base_role"], **role_grant(r)}
+        for r in await _all_roles()
     ]
 
 
@@ -381,14 +450,11 @@ async def apply_role_to_users(key: str, current_user: User = Depends(get_current
     query = {"role_key": key} if key not in BUILTIN_ROLES else {
         "$or": [{"role_key": key}, {"role_key": {"$exists": False}, "role": key}, {"role_key": None, "role": key}]
     }
-    users = await db.users.find(query, {"_id": 0, "id": 1}).to_list(5000)
-    sets = {f"permissions.{f}": v for f, v in role["permissions"].items()}
-    if role.get("governance_matrix"):
-        sets["permissions.governance_matrix"] = role["governance_matrix"]
-    if role.get("data_scope"):
-        sets["permissions.data_scope"] = role["data_scope"]
+    users = await db.users.find(query, {"_id": 0, "id": 1, "permissions": 1}).to_list(5000)
+    grant = role_grant(role)
     for u in users:
-        await db.users.update_one({"id": u["id"]}, {"$set": sets})
+        permissions = await _role_permissions_for(u, grant, current_user)
+        await db.users.update_one({"id": u["id"]}, {"$set": {"permissions": permissions}})
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"applied_to": len(users)})
     return {"message": f"Applied to {len(users)} user(s).", "count": len(users)}
 
@@ -484,11 +550,7 @@ async def assign_role(user_id: str, payload: AssignRoleIn, current_user: User = 
 
     updates: Dict[str, Any] = {"role": role["base_role"], "role_key": role["key"]}
     if payload.apply_defaults:
-        updates.update({f"permissions.{f}": v for f, v in role["permissions"].items()})
-        if role.get("governance_matrix"):
-            updates["permissions.governance_matrix"] = role["governance_matrix"]
-        if role.get("data_scope"):
-            updates["permissions.data_scope"] = role["data_scope"]
+        updates["permissions"] = await _role_permissions_for(user, role_grant(role), current_user)
     await db.users.update_one({"id": user_id}, {"$set": updates})
     await create_audit_log(
         current_user, "UPDATE", "users", record_id=user_id,
@@ -526,12 +588,7 @@ async def create_employee(payload: EmployeeIn, current_user: User = Depends(get_
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
 
-    base_template = dict(DEFAULT_ROLE_PERMISSIONS.get(role["base_role"], {}))
-    base_template.update(role["permissions"])
-    if role.get("governance_matrix"):
-        base_template["governance_matrix"] = role["governance_matrix"]
-    if role.get("data_scope"):
-        base_template["data_scope"] = role["data_scope"]
+    base_template = with_role(DEFAULT_ROLE_PERMISSIONS.get(role["base_role"], {}), role_grant(role))
 
     doc = {
         "id": str(uuid.uuid4()),
