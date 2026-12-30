@@ -31,6 +31,10 @@ software too: bump `dsc-agent/package.json`, run `scripts/sync-agent.sh` in `one
 repository's version and publish its release together with the web deploy (`LATEST_AGENT` asks people to update as
 soon as it is deployed). Update notices say "OneNexa software", never "agent".
 
+**A published release is required.** Once a release's `latest.yml` is downloadable, older software on Windows cannot
+punch in until it is updated (`backend/desktop_software_version.py`); publish only a release that is ready for
+everyone. When `LATEST_AGENT` changes, set `AGENT_SHIPPED_IN` there to the software version that carries it.
+
 ## Checks before pushing
 - Backend: `ENV_MODE=development python3 -m pytest -q -p no:cacheprovider -W ignore`
 - Desktop app: `cd dsc-agent && node --test tests/*.test.js` (Windows-only tests run in the installer workflow)

@@ -1,6 +1,7 @@
 import WaitingPraise from "@/components/ui/WaitingPraise.jsx";
 import React, { useEffect, useState } from "react";
 import { desktopAppNeeded, WELCOME_AFTER_GATE_KEY } from "@/components/DesktopAppGate";
+import { checkSoftware, dropHeldWelcome, holdWelcome } from "@/lib/softwareGate";
 import { ArrowRight, BarChart3, Bot, CalendarDays, CheckCircle2, CheckSquare2, Eye, EyeOff, FileText, FolderOpen, Globe2, KeyRound, LockKeyhole, Receipt, ShieldCheck, Sparkles, Building2, UserPlus, UsersRound } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
@@ -143,11 +144,15 @@ export default function Login() {
     const authoritativeUser = await refreshUser();
     if (!authoritativeUser) throw new Error("Unable to load licensed access");
     try { window.postMessage({ type: "SET_TOKEN", token: data.access_token }, window.location.origin); } catch {}
-    // The desktop app's "please download" pop-up comes first; "Welcome back!" waits until it is done.
-    if (await desktopAppNeeded()) {
+    // A required software update, or the desktop app's "please download" pop-up, comes first; "Welcome back!" waits.
+    if ((await checkSoftware()).status === "blocked") {
+      holdWelcome();
+    } else if (await desktopAppNeeded()) {
+      dropHeldWelcome();
       try { sessionStorage.setItem(WELCOME_AFTER_GATE_KEY, "1"); } catch { /* private mode */ }
     } else {
-      toast.success("Welcome back!");
+      dropHeldWelcome();
+      toast.success("Welcome back!", { id: "welcome-back" });
     }
   };
 

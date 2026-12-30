@@ -13,6 +13,8 @@ from backend.dependencies import get_current_user
 from backend.dependencies import get_team_user_ids
 from backend.dependencies import get_user_permissions
 from backend.dependencies import require_admin
+from backend.desktop_software_version import refusal_text
+from backend.desktop_software_version import software_state
 from backend.models import Attendance
 from backend.models import User
 from backend.notifications import notify_admins_leave
@@ -69,7 +71,7 @@ def check_punched_out_early(user: dict, punch_out_ist: datetime) -> bool:
 
 
 @api_router.post("/attendance")
-async def handle_attendance(data: dict, current_user: User = Depends(get_current_user)):
+async def handle_attendance(data: dict, current_user: User = Depends(get_current_user), request: Request = None):
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     today_str = today.isoformat()
     # Note: We do NOT block punch-in on holidays.
@@ -84,6 +86,9 @@ async def handle_attendance(data: dict, current_user: User = Depends(get_current
     if action == "punch_in":
         if attendance and attendance.get("punch_in"):
             raise HTTPException(status_code=400, detail="Already punched in")
+        software = await software_state(request, current_user)
+        if software["blocked"]:
+            raise HTTPException(status_code=426, detail=refusal_text(software))
         user_doc = await db.users.find_one({"id": current_user.id}, {"_id": 0})
         punch_in_utc = datetime.now(timezone.utc)
         punch_in_ist = punch_in_utc.astimezone(ZoneInfo("Asia/Kolkata"))

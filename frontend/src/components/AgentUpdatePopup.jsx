@@ -3,6 +3,8 @@
 // only ever hears about the software: every agent change is released as a new version of the software. Inside the
 // software the button starts its own updater; in a browser it downloads the installer. "Later" brings it back after
 // four hours.
+// When the software is older than the latest release the server holds punch-in back, and SoftwareRequiredPopup is
+// shown instead.
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Monitor } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -11,6 +13,8 @@ import api from '@/lib/api';
 import { AGENT_DOWNLOAD_URL, agentEnabledInThisBrowser, getAgentHealth } from '@/lib/desktopAgent';
 import { useAuth } from '@/contexts/AuthContext';
 import { isWindowsDesktop } from '@/components/DesktopAppGate';
+import SoftwareRequiredPopup from '@/components/SoftwareRequiredPopup';
+import { checkSoftware, softwareGateFor, useSoftwareGate, welcomeAfterUpdate } from '@/lib/softwareGate';
 
 const LATER_MS = 4 * 60 * 60 * 1000;
 const EVERY_MS = 15 * 60 * 1000;
@@ -22,6 +26,20 @@ export default function AgentUpdatePopup() {
   const [update, setUpdate] = useState(null);
   const [downloaded, setDownloaded] = useState(false);
   const [notYet, setNotYet] = useState(false);            // the software's updater found nothing newer to install
+
+  const software = useSoftwareGate();
+  const [, setPutOff] = useState(0);                      // redraws after "Later"
+
+  // asked at once, every 15 minutes and when the window is looked at again
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    softwareGateFor(user.id);
+    checkSoftware();
+    const again = setInterval(checkSoftware, EVERY_MS);
+    window.addEventListener('focus', checkSoftware);
+    return () => { clearInterval(again); window.removeEventListener('focus', checkSoftware); };
+  }, [user?.id]);
+  useEffect(() => { if (software.status === 'ok') welcomeAfterUpdate(); }, [software.status]);
 
   const check = useCallback(async () => {
     if (snoozed()) return;
@@ -69,6 +87,11 @@ export default function AgentUpdatePopup() {
   };
   const inside = typeof window !== 'undefined' && !!window.onenexaDesktop;
 
+  if (software.status === 'blocked') {
+    const info = software.info;
+    if (info.punched_in_today && snoozed()) return null;
+    return <SoftwareRequiredPopup info={info} onLater={() => { later(); setPutOff((n) => n + 1); }} />;
+  }
   if (!update) return null;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) later(); }}>

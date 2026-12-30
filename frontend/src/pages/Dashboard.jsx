@@ -67,6 +67,7 @@ import {
 } from 'lucide-react';
 import { currentDepartments } from '@/lib/departments';
 import Batched from '@/components/Batched';
+import { checkSoftware, useSoftwareGate } from '@/lib/softwareGate';
 
 const API_BASE = api.defaults.baseURL;
 const getAuthHeader = () => {
@@ -958,6 +959,7 @@ export default function Dashboard() {
   const [showDueDatePicker, setShowDueDatePicker] = useState(false);
   const [selectedDueDate,   setSelectedDueDate]   = useState(undefined);
   const [mustPunchIn,       setMustPunchIn]       = useState(false);
+  const software = useSoftwareGate();          // the punch-in card waits for a required software update
   const [actionDone,        setActionDone]        = useState(false);
 
   const [selectedTask,      setSelectedTask]      = useState(null);
@@ -1479,6 +1481,7 @@ export default function Dashboard() {
       } else {
         const err = await res.json().catch(() => ({}));
         toast.error(err.detail || 'Action failed');
+        if (res.status === 426) checkSoftware();      // a release came out meanwhile
       }
     } catch {
       toast.error('Network error');
@@ -2625,7 +2628,7 @@ export default function Dashboard() {
 
         {/* PUNCH-IN GATE OVERLAY */}
         <AnimatePresence>
-          {mustPunchIn && !todayIsHoliday && (
+          {mustPunchIn && !todayIsHoliday && software.status === 'ok' && (
             <motion.div
               className="pointer-events-none fixed right-4 top-[112px] z-[40] flex w-[min(24rem,calc(100vw-2rem))] items-start justify-end"
               initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 12 }}

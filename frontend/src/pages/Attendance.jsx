@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/comp
 import api from '@/lib/api';
 import { toast } from 'sonner';
 import { getJsPDF } from '@/lib/lazyLibs';
+import { checkSoftware, useSoftwareGate } from '@/lib/softwareGate';
 import {
   format,
   startOfMonth,
@@ -2195,7 +2196,9 @@ export default function Attendance() {
     return () => controller.abort();
   }, []); // eslint-disable-line
 
+  const software = useSoftwareGate();          // the punch-in pop-up waits for a required software update
   useEffect(() => {
+    if (software.status !== 'ok') { setShowPunchInModal(false); return; }
     if (!isViewingOther && todayAttendance) {
       const shouldClose = todayAttendance.punch_in || todayAttendance.status === 'leave'
         || todayAttendance.status === 'absent' || todayIsHoliday || modalActionDone || punchInIgnoredToday;
@@ -2211,7 +2214,7 @@ export default function Attendance() {
       }, 800);
       return () => clearTimeout(timer);
     }
-  }, [todayAttendance, isViewingOther, todayIsHoliday, modalActionDone, punchInIgnoredToday]);
+  }, [todayAttendance, isViewingOther, todayIsHoliday, modalActionDone, punchInIgnoredToday, software.status]);
 
   // Block app body scroll when punch-in modal is open
   useEffect(() => {
@@ -2652,6 +2655,7 @@ export default function Attendance() {
       await fetchData();
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to record attendance');
+      if (error.response?.status === 426) checkSoftware();      // a release came out meanwhile
     } finally { setLoading(false); setPunching(false); }
   }, [fetchData, checkGeofence, isMachineSynced]);
 
