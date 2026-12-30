@@ -101,7 +101,7 @@ export default function WorkBox() {
   return (
     <div className="space-y-5" data-testid="workbox">
       <div className="grid gap-5 xl:grid-cols-2">
-        <ExCard title={<img src="/workbox-logo.png" alt="WorkBox" className="h-7 w-auto dark:bg-white dark:px-1" />} color={BRAND.whatsapp}
+        <ExCard title={<img src="/workbox-logo.png" alt="WorkBox" width="410" height="96" className="h-7 w-auto dark:bg-white dark:px-1" />} color={BRAND.whatsapp}
           description="Send a message to your own WhatsApp number. WorkBox adds it as a task, to-do or lead and replies there.">
           <div className="space-y-3">
             <Toggle title={settings.enabled ? 'WorkBox is on' : 'WorkBox is off'} hint="Only your chat with yourself is read. Messages to anyone else are never read." checked={settings.enabled} onChange={(v) => set({ enabled: v })} />

@@ -97,12 +97,19 @@ async def create_batch(body: BatchIn, current_user: User = Depends(get_current_u
 
 @router.get("/batches")
 async def list_batches(current_user: User = Depends(get_current_user)):
+    batches = await db.gst_annual_batches.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    wanted = list({i for b in batches for i in (b.get("return_ids") or [])})
+    facts: Dict[str, list] = {}  # return id -> (filed, computed, high risk); the returns are read once for all batches
+    if wanted:
+        async for r in db.gst_annual_returns.find({"id": {"$in": wanted}}, {"_id": 0, "id": 1, "status": 1, "snapshot": 1}):
+            snapshot = r.get("snapshot")
+            facts.setdefault(r["id"], []).append(
+                (r.get("status") == "Filed", bool(snapshot), (snapshot or {}).get("risk_level") == "High"))
     out = []
-    for b in await db.gst_annual_batches.find({}, {"_id": 0}).sort("created_at", -1).to_list(200):
-        rets = await db.gst_annual_returns.find({"id": {"$in": b.get("return_ids") or []}}, {"_id": 0, "status": 1, "snapshot": 1}).to_list(2000)
-        out.append({**b, "count": len(rets), "filed": sum(1 for r in rets if r.get("status") == "Filed"),
-                    "computed": sum(1 for r in rets if r.get("snapshot")),
-                    "high_risk": sum(1 for r in rets if (r.get("snapshot") or {}).get("risk_level") == "High")})
+    for b in batches:
+        rets = [f for i in set(b.get("return_ids") or []) for f in facts.get(i, [])]
+        out.append({**b, "count": len(rets), "filed": sum(f[0] for f in rets),
+                    "computed": sum(f[1] for f in rets), "high_risk": sum(f[2] for f in rets)})
     return out
 
 

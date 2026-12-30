@@ -147,21 +147,21 @@ const SECTION_META = {
 // Admin and Settings are utility workspaces rather than product modules.
 // Their own text wordmarks prevent Taskosphere branding from implying the wrong area.
 const TASKOSPHERE_BRAND = { label: 'Taskosphere', landing: '/dashboard', light: '/logo-lite.png', dark: '/logo-dark.png', icon: '/icon-mark.png', darkInvert: false, iconInvert: true, flatLight: false };
-const CLIENTSYNC_BRAND = { label: 'ClientSync', landing: '/records-dashboard', light: '/clientsync-logo-light.png', dark: '/clientsync-logo-dark.png', icon: '/clientsync-icon-light.png', iconDark: '/clientsync-icon-dark.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: true };
+const CLIENTSYNC_BRAND = { label: 'ClientSync', landing: '/records-dashboard', light: '/clientsync-logo-light.webp', dark: '/clientsync-logo-dark.webp', icon: '/clientsync-icon-light.png', iconDark: '/clientsync-icon-dark.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: true };
 const SECTION_BRANDING = {
   core: TASKOSPHERE_BRAND,
   // ClientSync ships a real light + dark logo (transparent PNGs), so no colour-invert and no blend plate is needed.
   records: CLIENTSYNC_BRAND,
   admin: { label: 'Admin', landing: '/admin-dashboard', wordmark: true, icon: Shield },
   settings: { label: 'Setting', landing: '/settings/general', wordmark: true, icon: Settings },
-  accounts: { label: 'Finix', landing: '/finix-dashboard', light: '/finix-logo.png', dark: '/finix-logo.png', icon: '/finix-icon.png', darkInvert: true, iconInvert: true, flatLight: false },
+  accounts: { label: 'Finix', landing: '/finix-dashboard', light: '/finix-logo.webp', dark: '/finix-logo.webp', icon: '/finix-icon.webp', darkInvert: true, iconInvert: true, flatLight: false },
   aiweave: { label: 'AIWeave', landing: '/aiweave', light: '/aiweave-logo-lite.png', dark: '/aiweave-logo-dark.png', icon: '/aiweave-icon.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: true },
   // Official EngageX artwork (transparent PNGs in frontend/public/engagex/).
-  meetrix: { label: 'Meetrix', landing: '/meetrix', light: '/meetrix/meetrix-logo.png', dark: '/meetrix/meetrix-logo-light.png', icon: '/meetrix/meetrix-icon.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: false },
+  meetrix: { label: 'Meetrix', landing: '/meetrix', light: '/meetrix/meetrix-logo.webp', dark: '/meetrix/meetrix-logo-light.webp', icon: '/meetrix/meetrix-icon.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: false },
   engagex: { label: 'EngageX', landing: '/engagex', light: '/engagex/engagex-logo-light.png', dark: '/engagex/engagex-logo-dark.png', icon: '/engagex/engagex-icon.png', darkInvert: false, iconInvert: false, flatLight: true, transparent: true },
-  compliance: { label: 'CompliGenie', landing: '/compliance-dashboard', light: '/compligenie-logo.png', dark: '/compligenie-logo.png', icon: '/compligenie-icon.svg', darkInvert: true, iconInvert: false, flatLight: false },
-  proposals: { label: 'LeadSense', landing: '/client-proposals-dashboard', light: '/leadsense-logo.png', dark: '/leadsense-logo.png', icon: '/leadsense-logo.png', darkInvert: true, iconInvert: true, flatLight: false, crop: { nw: 2048, nh: 682, x: 0.04, y: 0.16, w: 0.34, h: 0.71 } },
-  'people-matrix': { label: 'People Matrix', landing: '/people-matrix', light: '/people-matrix-logo.png', dark: '/people-matrix-logo.png', icon: '/people-matrix-logo.png', darkInvert: true, iconInvert: true, flatLight: false, crop: { nw: 1774, nh: 887, x: 0.07, y: 0.16, w: 0.325, h: 0.65 } },
+  compliance: { label: 'CompliGenie', landing: '/compliance-dashboard', light: '/compligenie-logo.webp', dark: '/compligenie-logo.webp', icon: '/compligenie-icon.svg', darkInvert: true, iconInvert: false, flatLight: false },
+  proposals: { label: 'LeadSense', landing: '/client-proposals-dashboard', light: '/leadsense-logo.webp', dark: '/leadsense-logo.webp', icon: '/leadsense-logo.webp', darkInvert: true, iconInvert: true, flatLight: false, crop: { nw: 2048, nh: 682, x: 0.04, y: 0.16, w: 0.34, h: 0.71 } },
+  'people-matrix': { label: 'People Matrix', landing: '/people-matrix', light: '/people-matrix-logo.webp', dark: '/people-matrix-logo.webp', icon: '/people-matrix-logo.webp', darkInvert: true, iconInvert: true, flatLight: false, crop: { nw: 1774, nh: 887, x: 0.07, y: 0.16, w: 0.325, h: 0.65 } },
 };
 const BRAND_INVERT_FILTER = 'invert(1) hue-rotate(180deg) brightness(1.25) saturate(1.15)';
 // Background-size / position that fit the `crop` region of a logo inside a square box.

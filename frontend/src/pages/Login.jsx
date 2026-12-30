@@ -215,12 +215,12 @@ export default function Login() {
 
   const productSuite = [
     { name: "Taskosphere", category: "Work & tasks", logo: "/logo-transparent.png" },
-    { name: "Finix", category: "Finance & accounting", logo: "/finix-logo.png" },
-    { name: "People Matrix", category: "People & HR", logo: "/people-matrix-logo.png" },
-    { name: "CompliGenie", category: "Compliance", logo: "/compligenie-logo.png" },
-    { name: "LeadSense", category: "Growth & leads", logo: "/leadsense-logo.png" },
+    { name: "Finix", category: "Finance & accounting", logo: "/finix-logo.webp" },
+    { name: "People Matrix", category: "People & HR", logo: "/people-matrix-logo.webp" },
+    { name: "CompliGenie", category: "Compliance", logo: "/compligenie-logo.webp" },
+    { name: "LeadSense", category: "Growth & leads", logo: "/leadsense-logo.webp" },
     { name: "AIWeave", category: "AI document intelligence", logo: "/aiweave-logo-lite.png" },
-    { name: "Meetrix", category: "Meetings & voice", logo: "/meetrix/meetrix-logo.png" },
+    { name: "Meetrix", category: "Meetings & voice", logo: "/meetrix/meetrix-logo.webp" },
   ];
 
   return (
@@ -235,7 +235,7 @@ export default function Login() {
       )}
       <div className="mx-auto flex min-h-screen w-full max-w-[1800px] flex-col">
         <header className="flex h-[82px] shrink-0 items-center justify-between border-b border-slate-200/80 bg-white px-6 sm:px-10 xl:px-14">
-          <Link to="/" className="inline-flex items-center"><img src="/onenexa-logo.png" alt="ONENEXA" className="h-12 w-auto max-w-[230px] object-contain" /></Link>
+          <Link to="/" className="inline-flex items-center"><img src="/onenexa-logo.webp" alt="ONENEXA" width="960" height="346" className="h-12 w-auto max-w-[230px] object-contain" /></Link>
           <nav className="flex items-center gap-5">
             <Link to="/" className="hidden items-center gap-2 whitespace-nowrap text-sm font-semibold text-slate-500 hover:text-[#102f62] tablet:inline-flex"><Globe2 size={15} /> Explore ONENEXA</Link>
             <button type="button" onClick={() => setDemoOpen(true)} className="whitespace-nowrap border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#102f62] transition hover:border-slate-300 hover:bg-slate-50">Request a demo</button>

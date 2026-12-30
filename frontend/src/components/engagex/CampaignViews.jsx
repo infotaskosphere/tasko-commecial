@@ -12,24 +12,26 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { EmptyState, LoadingState } from '@/components/ui/PageKit';
 import { engagexApi, engagexError } from '@/lib/engagexApi';
 import { DeliveryBar, StatusBadge, fmtAgo, fmtDateTime, fmtNumber, isActive, usePolling } from './shared';
+import useDebouncedValue from '@/hooks/useDebouncedValue';
 
 export function CampaignTable({ channel, refreshKey, onOpen, emptyAction, extraActions }) {
   const [state, setState] = useState({ loading: true, items: [], total: 0, error: null });
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('all');
   const [q, setQ] = useState('');
+  const settledQ = useDebouncedValue(q);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setState((s) => ({ ...s, loading: true }));
     try {
-      const data = await engagexApi.campaigns(channel, { page, page_size: 15, status, q });
+      const data = await engagexApi.campaigns(channel, { page, page_size: 15, status, q: settledQ });
       setState({ loading: false, items: data.items || [], total: data.total || 0, error: null });
     } catch (error) {
       // Keep showing the last list; never claim "No campaigns" when the server was unreachable.
       setState((s) => ({ ...s, loading: false, error: engagexError(error) }));
       if (!silent) toast.error(engagexError(error));
     }
-  }, [channel, page, status, q]);
+  }, [channel, page, status, settledQ]);
 
   useEffect(() => { load(); }, [load, refreshKey]);
   usePolling(() => load(true), 15000, state.items.some((c) => isActive(c.status)));
@@ -121,6 +123,7 @@ export function CampaignSheet({ channel, campaignId, open, onOpenChange, onChang
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
+  const settledQ = useDebouncedValue(q);
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState('');
   const [editing, setEditing] = useState(false);
@@ -128,12 +131,12 @@ export function CampaignSheet({ channel, campaignId, open, onOpenChange, onChang
   const load = useCallback(async (silent = false) => {
     if (!campaignId) return;
     try {
-      const res = await engagexApi.campaign(channel, campaignId, { status: filter, q, page, page_size: 50 });
+      const res = await engagexApi.campaign(channel, campaignId, { status: filter, q: settledQ, page, page_size: 50 });
       setData(res);
     } catch (error) {
       if (!silent) toast.error(engagexError(error));
     }
-  }, [channel, campaignId, filter, q, page]);
+  }, [channel, campaignId, filter, settledQ, page]);
 
   useEffect(() => { if (open) { setData(null); setFilter('all'); setQ(''); setPage(1); } }, [open, campaignId]);
   useEffect(() => { if (open) load(); }, [open, load]);

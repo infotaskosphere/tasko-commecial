@@ -5,6 +5,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, ClipboardCheck, Loader2, MapPin, ShieldCheck, UserRound } from "lucide-react";
 import api from "@/lib/api";
 import { getPublicWebsiteConfig } from "@/lib/websiteApi";
+import { lighter } from "@/lib/lightImage";
 
 const CONSTITUTIONS = ["Proprietorship", "Partnership firm", "LLP", "Private Limited Company", "Public Limited Company", "One Person Company", "Trust / Society / Section 8", "HUF", "Other"];
 const BUSINESS_TYPES = ["CA / CS / CMA firm", "Consultancy / professional services", "Trading", "Manufacturing", "IT / software", "Services", "Other"];
@@ -158,7 +159,7 @@ export default function OnboardingApply() {
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-blue-50/60">
       <header className="border-b border-slate-200/70 bg-white/80 backdrop-blur">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-5 py-4">
-          <img src={brand.logo} alt={brand.name} className="h-10 w-auto max-w-[180px] object-contain" />
+          <img src={lighter(brand.logo)} alt={brand.name} className="h-10 w-auto max-w-[180px] object-contain" />
           <Link to="/login" className="text-xs font-semibold text-slate-500 hover:text-slate-800">Already a customer? Sign in</Link>
         </div>
       </header>

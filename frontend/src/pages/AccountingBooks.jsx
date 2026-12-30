@@ -13,6 +13,7 @@ import { AccountSelect, Labeled, field, labelCls } from './books/ui.jsx';
 import InventoryTab from './books/InventoryTab.jsx';
 import StandardsTab from './books/StandardsTab.jsx';
 import NotesTab from './books/NotesTab.jsx';
+import useDebouncedValue from '@/hooks/useDebouncedValue';
 import {
   ENTERABLE, FRAMEWORK_INFO, VOUCHER_LABELS, errText, fyOptions, isCashBank, journalTotals,
   particularAccounts, particularsTotal, sortChecklist, todayIso,
@@ -163,6 +164,7 @@ function VoucherForm({ companyId, accounts, isDark, onSaved }) {
 function VoucherList({ companyId, isDark, refreshKey, onChanged }) {
   const [type, setType] = useState('');
   const [search, setSearch] = useState('');
+  const settledSearch = useDebouncedValue(search);
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -171,14 +173,14 @@ function VoucherList({ companyId, isDark, refreshKey, onChanged }) {
     if (!companyId) return;
     setLoading(true);
     try {
-      const { data: d } = await api.get('/accounting-books/vouchers', { params: { company_id: companyId, voucher_type: type || undefined, search: search || undefined, page, page_size: 25 } });
+      const { data: d } = await api.get('/accounting-books/vouchers', { params: { company_id: companyId, voucher_type: type || undefined, search: settledSearch || undefined, page, page_size: 25 } });
       setData(d);
     } catch (e) {
       toast.error(errText(e, 'Could not load vouchers.'));
     } finally {
       setLoading(false);
     }
-  }, [companyId, type, search, page]);
+  }, [companyId, type, settledSearch, page]);
   useEffect(() => { load(); }, [load, refreshKey]);
   useEffect(() => { setPage(1); }, [type, search, companyId]);
 

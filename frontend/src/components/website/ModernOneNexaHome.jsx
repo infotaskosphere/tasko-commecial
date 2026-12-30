@@ -5,12 +5,12 @@ import { ArrowRight, BarChart3, Bell, CalendarDays, Check, CircleDollarSign, Cli
 
 const MODULES = [
   { name: "Taskosphere", logo: "/logo-transparent.png", description: "Plan, assign and track work effortlessly.", route: "/tasks", tone: "blue" },
-  { name: "Finix", logo: "/finix-logo.png", description: "Simple, smart finance and accounting.", route: "/finix-dashboard", tone: "green" },
-  { name: "CompliGenie", logo: "/compligenie-logo.png", description: "Never miss a compliance obligation.", route: "/compliance-dashboard", tone: "orange" },
-  { name: "LeadSense", logo: "/leadsense-logo.png", description: "Manage leads and convert opportunities.", route: "/client-proposals-dashboard", tone: "purple" },
-  { name: "People Matrix", logo: "/people-matrix-logo.png", description: "HRMS, attendance, payroll and people.", route: "/people-matrix", tone: "pink" },
+  { name: "Finix", logo: "/finix-logo.webp", description: "Simple, smart finance and accounting.", route: "/finix-dashboard", tone: "green" },
+  { name: "CompliGenie", logo: "/compligenie-logo.webp", description: "Never miss a compliance obligation.", route: "/compliance-dashboard", tone: "orange" },
+  { name: "LeadSense", logo: "/leadsense-logo.webp", description: "Manage leads and convert opportunities.", route: "/client-proposals-dashboard", tone: "purple" },
+  { name: "People Matrix", logo: "/people-matrix-logo.webp", description: "HRMS, attendance, payroll and people.", route: "/people-matrix", tone: "pink" },
   { name: "AIWeave", logo: "/aiweave-logo-lite.png", description: "AI document intelligence for your records.", route: "/aiweave", tone: "violet" },
-  { name: "Meetrix", logo: "/meetrix/meetrix-logo.png", description: "Voice notes, meeting minutes, tasks and leads.", route: "/meetrix", tone: "blue" },
+  { name: "Meetrix", logo: "/meetrix/meetrix-logo.webp", description: "Voice notes, meeting minutes, tasks and leads.", route: "/meetrix", tone: "blue" },
 ];
 
 const BENEFITS = [
@@ -44,7 +44,7 @@ export default function ModernOneNexaHome() {
       <header className="sticky top-0 z-50 border-b border-slate-200/80 bg-white/95 backdrop-blur-xl">
         <div className="mx-auto flex min-h-[76px] w-full max-w-7xl items-center gap-5 px-5 sm:px-8">
           <Link to="/" className="flex min-w-0 flex-1 items-center">
-            <img src="/onenexa-logo.png" alt="OneNexa" className="h-11 w-auto max-w-[190px] object-contain" />
+            <img src="/onenexa-logo.webp" alt="OneNexa" width="960" height="346" className="h-11 w-auto max-w-[190px] object-contain" />
           </Link>
           <nav className="hidden items-center gap-7 md:flex">
             <a href="#modules" className="text-sm font-semibold text-slate-600 hover:text-slate-950">Modules</a>
@@ -77,7 +77,7 @@ export default function ModernOneNexaHome() {
               <div className="absolute inset-3 rounded-[2rem] bg-blue-200/40 blur-3xl" />
               <div className="relative overflow-hidden rounded-[1.75rem] border border-white/90 bg-white shadow-[0_30px_80px_rgba(15,23,42,.16)]">
                 <div className="flex h-12 items-center gap-2 border-b border-slate-100 bg-white px-4">
-                  <img src="/onenexa-logo.png" alt="OneNexa" className="h-7 w-auto max-w-[125px] object-contain" />
+                  <img src="/onenexa-logo.webp" alt="OneNexa" width="960" height="346" className="h-7 w-auto max-w-[125px] object-contain" />
                   <div className="ml-3 hidden h-8 max-w-[245px] flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 sm:flex">
                     <Search size={13} className="text-slate-400" />
                     <span className="text-[9px] text-slate-400">Search anything...</span>

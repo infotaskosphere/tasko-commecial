@@ -840,20 +840,27 @@ async def yearly_summary(
     accounts = await db.chart_of_accounts.find({"company_id": company_id}, {"_id": 0}).to_list(2000)
     acct_map = {a["id"]: a for a in accounts}
 
-    results = []
-    for fy_str, fd, td in periods:
-        lines = await db.journal_lines.find(
-            {"company_id": company_id, "entry_date": {"$gte": fd, "$lte": td}}, {"_id": 0}
-        ).to_list(200000)
-        income = expense = 0.0
-        for l in lines:
+    # All the years are read in one go, and only the four fields that are added up.
+    totals = {fy_str: [0.0, 0.0] for fy_str, _, _ in periods}   # [income, expense]
+    if periods:
+        async for l in db.journal_lines.find(
+            {"company_id": company_id, "entry_date": {"$gte": periods[-1][1], "$lte": periods[0][2]}},
+            {"_id": 0, "account_id": 1, "entry_date": 1, "debit": 1, "credit": 1},
+        ):
             a = acct_map.get(l["account_id"])
-            if not a:
+            if not a or a["type"] not in ("income", "expense"):
+                continue
+            fy_str = next((fy for fy, fd, td in periods if fd <= l["entry_date"] <= td), None)
+            if fy_str is None:
                 continue
             if a["type"] == "income":
-                income += l.get("credit", 0) - l.get("debit", 0)
-            elif a["type"] == "expense":
-                expense += l.get("debit", 0) - l.get("credit", 0)
+                totals[fy_str][0] += l.get("credit", 0) - l.get("debit", 0)
+            else:
+                totals[fy_str][1] += l.get("debit", 0) - l.get("credit", 0)
+
+    results = []
+    for fy_str, fd, td in periods:
+        income, expense = totals[fy_str]
         results.append({
             "fy": fy_str,
             "total_income": _round2(income),

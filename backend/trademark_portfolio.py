@@ -1220,8 +1220,15 @@ async def delete_item(tm_id: str, user: User = Depends(get_current_user)):
 async def list_agents(user: User = Depends(get_current_user)):
     _need_view(user)
     rows = [_clean(a) async for a in db.tm_agents.find({}).sort("created_at", 1)]
+    codes = {a["agent_code"] for a in rows}
+    held_by = {code: 0 for code in codes}
+    if codes:  # one read for all the agents
+        async for t in db.trademark_sphere.find({"agent_codes": {"$in": list(codes)}}, {"_id": 0, "agent_codes": 1}):
+            held = t.get("agent_codes")
+            for code in codes.intersection(held if isinstance(held, list) else [held]):
+                held_by[code] += 1
     for a in rows:
-        a["applications"] = await db.trademark_sphere.count_documents({"agent_codes": a["agent_code"]})
+        a["applications"] = held_by[a["agent_code"]]
     return rows
 
 

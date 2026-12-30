@@ -12,6 +12,7 @@ import {
   X
 } from "lucide-react";
 import { THEME_PRESETS, PAGE_TEMPLATES, FULL_SITE_TEMPLATES } from "./studioTemplates";
+import { lighter } from "@/lib/lightImage";
 
 export default function OnboardingWizardModal({
   onComplete,
@@ -320,7 +321,7 @@ export default function OnboardingWizardModal({
                     }`}
                   >
                     <div className="flex h-14 items-center justify-center bg-slate-50 rounded-xl p-2 mb-2">
-                      <img src={item.url} alt="" className="max-h-10 object-contain" />
+                      <img src={lighter(item.url)} alt="" className="max-h-10 object-contain" />
                     </div>
                     <span className="text-xs font-bold text-slate-700">{item.title}</span>
                   </button>

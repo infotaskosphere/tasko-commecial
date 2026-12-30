@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from "
 import DownloadMenu from "@/components/website/DownloadMenu";
 import { ensureFonts, fontStack, fontsUsedBy, textStyleCss } from "./fonts";
 import { Link } from "react-router-dom";
+import { lighter } from "@/lib/lightImage";
 import {
   ArrowRight,
   Check,
@@ -264,7 +265,7 @@ export function SafeImg({ src, fallback, placeholder = null, ...rest }) {
   return (
     <img
       {...rest}
-      src={current}
+      src={lighter(current)}
       onError={() => setStage((s) => (s === 0 && fallback && fallback !== src ? 1 : 2))}
     />
   );

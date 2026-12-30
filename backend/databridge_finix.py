@@ -183,24 +183,44 @@ async def _remove_entries(entry_ids: List[str]) -> None:
 
 async def undo_check(batch: Dict[str, Any]) -> Optional[str]:
     """Why this batch cannot be undone (None = it can)."""
+    return (await undo_checks([batch]))[0]
+
+
+async def undo_checks(batches: list) -> list:
+    """undo_check for a page of batches, reading their entries and each company's book lock only once."""
     from backend.accounting_lock import active_lock_through, _coerce_date
-    ids = batch.get("entry_ids") or []
-    if not ids:
-        return "This batch has nothing posted in Finix."
-    entries = await db.journal_entries.find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids) + 5)
-    if len(entries) < len(ids):
-        return "Some of these entries were already removed in Finix."
-    if any(e.get("has_adjustment_history") for e in entries):
-        return "Some entries were corrected through an Adjustment Note, so they are part of the permanent audit trail."
-    if any(e.get("reversed") for e in entries):
-        return "Some entries were already reversed in Finix."
-    locked = await active_lock_through(batch.get("finix_company_id"))
-    if locked is not None:
-        for e in entries:
-            d = _coerce_date(e.get("entry_date"))
-            if d is not None and d <= locked:
-                return f"Books are locked through {locked.strftime('%d-%m-%Y')}, and this batch has entries on or before that date."
-    return None
+    wanted = list({i for b in batches for i in (b.get("entry_ids") or [])})
+    found: Dict[str, list] = {}
+    if wanted:
+        async for e in db.journal_entries.find(
+            {"id": {"$in": wanted}}, {"_id": 0, "id": 1, "has_adjustment_history": 1, "reversed": 1, "entry_date": 1}
+        ):
+            found.setdefault(e["id"], []).append(e)
+    locks: Dict[Any, Any] = {}
+
+    async def why(batch):
+        ids = batch.get("entry_ids") or []
+        if not ids:
+            return "This batch has nothing posted in Finix."
+        entries = [e for i in set(ids) for e in found.get(i, [])]
+        if len(entries) < len(ids):
+            return "Some of these entries were already removed in Finix."
+        if any(e.get("has_adjustment_history") for e in entries):
+            return "Some entries were corrected through an Adjustment Note, so they are part of the permanent audit trail."
+        if any(e.get("reversed") for e in entries):
+            return "Some entries were already reversed in Finix."
+        company = batch.get("finix_company_id")
+        if company not in locks:
+            locks[company] = await active_lock_through(company)
+        locked = locks[company]
+        if locked is not None:
+            for e in entries:
+                d = _coerce_date(e.get("entry_date"))
+                if d is not None and d <= locked:
+                    return f"Books are locked through {locked.strftime('%d-%m-%Y')}, and this batch has entries on or before that date."
+        return None
+
+    return [await why(b) for b in batches]
 
 
 async def undo_batch(batch: Dict[str, Any], user: Any) -> int:

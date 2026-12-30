@@ -25,7 +25,7 @@ export default function DocMaticPage() {
       <div className="mb-6 space-y-4">
         <PageHeader
           eyebrow="Compliance"
-          title={<img src="/docmatic-logo.png" alt="DocMatic" className="inline-block h-11 sm:h-14 w-auto align-middle" />}
+          title={<img src="/docmatic-logo.png" alt="DocMatic" width="557" height="144" className="inline-block h-11 sm:h-14 w-auto align-middle" />}
           subtitle="PDF and Office tools, with your files kept on the super admin’s computer"
         />
         {!tool && <PageStatCards stats={[

@@ -1015,11 +1015,13 @@ async def list_batches(client_id: str = Query(...), page: int = Query(1, ge=1), 
     require_use(current_user)
     await get_client(current_user, client_id)
     rows = await db.databridge_batches.find({"client_id": client_id}, {"_id": 0, "entry_ids": 0, "source_ids": 0}).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    for r in rows:
-        if r["target"] == "finix" and r["status"] == "active":
-            from backend.databridge_finix import undo_check
-            full = await db.databridge_batches.find_one({"id": r["id"]}, {"_id": 0})
-            r["undo_blocked"] = await undo_check(full)
+    posted = [r for r in rows if r["target"] == "finix" and r["status"] == "active"]
+    if posted:
+        from backend.databridge_finix import undo_checks
+        full = {b["id"]: b async for b in db.databridge_batches.find(
+            {"id": {"$in": [r["id"] for r in posted]}}, {"_id": 0, "id": 1, "entry_ids": 1, "finix_company_id": 1})}
+        for r, why in zip(posted, await undo_checks([full[r["id"]] for r in posted])):
+            r["undo_blocked"] = why
     return {"batches": rows, "total": await db.databridge_batches.count_documents({"client_id": client_id})}
 
 

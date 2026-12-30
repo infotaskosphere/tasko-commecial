@@ -64,7 +64,7 @@ export default function MeetrixConsent() {
     return (
       <div className="fixed inset-0 z-[100] bg-slate-900/55 flex items-center justify-center p-4">
         <div className="bg-white w-full max-w-[560px] border-2" style={{ borderColor: NAVY }}>
-          <div className="flex items-center gap-3 px-5 py-3 text-white" style={{ background: NAVY }}><img src="/meetrix/meetrix-logo-light.png" alt="Meetrix" className="h-8" /><b>Welcome to Meetrix — your permissions</b></div>
+          <div className="flex items-center gap-3 px-5 py-3 text-white" style={{ background: NAVY }}><img src="/meetrix/meetrix-logo-light.webp" alt="Meetrix" width="960" height="320" className="h-8 w-auto" /><b>Welcome to Meetrix — your permissions</b></div>
           <div className="p-5">
             <p className="text-sm text-slate-600 mb-3">Your company has Meetrix. Choose what it may do. You can change this any time in Meetrix Settings.</p>
             <Opt checked={form.mic} onChange={(v) => setForm({ ...form, mic: v })} title="Microphone" hint="Only while you press Start or use the dictation key." />

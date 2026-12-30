@@ -30,6 +30,7 @@ bank side always correct; the unclassified side sits visibly in the
 Suspense Review workflow until it's reclassified to its real head.
 """
 
+import asyncio
 import re
 from functools import lru_cache
 import math
@@ -299,24 +300,34 @@ async def list_bank_accounts(company_id: Optional[str] = Query(None), current_us
         raise HTTPException(403, "Access denied. Request access from your admin in Permission Governance.")
     q = {"company_id": company_id} if company_id else {}
     accounts = await db.bank_accounts.find(q, {"_id": 0, "account_number_full": 0}).sort("created_at", -1).to_list(500)
-    for a in accounts:
-        txns = await db.bank_transactions.find({"bank_account_id": a["id"]}, {"_id": 0, "debit": 1, "credit": 1, "date": 1, "balance_after": 1}).to_list(100000)
-        
-        # Determine the latest transaction containing a valid balance_after
-        # Last row of the latest date, in the statement's own row order (stmt_seq). Sorting by
-        # created_at/id picked a random row of that day, since a whole upload shares created_at.
-        latest_txn = await db.bank_transactions.find_one(
-            {"bank_account_id": a["id"], "balance_after": {"$ne": None}},
-            sort=[("date", -1), ("stmt_seq", -1), ("created_at", -1)]
+    ids = [a["id"] for a in accounts]
+    # The listed accounts' lines are read once, not once per account.
+    credits, debits = {i: [] for i in ids}, {i: [] for i in ids}
+    async for t in db.bank_transactions.find({"bank_account_id": {"$in": ids}},
+                                             {"_id": 0, "bank_account_id": 1, "debit": 1, "credit": 1}):
+        credits[t["bank_account_id"]].append(float(t.get("credit") or 0))
+        debits[t["bank_account_id"]].append(float(t.get("debit") or 0))
+
+    # Last row of the latest date, in the statement's own row order (stmt_seq). Sorting by
+    # created_at/id picked a random row of that day, since a whole upload shares created_at.
+    # One row per account, asked for together.
+    latest = await asyncio.gather(*[
+        db.bank_transactions.find_one(
+            {"bank_account_id": i, "balance_after": {"$ne": None}},
+            {"_id": 0, "balance_after": 1},
+            sort=[("date", -1), ("stmt_seq", -1), ("created_at", -1)],
         )
-        
+        for i in ids
+    ])
+
+    for a, latest_txn in zip(accounts, latest):
         if latest_txn and latest_txn.get("balance_after") is not None:
             balance = latest_txn["balance_after"]
         else:
-            balance = a["opening_balance"] + sum(float(t.get("credit") or 0) for t in txns) - sum(float(t.get("debit") or 0) for t in txns)
-            
+            balance = a["opening_balance"] + sum(credits[a["id"]]) - sum(debits[a["id"]])
+
         a["current_balance"] = round(balance, 2)
-        a["transaction_count"] = len(txns)
+        a["transaction_count"] = len(credits[a["id"]])
     return accounts
 
 

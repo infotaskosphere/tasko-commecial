@@ -128,7 +128,7 @@ export default function ForgotPassword() {
       >
         {/* Logo */}
         <div className="text-center mb-6">
-          <img src="/logo.png" alt="TaskoSphere" className="h-16 mx-auto mb-2" />
+          <img src="/logo.png" alt="TaskoSphere" width="859" height="260" className="h-16 w-auto mx-auto mb-2" />
         </div>
 
         <AnimatePresence mode="wait">

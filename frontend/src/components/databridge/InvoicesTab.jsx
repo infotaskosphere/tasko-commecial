@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { dbApi, errText, fmtDate, inBatches, inr, inrRs } from './api';
 import { useDb } from './DbContext';
 import { Btn, Card, Chip, Empty, Note, SquareSwitch, Seg, Stat, Th, Tick, cx, inputBase } from './ui';
+import useDebouncedValue from '@/hooks/useDebouncedValue';
 
 const SHEET = /\.(xlsx|xls|xlsm|csv)$/i;
 const ISSUE = {
@@ -38,6 +39,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
   const [useAi, setUseAi] = useState(false);
   const [filter, setFilter] = useState('');
   const [q, setQ] = useState('');
+  const settledQ = useDebouncedValue(q);
   const [page, setPage] = useState(1);
   const [data, setData] = useState({ documents: [], total: 0, counts: { total: 0, needs_review: 0, ready: 0, exported: 0, attention: 0 } });
   const [loading, setLoading] = useState(false);
@@ -54,12 +56,12 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
     if (!clientId) return;
     setLoading(true);
     try {
-      const r = await dbApi.documents({ client_id: clientId, fy, kind, status: filter, q, page, page_size: PAGE });
+      const r = await dbApi.documents({ client_id: clientId, fy, kind, status: filter, q: settledQ, page, page_size: PAGE });
       setData(r);
       if (!keepPicks) setPicked(new Set());
       else setPicked((p) => new Set([...p].filter((id) => r.documents.some((d) => d.id === id))));
     } catch (e) { toast.error(errText(e, 'Could not load the invoices.')); } finally { setLoading(false); }
-  }, [clientId, fy, kind, filter, q, page]);
+  }, [clientId, fy, kind, filter, settledQ, page]);
 
   useEffect(() => { load(false); }, [load, refreshKey]);
   useEffect(() => { setPage(1); }, [clientId, fy, kind, filter, q]);

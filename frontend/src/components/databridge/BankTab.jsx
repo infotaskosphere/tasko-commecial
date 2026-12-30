@@ -6,6 +6,7 @@ import { dbApi, errText, fmtDate, inr, inrRs } from './api';
 import { useDb } from './DbContext';
 import LedgerSelect from './LedgerSelect';
 import { Btn, Card, Chip, Empty, Field, Note, Seg, SquareSwitch, Stat, Th, Tick, cx, inputBase, inputCls, monoCls } from './ui';
+import useDebouncedValue from '@/hooks/useDebouncedValue';
 
 const MODE = /\b(NEFT|RTGS|IMPS|UPI|ECS|NACH|CHQ|CHEQUE|ATM|POS|CASH|INT|CHG|FT)\b/i;
 const modeOf = (t) => { const m = MODE.exec(t || ''); return m ? m[1].toUpperCase().replace('CHEQUE', 'CHQ') : ''; };
@@ -34,6 +35,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
   const [view, setView] = useState('party');         // party | lines
   const [status, setStatus] = useState('needs');     // '' | needs | guessed | matched
   const [q, setQ] = useState('');
+  const settledQ = useDebouncedValue(q);
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState({ items: [], total: 0 });
   const [needParties, setNeedParties] = useState(0);
@@ -68,14 +70,14 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
     if (!sid) { setRows({ items: [], total: 0 }); return; }
     try {
       if (view === 'party') {
-        const r = await dbApi.bankParties({ statement_id: sid, status, q, page, page_size: PAGE });
+        const r = await dbApi.bankParties({ statement_id: sid, status, q: settledQ, page, page_size: PAGE });
         setRows({ items: r.parties, total: r.total, lines: r.lines });
       } else {
-        const r = await dbApi.bankLines({ statement_id: sid, status, q, page, page_size: PAGE });
+        const r = await dbApi.bankLines({ statement_id: sid, status, q: settledQ, page, page_size: PAGE });
         setRows({ items: r.lines, total: r.total, lines: r.total });
       }
     } catch (e) { toast.error(errText(e, 'Could not load the lines.')); }
-  }, [sid, view, status, q, page]);
+  }, [sid, view, status, settledQ, page]);
 
   const loadNeeds = useCallback(async () => {
     if (!sid) { setNeedParties(0); return; }
@@ -313,7 +315,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
                 {rows.total > 0 && (
                   <Btn small kind="white" disabled={!bulkLedger?.name || busy}
                     title="Give every line in the current view this ledger"
-                    onClick={() => { if (window.confirm(`Give all ${view === 'party' ? rows.lines : rows.total} lines in this view the ledger ${bulkLedger.name}?`)) assign({ ledger: bulkLedger.name, group: bulkLedger.group, all_matching: true, status, q, remember: true }); }}>Apply to all {view === 'party' ? rows.lines : rows.total} shown</Btn>
+                    onClick={() => { if (window.confirm(`Give all ${view === 'party' ? rows.lines : rows.total} lines in this view the ledger ${bulkLedger.name}?`)) assign({ ledger: bulkLedger.name, group: bulkLedger.group, all_matching: true, status, q: settledQ, remember: true }); }}>Apply to all {view === 'party' ? rows.lines : rows.total} shown</Btn>
                 )}
                 {pages > 1 && <span className="text-xs text-white/80">Page {page} of {pages}</span>}
                 {pages > 1 && <Btn small kind="white" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Btn>}
