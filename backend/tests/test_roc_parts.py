@@ -70,6 +70,6 @@ def test_a_new_user_of_a_saved_role_gets_the_parts(monkeypatch):
         async def find_one(self, *a, **k):
             return {"key": "staff", "permissions": dict(USER)}
 
-    monkeypatch.setattr(roles_admin, "db", {roles_admin.ROLE_DEFS: Roles()})
+    monkeypatch.setattr(roles_admin.role_settings, "get", Roles().find_one)
     got = asyncio.run(roles_admin.role_default_permissions("staff", {"can_access_compliance": False}))
     assert all(got[f] for f in roc_parts.FLAGS)

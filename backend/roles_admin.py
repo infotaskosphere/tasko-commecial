@@ -9,7 +9,7 @@ title/details rows):
    - The three built-in roles (admin / manager / staff) come from
      DEFAULT_ROLE_PERMISSIONS in backend/models.py. An admin can now EDIT
      their default permission template from the UI; the edit is stored as an
-     override document in the `role_definitions` collection so the code
+     override document of the firm (backend/role_settings.py) so the code
      defaults stay intact and untouched files keep working.
    - Custom roles (e.g. "Senior Manager", "Audit Reviewer") can be created.
      Every custom role declares a `base_role` (admin/manager/staff) which is
@@ -41,6 +41,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dependencies import db, get_current_user, create_audit_log
+from backend import role_settings
 from backend.models import User, DEFAULT_ROLE_PERMISSIONS
 from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY, follow_parents
 
@@ -63,7 +64,6 @@ BUILTIN_ROLES: Dict[str, Dict[str, str]] = {
     },
 }
 
-ROLE_DEFS = "role_definitions"
 
 # The permission flags an admin may govern from this page: every module
 # master flag and every page flag declared in MODULE_HIERARCHY.
@@ -106,8 +106,7 @@ def _base_template(base_role: str) -> Dict[str, bool]:
 
 
 async def _role_docs() -> Dict[str, dict]:
-    docs = await db[ROLE_DEFS].find({}, {"_id": 0}).to_list(500)
-    return {d["key"]: d for d in docs}
+    return await role_settings.all_docs()
 
 
 # "<module>.<page_flag>" -> the actions that page declares in the catalogue.
@@ -329,7 +328,7 @@ async def role_default_permissions(role_key: str, fallback: Dict[str, Any]) -> D
     """Starting permissions for a new user of this role: the code defaults, overlaid with whatever
     an admin saved for the role on Admin > Roles (flags and per-page actions)."""
     try:
-        doc = await db[ROLE_DEFS].find_one({"key": role_key}, {"_id": 0})
+        doc = await role_settings.get(role_key)
     except Exception:
         return dict(fallback or {})
     merged = dict(fallback or {})
@@ -417,7 +416,7 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
     key = _slug(payload.key or payload.label)
     if key in BUILTIN_ROLES:
         raise HTTPException(status_code=400, detail="That role name is reserved.")
-    if await db[ROLE_DEFS].find_one({"key": key}):
+    if await role_settings.get(key):
         raise HTTPException(status_code=400, detail="A role with that name already exists.")
 
     if payload.clone_from:
@@ -446,7 +445,7 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
         "created_at": _now(),
         "updated_at": _now(),
     }
-    await db[ROLE_DEFS].insert_one(dict(doc))
+    await role_settings.add(doc)
     await create_audit_log(current_user, "CREATE", "roles", record_id=key, new_data=doc)
     doc.pop("_id", None)
     return _compose(key, doc, False, payload.base_role)
@@ -455,7 +454,7 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
 @router.put("/roles/{key}")
 async def update_role(key: str, payload: RoleUpdate, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
-    existing = await db[ROLE_DEFS].find_one({"key": key}, {"_id": 0})
+    existing = await role_settings.get(key)
     is_builtin = key in BUILTIN_ROLES
     if not existing and not is_builtin:
         raise HTTPException(status_code=404, detail="Role not found.")
@@ -482,9 +481,9 @@ async def update_role(key: str, payload: RoleUpdate, current_user: User = Depend
     if payload.data_scope is not None:
         updates["data_scope"] = clean_data_scope(payload.data_scope)
 
-    await db[ROLE_DEFS].update_one({"key": key}, {"$set": updates}, upsert=True)
+    await role_settings.change(key, updates)
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, old_data=existing, new_data=updates)
-    doc = await db[ROLE_DEFS].find_one({"key": key}, {"_id": 0})
+    doc = await role_settings.get(key)
     role = _compose(key, doc, is_builtin, base_role)
     role["user_count"] = (await _user_counts()).get(key, 0)
     return role
@@ -501,10 +500,10 @@ async def delete_role(key: str, current_user: User = Depends(get_current_user)):
             status_code=400,
             detail=f"{in_use} user(s) still use this role. Move them to another role first.",
         )
-    existing = await db[ROLE_DEFS].find_one({"key": key}, {"_id": 0})
+    existing = await role_settings.get(key)
     if not existing:
         raise HTTPException(status_code=404, detail="Role not found.")
-    await db[ROLE_DEFS].delete_one({"key": key})
+    await role_settings.remove(key)
     await create_audit_log(current_user, "DELETE", "roles", record_id=key, old_data=existing)
     return {"message": "Role deleted"}
 
@@ -515,7 +514,7 @@ async def reset_role(key: str, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
     if key not in BUILTIN_ROLES:
         raise HTTPException(status_code=400, detail="Only built-in roles can be reset.")
-    await db[ROLE_DEFS].delete_one({"key": key})
+    await role_settings.remove(key)
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"reset": True})
     role = _compose(key, None, True, key)
     role["user_count"] = (await _user_counts()).get(key, 0)
