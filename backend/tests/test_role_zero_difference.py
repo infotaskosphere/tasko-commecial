@@ -43,7 +43,7 @@ def firm(monkeypatch):
                   "permissions": {f: True for f in PAGES["finix"]} | {"can_access_finix": True, "can_access_meetrix": True,
                                                                      **{f: True for f in PAGES["meetrix"]}},
                   "data_scope": {"view": "team", "delete": "none"}}
-        return [ra._compose(k, None, True, k) for k in ra.BUILTIN_ROLES] + [ra._compose("senior", senior, False, "staff")]
+        return {"senior": {**senior, "label": "Senior"}}
 
     async def everyone(_u):
         return {}
@@ -58,7 +58,8 @@ def firm(monkeypatch):
         return _licence()
 
     monkeypatch.setattr(ra, "db", SimpleNamespace(users=Users()))
-    for name, fn in (("_all_roles", roles), ("_tenant_users_query", everyone), ("create_audit_log", nothing), ("_licence_owner_email", owner)):
+    monkeypatch.setattr(ra.role_settings, "all_docs", roles)
+    for name, fn in (("_tenant_users_query", everyone), ("create_audit_log", nothing), ("_licence_owner_email", owner)):
         monkeypatch.setattr(ra, name, fn)
     monkeypatch.setattr(pg, "_resolve_actor_license", licence)
     actor = SimpleNamespace(id="owner", role="admin", company_id="co", license_id="L1", commercial_customer_id="C1",

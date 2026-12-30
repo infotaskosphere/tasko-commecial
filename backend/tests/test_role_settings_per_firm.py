@@ -83,7 +83,7 @@ def test_same_role_name_in_two_firms_and_delete_stays_deleted(shared):
         with pytest.raises(ra.HTTPException):
             await _as("B", lambda: ra.delete_role("senior", _admin("B")))
         rs._ready_firms.clear()                                        # server restarted
-        assert set(await _roles("A")) == {"admin", "manager", "staff"} and "article" in await _roles("B")
+        assert set(await _roles("A")) == {"super_admin", "admin", "manager", "staff"} and "article" in await _roles("B")
         await _as("A", lambda: ra.reset_role("staff", _admin("A")))
         rs._ready_firms.clear()
         assert (await _roles("A"))["staff"]["is_customized"] is False and (await _roles("B"))["staff"]["is_customized"] is True
@@ -105,4 +105,26 @@ def test_without_a_firm_nothing_is_shared_or_saved(shared, monkeypatch):
         assert await rs.all_docs() == {} and await rs.get("staff") is None
         with pytest.raises(rs.HTTPException):
             await rs.change("staff", {"label": "X"})
+    asyncio.run(run())
+
+
+def test_super_admin_is_a_standard_role_that_nobody_can_change_or_give(shared):
+    async def run():
+        await _seed(shared)
+        listed = await _as("B", lambda: ra.list_roles(_admin("B")))
+        assert [r["key"] for r in listed] == ["super_admin", "admin", "manager", "staff"]
+        assert all(r["is_builtin"] for r in listed) and listed[0]["label"] == "Super Admin"
+        grants = await _as("B", lambda: ra._role_grants(SimpleNamespace(role="admin")))
+        assert [g["key"] for g in grants] == ["super_admin", "admin", "manager", "staff"]
+        me = _admin("B")
+        for call in (lambda: ra.update_role("super_admin", ra.RoleUpdate(label="X"), me), lambda: ra.delete_role("super_admin", me),
+                     lambda: ra.reset_role("super_admin", me), lambda: ra.create_role(ra.RoleIn(label="Super Admin"), me),
+                     lambda: ra.create_role(ra.RoleIn(label="Boss", clone_from="super_admin"), me),
+                     lambda: ra.assign_role("adm-B", ra.AssignRoleIn(role_key="super_admin"), me)):
+            with pytest.raises(ra.HTTPException) as refused:
+                await _as("B", call)
+            assert refused.value.status_code == 400
+        # a stored role_key alone never makes somebody the super admin
+        roles = {r["key"]: r for r in listed}
+        assert ra._role_key_of({"role": "admin", "role_key": "super_admin", "email": "x@x.in"}, roles, "owner@x.in") == "admin"
     asyncio.run(run())

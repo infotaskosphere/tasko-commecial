@@ -23,7 +23,7 @@ function RoleCard({ role, people, pages, total, selected, busy, editing, roleEdi
   const differ = people.filter((p) => p.hasRole && p.diffCount).length;
   const locked = role.key === SUPER || role.key === 'admin';
   return (
-    <div className={`border bg-white p-4 dark:bg-slate-900 ${selected ? 'border-blue-600 ring-2 ring-blue-600/25' : role.key === SUPER ? 'border-2 border-slate-800 dark:border-slate-300' : 'border-slate-200 dark:border-slate-700'}`}
+    <div className={`border bg-white p-4 dark:bg-slate-900 ${selected ? 'border-blue-600 ring-2 ring-blue-600/25' : 'border-slate-200 dark:border-slate-700'}`}
       data-testid={`role-card-${role.key}`}>
       {editing ? (
         <div className="space-y-3">
@@ -41,15 +41,15 @@ function RoleCard({ role, people, pages, total, selected, busy, editing, roleEdi
               <div className="flex flex-wrap items-center gap-2 break-words font-bold text-slate-800 dark:text-slate-100">
                 {locked ? <Lock className="h-4 w-4" /> : <Fingerprint className="h-4 w-4 text-[#1F6FB2]" />}
                 <span className="break-words">{role.label}</span>
-                <span className={`px-2 py-0.5 text-[10px] font-semibold ${role.key === SUPER ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900' : role.is_builtin ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'}`}>
-                  {role.key === SUPER ? 'Built-in · Locked' : role.is_builtin ? 'Built-in' : `Custom · like ${role.base_role}`}
+                <span className={`px-2 py-0.5 text-[10px] font-semibold ${role.is_builtin ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'}`}>
+                  {role.is_builtin ? (locked ? 'Standard · Locked' : 'Standard') : `Custom · like ${role.base_role}`}
                 </span>
               </div>
               <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">{role.description || 'No description'}</p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {!locked && <Button size="icon" variant="ghost" title="Edit role name" onClick={onEdit}><Pencil className="h-4 w-4" /></Button>}
-              {!role.is_builtin && role.key !== SUPER && <Button size="icon" variant="ghost" title="Delete role" onClick={onDelete}><Trash2 className="h-4 w-4 text-red-500" /></Button>}
+              {!role.is_builtin && <Button size="icon" variant="ghost" title="Delete role" onClick={onDelete}><Trash2 className="h-4 w-4 text-red-500" /></Button>}
             </div>
           </div>
           <>
@@ -91,8 +91,7 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
   const [newRole, setNewRole] = useState({ label: '', description: '', base_role: 'staff', clone_from: 'staff' });
   const detailRef = useRef(null);
 
-  const superRole = useMemo(() => ({ key: SUPER, label: 'Super Admin', is_builtin: true, base_role: 'admin', description: 'Licence owner. Full access to everything the licence includes. Cannot be edited, deleted or demoted by other admins.', permissions: {} }), []);
-  const selected = useMemo(() => (selectedKey === SUPER ? superRole : roles.find((r) => r.key === selectedKey) || null), [roles, selectedKey, superRole]);
+  const selected = useMemo(() => roles.find((r) => r.key === selectedKey) || null, [roles, selectedKey]);
   const peopleOf = (key) => rows.filter((p) => p.roleKey === key);
   const readOnly = selectedKey === 'admin' || selectedKey === SUPER;
 
@@ -228,7 +227,6 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
     } finally { setBusy(false); }
   };
 
-  const allCards = [superRole, ...roles];
   // what a person with the role ends up with (inside the licence), the same set people are compared with
   const grantOf = (key) => grants.find((g) => g.key === key);
 
@@ -252,7 +250,7 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
             </select></label>
           <label className="text-sm"><span className="mb-1 block text-slate-500">Start from the permissions of</span>
             <select className="w-full border border-slate-200 bg-transparent px-3 py-2 text-sm dark:border-slate-700" value={newRole.clone_from} onChange={(e) => setNewRole({ ...newRole, clone_from: e.target.value })}>
-              {roles.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+              {roles.filter((r) => r.key !== SUPER).map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
             </select></label>
           <div className="flex gap-2 md:col-span-2">
             <Button onClick={createRole} disabled={busy}>{busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Check className="mr-1 h-4 w-4" />}Create</Button>
@@ -262,7 +260,7 @@ export default function RolesPanel({ roles, grants = [], surface, rows, reload, 
       )}
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {allCards.map((r) => {
+        {roles.map((r) => {
           const pc = pageCount(surface, (grantOf(r.key) || r).permissions);
           return (
             <RoleCard key={r.key} role={r} people={peopleOf(r.key)} pages={pc.on} total={pc.total}

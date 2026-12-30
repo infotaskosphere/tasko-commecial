@@ -84,6 +84,7 @@ export default function PermissionMatrix() {
   const rows = useMemo(() => buildPeopleRows(users, grants, surface, scopeLevel), [users, grants, surface]);
   const rowById = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
   const selectedUser = personId ? rowById.get(personId) || null : null;
+  // Super Admin is a standard role, but it belongs to the licence owner and is never given to anyone
   const roleChoices = useMemo(() => roles.filter((r) => r.key !== 'super_admin'), [roles]);
 
   // An administrator always has full access: show that, not old ticks saved on their record.
@@ -182,7 +183,7 @@ export default function PermissionMatrix() {
     const withRole = rows.filter((r) => r.hasRole);
     return {
       people: rows.length,
-      roles: roles.length + 1,
+      roles: roles.length,
       match: withRole.filter((r) => !r.diffCount).length,
       differ: withRole.filter((r) => r.diffCount).length,
     };
@@ -282,7 +283,7 @@ export default function PermissionMatrix() {
           </div>
           {tab === 'roles'
             ? <RolesPanel roles={roles} grants={grants} surface={surface} rows={rows} reload={loadAll} onOpenPerson={(id) => go({ tab: 'people', person: id })} />
-            : <PeopleTable rows={rows} roles={[{ key: 'super_admin', label: 'Super Admin' }, ...roleChoices]} onOpen={(id) => go({ tab: 'people', person: id })} />}
+            : <PeopleTable rows={rows} roles={roles} onOpen={(id) => go({ tab: 'people', person: id })} />}
         </>
       )}
     </PageShell>

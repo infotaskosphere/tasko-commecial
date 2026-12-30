@@ -6,7 +6,9 @@ What this adds on top of the old generic Roles CRUD stub
 title/details rows):
 
 1. Role definitions with real permissions
-   - The three built-in roles (admin / manager / staff) come from
+   - The four standard roles are Super Admin, Admin, Manager and Staff. Super Admin is the person
+     the licence was issued to: it is listed like the others but cannot be edited, given or removed.
+     The other three (admin / manager / staff) come from
      DEFAULT_ROLE_PERMISSIONS in backend/models.py. An admin can now EDIT
      their default permission template from the UI; the edit is stored as an
      override document of the firm (backend/role_settings.py) so the code
@@ -75,6 +77,20 @@ GOVERNABLE_FLAGS: List[str] = [
 ]
 
 
+SUPER_ADMIN = "super_admin"
+SUPER_ADMIN_META = {
+    "label": "Super Admin",
+    "description": "Licence owner: the person whose name and email the licence was issued to. Full access to everything the licence includes.",
+}
+STANDARD_ROLES = (SUPER_ADMIN, *BUILTIN_ROLES)
+_FULL_REACH = {"view": "office", "create": "office", "edit": "office", "delete": "office"}
+
+
+def _refuse_super_admin(key: str, action: str) -> None:
+    if key == SUPER_ADMIN:
+        raise HTTPException(status_code=400, detail=f"Super Admin is a standard role held by the licence owner and cannot be {action}.")
+
+
 def _require_admin(user: User):
     if getattr(user, "role", None) != "admin":
         raise HTTPException(status_code=403, detail="Only an admin can manage roles.")
@@ -135,10 +151,12 @@ def _clean_matrix(raw: Optional[Dict[str, Any]], perms: Dict[str, bool]) -> Dict
 
 
 async def _user_counts() -> Dict[str, int]:
+    from backend.super_admin import is_super_admin
+
     counts: Dict[str, int] = {}
-    users = await db.users.find({}, {"_id": 0, "role": 1, "role_key": 1}).to_list(5000)
+    users = await db.users.find({}, {"_id": 0, "role": 1, "role_key": 1, "identity_type": 1}).to_list(5000)
     for u in users:
-        key = u.get("role_key") or u.get("role") or "staff"
+        key = SUPER_ADMIN if is_super_admin(u) else u.get("role_key") or u.get("role") or "staff"
         counts[key] = counts.get(key, 0) + 1
     return counts
 
@@ -166,11 +184,14 @@ def _compose(key: str, doc: Optional[dict], builtin: bool, base_role: str) -> di
 async def _all_roles() -> List[dict]:
     docs = await _role_docs()
     counts = await _user_counts()
-    roles: List[dict] = []
+    roles: List[dict] = [{
+        "key": SUPER_ADMIN, **SUPER_ADMIN_META, "base_role": "admin", "is_builtin": True, "is_customized": False,
+        "permissions": {f: True for f in GOVERNABLE_FLAGS}, "governance_matrix": {}, "data_scope": dict(_FULL_REACH), "updated_at": None,
+    }]
     for key in BUILTIN_ROLES:
         roles.append(_compose(key, docs.get(key), True, key))
     for key, doc in docs.items():
-        if key in BUILTIN_ROLES:
+        if key in STANDARD_ROLES:
             continue
         roles.append(_compose(key, doc, False, doc.get("base_role", "staff")))
     for r in roles:
@@ -240,9 +261,6 @@ async def _role_permissions_for(user: Dict[str, Any], grant: Dict[str, Any], act
 
 
 # ── Super Admin and Admin always have everything the licence includes ─────
-SUPER_ADMIN = "super_admin"
-_FULL_REACH = {"view": "office", "create": "office", "edit": "office", "delete": "office"}
-
 
 async def _full_access_grant(actor: User, super_admin: bool = False) -> Dict[str, Any]:
     """What an administrator really has: every page the licence includes and the whole Admin menu, with full
@@ -286,10 +304,10 @@ async def _licensed_grant(role: Dict[str, Any], actor: User) -> Dict[str, Any]:
 
 async def _role_grants(actor: User) -> List[Dict[str, Any]]:
     """The benchmark for every permission screen, Super Admin first."""
-    out = [{"key": SUPER_ADMIN, "label": "Super Admin", "base_role": "admin", **await _full_access_grant(actor, True)}]
-    full = await _full_access_grant(actor)
+    out: List[Dict[str, Any]] = []
+    top, full = await _full_access_grant(actor, True), await _full_access_grant(actor)
     for r in await _all_roles():
-        grant = full if r["base_role"] == "admin" else await _licensed_grant(r, actor)
+        grant = top if r["key"] == SUPER_ADMIN else full if r["base_role"] == "admin" else await _licensed_grant(r, actor)
         out.append({"key": r["key"], "label": r["label"], "base_role": r["base_role"], **grant})
     return out
 
@@ -319,7 +337,7 @@ def _role_key_of(user: Dict[str, Any], roles: Dict[str, dict], owner_email: str 
     if plain == "admin" and (is_super_admin(user) or (owner_email and email == owner_email)):
         return SUPER_ADMIN
     chosen = user.get("role_key")
-    if chosen in roles and roles[chosen].get("base_role") == plain:
+    if chosen != SUPER_ADMIN and chosen in roles and roles[chosen].get("base_role") == plain:
         return chosen
     return plain
 
@@ -414,12 +432,13 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
     if payload.base_role not in BUILTIN_ROLES:
         raise HTTPException(status_code=400, detail="base_role must be admin, manager or staff.")
     key = _slug(payload.key or payload.label)
-    if key in BUILTIN_ROLES:
+    if key in STANDARD_ROLES:
         raise HTTPException(status_code=400, detail="That role name is reserved.")
     if await role_settings.get(key):
         raise HTTPException(status_code=400, detail="A role with that name already exists.")
 
     if payload.clone_from:
+        _refuse_super_admin(payload.clone_from, "copied")
         source = next((r for r in await _all_roles() if r["key"] == payload.clone_from), None)
         if not source:
             raise HTTPException(status_code=404, detail="Role to clone from was not found.")
@@ -454,6 +473,7 @@ async def create_role(payload: RoleIn, current_user: User = Depends(get_current_
 @router.put("/roles/{key}")
 async def update_role(key: str, payload: RoleUpdate, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
+    _refuse_super_admin(key, "changed")
     existing = await role_settings.get(key)
     is_builtin = key in BUILTIN_ROLES
     if not existing and not is_builtin:
@@ -492,8 +512,8 @@ async def update_role(key: str, payload: RoleUpdate, current_user: User = Depend
 @router.delete("/roles/{key}")
 async def delete_role(key: str, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
-    if key in BUILTIN_ROLES:
-        raise HTTPException(status_code=400, detail="Built-in roles cannot be deleted.")
+    if key in STANDARD_ROLES:
+        raise HTTPException(status_code=400, detail="Standard roles cannot be deleted.")
     in_use = await db.users.count_documents({"role_key": key})
     if in_use:
         raise HTTPException(
@@ -513,7 +533,7 @@ async def reset_role(key: str, current_user: User = Depends(get_current_user)):
     """Drop the override and go back to the code defaults for a built-in role."""
     _require_admin(current_user)
     if key not in BUILTIN_ROLES:
-        raise HTTPException(status_code=400, detail="Only built-in roles can be reset.")
+        raise HTTPException(status_code=400, detail="Only the Admin, Manager and Staff roles can be reset.")
     await role_settings.remove(key)
     await create_audit_log(current_user, "UPDATE", "roles", record_id=key, new_data={"reset": True})
     role = _compose(key, None, True, key)
@@ -642,7 +662,7 @@ async def list_users(with_permissions: bool = False, current_user: User = Depend
             "email": u.get("email"),
             "role": u.get("role", "staff"),
             "role_key": key,
-            "role_label": "Super Admin" if is_super else roles.get(key, {}).get("label", key),
+            "role_label": SUPER_ADMIN_META["label"] if is_super else roles.get(key, {}).get("label", key),
             "is_super_admin": is_super,
             "departments": u.get("departments", []),
             "status": u.get("status", "active"),
@@ -664,6 +684,7 @@ class AssignRoleIn(BaseModel):
 @router.put("/users/{user_id}/role")
 async def assign_role(user_id: str, payload: AssignRoleIn, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
+    _refuse_super_admin(payload.role_key, "given to anyone")
     user = await db.users.find_one({"id": user_id}, {"_id": 0, "password": 0, "password_hash": 0, "password_salt": 0})
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
@@ -707,6 +728,7 @@ async def create_employee(payload: EmployeeIn, current_user: User = Depends(get_
     """Add a new employee straight from the Roles page, already carrying the
     chosen role's default permissions."""
     _require_admin(current_user)
+    _refuse_super_admin(payload.role_key, "given to anyone")
     email = payload.email.strip().lower()
     if not email or "@" not in email:
         raise HTTPException(status_code=400, detail="A valid email is required.")
