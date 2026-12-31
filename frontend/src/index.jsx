@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-// First, so its marks are in place before anything measures the page.
+// First of all: a page opened in a window of its own wraps the timers before any page uses them.
+import { IN_PANE, leaveToSignIn } from "./lib/windows/pane.js";
+// Then this, so its marks are in place before anything measures the page.
 import "./lib/hasMarks.js";
 import "./index.css";
 import "./commercial-console-native-tab.css";
@@ -161,6 +163,8 @@ const rootElement = document.getElementById("root");
 
 if (!rootElement) {
   console.error("Critical: Root element 'root' not found. Check your index.html.");
+} else if (IN_PANE && window.location.pathname.startsWith("/login")) {
+  leaveToSignIn();                       // signed out inside a window: the whole app goes to the sign-in page
 } else {
   const root = ReactDOM.createRoot(rootElement);
 

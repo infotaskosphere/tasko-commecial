@@ -1,6 +1,7 @@
 import { setRoleViewer } from '@/lib/userIdentity';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import api from "../lib/api";
+import { IN_PANE } from "../lib/windows/pane";
 import { autoAuthenticateAgent, resetAgentAuth } from "../lib/agentAutoAuth";
 import { autoConnectThisComputer } from "../lib/desktopAgent";
 import { isPlatformOwner as matrixIsPlatformOwner, hasEffectivePermission } from "../lib/commercialPermissionMatrix";
@@ -157,6 +158,7 @@ export const AuthProvider = ({ children }) => {
 
   const forceLogoutForReplacement = useCallback(() => {
     if (isPlatformOwnerAccount(user)) return;
+    if (IN_PANE) { window.parent.dispatchEvent(new window.parent.CustomEvent("taskosphere:session-replaced", { detail: {} })); return; }
     if (window.__TASKO_SESSION_REPLACEMENT_LOGGED_OUT__) return;
     window.__TASKO_SESSION_REPLACEMENT_LOGGED_OUT__ = true;
     authGenerationRef.current += 1;
@@ -204,8 +206,17 @@ export const AuthProvider = ({ children }) => {
     return () => window.removeEventListener("taskosphere:session-replaced", handleSessionReplacement);
   }, [forceLogoutForReplacement, user, isPlatformOwnerAccount]);
 
+  // A page in a window of its own is told of changed rights by the app around it, which asks for all of them.
   useEffect(() => {
-    if (!user) return undefined;
+    if (!IN_PANE) return undefined;
+    const heard = (event) => { if (event.detail?.user) setUser(normalizeTenantContext(event.detail.user)); };
+    const outer = window.parent;
+    outer.addEventListener("taskosphere:permissions-refreshed", heard);
+    return () => outer.removeEventListener("taskosphere:permissions-refreshed", heard);
+  }, []);
+
+  useEffect(() => {
+    if (!user || IN_PANE) return undefined;
     if (isPlatformOwnerAccount(user)) return undefined;
     let cancelled = false;
     let sessionCheckInFlight = false;
@@ -275,8 +286,8 @@ export const AuthProvider = ({ children }) => {
     return () => window.removeEventListener("storage", handleStorageChange);
   }, [user, forceLogoutForReplacement, isPlatformOwnerAccount]);
 
-  useEffect(() => { const handleBeforeUnload = () => { if (!isKeepSignedIn() && localStorage.getItem('token')) localStorage.setItem('taskosphere_tab_closed', Date.now().toString()); }; window.addEventListener('beforeunload', handleBeforeUnload); return () => window.removeEventListener('beforeunload', handleBeforeUnload); }, []);
-  useEffect(() => { if (!user || isKeepSignedIn()) return; const updateActivity = () => localStorage.setItem(LAST_ACTIVE_KEY, Date.now().toString()); const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart']; events.forEach(e => window.addEventListener(e, updateActivity, { passive: true })); updateActivity(); const interval = setInterval(() => { const lastActive = parseInt(localStorage.getItem(LAST_ACTIVE_KEY) || '0', 10); if (Date.now() - lastActive > INACTIVITY_LIMIT_MS) logout(); }, 60 * 1000); return () => { events.forEach(e => window.removeEventListener(e, updateActivity)); clearInterval(interval); }; }, [user]);
+  useEffect(() => { if (IN_PANE) return undefined; const handleBeforeUnload = () => { if (!isKeepSignedIn() && localStorage.getItem('token')) localStorage.setItem('taskosphere_tab_closed', Date.now().toString()); }; window.addEventListener('beforeunload', handleBeforeUnload); return () => window.removeEventListener('beforeunload', handleBeforeUnload); }, []);
+  useEffect(() => { if (!user || IN_PANE || isKeepSignedIn()) return; const updateActivity = () => localStorage.setItem(LAST_ACTIVE_KEY, Date.now().toString()); const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart']; events.forEach(e => window.addEventListener(e, updateActivity, { passive: true })); updateActivity(); const interval = setInterval(() => { const lastActive = parseInt(localStorage.getItem(LAST_ACTIVE_KEY) || '0', 10); if (Date.now() - lastActive > INACTIVITY_LIMIT_MS) logout(); }, 60 * 1000); return () => { events.forEach(e => window.removeEventListener(e, updateActivity)); clearInterval(interval); }; }, [user]);
 
   const isPlatformOwner = isPlatformOwnerAccount(user);
 
@@ -297,6 +308,12 @@ export const AuthProvider = ({ children }) => {
       const { token, storedUser } = getStoredAuth();
       const generation = authGenerationRef.current;
       if (!token || !storedUser) { setLoading(false); return; }
+      if (IN_PANE) {                       // the app around it has just checked this sign-in
+        api.defaults.headers.common["Authorization"] = `Bearer ${token}`;
+        try { setUser(normalizeTenantContext(JSON.parse(storedUser))); } catch { /* damaged: the sign-in page follows */ }
+        setLoading(false);
+        return;
+      }
       const navType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type ?? (window.performance?.navigation?.type === 1 ? 'reload' : 'navigate');
       const isReload = navType === 'reload'; const tabClosedAt = localStorage.getItem('taskosphere_tab_closed');
       if (tabClosedAt && localStorage.getItem('token')) { localStorage.removeItem('taskosphere_tab_closed'); if (!isKeepSignedIn() && !isReload) { clearStorage(); setLoading(false); return; } }

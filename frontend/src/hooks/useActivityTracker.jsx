@@ -87,13 +87,14 @@ export const useActivityTracker = (enabled = true) => {
 
     syncInFlightRef.current = true;
     try {
-      const currentPage = window.location.pathname;
+      const shown = window.__onxShownPath?.() || window.location.pathname;      // of several windows, the one in use
+      const currentPage = shown.split(/[?#]/)[0];
       const pageName = getPageName(currentPage);
 
       await api.post('/activity/log', {
         app_name: 'Taskosphere Web',
         window_title: pageName,
-        url: window.location.href,
+        url: window.location.origin + shown,
         category: 'productivity',
         duration_seconds: Math.round(activeSeconds.current)
       });

@@ -5,6 +5,8 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext.jsx';
 import { canAccessPath, firstAccessiblePath, hasEffectivePermission, hasModuleAccess, hasPageLicense, isCommercialTenant } from '@/lib/commercialPermissionMatrix';
 import DashboardLayout from '@/components/layout/DashboardLayout.jsx';
+import PaneLayout from '@/components/windows/PaneLayout.jsx';
+import { IN_PANE, leaveToSignIn } from '@/lib/windows/pane';
 import ModuleGate from '@/components/ModuleGate.jsx';
 import NoModuleAccess from '@/components/NoModuleAccess.jsx';
 import { PageGuard } from '@/components/governance/GovernanceGuards.jsx';
@@ -179,17 +181,19 @@ function ProtectedLayout() {
   const { user, loading } = useAuth();
   const location = useLocation();
   if (loading) return <AuthLoading />;
+  if (!user && IN_PANE) { leaveToSignIn(); return null; }
   if (!user) return <Navigate to="/login" replace />;
+  const Frame = IN_PANE ? PaneLayout : DashboardLayout;
   const pendingPair = takePendingAgentPairCode();
   if (pendingPair) return <Navigate to={`/agent/pair?code=${encodeURIComponent(pendingPair)}`} replace />;
   return (
-    <DashboardLayout>
+    <Frame>
       <RouteErrorBoundary resetKey={location.pathname}>
         <Suspense fallback={<div className="w-full min-h-[42vh]"><GifLoader /></div>}>
           <RouteAnimatedOutlet />
         </Suspense>
       </RouteErrorBoundary>
-    </DashboardLayout>
+    </Frame>
   );
 }
 

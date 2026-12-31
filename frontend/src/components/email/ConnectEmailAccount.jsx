@@ -3,6 +3,7 @@
 // address needs only the email and password: the server works out the mail
 // server for that address by itself. Shared by MailMaster senders and the
 // Commercial Console platform email service.
+import { leaveApp } from '@/lib/windows/pane';
 import React, { useEffect, useState } from 'react';
 import { AtSign, ChevronDown, ChevronLeft, KeyRound, Loader2, Mail } from 'lucide-react';
 import { toast } from 'sonner';
@@ -63,7 +64,7 @@ export function useAccountSignIn(api) {
     setBusy(provider);
     try {
       const { auth_url: url } = await (provider === 'google' ? api.startGoogle(loginHint) : api.startMicrosoft(loginHint));
-      window.location.assign(url);
+      leaveApp(url);
     } catch (error) {
       toast.error(errorText(error));
       setBusy(null);

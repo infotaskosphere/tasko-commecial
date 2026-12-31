@@ -17,6 +17,7 @@
  *   POST   /api/organisation-email/{id}/default
  *   DELETE /api/organisation-email/{id}
  */
+import { leaveApp } from '@/lib/windows/pane';
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '@/lib/api';
 import { toast } from 'sonner';
@@ -80,7 +81,7 @@ export default function OrganisationEmail({ isDark = false, returnPath, personal
     setBusy(`${provider}-${personal ? 'me' : 'org'}`);
     try {
       const res = await api.post(`/organisation-email/${provider}/start`, { return_path: returnPath || currentPath(), personal: !!personal, login_hint: loginHint || undefined });
-      window.location.href = res.data.auth_url;
+      leaveApp(res.data.auth_url);
     } catch (err) {
       setBusy('');
       toast.error(errText(err, 'Could not start sign-in'));

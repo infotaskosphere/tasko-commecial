@@ -7,6 +7,7 @@ import { BackupProvider } from "@/contexts/BackupContext";
 import { Toaster } from "@/components/ui/sonner";
 import AppRoutes from "./AppRoutes.jsx";
 import { useLoading } from "./lib/api";
+import { IN_PANE } from "@/lib/windows/pane";
 import GifLoader from "@/components/ui/GifLoader.jsx";
 import ReminderPopupManager from "@/components/layout/ReminderPopupManager.jsx";
 import { MinimizedFormsProvider } from "@/contexts/MinimizedFormsContext";
@@ -188,5 +189,5 @@ function WebsiteSurfaceScope() {
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5 * 60 * 1000, gcTime: 10 * 60 * 1000, retry: 1, refetchOnWindowFocus: false, refetchOnReconnect: false } } });
 
 export default function App() {
-  return <QueryClientProvider client={queryClient}><AuthProvider><BrowserRouter><BackupProvider><WebsiteSurfaceScope /><BusinessPageDesignScope /><MinimizedFormsProvider><ROCDumpUploadProvider><DocumentUploadProvider><BottomLoadingBar /><NavProgressBar /><RoutePrefetcher /><ReminderPopupManager /><MinimizedFormsDock /><ROCDumpUploadDock /><Suspense fallback={<GifLoader />}><AppRoutes /></Suspense><Toaster position="top-center" closeButton offset="calc(50vh - 40px)" gap={10} duration={3000} toastOptions={{ className: 'ts-pill-toast' }} /></DocumentUploadProvider></ROCDumpUploadProvider></MinimizedFormsProvider></BackupProvider></BrowserRouter></AuthProvider></QueryClientProvider>;
+  return <QueryClientProvider client={queryClient}><AuthProvider><BrowserRouter><BackupProvider><WebsiteSurfaceScope /><BusinessPageDesignScope /><MinimizedFormsProvider><ROCDumpUploadProvider><DocumentUploadProvider><BottomLoadingBar /><NavProgressBar />{!IN_PANE && <><RoutePrefetcher /><ReminderPopupManager /></>}<MinimizedFormsDock /><ROCDumpUploadDock /><Suspense fallback={<GifLoader />}><AppRoutes /></Suspense><Toaster position="top-center" closeButton offset="calc(50vh - 40px)" gap={10} duration={3000} toastOptions={{ className: 'ts-pill-toast' }} /></DocumentUploadProvider></ROCDumpUploadProvider></MinimizedFormsProvider></BackupProvider></BrowserRouter></AuthProvider></QueryClientProvider>;
 }

@@ -26,6 +26,7 @@
  *   POST BACKEND_URL/auth/google/share    (create/get shareable link)
  */
 
+import { leaveApp } from '@/lib/windows/pane';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
@@ -482,7 +483,7 @@ function GoogleDrivePanel({ isDark, expanded, onToggle }) {
         method: 'POST',
         body: JSON.stringify({ return_url: window.location.href, personal }),
       });
-      window.location.href = authUrl;
+      leaveApp(authUrl);
     } catch (err) {
       setConnecting(false);
       toast.error('Could not start Google sign-in', { description: err.message });

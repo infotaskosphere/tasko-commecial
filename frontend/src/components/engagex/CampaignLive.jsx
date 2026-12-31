@@ -1,4 +1,5 @@
 // Live progress of a sending campaign + the "mailbox disconnected" recovery card.
+import { leaveApp } from '@/lib/windows/pane';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Clock, Loader2, MailWarning, Moon, Play, RefreshCw, Send, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
@@ -43,7 +44,7 @@ export function SenderDisconnectedCard({ campaign, channel, onResumed, justRecon
       const { auth_url: url } = provider === 'microsoft'
         ? await engagexApi.startMicrosoftSender(back, email || null)
         : await engagexApi.startGoogleSender(back, email || null);
-      window.location.assign(url);
+      leaveApp(url);
     } catch (error) {
       toast.error(engagexError(error));
       setBusy('');

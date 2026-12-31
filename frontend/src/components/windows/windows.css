@@ -1,0 +1,52 @@
+/* Pages side by side (components/windows). All windows are placed on the screen itself, never moved in the page: a
+   frame that is moved in the page would load again and lose what was typed in it. */
+.onxw{position:fixed;z-index:30;display:flex;flex-direction:column;background:#fff;border:1px solid #b9c6d8;overflow:hidden}
+.onxw.docked,.onxw-line,.onxw-drop{transform:translateX(var(--onxw-x,0px))}
+.onxw.live{border-color:#0d3b66;box-shadow:0 0 0 1px #0d3b66}
+.onxw.float{z-index:36;box-shadow:0 16px 44px rgba(15,23,42,.38)}
+.onxw.float.live{z-index:37}
+.onxw.big{z-index:38}
+.onxw.held{opacity:.5}
+.onxw-bar{flex:none;height:34px;display:flex;align-items:center;gap:7px;padding-left:9px;background:#e4eaf3;color:#26364b;font-size:13px;font-weight:600;cursor:grab;touch-action:none;user-select:none}
+.live>.onxw-bar{background:#0d3b66;color:#fff}
+.onxw-bar>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.onxw-bar button{flex:none;width:30px;height:34px;display:grid;place-items:center;color:inherit;border-radius:0}
+.onxw-bar button:hover{background:rgba(15,23,42,.13)}
+.live>.onxw-bar button:hover{background:rgba(255,255,255,.2)}
+.onxw-page{flex:1;min-height:0;overflow-x:auto;overflow-y:hidden;background:#f4f6fa;position:relative}
+.onxw-page iframe{display:block;border:0;width:100%;min-width:600px;height:100%}
+.onxw-wait{position:absolute;inset:0;display:grid;place-content:center;color:#64748b;font-size:13px;background:#f4f6fa}
+.onxw-grow{position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 50%,#0d3b66 50%)}
+.onxw-line{position:fixed;z-index:34;display:grid;place-items:center;touch-action:none}
+.onxw-line::before{content:"";position:absolute;inset:-3px}
+.onxw-line::after{content:"";background:#8fa3bd;width:4px;height:38px}
+.onxw-line.row{cursor:col-resize}.onxw-line.col{cursor:row-resize}
+.onxw-line.col::after{width:38px;height:4px}
+.onxw-line.end::after{height:60px;background:#1d4ed8}
+.onxw-line:hover::after,.onxw-line.pull::after{background:#1d4ed8}
+.onxw-line:hover,.onxw-line.pull{background:rgba(29,78,216,.18)}
+.onxw-line:focus-visible{outline:2px solid #f59e0b}
+.onxw-ground{position:fixed;z-index:29;background:#dfe6f0}
+.onxw-catch{position:fixed;z-index:42}
+.onxw-drop{position:fixed;z-index:43;pointer-events:none;background:rgba(29,78,216,.2);border:2px dashed #1d4ed8;display:flex;justify-content:center;padding-top:min(56px,18%);align-items:flex-start}
+.onxw-drop b{background:#1d4ed8;color:#fff;padding:6px 13px;font-size:14px}
+.onxw-pill{position:fixed;z-index:44;transform:translateX(-50%);background:#fff;color:#0f172a;border:2px dashed #64748b;padding:10px 20px;font-weight:600;font-size:14px;white-space:nowrap}
+.onxw-pill.hit{background:#fff3d6;border-color:#d97706}
+.onxw-ghost{position:fixed;z-index:200;pointer-events:none;background:#fff;color:#0f172a;border:2px solid #0d3b66;box-shadow:0 10px 28px rgba(15,23,42,.33);padding:7px 13px;font-weight:600;font-size:14px}
+.onxw-strip{position:fixed;z-index:39;background:#fff;border-top:1px solid #d5deea}
+.onxw-strip>div:first-child{overflow-x:scroll;overflow-y:hidden;height:15px;scrollbar-color:#6c87a8 #e4eaf3}
+.onxw-strip>div:first-child>i{display:block;height:1px}
+.onxw-names{display:flex;align-items:center;gap:6px;padding:4px 8px;height:41px}
+.onxw-names>div{display:flex;gap:4px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}
+.onxw-names button{flex:none;height:32px;padding:0 11px;border:1px solid #d5deea;font-size:13px;font-weight:600;color:#334155;border-radius:0;display:grid;place-items:center}
+.onxw-names button:hover{background:#eef4ff}
+.onxw-names .seen{background:#0d3b66;border-color:#0d3b66;color:#fff}
+.onxw-moving iframe{pointer-events:none!important}
+.onxw-moving,.onxw-moving *{user-select:none!important}
+.dark .onxw{background:#0f172a;border-color:#334155}.dark .onxw.live{border-color:#60a5fa;box-shadow:0 0 0 1px #60a5fa}
+.dark .onxw-bar{background:#1e293b;color:#cbd5e1}.dark .live>.onxw-bar{background:#1d4ed8;color:#fff}
+.dark .onxw-page,.dark .onxw-wait{background:#0f172a;color:#94a3b8}.dark .onxw-ground{background:#0b1220}
+.dark .onxw-strip{background:#0b1329;border-color:#1e293b}.dark .onxw-names button{border-color:#334155;color:#cbd5e1}.dark .onxw-names button:hover{background:#1e293b}
+.dark .onxw-names .seen{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+/* a page inside a window: no header and menu above it */
+html.in-pane,html.in-pane body{overflow:hidden}

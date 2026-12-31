@@ -15,6 +15,7 @@
 //   4. Old EventRow (individual save buttons) removed — replaced by preview panel
 // ═══════════════════════════════════════════════════════════════════════════════
 
+import { leaveApp } from '@/lib/windows/pane';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
@@ -415,7 +416,7 @@ function ConnectForm({ provider, onSuccess, onCancel, isDark }) {
         },
       });
       if (!res.data?.auth_url) throw new Error("Google OAuth URL was not returned");
-      window.location.href = res.data.auth_url;
+      leaveApp(res.data.auth_url);
     } catch (err) {
       const msg = err?.response?.data?.detail || "Google one-click connection is not configured yet. Use App Password fallback.";
       toast.error(msg);

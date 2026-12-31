@@ -1,0 +1,41 @@
+/* The guide to working with several windows (WindowsGuide.jsx). */
+.onxg-veil{position:fixed;z-index:43;background:rgba(11,48,85,.42);display:grid;place-items:center;padding:12px;overflow:auto}
+.onxg-card{width:min(580px,100%);background:#fff;color:#0f172a;border-top:4px solid #1d4ed8;box-shadow:0 24px 60px rgba(15,23,42,.42);padding:20px 22px}
+.onxg-card h2{margin:0 0 4px;font-size:21px;font-weight:700;line-height:1.2}
+.onxg-card>p{margin:0 0 14px;font-size:14px;color:#43536a}
+.onxg-card ul{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 16px;padding:0;list-style:none}
+.onxg-card li{font-size:13px;line-height:1.4}.onxg-card li b{display:block;font-size:14px;margin-top:7px}
+.onxg-card li svg{display:block;width:100%;height:auto;background:#eef3fa}
+.onxg-card>div{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.onxg-card button{min-height:40px;padding:0 16px;border:1px solid #0d3b66;font-size:14px;font-weight:600;color:#0d3b66;background:#fff;border-radius:0}
+.onxg-card button.go{background:#0d3b66;color:#fff}
+.onxg-card button:focus-visible{outline:2px solid #f59e0b;outline-offset:2px}
+.onxg-card small{flex:1 1 180px;font-size:13px;color:#5b6b80}
+.onxg-mv{animation:onxg-mv 2.6s ease-in-out infinite}
+@keyframes onxg-mv{0%,15%{transform:none}60%,100%{transform:translateX(var(--d,52px))}}
+.onxg-tip{position:fixed;z-index:41;width:300px;background:#0f172a;color:#fff;padding:12px 14px;box-shadow:0 14px 34px rgba(15,23,42,.5);font-size:14px;line-height:1.45}
+.onxg-tip::before{content:"";position:absolute;width:14px;height:14px;background:#0f172a;transform:rotate(45deg);left:24px;top:-6px}
+.onxg-tip.side::before{left:-6px;top:22px}
+.onxg-tip>b{display:block;font-size:15px}
+.onxg-tip>div{display:flex;justify-content:space-between;align-items:center;margin-top:10px;color:#b6c4d6;font-size:13px}
+.onxg-tip button{min-height:34px;padding:0 16px;background:#fff;color:#0f172a;font-weight:600;border-radius:0}
+.onxg-stage{position:fixed;z-index:43;background:#dfe6f0;overflow:hidden}
+.onxg-floor{position:absolute;inset:6px 0 6px 6px}
+.onxg-win{position:absolute;background:#fff;border:1px solid #b9c6d8;overflow:hidden}
+.onxg-win.live{border:2px solid #0d3b66}.onxg-win.float{box-shadow:0 16px 40px rgba(15,23,42,.38)}
+.onxg-win>b{display:flex;justify-content:space-between;height:32px;align-items:center;padding:0 10px;background:#e4eaf3;color:#26364b;font-size:13px;white-space:nowrap}
+.onxg-win.live>b{background:#0d3b66;color:#fff}.onxg-win>b i{font-style:normal;opacity:.7}
+.onxg-win>p{height:54px;margin:10px;background:linear-gradient(90deg,#0d3b66,#1f6fb2)}
+.onxg-win>div{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 10px 10px}.onxg-win span{height:46px;background:#eef3fa}
+.onxg-win em{display:block;height:20px;margin:0 10px 8px;background:#f1f5fa}
+.onxg-drop{position:absolute;background:rgba(29,78,216,.2);border:2px dashed #1d4ed8;display:flex;justify-content:center;align-items:flex-start;padding-top:56px}
+.onxg-drop b{background:#1d4ed8;color:#fff;padding:6px 13px;font-size:14px}
+.onxg-bar{position:absolute;left:0;right:6px;bottom:0;height:12px;background:#c8d3e2}.onxg-bar i{position:absolute;top:0;bottom:0;background:#6c87a8}
+.onxg-ghost,.onxg-hand{position:fixed;z-index:120;pointer-events:none}
+.onxg-ghost{background:#fff;color:#0f172a;border:2px solid #0d3b66;padding:7px 13px;font-size:14px;font-weight:600;box-shadow:0 10px 28px rgba(15,23,42,.33)}
+.onxg-hand{width:30px;height:30px;fill:#fff;stroke:#0f172a;stroke-width:1.6;filter:drop-shadow(0 2px 4px rgba(0,0,0,.4))}
+.onxg-say{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;align-items:center;gap:14px;background:#0f172a;color:#fff;padding:9px 10px 9px 18px;font-size:14px;white-space:nowrap;z-index:2}
+.onxg-say button{background:#fff;color:#0f172a;font-weight:600;padding:5px 12px;border-radius:0}
+.dark .onxg-card{background:#1e293b;color:#e2e8f0}.dark .onxg-card>p,.dark .onxg-card small{color:#94a3b8}
+.dark .onxg-card button:not(.go){background:#0f172a;color:#cbd5e1;border-color:#475569}.dark .onxg-card button.go{background:#1d4ed8;border-color:#1d4ed8}
+@media (prefers-reduced-motion:reduce){.onxg-mv{animation:none}}

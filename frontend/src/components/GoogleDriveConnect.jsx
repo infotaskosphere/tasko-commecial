@@ -16,6 +16,7 @@
  * that Drive; the app can only see files it created there.
  */
 
+import { leaveApp } from '@/lib/windows/pane';
 import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import {
@@ -175,7 +176,7 @@ export default function GoogleDriveConnect({ isDark = false }) {
         method: 'POST',
         body: JSON.stringify({ return_url: window.location.href }),
       });
-      window.location.href = authUrl;
+      leaveApp(authUrl);
     } catch (err) {
       setConnecting(false);
       toast.error('Could not start Google sign-in.', { description: err.message });

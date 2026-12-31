@@ -1,5 +1,5 @@
 """Per-user UI preferences: the order and visibility of the module tabs in the top bar, and the
-order of the left-menu items inside each module. Stored on the user record so the layout
+order of the left-menu items inside each module, and which parts of the windows guide they have seen. Stored on the user record so the layout
 follows the user across devices."""
 from __future__ import annotations
 
@@ -54,8 +54,9 @@ class UiPreferencesIn(BaseModel):
     module_tab_order: Optional[List[str]] = Field(None, max_length=40)
     module_tab_hidden: Optional[List[str]] = Field(None, max_length=40)
     sidebar_order: Optional[Dict[str, List[str]]] = None
+    windows_guide: Optional[List[str]] = Field(None, max_length=10)      # parts of the windows guide already seen
 
-    @field_validator("module_tab_order", "module_tab_hidden")
+    @field_validator("module_tab_order", "module_tab_hidden", "windows_guide")
     @classmethod
     def _ids(cls, v):
         return _clean_ids(v)
@@ -76,6 +77,7 @@ async def _read(user: User) -> dict:
         "module_tab_order": _clean_ids(prefs.get("module_tab_order")) or [],
         "module_tab_hidden": _clean_ids(prefs.get("module_tab_hidden")) or [],
         "sidebar_order": _clean_sidebar_order(prefs.get("sidebar_order")) or {},
+        "windows_guide": _clean_ids(prefs.get("windows_guide")) or [],
     }
 
 
