@@ -126,6 +126,11 @@ def main(folder: str) -> None:
 
 
 if __name__ == "__main__":
+    try:                             # short of memory: this goes, not the website (server_memory.py)
+        with open("/proc/self/oom_score_adj", "w", encoding="utf-8") as own:
+            own.write("900")
+    except OSError:
+        pass
     if hasattr(os, "nice"):
         os.nice(10)                  # the website comes first
     main(sys.argv[1])

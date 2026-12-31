@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Loader2, Plus, Upload, X } from 'lucide-react';
 import api, { upload } from '@/lib/api';
+import { WAIT_FOR_SERVER, awayText, sendWhenBack, serverIsAway } from '@/lib/serverWait';
 import { BALANCE, BOXES, INCOME } from './LlpForms';
 import { rectified } from '../pvt/rectify';
 import { NAVY, styles } from '../pvt/ui';
@@ -49,8 +50,8 @@ export function useLlpRead(companyId, saved, errMsg) {
     setReading(true); setError(''); setResult(null); setProgress('Sending the files…');
     try {
       const send = async () => (await upload(`${READER}/companies/${companyId}/llp-jobs`, data, { timeout: 180000, _silent: true })).data.job_id;
-      let jobId = await send();
-      let missed = 0;
+      let jobId = await sendWhenBack(send, { onWait: setProgress, live: () => n === poll.current });
+      let lastAnswer = Date.now();
       let resent = 0;
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
@@ -59,11 +60,13 @@ export function useLlpRead(companyId, saved, errMsg) {
         try {
           if (!jobId) jobId = await send();
           ({ data: now } = await api.get(`${READER}/jobs/${jobId}`, { _silent: true }));
-          missed = 0;
+          lastAnswer = Date.now();
         } catch (e) {
           const code = e?.response?.status;
           if (code === 404 && jobId && resent < 2) { resent += 1; jobId = ''; continue; }      // the server restarted: send again
-          if ((code >= 400 && code < 500) || (missed += 1) >= 20) throw e;
+          if ((code >= 400 && code < 500) || Date.now() - lastAnswer > WAIT_FOR_SERVER) throw e;
+          if (n !== poll.current) return;
+          if (serverIsAway(e)) setProgress(awayText());
           continue;
         }
         if (n !== poll.current) return;
@@ -72,7 +75,9 @@ export function useLlpRead(companyId, saved, errMsg) {
         setProgress(now.progress);
       }
     } catch (e) {
-      if (n === poll.current) setError(errMsg(e, 'The documents could not be read just now. Check your connection and try again.'));
+      if (n === poll.current) setError(errMsg(e, serverIsAway(e)
+        ? 'OneNexa’s server is not answering. Your files are still here: try again in a few minutes.'
+        : 'The documents could not be read just now. Please try again.'));
     }
     if (n === poll.current) setReading(false);
   };

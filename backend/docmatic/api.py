@@ -17,6 +17,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 
+from backend import server_memory
 from backend.dependencies import get_current_user
 from backend.docmatic import jobs
 from backend.docmatic.common import KNOWN_TYPES, ext, stem
@@ -112,7 +113,10 @@ async def run_job(folder: Path, job: dict) -> dict:
                 cwd=str(folder), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                 start_new_session=True)
             try:
-                _, said = await asyncio.wait_for(process.communicate(), TIME_LIMIT)
+                with server_memory.watch(process.pid) as guard:
+                    _, said = await asyncio.wait_for(process.communicate(), TIME_LIMIT)
+                if guard.short:
+                    raise HTTPException(503, server_memory.SHORT)
             except asyncio.TimeoutError:
                 raise HTTPException(422, "This took too long. Try fewer pages or a smaller file.")
             finally:

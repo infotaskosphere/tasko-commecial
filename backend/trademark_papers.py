@@ -330,7 +330,11 @@ def _second_reading(name: str, raw: bytes) -> str:
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
                 if _has_text_layer(pdf.pages[:MAX_PAGES]):
                     return ""
-            pictures = convert_from_bytes(raw, dpi=200, first_page=1, last_page=MAX_PAGES, thread_count=1)
+            pictures = []
+            for number in range(1, MAX_PAGES + 1):     # kept small: the backup reader never looks closer than this
+                for picture in convert_from_bytes(raw, dpi=200, first_page=number, last_page=number, thread_count=1):
+                    picture.thumbnail((ocr_backup.MAX_SIDE, ocr_backup.MAX_SIDE))
+                    pictures.append(picture)
         except Exception:                      # the first reading must still stand
             return ""
     return "\n".join(ocr_backup.as_text(lines) for lines in ocr_backup.read(pictures)).strip()

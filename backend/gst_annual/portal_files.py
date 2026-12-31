@@ -409,8 +409,13 @@ class PdfText:
             import pytesseract
             from pdf2image import convert_from_bytes
 
-            images = convert_from_bytes(content, dpi=300, first_page=1, last_page=12)
-            self.text = "\n".join(ocr_backup.improve(images, [pytesseract.image_to_string(img) for img in images]))
+            texts = []
+            for number in range(1, 13):                 # a page at a time: twelve together took 300 MB
+                images = convert_from_bytes(content, dpi=300, first_page=number, last_page=number)
+                if not images:
+                    break
+                texts.append(ocr_backup.one(images[0], pytesseract.image_to_string(images[0])))
+            self.text = "\n".join(texts)
             self.ocr = True
         except Exception as exc:
             self.error = f"This PDF is a scanned image and could not be read ({type(exc).__name__})."

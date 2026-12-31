@@ -283,7 +283,7 @@ def _ocr_pdf_text(raw: bytes) -> Tuple[str, int]:
     source of truth whenever available.
     """
     try:
-        from pdf2image import convert_from_bytes
+        from pdf2image import convert_from_bytes, pdfinfo_from_bytes
         import pytesseract
     except Exception as exc:
         logger.warning("ROC dump OCR dependencies unavailable: %s", exc)
@@ -292,16 +292,13 @@ def _ocr_pdf_text(raw: bytes) -> Tuple[str, int]:
     parts: List[str] = []
     page_count = 0
     try:
-        images = convert_from_bytes(
-            raw,
-            dpi=OCR_DPI,
-            first_page=1,
-            last_page=MAX_OCR_PAGES,
-            fmt="jpeg",
-            thread_count=1,
-        )
-        page_count = len(images)
-        for index, image in enumerate(images, start=1):
+        # one page in memory at a time: a long scan rendered at once would take the whole server's memory
+        page_count = min(MAX_OCR_PAGES, int(pdfinfo_from_bytes(raw).get("Pages") or 0))
+        for index in range(1, page_count + 1):
+            drawn = convert_from_bytes(raw, dpi=OCR_DPI, first_page=index, last_page=index, fmt="jpeg", thread_count=1)
+            if not drawn:
+                break
+            image = drawn[0]
             try:
                 text = pytesseract.image_to_string(
                     image,

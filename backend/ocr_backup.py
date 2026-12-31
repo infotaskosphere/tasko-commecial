@@ -26,7 +26,11 @@ from typing import Any, Dict, List, Sequence
 
 logger = logging.getLogger(__name__)
 
-MAX_SIDE = 2000                      # larger pictures cost much more memory and read no better
+if __name__ != "__main__":
+    from backend import server_memory
+
+MAX_SIDE = 1400                      # 400 MB at its peak; at 2000 it took 690 MB and read no better
+NEEDS_MB = 420                       # not started with less memory free
 MAX_PICTURES = 20                    # in one file
 WEAK = 12                            # fewer words than this is little or nothing
 _ONE_AT_A_TIME = threading.Lock()
@@ -74,14 +78,25 @@ def read(pictures: Sequence[Any]) -> List[List[Dict[str, Any]]]:
     if not pictures or not available():
         return nothing
     some = list(pictures)[:MAX_PICTURES]
+    if not server_memory.room_for(NEEDS_MB):
+        logger.warning("backup reader left out: only %s MB of memory free", server_memory.free_mb())
+        return nothing
     try:
         with _ONE_AT_A_TIME, tempfile.TemporaryDirectory() as folder:
             for number, picture in enumerate(some):
                 _save(picture, os.path.join(folder, f"{number}.png"))
-            done = subprocess.run([sys.executable, os.path.abspath(__file__), folder],
-                                  capture_output=True, timeout=90 + 30 * len(some), check=False)
-            if done.returncode != 0:
-                logger.warning("backup reader stopped: %s", done.stderr.decode("utf-8", "replace")[-300:])
+            child = subprocess.Popen([sys.executable, os.path.abspath(__file__), folder],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            # stopped a little earlier than the reading that asked for it, whose own result still stands
+            with server_memory.watch(child.pid, server_memory.KEEP_FREE_MB + 40):
+                try:
+                    _, said = child.communicate(timeout=90 + 30 * len(some))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
+            if child.returncode != 0:
+                logger.warning("backup reader stopped: %s", said.decode("utf-8", "replace")[-300:])
                 return nothing
             with open(os.path.join(folder, "out.json"), encoding="utf-8") as fh:
                 found = json.load(fh)
@@ -213,4 +228,9 @@ def _main(folder: str) -> None:
 
 
 if __name__ == "__main__":
+    try:                                        # short of memory: this goes, not the website (server_memory.py)
+        with open("/proc/self/oom_score_adj", "w", encoding="utf-8") as own:
+            own.write("950")
+    except OSError:
+        pass
     _main(sys.argv[1])

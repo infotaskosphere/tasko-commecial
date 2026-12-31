@@ -1,10 +1,11 @@
 // Trademark Document, step 1 "Upload documents": KYC, GST and other certificates, any other paper, or files from the
 // client's Documents Depot folder. The server reads them (nothing is stored), the details go into the form, and
 // step 2 says which document each one came from.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, FolderOpen, Loader2, Plus, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
+import { WAIT_FOR_SERVER, awayText, sendWhenBack, serverIsAway } from '@/lib/serverWait';
 import { TYPE_LABELS } from './applicants';
 import { update } from './drafts';
 
@@ -112,6 +113,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** Sends the files, waits for the reading, and puts what was found into the draft's form. */
 export function useReading(draft) {
   const { uid, jobId } = draft;
+  const again = useRef(null);           // sends the same files once more
+  const resent = useRef(0);
 
   // the details go into the form; what was there is remembered, so that "Put back" returns it
   const apply = useCallback((found) => update(uid, (d) => {
@@ -139,19 +142,25 @@ export function useReading(draft) {
     if (!jobId) return undefined;
     let live = true;
     let timer = 0;
-    let missed = 0;
+    let lastAnswer = Date.now();
     const ask = async () => {
       try {
         const { data } = await api.get(`${BASE}/read/${jobId}`, { _silent: true });
         if (!live) return;
-        missed = 0;
+        lastAnswer = Date.now();
         if (data.status === 'done') { apply(data.result); return; }
         if (data.status === 'failed') { update(uid, { jobId: '', progress: '', error: data.error }); return; }
         update(uid, { progress: data.progress || 'Reading…' });
       } catch (e) {
         if (!live) return;
-        missed += 1;
-        if (e?.response?.status === 404 || missed > 5) { update(uid, { jobId: '', progress: '', error: errText(e, 'The connection was lost. Press Read documents again.') }); return; }
+        const code = e?.response?.status;
+        // the server restarted and forgot the reading: the files are still here, so they are sent again
+        if (code === 404 && again.current && resent.current < 1) { resent.current += 1; again.current(); return; }
+        if ((code >= 400 && code < 500) || Date.now() - lastAnswer > WAIT_FOR_SERVER) {
+          update(uid, { jobId: '', progress: '', error: errText(e, 'OneNexa’s server did not come back in time. Your files are still here: press Read documents again in a few minutes.') });
+          return;
+        }
+        if (serverIsAway(e)) update(uid, { progress: awayText() });
       }
       timer = setTimeout(ask, 2000);
     };
@@ -164,13 +173,21 @@ export function useReading(draft) {
     Object.values(draft.files).forEach((list) => list.forEach((f) => data.append('files', f)));
     data.append('picked', JSON.stringify(draft.picked.map((p) => p.id)));
     data.append('client_id', draft.picked.length ? clientId : '');
-    update(uid, { sending: true, error: '', result: null, progress: 'Sending the files…' });
-    try {
-      const res = await upload(`${BASE}/read`, data, { timeout: 180000, _silent: true });
-      update(uid, { sending: false, jobId: res.data.job_id });
-    } catch (e) {
-      update(uid, { sending: false, progress: '', error: errText(e, 'The files could not be sent. Check your connection and try again.') });
-    }
+    const send = async () => {
+      update(uid, { sending: true, jobId: '', error: '', result: null, progress: 'Sending the files…' });
+      try {
+        const res = await sendWhenBack(() => upload(`${BASE}/read`, data, { timeout: 180000, _silent: true }),
+          { onWait: (progress) => update(uid, { progress }) });
+        update(uid, { sending: false, jobId: res.data.job_id });
+      } catch (e) {
+        update(uid, { sending: false, progress: '', error: errText(e, serverIsAway(e)
+          ? 'OneNexa’s server is not answering. Your files are still here: press Read documents again in a few minutes.'
+          : 'The files took too long to send. Your connection may be slow: try again, or send fewer files.') });
+      }
+    };
+    again.current = send;
+    resent.current = 0;
+    await send();
   };
 }
 

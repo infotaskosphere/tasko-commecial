@@ -18,6 +18,10 @@ async def start_bootstrap_tasks(*, db, logger_instance=None):
     previous startup behavior.
     """
     _logger = logger_instance or logger
+    from backend import server_memory
+
+    seen = server_memory.limit_and_free()
+    _logger.info("server memory: %s", f"limit {seen[0]} MB, {seen[1]} MB free" if seen else "no limit can be read here")
     # ── AUTO-SYNC HOLIDAYS ON EVERY BOOT ─────────────────────────────────────
     # Runs async in the background — never blocks startup.
     # Fetches Indian public holidays (current + next year) from date.nager.at

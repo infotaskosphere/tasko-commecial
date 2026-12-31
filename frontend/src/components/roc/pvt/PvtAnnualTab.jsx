@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, ClipboardCheck, FileSpreadsheet, FileText, RefreshCw, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import api, { upload } from '@/lib/api';
+import { WAIT_FOR_SERVER, awayText, sendWhenBack, serverIsAway } from '@/lib/serverWait';
 import { AUDITOR, FIGURES, belongs, emptyForm, errMsg, fromCompany, lastFyStart } from '../AnnualDocsTab';
 import NewClientButton from '../NewClientButton';
 import EntityFrame from '../EntityFrame';
@@ -247,8 +248,8 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
     setReading(true); setError(''); setProgress('Sending the files…');
     try {
       const send = async () => (await upload(`${READER}/companies/${companyId}/jobs`, data, { timeout: 180000, _silent: true })).data.job_id;
-      let jobId = await send();
-      let missed = 0;
+      let jobId = await sendWhenBack(send, { onWait: setProgress, live: () => n === poll.current });
+      let lastAnswer = Date.now();
       let resent = 0;
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
@@ -257,7 +258,7 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         try {
           if (!jobId) jobId = await send();
           ({ data: now } = await api.get(`${READER}/jobs/${jobId}`, { _silent: true }));
-          missed = 0;
+          lastAnswer = Date.now();
         } catch (e) {
           // one slow answer must not lose a long reading; a refusal (expired, signed out) still ends it
           const code = e?.response?.status;
@@ -269,9 +270,9 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
             setProgress('The server restarted. Sending your files again…');
             continue;
           }
-          if ((code >= 400 && code < 500) || (missed += 1) >= 20) throw e;
+          if ((code >= 400 && code < 500) || Date.now() - lastAnswer > WAIT_FOR_SERVER) throw e;
           if (n !== poll.current) return;
-          setProgress('The connection is slow. Still reading…');
+          setProgress(serverIsAway(e) ? awayText() : 'The connection is slow. Still reading…');
           continue;
         }
         if (n !== poll.current) return;
@@ -324,7 +325,9 @@ export default function PvtAnnualTab({ section = 'pvt', companies, onReload, onS
         setProgress(now.progress);
       }
     } catch (e) {
-      if (n === poll.current) setError(errMsg(e, 'The documents could not be read just now. Check your connection and try again.'));
+      if (n === poll.current) setError(errMsg(e, serverIsAway(e)
+        ? 'OneNexa’s server is not answering. Your files are still here: try again in a few minutes.'
+        : 'The documents could not be read just now. Please try again.'));
     }
     if (n === poll.current) setReading(false);
   };

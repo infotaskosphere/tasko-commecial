@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 
 from backend import documents_depot as depot
 from backend import documents_depot_local as local
+from backend import server_memory
 from backend.dependencies import db, get_current_user
 from backend.governance_core import has_page_access
 from backend.models import User
@@ -173,12 +174,21 @@ def _read(job: Dict[str, Any], files: List[tuple]) -> Dict[str, Any]:
             pickle.dump(files, fh)
         errors = os.path.join(folder, "errors.txt")
         with open(errors, "wb") as log:
-            done = subprocess.run([sys.executable, WORKER, folder], stderr=log, timeout=READ_LIMIT,
-                                  env={**os.environ, "OMP_THREAD_LIMIT": "1"}, check=False)
-        if done.returncode != 0:
+            child = subprocess.Popen([sys.executable, WORKER, folder], stderr=log,
+                                     env={**os.environ, "OMP_THREAD_LIMIT": "1", "MALLOC_ARENA_MAX": "2"})
+            with server_memory.watch(child.pid) as guard:
+                try:
+                    child.wait(READ_LIMIT)
+                finally:
+                    if child.poll() is None:
+                        server_memory.stop(child.pid)
+                        child.wait()
+        if guard.short or child.returncode == -9:
+            raise server_memory.ShortOfMemory()
+        if child.returncode != 0:
             with open(errors, "rb") as fh:
                 tail = fh.read()[-2000:].decode("utf-8", "replace")
-            raise RuntimeError(f"reading stopped with code {done.returncode}: {tail}")
+            raise RuntimeError(f"reading stopped with code {child.returncode}: {tail}")
         with open(os.path.join(folder, "out.pkl"), "rb") as fh:               # written by our own worker
             return pickle.load(fh)
 
@@ -200,10 +210,15 @@ async def _run(job_id: str, uploads: List[tuple], client_id: str, ids: List[str]
         if files:
             job["progress"] = "Waiting to start reading"
             async with _ONE_AT_A_TIME:
+                if not await asyncio.to_thread(server_memory.room_for, server_memory.READING_MB, 90):
+                    raise server_memory.ShortOfMemory()
                 job["progress"] = "Reading the documents"
                 result = await asyncio.to_thread(_read, job, files)
         result["files"] = result["files"] + job["missed"]
         job.update(status="done", progress="", result=result)
+    except server_memory.ShortOfMemory as exc:
+        logger.warning("trademark papers: a reading was stopped, the server is short of memory")
+        job.update(status="failed", progress="", error=str(exc))
     except Exception:
         logger.exception("trademark papers: a reading failed")
         job.update(status="failed", progress="",

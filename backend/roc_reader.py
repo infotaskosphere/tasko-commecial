@@ -34,6 +34,7 @@ from backend import roc_reader_learn as learn
 from backend import roc_reader_review as review_of
 from backend import roc_sphere
 from backend.roc_parts import need_part, part_of
+from backend import server_memory
 from backend.roc_errors import ExplainedRoute
 from backend.dependencies import check_module_permission, db
 from backend.models import User
@@ -248,18 +249,21 @@ def _in_own_process(job: Dict[str, Any], work: Dict[str, Any]) -> Dict[str, Any]
         with open(errors, "wb") as log:
             # one thread for each page: more only fight each other inside a container
             child = subprocess.Popen([sys.executable, WORKER, folder], stdout=subprocess.PIPE, stderr=log,
-                                     text=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+                                     text=True, env={**os.environ, "OMP_THREAD_LIMIT": "1", "MALLOC_ARENA_MAX": "2"})
             stop = threading.Timer(READ_LIMIT, child.kill)
             stop.start()
-            try:
-                for line in child.stdout:
-                    if line.startswith("PROGRESS "):
-                        job["progress"] = line[9:].strip()
-                code = child.wait()
-            finally:
-                stop.cancel()
-                if child.poll() is None:
-                    child.kill()
+            with server_memory.watch(child.pid) as guard:
+                try:
+                    for line in child.stdout:
+                        if line.startswith("PROGRESS "):
+                            job["progress"] = line[9:].strip()
+                    code = child.wait()
+                finally:
+                    stop.cancel()
+                    if child.poll() is None:
+                        server_memory.stop(child.pid)
+        if guard.short:
+            raise server_memory.ShortOfMemory()
         if code != 0:
             with open(errors, "rb") as fh:
                 tail = fh.read()[-2000:].decode("utf-8", "replace")
@@ -275,9 +279,14 @@ async def _run(job_id: str, uploads: Dict[str, tuple], cards: List[tuple]) -> No
     try:
         async with _ONE_AT_A_TIME:
             job["ai"] = await _ai_wanted()
+            if not await asyncio.to_thread(server_memory.room_for, server_memory.READING_MB, 90):
+                raise server_memory.ShortOfMemory()
             job["result"] = await asyncio.to_thread(_read, job, uploads, cards, await _learned())
         await _keep_meetings(job)
         job.update(status="done", progress="")
+    except server_memory.ShortOfMemory as exc:
+        logger.warning("roc reader: a reading was stopped, the server is short of memory")
+        job.update(status="failed", progress="", error=str(exc))
     except Exception:
         logger.exception("roc reader: a job failed")
         job.update(status="failed", progress="",
