@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDown, ArrowUp, ArrowUpToLine, BellRing, Bot, Brain, Briefcase, Hash, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
+  ArrowDown, ArrowUp, ArrowUpToLine, BellRing, Bot, Brain, Hash, CheckCircle2, ClipboardList, FileText, HelpCircle, IdCard, Inbox, ListChecks, Loader2, MessageSquareText,
   Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, Save, Send, Smartphone, Sparkles, Trash2, UserPlus, Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -21,7 +21,6 @@ import api from '@/lib/api';
 import { engagexApi, engagexError } from '@/lib/engagexApi';
 import { normalizeCompanies } from '@/lib/companies';
 import { BRAND, ExCard, fmtAgo } from '@/components/engagex/shared';
-import WorkBox from '@/components/engagex/WorkBox';
 
 const BASE = '/engagex/whatsapp/chatpilot';
 const cp = {
@@ -562,7 +561,6 @@ export default function EngageXChatPilot() {
           <TabsTrigger value="learning"><Brain className="mr-1.5 h-4 w-4" />Learning</TabsTrigger>
           <TabsTrigger value="try"><Sparkles className="mr-1.5 h-4 w-4" />Try it</TabsTrigger>
           <TabsTrigger value="chats"><Inbox className="mr-1.5 h-4 w-4" />Chats</TabsTrigger>
-          <TabsTrigger value="workbox"><Briefcase className="mr-1.5 h-4 w-4" />WorkBox</TabsTrigger>
         </TabsList>
 
         {/* ── Setup ── */}
@@ -799,7 +797,6 @@ export default function EngageXChatPilot() {
         <TabsContent value="learning" className="mt-4"><LearningPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
         <TabsContent value="try" className="mt-4"><Simulator settings={s} /></TabsContent>
         <TabsContent value="chats" className="mt-4 space-y-5"><SendChecklistCard services={(s.services || []).filter((x) => x.enabled)} sessions={sessions.filter((x) => x.connected)} defaultSession={s.session_ids[0]} /><ChatsPanel services={(s.services || []).filter((x) => x.enabled)} /></TabsContent>
-        <TabsContent value="workbox" className="mt-4"><WorkBox /></TabsContent>
       </Tabs>
 
       {canManage && dirty ? (

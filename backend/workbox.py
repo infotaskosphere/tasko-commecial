@@ -1,4 +1,4 @@
-"""EngageX > ChatPilot > WorkBox: add tasks, to-dos and leads by sending a WhatsApp message to your own number.
+"""EngageX > WorkBox: add tasks, to-dos and leads by sending a WhatsApp message to your own number.
 
 The WhatsApp bridge passes on only the "Message yourself" chat of a connected number. The message belongs to the
 person who connected that number, and everything is added through the same API the web app uses, signed in as that
@@ -11,7 +11,7 @@ private note: it is not stored and not answered (unless they switch on plain sen
     task  /  create a task for GST      one question at a time (who, what, when, priority)
     task File GSTR-3B for Sample Traders @Riya tomorrow 5pm high      added at once
     todo call the bank today 4pm
-    lead Amit Shah 98250 00000 trademark
+    lead Nisha Mehta 90000 00000 trademark
     list      done 2      undo      help
     back      menu               one question back / the menu, while you are using WorkBox
 
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend import internal_actor
@@ -73,7 +73,7 @@ HELP = ("*WorkBox*\n"
         "• workbox  (menu, then one question at a time)\n"
         "• task File GSTR-3B @Riya tomorrow 5pm high\n"
         "• todo call the bank today 4pm\n"
-        "• lead Amit Shah 98250 00000 trademark\n"
+        "• lead Nisha Mehta 90000 00000 trademark\n"
         "• list  (due today)\n"
         "• done 2  (finish number 2 of the list)\n"
         "• undo  (remove what was just added)\n"
@@ -1103,9 +1103,20 @@ async def self_message(body: SelfMessage, request: Request):
 # ── the page's API ─────────────────────────────────────────────────────────
 
 def _need_view(user) -> None:
-    from backend.chatpilot import _need_view as need
+    """WorkBox has its own tick in the Permission Matrix. Until an admin sets it, it opens with ChatPilot, where it began."""
+    from backend.chatpilot import _can_view as chatpilot_opens
+    from backend.engagex.common import has_page
 
-    need(user)
+    permissions = getattr(user, "permissions", None)
+    if hasattr(permissions, "model_dump"):
+        permissions = permissions.model_dump()
+    own = (permissions or {}).get("can_view_workbox")
+    if own is None:
+        allowed = chatpilot_opens(user)
+    else:                                                  # administrators and the owner always pass; the Hub is needed too
+        allowed = has_page(user, "can_view_workbox") and has_page(user, PAGE_FLAG)
+    if not allowed:
+        raise HTTPException(403, "You do not have access to WorkBox.")
 
 
 async def _own_number(user_id: str) -> Optional[dict]:

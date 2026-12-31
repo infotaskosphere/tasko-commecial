@@ -38,6 +38,31 @@ def test_databridge_and_chatpilot_follow_their_page_until_unticked():
     assert not _can_view(_staff(can_view_engagex_whatsapp=True, can_view_chatpilot=False))
 
 
+def _workbox_opens(user):
+    from fastapi import HTTPException
+
+    from backend.workbox import _need_view
+    try:
+        _need_view(user)
+        return True
+    except HTTPException as e:
+        assert e.status_code == 403
+        return False
+
+
+def test_workbox_has_its_own_tick_and_follows_chatpilot_until_it_is_set():
+    hub = {"can_view_engagex_whatsapp": True}
+    for chatpilot, workbox, opens in ((None, None, True), (True, None, True), (False, None, False),
+                                      (False, True, True), (True, False, False), (None, False, False)):
+        ticks = {**hub, "can_view_chatpilot": chatpilot, "can_view_workbox": workbox}
+        assert _workbox_opens(_staff(**ticks)) is opens, ticks
+        assert bool(follow_parents(ticks)["can_view_workbox"]) is opens, ticks
+    assert not _workbox_opens(_staff(can_view_workbox=True))          # the number is connected in the WhatsApp Hub
+    assert not _workbox_opens(_staff())
+    # unticking WorkBox leaves ChatPilot alone
+    assert _can_view(_staff(can_view_engagex_whatsapp=True, can_view_workbox=False))
+
+
 def test_pages_that_cannot_be_given_to_staff_are_marked():
     marked = {p["flag"] for m in MODULE_HIERARCHY.values() for p in m.get("pages", []) if p.get("admin_only")}
     assert {"can_manage_permissions", "can_view_roles", "can_view_master_data"} <= marked

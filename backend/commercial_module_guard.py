@@ -22,7 +22,7 @@ from backend.commercial_licensee_admin import (
     effective_license_module_names,
     TASKOSPHERE_INCLUDED_PAGES,
 )
-from backend.modules.people_matrix.permissions.catalog import INHERITED_PERMISSION_FLAGS, MODULE_HIERARCHY
+from backend.modules.people_matrix.permissions.catalog import INHERITED_PERMISSION_FLAGS, MODULE_HIERARCHY, inherited_value
 from backend.commercial_shared_master_data import (
     admin_master_data_kind,
     shared_master_data_kind,
@@ -1038,9 +1038,8 @@ def _permission_flag(
         if flag in permissions and permissions.get(flag) is not None:
             return bool(permissions.get(flag))
 
-        inherited_from = INHERITED_PERMISSION_FLAGS.get(flag)
-        if inherited_from:
-            return bool(permissions.get(inherited_from))
+        if flag in INHERITED_PERMISSION_FLAGS:
+            return bool(inherited_value(permissions, flag))
 
         dashboard_flags = {
             "taskosphere": "can_view_dashboard",

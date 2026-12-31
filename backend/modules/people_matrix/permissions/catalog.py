@@ -151,6 +151,9 @@ MODULE_HIERARCHY = {
             # Comes with the WhatsApp Hub and follows it until an admin unticks it.
             {"flag": "can_view_chatpilot", "label": "ChatPilot", "actions": ["view"],
              "included": True, "parent": "can_view_engagex_whatsapp"},
+            # Was a part of ChatPilot: follows ChatPilot until an admin ticks or unticks it.
+            {"flag": "can_view_workbox", "label": "WorkBox", "actions": ["view"],
+             "included": True, "parent": "can_view_engagex_whatsapp"},
             {"flag": "can_view_engagex_mailmaster", "label": "MailMaster", "actions": ["view", "create", "edit", "delete"], "off_actions": ["delete"]},
         ],
     },
@@ -215,6 +218,7 @@ INHERITED_PERMISSION_FLAGS = {"can_view_documents_depot": "can_view_documents", 
                               "can_view_roc_llp": "can_view_roc_sphere",
                               "can_view_lexdraft": "can_view_roc_sphere", "can_view_docmatic": "can_view_roc_sphere",
                               "can_view_databridge": "can_view_compliance", "can_view_chatpilot": "can_view_engagex_whatsapp",
+                              "can_view_workbox": "can_view_chatpilot",
                               "can_view_tax_rules": "can_view_accounting_reports",
                               "can_view_accounting_books": "can_view_extended_accounts_reports",
                               "can_view_meetrix_studio": "can_view_meetrix",
@@ -243,12 +247,22 @@ INCLUDED_PAGE_PARENTS = {page["flag"]: page.get("parent") or page["comes_with"] 
                          for page in module.get("pages", []) if page.get("parent") or page.get("comes_with")}
 
 
+def inherited_value(permissions, flag):
+    """What `flag` is worth: its own value, or the value of the page it follows (WorkBox -> ChatPilot -> WhatsApp Hub)."""
+    value = permissions.get(flag)
+    while value is None and flag in INHERITED_PERMISSION_FLAGS:
+        flag = INHERITED_PERMISSION_FLAGS[flag]
+        value = permissions.get(flag)
+    return value
+
+
 def follow_parents(permissions) -> dict:
-    """A copy in which a part nobody has ticked or unticked has its page's value."""
+    """A copy in which a part nobody has ticked or unticked has the value of the page it follows."""
     out = dict(permissions or {})
-    for part, page_flag in INCLUDED_PAGE_PARENTS.items():
-        if out.get(part) is None and page_flag in out:
-            out[part] = out[page_flag]
+    for part in INCLUDED_PAGE_PARENTS:
+        value = inherited_value(out, part)
+        if out.get(part) is None and value is not None:
+            out[part] = value
     return out
 
 LEGACY_HIDDEN_LICENSE_FLAGS = {

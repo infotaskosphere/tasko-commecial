@@ -1,8 +1,8 @@
-// EngageX · ChatPilot · WorkBox: add tasks, to-dos and leads by sending a WhatsApp message to your own number.
+// EngageX · WorkBox: add tasks, to-dos and leads by sending a WhatsApp message to your own number.
 // Backend: /api/engagex/whatsapp/workbox
 import React, { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { AlertTriangle, Brain, CheckCircle2, Inbox, Loader2, MessageSquareText, Sparkles } from 'lucide-react';
+import { AlertTriangle, Brain, CheckCircle2, ClipboardList, Inbox, ListChecks, Power, UserPlus, Loader2, MessageSquareText, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -21,7 +21,7 @@ const COMMANDS = [
   ['workbox', 'A menu, then one question at a time', 'workbox'],
   ['task', 'A task, for you or a team member', 'task File GSTR-3B for Sample Traders @Riya tomorrow 5pm high'],
   ['todo', 'Your own to-do, with a reminder', 'todo call the bank today 4pm'],
-  ['lead', 'A new lead in LeadSense', 'lead Amit Shah 98250 00000 trademark'],
+  ['lead', 'A new lead in LeadSense', 'lead Nisha Mehta 90000 00000 trademark'],
   ['list', 'What is due today', 'list'],
   ['done', 'Mark an item from the list as finished', 'done 2'],
   ['undo', 'Remove what was just added', 'undo'],
@@ -100,8 +100,21 @@ export default function WorkBox() {
 
   return (
     <div className="space-y-5" data-testid="workbox">
+      <div className={`flex flex-wrap items-center gap-2 border px-4 py-3 text-sm ${settings.enabled ? 'border-emerald-200 bg-emerald-50/60 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-200' : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300'}`}>
+        <span className={`h-2.5 w-2.5 ${settings.enabled ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+        <b>{settings.enabled ? 'WorkBox is on' : 'WorkBox is off'}</b>
+        <span>{settings.enabled ? 'Send “workbox” to your own number to start.' : 'Connect your number, then switch it on below.'}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[[ClipboardList, 'Tasks', 'task', BRAND.email], [ListChecks, 'To-dos', 'todo', BRAND.amber], [UserPlus, 'Leads', 'lead', BRAND.whatsapp], [Brain, 'Words learned', null, BRAND.teal]].map(([Icon, label, kind, color]) => (
+          <div key={label} className="flex items-center gap-3 border border-slate-100 bg-white p-4 shadow-sm dark:border-slate-700/80 dark:bg-slate-800/60">
+            <div className="p-2" style={{ background: `${color}18` }}><Icon className="h-5 w-5" style={{ color }} /></div>
+            <div className="min-w-0"><p className="truncate text-[11px] font-semibold text-slate-500">{label}{kind ? ' · latest 20 items' : ''}</p><p className="text-xl font-bold text-slate-800 dark:text-slate-100">{kind ? recent.filter((r) => r.kind === kind).length : learnedCount}</p></div>
+          </div>
+        ))}
+      </div>
       <div className="grid gap-5 xl:grid-cols-2">
-        <ExCard title={<img src="/workbox-logo.png" alt="WorkBox" width="410" height="96" className="h-7 w-auto dark:bg-white dark:px-1" />} color={BRAND.whatsapp}
+        <ExCard icon={Power} title="Switch it on" color={BRAND.whatsapp}
           description="Send a message to your own WhatsApp number. WorkBox adds it as a task, to-do or lead and replies there.">
           <div className="space-y-3">
             <Toggle title={settings.enabled ? 'WorkBox is on' : 'WorkBox is off'} hint="Only your chat with yourself is read. Messages to anyone else are never read." checked={settings.enabled} onChange={(v) => set({ enabled: v })} />

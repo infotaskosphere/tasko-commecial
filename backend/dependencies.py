@@ -207,10 +207,10 @@ def _normalize_permissions(d):
             pass
     # A part of a page (ROC Sphere's annual compliance parts) nobody has set is the same as the page.
     try:
-        from backend.modules.people_matrix.permissions.catalog import INCLUDED_PAGE_PARENTS
+        from backend.modules.people_matrix.permissions.catalog import INCLUDED_PAGE_PARENTS, INHERITED_PERMISSION_FLAGS
         for part,page_flag in INCLUDED_PAGE_PARENTS.items():
             if perms.get(part) is None:
-                normalized[part]=bool(normalized.get(page_flag))
+                normalized[part]=bool(normalized.get(INHERITED_PERMISSION_FLAGS.get(part,page_flag)))
     except Exception:
         pass
     d["permissions"]=normalized

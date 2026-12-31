@@ -838,7 +838,7 @@ api_router.include_router(purchases_router)
 api_router.include_router(databridge_router)        # CompliGenie > Databridge: invoices and bank statements to Tally files or Finix entries
 api_router.include_router(databridge_bank_router)
 api_router.include_router(chatpilot_router)              # EngageX > ChatPilot: WhatsApp question-and-answer auto replies
-api_router.include_router(workbox_router)                # ChatPilot > WorkBox: tasks, to-dos and leads by messaging yourself
+api_router.include_router(workbox_router)                # EngageX > WorkBox: tasks, to-dos and leads by messaging yourself
 api_router.include_router(workbox_webhook_router)
 api_router.include_router(documents_depot_router)        # ClientSync > Documents Depot: WhatsApp group requests answered from the client's Drive folder
 api_router.include_router(portal_autoconnect_router)   # Client Portal > Smart Connect > Auto-connect all clients

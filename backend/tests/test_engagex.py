@@ -55,8 +55,8 @@ def test_smtp_secret_round_trip(monkeypatch):
 
 # ── Entitlement ──────────────────────────────────────────────────────────────
 FULL_SUITE = ["taskosphere", "finix", "aiweave", "compliance", "records", "proposals", "people_matrix"]
-# ChatPilot comes with the WhatsApp Hub (never a page to sell) and has its own tick in the Permission Matrix
-ENGAGEX_PAGES = ["can_view_engagex_dashboard", "can_view_engagex_whatsapp", "can_view_chatpilot", "can_view_engagex_mailmaster"]
+# ChatPilot and WorkBox come with the WhatsApp Hub (never pages to sell); each has its own tick in the Permission Matrix
+ENGAGEX_PAGES = ["can_view_engagex_dashboard", "can_view_engagex_whatsapp", "can_view_chatpilot", "can_view_workbox", "can_view_engagex_mailmaster"]
 
 
 def test_legacy_full_suite_license_implies_engagex_with_all_pages():

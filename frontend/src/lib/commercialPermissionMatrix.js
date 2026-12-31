@@ -74,7 +74,7 @@ export const PAGE_MATRIX = Object.freeze([
   ["records", "can_view_records_dashboard", "/records-dashboard"], ["records", "can_view_all_dsc", "/dsc"], ["records", "can_view_documents", "/documents"], ["records", "can_view_documents_depot", "/documents-depot"], ["records", "can_view_passwords", "/passwords"], ["records", "can_edit_passwords", "/passwords/manage"], ["records", "can_view_clients_page", "/clients"], ["records", "can_view_client_approvals", "/client-approvals"], ["records", "can_edit_clients", "/clients/manage"], ["records", "can_approve_clients", "/clients/approve"], ["records", "can_approve_whatsapp_wishes", "/automation/whatsapp"], ["records", "can_approve_email_wishes", "/automation/email"], ["records", "can_access_whatsapp_hub", "/whatsapp-hub"], ["records", "can_view_automation_approvals", "/automation/approvals"],
   ["proposals", "can_view_proposals_dashboard", "/client-proposals-dashboard"], ["proposals", "can_view_all_leads", "/leads"], ["proposals", "can_view_quotations", "/quotations"], ["proposals", "can_view_document_checklist", "/document-checklist"], ["proposals", "can_view_client_discussion", "/client-discussion"], ["proposals", "can_manage_client_discussion", "/client-discussion/manage"],
   ["aiweave", "can_view_aiweave", "/aiweave"],
-  ["engagex", "can_view_engagex_dashboard", "/engagex"], ["engagex", "can_view_engagex_whatsapp", "/engagex/whatsapp"], ["engagex", "can_view_chatpilot", "/engagex/chatpilot"], ["engagex", "can_view_engagex_mailmaster", "/engagex/mailmaster"],
+  ["engagex", "can_view_engagex_dashboard", "/engagex"], ["engagex", "can_view_engagex_whatsapp", "/engagex/whatsapp"], ["engagex", "can_view_chatpilot", "/engagex/chatpilot"], ["engagex", "can_view_workbox", "/engagex/workbox"], ["engagex", "can_view_engagex_mailmaster", "/engagex/mailmaster"],
   ["meetrix", "can_view_meetrix", "/meetrix"], ["meetrix", "can_view_meetrix_studio", "/meetrix/studio"], ["meetrix", "can_view_meetrix_meetings", "/meetrix/meetings"], ["meetrix", "can_view_meetrix_history", "/meetrix/history"], ["meetrix", "can_view_meetrix_dictation", "/meetrix/dictation"], ["meetrix", "can_view_meetrix_ask", "/meetrix/ask"], ["meetrix", "can_view_meetrix_learning", "/meetrix/learning"], ["meetrix", "can_view_meetrix_settings", "/meetrix/settings"],
   ["people_matrix", "can_view_people_matrix_dashboard", "/people-matrix"], ["people_matrix", "can_view_leave", "/leave"], ["people_matrix", "can_manage_leave", "/leave/manage"], ["people_matrix", "can_view_payroll", "/payroll"], ["people_matrix", "can_manage_payroll", "/payroll/manage"], ["people_matrix", "can_view_hr", "/hr"], ["people_matrix", "can_manage_hr", "/hr/manage"], ["people_matrix", "can_view_recruitment", "/recruitment"], ["people_matrix", "can_manage_recruitment", "/recruitment/manage"], ["people_matrix", "can_view_performance", "/performance"], ["people_matrix", "can_manage_performance", "/performance/manage"],
 ]);
@@ -124,7 +124,13 @@ export function normalizeModules(user) {
   return result;
 }
 
-export const INHERITED_PERMISSION_FLAGS = Object.freeze({ can_view_documents_depot: "can_view_documents", can_view_document_checklist: "can_view_quotations", can_view_roc_pvt: "can_view_roc_sphere", can_view_roc_s8: "can_view_roc_sphere", can_view_roc_llp: "can_view_roc_sphere", can_view_lexdraft: "can_view_roc_sphere", can_view_docmatic: "can_view_roc_sphere", can_view_databridge: "can_view_compliance", can_view_chatpilot: "can_view_engagex_whatsapp", can_view_tax_rules: "can_view_accounting_reports", can_view_accounting_books: "can_view_extended_accounts_reports", can_view_meetrix_studio: "can_view_meetrix", can_view_meetrix_meetings: "can_view_meetrix", can_view_meetrix_history: "can_view_meetrix", can_view_meetrix_dictation: "can_view_meetrix", can_view_meetrix_ask: "can_view_meetrix", can_view_meetrix_learning: "can_view_meetrix", can_view_meetrix_settings: "can_view_meetrix" });
+export const INHERITED_PERMISSION_FLAGS = Object.freeze({ can_view_documents_depot: "can_view_documents", can_view_document_checklist: "can_view_quotations", can_view_roc_pvt: "can_view_roc_sphere", can_view_roc_s8: "can_view_roc_sphere", can_view_roc_llp: "can_view_roc_sphere", can_view_lexdraft: "can_view_roc_sphere", can_view_docmatic: "can_view_roc_sphere", can_view_databridge: "can_view_compliance", can_view_chatpilot: "can_view_engagex_whatsapp", can_view_workbox: "can_view_chatpilot", can_view_tax_rules: "can_view_accounting_reports", can_view_accounting_books: "can_view_extended_accounts_reports", can_view_meetrix_studio: "can_view_meetrix", can_view_meetrix_meetings: "can_view_meetrix", can_view_meetrix_history: "can_view_meetrix", can_view_meetrix_dictation: "can_view_meetrix", can_view_meetrix_ask: "can_view_meetrix", can_view_meetrix_learning: "can_view_meetrix", can_view_meetrix_settings: "can_view_meetrix" });
+/** What a flag is worth: its own value, or that of the page it follows (WorkBox → ChatPilot → WhatsApp Hub). */
+export function inheritedValue(permissions, flag) {
+  let at = flag;
+  while ((permissions?.[at] === undefined || permissions?.[at] === null) && INHERITED_PERMISSION_FLAGS[at]) at = INHERITED_PERMISSION_FLAGS[at];
+  return permissions?.[at];
+}
 
 const DASHBOARD_FLAG_BY_MODULE = Object.freeze({ core: "can_access_admin", taskosphere: "can_view_dashboard", finix: "can_view_finix_dashboard", compliance: "can_view_compliance_dashboard", records: "can_view_records_dashboard", proposals: "can_view_proposals_dashboard", people_matrix: "can_view_people_matrix_dashboard", engagex: "can_view_engagex_dashboard", meetrix: "can_view_meetrix" });
 const ALL_PAGE_FLAGS_BY_MODULE = Object.freeze({
@@ -136,7 +142,7 @@ const ALL_PAGE_FLAGS_BY_MODULE = Object.freeze({
   proposals: ["can_view_proposals_dashboard","can_view_all_leads","can_view_quotations","can_view_document_checklist","can_view_client_discussion"],
   people_matrix: ["can_view_people_matrix_dashboard","can_view_leave","can_view_payroll","can_view_hr","can_view_recruitment"],
   aiweave: ["can_view_aiweave"],
-  engagex: ["can_view_engagex_dashboard", "can_view_engagex_whatsapp", "can_view_chatpilot", "can_view_engagex_mailmaster"],
+  engagex: ["can_view_engagex_dashboard", "can_view_engagex_whatsapp", "can_view_chatpilot", "can_view_workbox", "can_view_engagex_mailmaster"],
   meetrix: ["can_view_meetrix", "can_view_meetrix_studio", "can_view_meetrix_meetings", "can_view_meetrix_history", "can_view_meetrix_dictation", "can_view_meetrix_ask", "can_view_meetrix_learning", "can_view_meetrix_settings"],
 });
 
@@ -289,9 +295,9 @@ export function hasPageLicense(user, pageFlag, moduleId = null) {
   if (pageFlag === "can_view_accounting_books") return hasPageLicense(user, "can_view_extended_accounts_reports", "finix");
   // LexDraft and DocMatic come with ROC Sphere: they are never chosen on a licence by themselves.
   if (pageFlag === "can_view_lexdraft" || pageFlag === "can_view_docmatic") return hasPageLicense(user, "can_view_roc_sphere", "compliance");
-  // Likewise Databridge with the Compliance Tracker and ChatPilot with the WhatsApp Hub.
+  // Likewise Databridge with the Compliance Tracker, and ChatPilot and WorkBox with the WhatsApp Hub.
   if (pageFlag === "can_view_databridge") return hasPageLicense(user, "can_view_compliance", "compliance");
-  if (pageFlag === "can_view_chatpilot") return hasPageLicense(user, "can_view_engagex_whatsapp", "engagex");
+  if (pageFlag === "can_view_chatpilot" || pageFlag === "can_view_workbox") return hasPageLicense(user, "can_view_engagex_whatsapp", "engagex");
   if (pageFlag === "can_access_aiweave") {
     return hasModuleAccess(user, "aiweave");
   }
@@ -359,8 +365,8 @@ export function hasEffectivePermission(user, permission) {
   }
   if (!isCommercialTenant(user)) {
     if (typeof user.permissions?.[permission] === "boolean") return user.permissions[permission];
-    const inheritedFrom = INHERITED_PERMISSION_FLAGS[permission];
-    if (inheritedFrom && typeof user.permissions?.[inheritedFrom] === "boolean") return user.permissions[inheritedFrom];
+    const followed = inheritedValue(user.permissions, permission);
+    if (typeof followed === "boolean") return followed;
     return isAdminRole(user);
   }
   const moduleEntry = Object.entries(MODULES).find(([, def]) => def.flag === permission);
@@ -388,9 +394,8 @@ export function hasEffectivePermission(user, permission) {
     if (!hasModuleAccess(user, moduleId)) return false;
 
     // A page split out of another page (Documents Depot out of Document Register) follows the old page until an admin saves it.
-    const inheritedFrom = INHERITED_PERMISSION_FLAGS[permission];
-    if (inheritedFrom && (user.permissions?.[permission] === undefined || user.permissions?.[permission] === null)) {
-      return user.permissions?.[inheritedFrom] === true;
+    if (INHERITED_PERMISSION_FLAGS[permission] && (user.permissions?.[permission] === undefined || user.permissions?.[permission] === null)) {
+      return inheritedValue(user.permissions, permission) === true;
     }
 
     // Explicit setting by licensee admin takes precedence

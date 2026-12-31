@@ -25,6 +25,7 @@ from backend.modules.people_matrix.permissions.catalog import (
     INCLUDED_PAGE_FLAGS,
     INCLUDED_PAGE_PARENTS,
     INHERITED_PERMISSION_FLAGS,
+    inherited_value,
     LEGACY_HIDDEN_LICENSE_FLAGS,
     LEGACY_PAGE_SELECTION_ALIASES,
     SPLIT_OUT_LICENSE_PAGES,
@@ -560,7 +561,7 @@ def get_tenant_user_permissions(
             # A new user starts without "default_off" pages (Activity Tracker, TM agent codes) until ticked.
             user_value = current.get(flag)
             if user_value is None and flag in INHERITED_PERMISSION_FLAGS:
-                user_value = current.get(INHERITED_PERMISSION_FLAGS[flag])  # never set: follows the page it was split from
+                user_value = inherited_value(current, flag)  # never set: follows the page it was split from
             user_page_on = bool(user_value) if has_existing else (admin_page_on and not page.get("default_off"))
             base[flag] = bool(effective_module_on and admin_page_on and (user_page_on if has_existing else True))
 

@@ -259,26 +259,11 @@ body.website-surface #root footer a {
   color: inherit;
 }
 
-/* Keep public navigation usable at tablet/mobile widths instead of simply
-   disappearing. It becomes a compact horizontal business navigation strip. */
+/* Below 1024px the public menu opens from the button in the header (WebsiteRenderer). */
 @media (max-width: 1023px) {
   body.website-surface #root header > div {
     gap: 0.75rem;
     overflow: hidden;
-  }
-
-  body.website-surface #root header nav {
-    display: flex !important;
-    flex: 1 1 auto;
-    min-width: 0;
-    max-width: 48vw;
-    gap: 1rem;
-    overflow-x: auto;
-    padding-bottom: 2px;
-  }
-
-  body.website-surface #root header nav a::after {
-    bottom: -5px;
   }
 }
 
@@ -286,15 +271,6 @@ body.website-surface #root footer a {
   body.website-surface #root header > div {
     padding-left: 1rem;
     padding-right: 1rem;
-  }
-
-  body.website-surface #root header nav {
-    max-width: 38vw;
-    gap: 0.75rem;
-  }
-
-  body.website-surface #root header nav a {
-    font-size: 0.75rem;
   }
 }
 

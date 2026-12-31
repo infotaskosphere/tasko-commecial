@@ -221,6 +221,11 @@ export default function Login() {
     { name: "LeadSense", category: "Growth & leads", logo: "/leadsense-logo.webp" },
     { name: "AIWeave", category: "AI document intelligence", logo: "/aiweave-logo-lite.png" },
     { name: "Meetrix", category: "Meetings & voice", logo: "/meetrix/meetrix-logo.webp" },
+    { name: "ClientSync", category: "Clients & documents", logo: "/clientsync-logo-light.webp" },
+    { name: "EngageX", category: "WhatsApp & email campaigns", logo: "/engagex/engagex-logo-light.png" },
+    { name: "DocMatic", category: "PDF & Office tools", logo: "/docmatic-logo-light.webp" },
+    { name: "ChatPilot", category: "Automatic WhatsApp replies", logo: "/chatpilot-logo.webp" },
+    { name: "WorkBox", category: "Add work from WhatsApp", logo: "/workbox-logo.png" },
   ];
 
   return (

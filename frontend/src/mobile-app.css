@@ -131,18 +131,8 @@ html.onx-mobile body #root#root main .onx-hero h1 { white-space: normal !importa
 html.onx-mobile main .grid.grid-cols-2.sm\:grid-cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 html.onx-mobile main div[style*="rgb(13, 59, 102)"] .truncate { white-space: normal !important; }
 
-/* Public home page inside the app: the menu gets its own line under the logo, with every name in full */
-html.onx-mobile body.website-surface #root header > div { flex-wrap: wrap !important; row-gap: 0 !important; overflow: visible !important; }
-html.onx-mobile body.website-surface #root header nav { display: flex !important; order: 3; flex: 1 0 100% !important; max-width: 100% !important; justify-content: flex-start !important; overflow: visible !important; padding-bottom: 8px; }
-html.onx-mobile body.website-surface #root header nav > div { flex-wrap: wrap !important; max-width: none !important; row-gap: 2px; }
-html.onx-mobile body.website-surface #root header nav a { max-width: none !important; overflow: visible !important; text-overflow: clip !important; flex: 0 0 auto; padding: 6px 8px !important; }
-html.onx-mobile body.website-surface #root header nav a::after { display: none; }
-html.onx-mobile body.website-surface #root header > div { padding-top: 6px; }
 /* The logo already carries the name */
 html.onx-mobile body.website-surface #root header > div > div:first-child > div:nth-child(2) { display: none; }
-html.onx-mobile body.website-surface #root header nav a,
-html.onx-mobile body.website-surface #root header nav button { font-size: 12px !important; padding: 6px 5px !important; }
-html.onx-mobile body.website-surface #root header nav > div { gap: 0 !important; justify-content: space-between; width: 100% !important; }
 
 /* A group of buttons inside a row of tabs wraps too (Finix quick vouchers) */
 html.onx-mobile body #root main .onx-row > div:has(> button ~ button) { flex-wrap: wrap !important; flex: 1 1 100% !important; min-width: 0 !important; max-width: 100% !important; white-space: normal; }

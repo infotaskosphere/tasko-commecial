@@ -9,7 +9,7 @@ import {
   downloadWebsiteHTML
 } from "@/lib/websiteApi";
 
-import WebsiteRenderer, { DEFAULT_BUILDER, DEFAULT_ECOSYSTEM, HERO_MODULES } from "./WebsiteRenderer";
+import WebsiteRenderer, { DEFAULT_BUILDER, ecosystemTiles, HERO_MODULES } from "./WebsiteRenderer";
 import StudioTopBar from "./StudioTopBar";
 import PageNavigator from "./PageNavigator";
 import SectionPropertiesDrawer from "./SectionPropertiesDrawer";
@@ -481,8 +481,8 @@ export default function WebsiteStudio() {
   // lives next to it in textStyles[fieldKey] (section, header or footer).
   // A section's list; the ecosystem strip starts from its default tiles until edited.
   const listOf = (data, list) => {
-    if (Array.isArray(data?.[list])) return data[list];
-    return list === "ecosystem" ? JSON.parse(JSON.stringify(DEFAULT_ECOSYSTEM)) : [];
+    if (list === "ecosystem") return JSON.parse(JSON.stringify(ecosystemTiles(data)));
+    return Array.isArray(data?.[list]) ? data[list] : [];
   };
   const NEW_ITEM = {
     features: { title: "New feature", description: "Describe what this does for your customers.", route: "" },

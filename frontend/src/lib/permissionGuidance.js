@@ -67,6 +67,7 @@ export const PAGE_GUIDANCE = {
   can_view_meetrix_learning: 'Learning & Vocabulary: the names and terms Meetrix has been taught.',
   can_view_meetrix_settings: 'Meetrix Settings.',
   can_view_chatpilot: 'ChatPilot: the automatic WhatsApp replies and their chats.',
+  can_view_workbox: 'WorkBox: add tasks, to-dos and leads by messaging your own WhatsApp number.',
   can_view_docmatic: 'DocMatic PDF and Office tools. View opens the page and saved files, Export runs a tool and downloads the result.',
   can_view_trademark_document: 'Affidavit and Power of Attorney documents. Needs Trademark Sphere too. View opens the tab, Edit saves agent details, Export downloads Word / PDF, Print prints.',
   can_view_mis_report: 'Read MIS reports prepared for clients/management.',

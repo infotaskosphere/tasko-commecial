@@ -546,6 +546,7 @@ class UserPermissions(BaseModel):
     can_view_lexdraft: Optional[bool] = None    # None = as ROC Sphere
     can_view_databridge: Optional[bool] = None    # as Compliance Tracker until set
     can_view_chatpilot: Optional[bool] = None     # as WhatsApp Hub until set
+    can_view_workbox: Optional[bool] = None       # as ChatPilot until set
     # Pages that follow another page until an admin sets them (None).
     can_view_tax_rules: Optional[bool] = None
     can_view_accounting_books: Optional[bool] = None

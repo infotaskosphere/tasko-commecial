@@ -19,6 +19,7 @@ import {
   EyeOff,
   Image as ImageIcon,
   Plus,
+  Menu,
   X
 } from "lucide-react";
 
@@ -289,6 +290,7 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
         destination: p.id === "home" ? "/" : `#page-${p.id}`
       }));
 
+  const [menuOpen, setMenuOpen] = useState(false);   // phones and small tablets: the menu opens under the header
   const contactAt = menuItems.slice(0, 7).findIndex((it) => /contact/i.test(String(it?.label || "")));
 
   return (
@@ -330,13 +332,14 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
               )}
             </div>
           )}
-          <div className="min-w-0">
+          {/* on a phone the logo already carries the name */}
+          <div className={`min-w-0 ${h.logo !== false ? "hidden tablet:block" : ""}`}>
             <div className="truncate text-lg font-extrabold tracking-tight text-slate-900"><T text={siteName} fieldKey="siteName" sectionId="header" editor={editor} onEditText={onEditText} /></div>
             <div className="hidden truncate text-xs text-slate-500 sm:block"><T text={tagline} fieldKey="tagline" sectionId="header" editor={editor} onEditText={onEditText} /></div>
           </div>
         </div>
 
-        <nav className="hidden min-w-0 flex-1 items-center justify-center gap-1 md:flex">
+        <nav className="hidden min-w-0 flex-1 items-center justify-center gap-1 lg:flex">
           <div className="flex min-w-0 max-w-[min(62vw,720px)] items-center gap-1">
             {menuItems.slice(0, 7).map((item, idx) => (
               <React.Fragment key={idx}>
@@ -366,7 +369,20 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
             <T text={h.buttonText || h.loginText || "Sign in"} fieldKey="button" sectionId="header" editor={editor} onEditText={onEditText} />
           </SmartLink>
         )}
+        <button type="button" aria-label={menuOpen ? "Close menu" : "Open menu"} aria-expanded={menuOpen}
+          onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 lg:hidden">
+          {menuOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
       </Container>
+      {menuOpen && (
+        <div role="navigation" aria-label="Menu" className="border-t border-slate-200 bg-white px-4 py-2 lg:hidden" onClick={() => setMenuOpen(false)}>
+          {menuItems.slice(0, 7).map((item, idx) => (
+            <SmartLink key={idx} inert={!!editor} href={item.destination || "#"} className="block min-h-[44px] rounded-lg px-3 py-3 text-base font-semibold text-slate-700 hover:bg-slate-100">{item.label}</SmartLink>
+          ))}
+          <div onClick={(e) => e.stopPropagation()}><DownloadMenu inert={!!editor} className="py-1" /></div>
+        </div>
+      )}
     </header>
     </SectionTextContext.Provider>
   );
@@ -604,21 +620,38 @@ function Hero({ section, global, editor, onEditText, onEditImage, onEditButton }
 }
 
 export const DEFAULT_ECOSYSTEM = [
+  { name: "ONENEXA", logo: "/onenexa-logo.png", description: "Connected business platform", wide: true },
   { name: "Taskosphere", logo: "/logo-transparent.png", description: "Work & task management" },
   { name: "Finix", logo: "/finix-logo.png", description: "Finance & accounting" },
   { name: "People Matrix", logo: "/people-matrix-logo.png", description: "People & HRMS" },
   { name: "CompliGenie", logo: "/compligenie-logo.png", description: "Compliance & GST" },
   { name: "LeadSense", logo: "/leadsense-logo.png", description: "Leads & growth" },
   { name: "Meetrix", logo: "/meetrix/meetrix-logo.png", description: "Meetings & voice" },
-  { name: "ONENEXA", logo: "/onenexa-logo.png", description: "Connected business platform" },
+  { name: "ClientSync", logo: "/clientsync-logo-light.png", description: "Clients & documents" },
+  { name: "AIWeave", logo: "/aiweave-logo-lite.png", description: "AI workspace" },
+  { name: "EngageX", logo: "/engagex/engagex-logo-light.png", description: "WhatsApp & email campaigns" },
+  { name: "DocMatic", logo: "/docmatic-logo-light.webp", description: "PDF & Office tools" },
+  { name: "ChatPilot", logo: "/chatpilot-logo.webp", description: "Automatic WhatsApp replies" },
+  { name: "WorkBox", logo: "/workbox-logo.png", description: "Add work from WhatsApp" },
 ];
+
+// The standard strip before DocMatic, ChatPilot and WorkBox joined it. A website that saved exactly these tiles never
+// changed them, so it gets the new standard strip; a strip someone edited stays as they made it.
+const FORMER_ECOSYSTEM = ["Taskosphere", "Finix", "People Matrix", "CompliGenie", "LeadSense", "Meetrix", "ONENEXA"].join("|");
+
+/** The strip's tiles: the website's own when edited, otherwise the standard ones. */
+export function ecosystemTiles(data) {
+  const own = data?.ecosystem;
+  if (!Array.isArray(own) || own.map((m) => m?.name).join("|") === FORMER_ECOSYSTEM) return DEFAULT_ECOSYSTEM;
+  return own;
+}
 
 // The "Integrated Platform Ecosystem" strip in the features section. Its tiles live in
 // section.data.ecosystem (defaults above until edited): name, description and logo are
 // editable on the page, tiles can be added/removed, and the whole strip can be hidden.
 function ModuleLogoScroller({ section, d = {}, editor, onEditText, onEditImage }) {
   const { onTextAction } = useContext(EditorActionsContext);
-  const modules = Array.isArray(d.ecosystem) ? d.ecosystem : DEFAULT_ECOSYSTEM;
+  const modules = ecosystemTiles(d);
   return (
     <div className="relative my-8 rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
       {editor && onTextAction && (
@@ -627,25 +660,25 @@ function ModuleLogoScroller({ section, d = {}, editor, onEditText, onEditImage }
           <EyeOff size={12} /> Hide strip
         </button>
       )}
-      <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mb-4 flex flex-col gap-1 tablet:flex-row tablet:items-center tablet:justify-between">
         <p className="text-[10px] font-bold uppercase tracking-[.18em] text-slate-400"><T text={d.ecosystemTitle ?? "Integrated Platform Ecosystem"} fieldKey="ecosystemTitle" editor={editor} onEditText={onEditText} /></p>
         <p className={`text-xs text-slate-500 ${editor ? "sm:mr-24" : ""}`}><T text={d.ecosystemText ?? "Connected modules for operations, finance, people and compliance."} fieldKey="ecosystemText" editor={editor} onEditText={onEditText} /></p>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         {modules.map((module, i) => (
-          <div key={i} className="flex min-h-[80px] items-center gap-3.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
+          <div key={i} className={`flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-3 text-center shadow-sm tablet:flex-row tablet:text-left ${module.wide ? "col-span-full tablet:min-h-[104px] tablet:justify-center tablet:gap-6 tablet:px-6 tablet:py-4" : "tablet:min-h-[80px] tablet:gap-3.5 tablet:px-3.5 tablet:py-2.5"}`}>
             <div
-              className={`group/logo relative flex h-12 w-20 shrink-0 items-center justify-center rounded-lg border border-slate-100 bg-slate-50 px-2 ${editor ? "cursor-pointer hover:border-blue-400" : ""}`}
+              className={`group/logo relative flex shrink-0 items-center justify-center rounded-lg ${module.wide ? "h-[72px] w-full max-w-56" : "h-14 w-28 border border-slate-100 bg-white px-2"} ${editor ? "cursor-pointer hover:border-blue-400" : ""}`}
               title={editor ? "Click to change this logo" : undefined}
               onClick={editor && onEditImage ? (e) => { e.stopPropagation(); onEditImage(section.id, `ecosystem:${i}:logo`, module.logo); } : undefined}
             >
-              <SafeImg src={module.logo} alt={module.name} className="max-h-9 max-w-[70px] object-contain" loading="lazy"
+              <SafeImg src={module.logo} alt={module.name} className={module.wide ? "max-h-[72px] max-w-full object-contain" : "max-h-11 max-w-[98px] object-contain"} loading="lazy"
                 placeholder={<ImageIcon size={18} className="text-slate-300" />} />
               {editor && <span className="absolute -bottom-1 -right-1 hidden rounded-full bg-blue-600 p-1 text-white shadow group-hover/logo:block"><ImageIcon size={9} /></span>}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-extrabold text-slate-900"><T text={module.name} fieldKey={`ecosystem:${i}:name`} editor={editor} onEditText={onEditText} /></div>
-              <div className="text-[11px] text-slate-500"><T text={module.description} fieldKey={`ecosystem:${i}:description`} editor={editor} onEditText={onEditText} /></div>
+              <div className={`${module.wide ? "text-lg" : "text-xs"} font-extrabold text-slate-900`}><T text={module.name} fieldKey={`ecosystem:${i}:name`} editor={editor} onEditText={onEditText} /></div>
+              <div className={`${module.wide ? "text-sm" : "text-[11px]"} text-slate-500`}><T text={module.description} fieldKey={`ecosystem:${i}:description`} editor={editor} onEditText={onEditText} /></div>
             </div>
           </div>
         ))}

@@ -42,7 +42,7 @@ import { useFormMinimizer } from '@/contexts/MinimizedFormsContext';
 import PersonPermissionEditor from '@/components/governance/PersonPermissionEditor';
 import { EMPTY_PERMISSIONS } from '@/lib/permissionTemplates';
 import { fetchRoleGrants, pageCount, withInherited } from '@/lib/roleTemplates';
-import { INHERITED_PERMISSION_FLAGS, isCommercialTenant, isPlatformOwner as checkIsPlatformOwner } from '@/lib/commercialPermissionMatrix';
+import { inheritedValue, isCommercialTenant, isPlatformOwner as checkIsPlatformOwner } from '@/lib/commercialPermissionMatrix';
 
 // ── Brand Colors ─────────────────────────────────────────────────────────────
 const COLORS = {
@@ -279,8 +279,7 @@ const ModuleAccessBadges = ({ userData }) => {
 const PermToggleRow = ({ permKey, label, desc, icon, permissions, setPermissions }) => {
   const Icon = typeof icon === 'string' ? (PERMISSION_ICON_MAP[icon] || FileText) : icon;
   // A page split out of another page shows (and starts from) the old page's value until the admin sets it.
-  const inheritedFrom = INHERITED_PERMISSION_FLAGS[permKey];
-  const isOn = permissions[permKey] == null && inheritedFrom ? !!permissions[inheritedFrom] : !!permissions[permKey];
+  const isOn = !!inheritedValue(permissions, permKey);
   return (
     <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 sm:px-4 py-3.5 rounded-xl border transition-all min-w-0 overflow-hidden ${
       isOn

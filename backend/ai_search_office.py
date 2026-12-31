@@ -686,7 +686,7 @@ async def propose_todo(ask: Ask, args: dict) -> Tuple[str, Optional[dict]]:
 async def propose_lead(ask: Ask, args: dict) -> Tuple[str, Optional[dict]]:
     item, _who = _item_from("lead", args, ask.now)
     if not item.get("name"):
-        return "Tell me who the lead is, for example: *add a lead Amit Shah 98250 00000 trademark*.", None
+        return "Tell me who the lead is, for example: *add a lead Nisha Mehta 90000 00000 trademark*.", None
     service = wb.lead_service(item.get("about") or "")
     fields = {"name": item["name"], "phone": item.get("phone") or "", "email": item.get("email") or "", "service": service}
     summary = [("Name", item["name"]), ("Phone", fields["phone"]), ("Email", fields["email"]), ("Service", service)]
