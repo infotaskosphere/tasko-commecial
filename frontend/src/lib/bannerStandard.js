@@ -49,8 +49,8 @@ function findBanner(main) {
   const cand = topBlocks(main, mr.top).filter((e) => {
     if (e.closest('[role="dialog"],[data-app-dialog]')) return false;
     const cs = getComputedStyle(e); const r = e.getBoundingClientRect();
-    // On a phone a header's round decoration is wide enough to be taken for the header itself.
-    if (inPhoneApp() && cs.position === 'absolute') return false;
+    // On a phone, or in a narrow window, a header's round decoration is wide enough to be taken for the header itself.
+    if (cs.position === 'absolute' && (inPhoneApp() || !e.querySelector('h1,h2'))) return false;
     return cs.backgroundImage.includes('gradient') && r.width > mr.width * 0.6 && r.height > 50 && r.height < 420 && r.top - mr.top < 400;
   });
   if (!cand.length) return null;

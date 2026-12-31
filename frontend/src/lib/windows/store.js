@@ -53,8 +53,9 @@ export function setUp({ user, navigate, labelFor, restore }) {
   owner = user;
   let saved = null;
   try { saved = restore && user ? JSON.parse(sessionStorage.getItem(KEY(user)) || 'null') : null; } catch { /* damaged */ }
-  if (saved && !(saved.wins && Object.keys(saved.wins).length > 1)) saved = null;
-  set(saved);
+  const pages = Object.values(saved?.wins || {});
+  set(pages.length > 1 ? saved : null);
+  if (pages.length === 1) asPage(pages[0]);
 }
 export function forgetWindows() { set(null); owner = null; }
 
@@ -146,13 +147,15 @@ function mayClose(id, s = state) {
   const typed = w?.native ? hasTyping() : frame(id)?.hasTyping?.();
   return !typed || window.confirm(`Close ${nameFor(w.path)}? What you typed in it is not saved.`);
 }
+function asPage({ path, native }) {
+  set(null);
+  if (!native && path !== window.location.pathname + window.location.search + window.location.hash) go(path);
+}
 export function close(id) {
   if (!state?.wins[id]) return;
   const ids = Object.keys(state.wins);
   if (ids.length === 1) {                                                  // the last one: back to the app as always
-    const { path, native } = state.wins[id];
-    if (!native && !mayClose(id)) return;
-    set(null); if (!native) go(path);
+    if (state.wins[id].native || mayClose(id)) asPage(state.wins[id]);
     return;
   }
   if (!mayClose(id)) return;
@@ -163,7 +166,9 @@ export function close(id) {
   if (next.live === id) next.live = leaves(next.tree)[0];
   if (wasNative) forgetTyping();
   const left = Object.keys(wins);
-  if (left.length === 1 && wins[left[0]].native) { set(null); return; }    // the page never left the app
+  // One page left: it is the app's own page again, without a window around it. With something typed in it, it is not
+  // opened afresh; it only loses its bar (WorkWindows draws a single window like the page itself).
+  if (left.length === 1 && (wins[left[0]].native || !frame(left[0])?.hasTyping?.())) { asPage(wins[left[0]]); return; }
   set(next);
 }
 

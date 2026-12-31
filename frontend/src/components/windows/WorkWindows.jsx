@@ -74,7 +74,8 @@ export default function WorkWindows({ box, nameOf, dragged, onDropped, mainRef }
   const [, redraw] = useState(0);
   const pill = useRef(null);
   const creep = useRef(0);
-  const strip = Boolean(s?.wide && !s.big);
+  const single = Boolean(s && Object.keys(s.wins).length === 1);         // looks like the page in the app: no bar, no frame
+  const strip = Boolean(s?.wide && !s.big && !single);
 
   useLayoutEffect(() => {
     setArea({ x: box.x + GAP, y: box.y + GAP, w: box.w - GAP, h: box.h - GAP * 2 - (strip ? STRIP : 0) });
@@ -144,9 +145,9 @@ export default function WorkWindows({ box, nameOf, dragged, onDropped, mainRef }
         const r = spot(id); const w = s.wins[id]; const name = nameOf(w.path); const isFloat = floats.has(id); const isBig = s.big === id;
         if (!r) return null;
         return (
-          <section key={id} data-window={name} aria-label={name} style={px(r, w.native ? { background: 'transparent' } : null)}
-            className={`onxw ${id === s.live ? 'live' : ''} ${isBig ? 'big' : isFloat ? 'float' : 'docked'} ${held?.id === id ? 'held' : ''}`}>
-            <Bar id={id} name={name} isFloat={isFloat} isBig={isBig} canFloat={leaves(s.tree).length > 1 && s.floats.length < 2} onMove={startMove(id, name)} />
+          <section key={id} data-window={name} aria-label={name} style={single ? { left: box.x, top: box.y, width: box.w, height: box.h } : px(r, w.native ? { background: 'transparent' } : null)}
+            className={`onxw ${single ? 'single' : ''} ${id === s.live ? 'live' : ''} ${isBig ? 'big' : isFloat ? 'float' : 'docked'} ${held?.id === id ? 'held' : ''}`}>
+            {!single && <Bar id={id} name={name} isFloat={isFloat} isBig={isBig} canFloat={leaves(s.tree).length > 1 && s.floats.length < 2} onMove={startMove(id, name)} />}
             {w.native ? <div className="onxw-page" /> : <div className="onxw-page"><Pane id={id} start={w.path} name={name} turn={w.turn} /></div>}
             {isFloat && !isBig && <i className="onxw-grow" onPointerDown={(e) => { const f = { ...r }; follow(e, { move: (dx, dy) => moveFloat(id, { w: f.w + dx, h: f.h + dy }) }); }} />}
           </section>
@@ -156,7 +157,7 @@ export default function WorkWindows({ box, nameOf, dragged, onDropped, mainRef }
         <div key={`${bar.at.join('-')}:${bar.i}`} className={`onxw-line ${bar.dir}`} style={px(bar)} role="separator" tabIndex={0} aria-label="Drag to resize"
           aria-orientation={bar.dir === 'row' ? 'vertical' : 'horizontal'} onPointerDown={startLine(bar)} onKeyDown={lineKeys(bar)} />
       ))}
-      {s?.tree && !s.big && <div className="onxw-line row end" title="Drag to make it wider" style={px({ x: fullWidth(s, area), y: 0, w: GAP, h: area.h })} onPointerDown={startEnd} />}
+      {s?.tree && !s.big && !single && <div className="onxw-line row end" title="Drag to make it wider" style={px({ x: fullWidth(s, area), y: 0, w: GAP, h: area.h })} onPointerDown={startEnd} />}
       {strip && (
         <div className="onxw-strip" style={{ left: box.x, width: box.w, top: box.y + box.h - STRIP }}>
           <div id="onxw-scroll" onScroll={(e) => { setScroll(e.currentTarget.scrollLeft); redraw((n) => n + 1); }}><i style={{ width: fullWidth(s, area) + GAP * 2 }} /></div>
