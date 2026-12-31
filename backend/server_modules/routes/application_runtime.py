@@ -253,8 +253,10 @@ if CORS_ORIGIN_REGEX:
 # Body size cap sits inside CORS so a 413 still carries CORS headers the page can read.
 from backend.security.request_size_limit import RequestBodyLimitMiddleware  # noqa: E402
 from backend.security.request_limit import RequestRateLimitMiddleware  # noqa: E402
+from backend.upload_turns import UploadTurns  # noqa: E402
 
 # Added before CORS, so it sits inside it and the page can read the "slow down" answer.
+app.add_middleware(UploadTurns)                         # inside the rate limit, so a refused request never waits
 app.add_middleware(RequestRateLimitMiddleware)
 app.add_middleware(DesktopOAuthReturnMiddleware)        # a connect started in the software returns to it
 app.add_middleware(RequestBodyLimitMiddleware)

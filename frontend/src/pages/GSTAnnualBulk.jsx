@@ -10,6 +10,8 @@ import {
   Plus, Search, Trash2, Users, X,
 } from 'lucide-react';
 import api from '@/lib/api';
+import { oneByOne, whatFailed } from '@/lib/oneByOne';
+import { sendWhenBack } from '@/lib/serverWait';
 
 const compact = { minHeight: 0, height: 30 };
 const card = 'bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm';
@@ -21,6 +23,15 @@ const td = 'px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200 whitespace-no
 const inp = 'w-full px-3 text-sm rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40';
 const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const crore = (v) => { const n = Number(v || 0); const a = Math.abs(n); const s = n < -0.5 ? '−' : ''; return a >= 1e7 ? `${s}₹${(a / 1e7).toFixed(2)} Cr` : a >= 1e5 ? `${s}₹${(a / 1e5).toFixed(2)} L` : `${s}₹${a.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`; };
+/** What each file of an upload brought, as one summary. */
+const together = (parts) => {
+  const routed = new Map();
+  parts.flatMap((p) => p.routed || []).forEach((r) => {
+    const had = routed.get(r.return_id);
+    routed.set(r.return_id, had ? { ...had, ...Object.fromEntries(['files', 'added', 'duplicates', 'rejected', 'unknown'].map((k) => [k, (had[k] || 0) + (r[k] || 0)])) } : r);
+  });
+  return { routed: [...routed.values()], unmatched: parts.flatMap((p) => p.unmatched || []), unmatched_count: parts.reduce((n, p) => n + (p.unmatched_count || 0), 0) };
+};
 const err = (e, f) => { const d = e?.response?.data?.detail; return typeof d === 'string' ? d : d?.message || f; };
 const SEV = { High: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300', Medium: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300', Low: 'bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300' };
 const fyOptions = () => { const d = new Date(); const end = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; return [0, 1, 2, 3, 4].map((i) => `${end - i - 1}-${String(end - i).slice(2)}`); };
@@ -124,9 +135,16 @@ function Board({ bid, onBack, onOpen, onOpenConnect }) {
   const doUpload = async (files) => {
     if (!files?.length) return;
     setBusy('upload');
-    const fd = new FormData();
-    [...files].forEach((f) => fd.append('files', f));
-    try { const { data } = await api.post(`/gst-annual/batches/${bid}/upload`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 900000 }); setUpload(data); load(); } catch (e) { toast.error(err(e, 'Upload failed')); } finally { setBusy(''); if (fileRef.current) fileRef.current.value = ''; }
+    try {
+      const { results, failed } = await oneByOne(files, async (f) => {
+        const fd = new FormData();
+        fd.append('files', f);
+        return (await sendWhenBack(() => api.post(`/gst-annual/batches/${bid}/upload`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 900000 }))).data;
+      });
+      setUpload(together(results));
+      if (failed.length) toast.error(whatFailed(failed, (e) => err(e, 'upload failed')), { duration: 10000 });
+      load();
+    } catch (e) { toast.error(err(e, 'Upload failed')); } finally { setBusy(''); if (fileRef.current) fileRef.current.value = ''; }
   };
   const process = async () => {
     setBusy('process');

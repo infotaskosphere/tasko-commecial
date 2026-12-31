@@ -29,8 +29,10 @@ logger = logging.getLogger(__name__)
 if __name__ != "__main__":
     from backend import server_memory
 
-MAX_SIDE = 1400                      # 400 MB at its peak; at 2000 it took 690 MB and read no better
-NEEDS_MB = 420                       # not started with less memory free
+MAX_SIDE = 2000                      # the letters are read at this size
+FIND_AT = 960                        # the lines are found on a smaller copy: 315 MB at the peak instead of 560 MB
+NEEDS_MB = 400                       # not started with less memory free
+WAIT = 30                            # seconds another reading is given to finish
 MAX_PICTURES = 20                    # in one file
 WEAK = 12                            # fewer words than this is little or nothing
 _ONE_AT_A_TIME = threading.Lock()
@@ -78,17 +80,19 @@ def read(pictures: Sequence[Any]) -> List[List[Dict[str, Any]]]:
     if not pictures or not available():
         return nothing
     some = list(pictures)[:MAX_PICTURES]
-    if not server_memory.room_for(NEEDS_MB):
-        logger.warning("backup reader left out: only %s MB of memory free", server_memory.free_mb())
-        return nothing
     try:
         with _ONE_AT_A_TIME, tempfile.TemporaryDirectory() as folder:
+            server_memory.give_back()                       # what the first reading left behind
+            if not server_memory.room_for(NEEDS_MB, WAIT):
+                logger.warning("backup reader left out: only %s MB of memory free", server_memory.free_mb())
+                return nothing
             for number, picture in enumerate(some):
                 _save(picture, os.path.join(folder, f"{number}.png"))
             child = subprocess.Popen([sys.executable, os.path.abspath(__file__), folder],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     env={**os.environ, "MALLOC_ARENA_MAX": "2"})
             # stopped a little earlier than the reading that asked for it, whose own result still stands
-            with server_memory.watch(child.pid, server_memory.KEEP_FREE_MB + 40):
+            with server_memory.watch(child.pid, server_memory.KEEP_FREE_MB + 20):
                 try:
                     _, said = child.communicate(timeout=90 + 30 * len(some))
                 finally:
@@ -206,6 +210,18 @@ def _line(engine, image, corners, text: str, scale: float) -> Dict[str, Any]:
             "words": [[w, int(left + across * a), int(top), int(left + across * b), int(bottom)] for w, a, b in words]}
 
 
+def _light(engine) -> None:
+    """Less memory: the lines are found on a small copy of the picture and read one by one."""
+    finder, reader, turner = (getattr(engine, name, None) for name in ("text_det", "text_rec", "text_cls"))
+    if hasattr(reader, "rec_batch_num"):
+        reader.rec_batch_num = 1
+    if hasattr(turner, "cls_batch_num"):
+        turner.cls_batch_num = 1
+    if hasattr(finder, "get_preprocess"):
+        from rapidocr_onnxruntime.ch_ppocr_det.utils import DetPreProcess
+        finder.get_preprocess = lambda _: DetPreProcess(FIND_AT, "max", finder.mean, finder.std)
+
+
 def _main(folder: str) -> None:
     import numpy as np
     from PIL import Image
@@ -214,6 +230,7 @@ def _main(folder: str) -> None:
     if hasattr(os, "nice"):
         os.nice(10)                             # the website comes first
     engine = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
+    _light(engine)
     names = sorted((n for n in os.listdir(folder) if n.endswith(".png")), key=lambda n: int(n[:-4]))
     out = []
     for name in names:

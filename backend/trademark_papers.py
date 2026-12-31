@@ -10,7 +10,7 @@ import io
 import re
 from typing import Any, Dict, List, Optional
 
-from backend import ocr_backup
+from backend import ocr_backup, page_draw
 from backend import cert_readers
 from backend import roc_reader_kyc as cards
 
@@ -298,10 +298,7 @@ def read_one(name: str, text: str, raw: bytes, sources: Optional[List[List[Dict[
 def _page_ocr(raw: bytes) -> str:
     """A photograph of a whole page (a certificate), read as one."""
     import pytesseract
-    from PIL import Image, ImageOps
-    picture = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("L")
-    picture.thumbnail((2400, 2400))
-    return pytesseract.image_to_string(picture, config="--psm 4", timeout=90)
+    return pytesseract.image_to_string(page_draw.photo(raw, 2400, "L"), config="--psm 4", timeout=90)
 
 
 def text_of(name: str, raw: bytes):
@@ -322,21 +319,23 @@ def _second_reading(name: str, raw: bytes) -> str:
     """A photo, or a PDF that is only pictures, read by the backup reader; "" for any other file."""
     if not ocr_backup.available():
         return ""
-    pictures: List[Any] = [raw]
-    if name.lower().endswith(".pdf"):
-        import pdfplumber
-        from pdf2image import convert_from_bytes
-        try:
+    pictures: List[Any] = []
+    try:
+        if not name.lower().endswith(".pdf"):
+            pictures.append(page_draw.photo(raw, ocr_backup.MAX_SIDE))
+        else:
+            import pdfplumber
+            from pdf2image import convert_from_bytes
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
                 if _has_text_layer(pdf.pages[:MAX_PAGES]):
                     return ""
-            pictures = []
             for number in range(1, MAX_PAGES + 1):     # kept small: the backup reader never looks closer than this
-                for picture in convert_from_bytes(raw, dpi=200, first_page=number, last_page=number, thread_count=1):
+                for picture in convert_from_bytes(raw, dpi=page_draw.dpi_for(raw, 200, number), first_page=number,
+                                                  last_page=number, thread_count=1):
                     picture.thumbnail((ocr_backup.MAX_SIDE, ocr_backup.MAX_SIDE))
                     pictures.append(picture)
-        except Exception:                      # the first reading must still stand
-            return ""
+    except Exception:                                  # the first reading must still stand
+        return ""
     return "\n".join(ocr_backup.as_text(lines) for lines in ocr_backup.read(pictures)).strip()
 
 
@@ -432,29 +431,32 @@ def merge(read: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"fields": fields, "oldest": {"date": dated[0][0], "document": dated[0][1]} if dated else None}
 
 
-def read_all(files: List[tuple], say=lambda text: None) -> Dict[str, Any]:
+def read_file(name: str, raw: bytes) -> tuple:
+    """(what was found or None, what to say about the file)."""
+    try:
+        text, sources = text_of(name, raw)
+        one = read_one(name, text, raw, sources)
+        # A shadowed or tilted photo can be half read and still sound sure, so a picture is read twice and the
+        # reading that gives more details is kept. On a level tie the second one, except for a PAN or Aadhaar
+        # card, which the first reads block by block.
+        if again := _second_reading(name, raw):
+            second = read_one(name, again, raw)
+            card = one["kind"] in ("pan", "aadhaar") and bool(one["values"])
+            if second["values"] and len(second["values"]) >= len(one["values"]) + card:
+                one, text = second, again
+    except Exception as exc:                          # one bad file must not lose the others
+        return None, {"file": name, "kind": "", "note": f"Could not be opened ({type(exc).__name__}). Is it password-protected or damaged?"}
+    if one["values"]:
+        return {"file": name, **one}, {"file": name, "kind": LABELS[one["kind"]], "note": ""}
+    why = "Nothing for the trademark documents was found in it." if text.strip() else "No text could be read from it."
+    return None, {"file": name, "kind": LABELS[one["kind"]] if one["kind"] != "other" else "", "note": why}
+
+
+def together(results: List[tuple]) -> Dict[str, Any]:
+    """`results`: what read_file gave for each file."""
+    return {**merge([found for found, _ in results if found]), "files": [note for _, note in results]}
+
+
+def read_all(files: List[tuple]) -> Dict[str, Any]:
     """files: [(name, bytes)]."""
-    read, notes = [], []
-    for number, (name, raw) in enumerate(files, 1):
-        say(f"Reading file {number} of {len(files)}")
-        try:
-            text, sources = text_of(name, raw)
-            one = read_one(name, text, raw, sources)
-            # A shadowed or tilted photo can be half read and still sound sure, so a picture is read twice and the
-            # reading that gives more details is kept. On a level tie the second one, except for a PAN or Aadhaar
-            # card, which the first reads block by block.
-            if again := _second_reading(name, raw):
-                second = read_one(name, again, raw)
-                card = one["kind"] in ("pan", "aadhaar") and bool(one["values"])
-                if second["values"] and len(second["values"]) >= len(one["values"]) + card:
-                    one, text = second, again
-        except Exception as exc:                      # one bad file must not lose the others
-            notes.append({"file": name, "kind": "", "note": f"Could not be opened ({type(exc).__name__}). Is it password-protected or damaged?"})
-            continue
-        if one["values"]:
-            read.append({"file": name, **one})
-            notes.append({"file": name, "kind": LABELS[one["kind"]], "note": ""})
-        else:
-            why = "Nothing for the trademark documents was found in it." if text.strip() else "No text could be read from it."
-            notes.append({"file": name, "kind": LABELS[one["kind"]] if one["kind"] != "other" else "", "note": why})
-    return {**merge(read), "files": notes}
+    return together([read_file(name, raw) for name, raw in files])

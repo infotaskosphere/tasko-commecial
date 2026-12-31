@@ -9,6 +9,7 @@ import re
 from io import BytesIO
 
 from backend import ocr_backup
+from backend import page_draw
 from backend import pdf_text
 
 
@@ -405,7 +406,7 @@ def _pdf_page_texts(pdf_bytes: bytes, max_pages: int = 0) -> list:
         with open(src, "wb") as fh:
             fh.write(pdf_bytes)
         try:
-            subprocess.run(["pdftoppm", "-r", "200", "-png", "-f", "1", "-l", str(n), src, os.path.join(tmp, "p")],
+            subprocess.run(["pdftoppm", "-r", str(page_draw.dpi_for(pdf_bytes, 200, 1, n)), "-png", "-f", "1", "-l", str(n), src, os.path.join(tmp, "p")],
                            capture_output=True, timeout=120, check=False)
         except Exception:
             return pages

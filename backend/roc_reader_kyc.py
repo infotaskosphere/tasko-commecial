@@ -13,6 +13,7 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 from backend import ocr_backup
+from backend import page_draw
 from backend import pdf_text
 
 logger = logging.getLogger(__name__)
@@ -178,11 +179,8 @@ def _picture_sources(picture) -> List[List[Dict[str, Any]]]:
 
 def card_sources(name: str, raw: bytes) -> List[List[Dict[str, Any]]]:
     """The lines of one file, read in up to two ways: the text a scanner app left in the PDF, and our own reading."""
-    from PIL import Image, ImageOps
     if name.lower().endswith(IMAGES):
-        picture = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
-        picture.thumbnail((3500, 3500))
-        return _picture_sources(picture)
+        return _picture_sources(page_draw.photo(raw))
     import pdfplumber
     from pdf2image import convert_from_bytes
     layer: List[Dict[str, Any]] = []
@@ -192,7 +190,7 @@ def card_sources(name: str, raw: bytes) -> List[List[Dict[str, Any]]]:
         for text in pdf_text.read(raw, pdf.pages[:count]):
             layer += [{"text": x.strip()} for x in text.splitlines() if x.strip()]
     for number in range(1, count + 1):
-        picture = convert_from_bytes(raw, dpi=300, first_page=number, last_page=number, grayscale=True, thread_count=1)[0]
+        picture = convert_from_bytes(raw, dpi=page_draw.dpi_for(raw, 300, number), first_page=number, last_page=number, grayscale=True, thread_count=1)[0]
         found = _ocr(picture)
         if ocr_backup.weak(" ".join(line["text"] for line in found)):
             found += [{"text": line["text"]} for line in ocr_backup.read([picture])[0]]

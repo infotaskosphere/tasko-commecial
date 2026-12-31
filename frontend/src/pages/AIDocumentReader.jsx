@@ -20,6 +20,8 @@ import ModelPicker from "@/components/aiweave/ModelPicker";
 import HistoryRail from "@/components/aiweave/HistoryRail";
 import Inspector from "@/components/aiweave/Inspector";
 import SettingsDrawer from "@/components/aiweave/SettingsDrawer";
+import { oneByOne } from "@/lib/oneByOne";
+import { sendWhenBack } from "@/lib/serverWait";
 import WeaveMark from "@/components/aiweave/WeaveMark";
 import useShellFit from "@/components/aiweave/useShellFit";
 import useElementWidth, { INSPECTOR_DOCK_AT, RAIL_DOCK_AT } from "@/components/aiweave/useElementWidth";
@@ -224,12 +226,14 @@ export default function AIDocumentReader() {
   };
 
   const readDocuments = async (attached) => {
-    setStatus(`Reading ${attached.length} document${attached.length === 1 ? "" : "s"}…`);
-    const form = new FormData();
-    attached.forEach((f) => form.append("files", f));
-    const data = await readFiles(form);
-    const results = Array.isArray(data?.results) ? data.results : [];
-    const errors = Array.isArray(data?.errors) ? data.errors : [];
+    const { results: answers, failed } = await oneByOne(attached, (f) => {
+      const form = new FormData();
+      form.append("files", f);
+      return sendWhenBack(() => readFiles(form));
+    }, (n, total, name) => setStatus(total > 1 ? `Reading document ${n} of ${total}: ${name}` : `Reading ${name}…`));
+    const results = answers.flatMap((d) => d?.results || []);
+    const errors = [...answers.flatMap((d) => d?.errors || []),
+      ...failed.map((x) => ({ filename: x.name, error: typeof x.error?.response?.data?.detail === "string" ? x.error.response.data.detail : "could not be sent" }))];
     const problems = errors.map((x) => `${x.filename}: ${x.error}`).join(" | ");
     if (!results.length) throw new Error(problems || "The attached files could not be read.");
     if (problems) toast.warning(problems);
@@ -404,9 +408,13 @@ export default function AIDocumentReader() {
     if (!docFiles.length || docBusy) return;
     setDocBusy(true);
     try {
-      const f = new FormData(); docFiles.forEach((x) => f.append("files", x));
-      const { data } = await api.post("/ai/workspace/analyze-documents", f, { headers: { "Content-Type": "multipart/form-data" }, timeout: 600000 });
-      setDocAnswer((data?.results || []).map((x) => `### ${x.filename}\n${x.analysis || "Analysis completed."}`).join("\n\n") || "No analysis returned.");
+      const { results, failed } = await oneByOne(docFiles, async (x) => {
+        const f = new FormData();
+        f.append("files", x);
+        return (await api.post("/ai/workspace/analyze-documents", f, { headers: { "Content-Type": "multipart/form-data" }, timeout: 600000 })).data;
+      });
+      if (failed.length) toast.warning(`Not read: ${failed.map((x) => x.name).join(", ")}`);
+      setDocAnswer(results.flatMap((d) => d?.results || []).map((x) => `### ${x.filename}\n${x.analysis || "Analysis completed."}`).join("\n\n") || "No analysis returned.");
       toast.success("Document analysis completed.");
     } catch (e) { setDocAnswer(e?.response?.data?.detail || "Server-side document analysis is unavailable."); toast.error("Document analysis failed."); }
     finally { setDocBusy(false); }

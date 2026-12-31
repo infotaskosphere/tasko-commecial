@@ -18,7 +18,7 @@ def short(monkeypatch, free):
 
 def test_file_cache_counts_as_free(monkeypatch):
     files = {"/sys/fs/cgroup/memory.max": str(1000 * MB), "/sys/fs/cgroup/memory.current": str(900 * MB),
-             "/sys/fs/cgroup/memory.stat": f"anon 1\ninactive_file {300 * MB}\nactive_file 5\n"}
+             "/sys/fs/cgroup/memory.stat": f"anon 1\nfile {420 * MB}\nfile_mapped {100 * MB}\nshmem {20 * MB}\n"}
     monkeypatch.setattr(server_memory, "_text", lambda path: files.get(path, ""))
     assert server_memory.limit_and_free() == (1000, 400)
     files["/sys/fs/cgroup/memory.max"] = "max"
@@ -59,6 +59,66 @@ def test_the_person_is_told_and_the_job_ends(monkeypatch, tmp_path):
     assert job["status"] == "failed" and "short of memory" in job["error"]
 
 
+def test_one_file_that_does_not_fit_is_named_and_the_others_are_read(monkeypatch):
+    tries = []
+
+    def one(name, raw, until):
+        tries.append(name)
+        if name == "big.pdf":
+            raise server_memory.ShortOfMemory()
+        if name == "bad.pdf":
+            raise RuntimeError("broken")
+        return {"file": name, "kind": "pan", "values": {"signatory_name": "Sample Person"}, "dated": ""}, {"file": name, "kind": "PAN card", "note": ""}
+    monkeypatch.setattr(papers, "_read_one", one)
+    monkeypatch.setattr(server_memory, "room_for", lambda mb, wait=0: True)
+    job = {}
+    result = papers._read(job, [("big.pdf", b"1"), ("pan.jpg", b"2"), ("bad.pdf", b"3")])
+    assert tries == ["big.pdf", "big.pdf", "pan.jpg", "bad.pdf"]            # the one that did not fit had a second try
+    assert [f["key"] for f in result["fields"]] == ["signatory_name"]
+    assert [f["note"] for f in result["files"]] == [papers.BUSY, "", "It could not be read. Is it password-protected or damaged?"]
+    assert job["progress"] == "Reading 3 of 3: bad.pdf"
+
+
+def test_the_roc_reader_tries_once_more(monkeypatch):
+    tried = []
+
+    def read(*_):
+        tried.append(1)
+        if len(tried) == 1:
+            raise server_memory.ShortOfMemory()
+        return {"fields": {}}
+
+    async def nothing(*_):
+        return {}
+    monkeypatch.setattr(roc_reader, "_read", read)
+    monkeypatch.setattr(roc_reader, "_learned", nothing)
+    monkeypatch.setattr(roc_reader, "_ai_wanted", nothing)
+    monkeypatch.setattr(roc_reader, "_keep_meetings", nothing)
+    monkeypatch.setattr(server_memory, "room_for", lambda mb, wait=0: True)
+    roc_reader.JOBS["j"] = {"at": time.time(), "user": "u", "status": "reading", "progress": "", "company": "c"}
+    asyncio.run(roc_reader._run("j", {}, []))
+    assert roc_reader.JOBS.pop("j")["status"] == "done" and len(tried) == 2
+
+
+def test_the_website_gives_memory_back_when_it_has_grown(monkeypatch):
+    size, given = [300], []
+    monkeypatch.setattr(server_memory, "_own_mb", lambda: size[0])
+
+    def give_back():
+        given.append(size[0])
+        size[0] = 320
+    monkeypatch.setattr(server_memory, "give_back", give_back)
+
+    async def run():
+        task = asyncio.create_task(server_memory.keep_small(0.01))
+        for now in (310, 500, 330, 480):                            # small growth is left alone
+            size[0] = now
+            await asyncio.sleep(0.1)
+        task.cancel()
+    asyncio.run(run())
+    assert given == [500, 480]
+
+
 def test_the_roc_reader_is_stopped_the_same_way(monkeypatch, tmp_path):
     worker = tmp_path / "worker.py"
     worker.write_text("import time; print('PROGRESS x', flush=True); time.sleep(60)")
@@ -70,6 +130,8 @@ def test_the_roc_reader_is_stopped_the_same_way(monkeypatch, tmp_path):
 
 def test_the_second_opinion_is_left_out_when_there_is_no_room(monkeypatch):
     monkeypatch.setattr(ocr_backup, "available", lambda: True)
+    monkeypatch.setattr(ocr_backup, "WAIT", 0)
+    monkeypatch.setattr(ocr_backup, "_save", lambda *a: None)
     monkeypatch.setattr(ocr_backup.subprocess, "Popen", lambda *a, **k: pytest.fail("must not start"))
     short(monkeypatch, ocr_backup.NEEDS_MB - 1)
     assert ocr_backup.read([b"x", b"y"]) == [[], []]

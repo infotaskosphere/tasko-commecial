@@ -39,9 +39,10 @@ MAX_ALL = 40 * 1024 * 1024
 LIST_SHOWN = 200
 KEEP_SECONDS = 1800
 MAX_JOBS = 20
-READ_LIMIT = 6 * 60
+READ_LIMIT = 12 * 60                    # all the files of one reading
 OFFICE_WAIT = 120                       # the office computer asks for work every 15 seconds, five files at a time
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trademark_papers_worker.py")
+BUSY = "The server was busy just now, so this file was not read. Add it again in a few minutes."
 JOBS: Dict[str, Dict[str, Any]] = {}
 _RUNNING: set = set()
 
@@ -168,17 +169,43 @@ async def _picked(job: Dict[str, Any], client_id: str, ids: List[str], user: Use
 # ── reading ──────────────────────────────────────────────────────────────────
 
 def _read(job: Dict[str, Any], files: List[tuple]) -> Dict[str, Any]:
+    """One file after the other, each in a process of its own, so that no two are ever in memory together. A file
+    that cannot be read now is said so by name; the others still give their details."""
+    from backend import trademark_papers
+    until, results, busy = time.monotonic() + READ_LIMIT, [], 0
+    for number, (name, raw) in enumerate(files, 1):
+        job["progress"] = f"Reading {number} of {len(files)}: {name}" if len(files) > 1 else f"Reading {name}"
+        try:
+            try:
+                results.append(_read_one(name, raw, until))
+            except server_memory.ShortOfMemory:                 # once more, when the others have finished
+                server_memory.give_back()
+                if not server_memory.room_for(server_memory.READING_MB, 60):
+                    raise
+                results.append(_read_one(name, raw, until))
+        except server_memory.ShortOfMemory:
+            busy += 1
+            results.append((None, {"file": name, "kind": "", "note": BUSY}))
+        except Exception:
+            logger.exception("trademark papers: one file could not be read")
+            results.append((None, {"file": name, "kind": "", "note": "It could not be read. Is it password-protected or damaged?"}))
+    if files and busy == len(files):
+        raise server_memory.ShortOfMemory()
+    return trademark_papers.together(results)
+
+
+def _read_one(name: str, raw: bytes, until: float) -> tuple:
     """In a process of its own: OCR is slow, and its memory is freed when it ends."""
     with tempfile.TemporaryDirectory(prefix="tm-read-") as folder:          # removed with the files afterwards
         with open(os.path.join(folder, "in.pkl"), "wb") as fh:
-            pickle.dump(files, fh)
+            pickle.dump((name, raw), fh)
         errors = os.path.join(folder, "errors.txt")
         with open(errors, "wb") as log:
             child = subprocess.Popen([sys.executable, WORKER, folder], stderr=log,
                                      env={**os.environ, "OMP_THREAD_LIMIT": "1", "MALLOC_ARENA_MAX": "2"})
             with server_memory.watch(child.pid) as guard:
                 try:
-                    child.wait(READ_LIMIT)
+                    child.wait(max(10, until - time.monotonic()))
                 finally:
                     if child.poll() is None:
                         server_memory.stop(child.pid)
@@ -212,7 +239,6 @@ async def _run(job_id: str, uploads: List[tuple], client_id: str, ids: List[str]
             async with _ONE_AT_A_TIME:
                 if not await asyncio.to_thread(server_memory.room_for, server_memory.READING_MB, 90):
                     raise server_memory.ShortOfMemory()
-                job["progress"] = "Reading the documents"
                 result = await asyncio.to_thread(_read, job, files)
         result["files"] = result["files"] + job["missed"]
         job.update(status="done", progress="", result=result)

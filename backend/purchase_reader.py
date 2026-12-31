@@ -43,7 +43,7 @@ from bisect import bisect_left, bisect_right
 from datetime import date, datetime
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
-from backend import ocr_backup
+from backend import ocr_backup, page_draw
 from backend import pdf_text
 from backend.request_speed import aside
 
@@ -1309,7 +1309,7 @@ def render_pages(contents: bytes, ext: str, max_pages: int = 4, resolution: int 
         from pdf2image import convert_from_bytes, pdfinfo_from_bytes
         n = int(pdfinfo_from_bytes(contents).get("Pages", 1))
         for i in _page_indexes(n, max_pages):
-            imgs = convert_from_bytes(contents, dpi=resolution, first_page=i + 1, last_page=i + 1)
+            imgs = convert_from_bytes(contents, dpi=page_draw.dpi_for(contents, resolution, i + 1), first_page=i + 1, last_page=i + 1)
             if imgs:
                 out.append((_jpeg(imgs[0]), "image/jpeg"))
     except Exception as e:

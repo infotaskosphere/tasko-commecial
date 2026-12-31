@@ -22,6 +22,8 @@ import { pullGstinDetails, partyAddress } from '@/lib/gstinPull';
 import VendorFollowup from './GSTVendorFollowup.jsx';
 import AnnualBulk from './GSTAnnualBulk.jsx';
 import { GspFetch } from './GSTPortalConnect.jsx';
+import { oneByOne, whatFailed } from '@/lib/oneByOne';
+import { sendWhenBack } from '@/lib/serverWait';
 
 /* ── formatting ─────────────────────────────────────────────────────────── */
 
@@ -46,6 +48,19 @@ const TAX = ['iamt', 'camt', 'samt', 'csamt'];
 const taxOf = (o) => TAX.reduce((s, k) => s + n2(o?.[k]), 0);
 const period = (p) => (p && p.length === 6 ? `${p.slice(0, 2)}/${p.slice(2)}` : p || '');
 const when = (iso) => { try { return new Date(iso).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }); } catch { return iso; } };
+/** Files for one return, sent one after the other. A file that arrived before the server restarted is known again. */
+async function sendToReturn(rid, files, hint, unit, onStep) {
+  const { results, failed } = await oneByOne(files, async (f) => {
+    const fd = new FormData();
+    fd.append('files', f);
+    fd.append('doc_type', hint || '');
+    if (unit) fd.append('unit', unit);
+    const send = () => api.post(`/gst-annual/returns/${rid}/upload`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000 });
+    return (await sendWhenBack(send)).data.documents || [];
+  }, onStep);
+  return { docs: results.flat(), failed };
+}
+
 const errText = (e, fallback) => {
   const d = e?.response?.data?.detail;
   if (typeof d === 'string') return d;
@@ -468,16 +483,12 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
       }
       const send = async (id, list, hint, expect, unit) => {
         upd(id, { state: 'run' });
-        const fd = new FormData();
-        list.forEach((f) => fd.append('files', f));
-        fd.append('doc_type', hint || '');
-        if (unit) fd.append('unit', unit);
-        const { data } = await api.post(`/gst-annual/returns/${rid}/upload`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000 });
-        const docs = data.documents || [];
+        const { docs, failed } = await sendToReturn(rid, list, hint, unit, (n, total, name) => upd(id, { detail: total > 1 ? `File ${n} of ${total}: ${name}` : '' }));
         const unknown = docs.filter((d) => d.doc_type === 'UNKNOWN').length;
         const other = expect ? docs.filter((d) => d.doc_type !== 'UNKNOWN' && !expect.includes(d.doc_type)) : [];
         const dup = docs.filter((d) => d.duplicate).length;
         const bits = [`${docs.length - unknown} recognised`];
+        if (failed.length) bits.push(`not read: ${whatFailed(failed, (e) => errText(e, 'upload failed'))}`);
         if (dup) bits.push(`${dup} already uploaded`);
         if (other.length) bits.push(`${other.length} looked like ${[...new Set(other.map((d) => d.label || d.doc_type))].join(', ')} and were filed as that`);
         if (unknown) bits.push(`${unknown} not recognised`);
@@ -493,7 +504,7 @@ function NewAnnualReturn({ focus, clients, ClientSelector, lookupGstin, onDone, 
         });
         const warn = docs.flatMap((d) => d.warnings || []).filter((w) => !/already uploaded/i.test(w));
         if (warn.length) bits.push(warn[0]);
-        upd(id, { state: unknown || warn.length ? 'warn' : 'ok', detail: bits.join(' · ') });
+        upd(id, { state: unknown || warn.length || failed.length ? 'warn' : 'ok', detail: bits.join(' · ') });
       };
       for (const s of plan.filter((p) => p.item)) await send(s.id, files[s.item.key], s.item.type, s.item.expect, units[s.item.key]);
       if (bulk.length) await send('bulk', bulk, '', null);
@@ -1225,14 +1236,11 @@ function UploadStep({ ret, rid, onChanged, onNext, onOpenConnect }) {
   const upload = async (files) => {
     if (!files?.length) return;
     setBusy(true);
-    const fd = new FormData();
-    [...files].forEach((f) => fd.append('files', f));
-    fd.append('doc_type', hint);
-    if (unit) fd.append('unit', unit);
     try {
-      const { data } = await api.post(`/gst-annual/returns/${rid}/upload`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000 });
-      setResults(data.documents || []);
-      const good = (data.documents || []).filter((d) => !d.duplicate && d.doc_type !== 'UNKNOWN').length;
+      const { docs: read, failed } = await sendToReturn(rid, files, hint, unit);
+      setResults(read);
+      if (failed.length) toast.error(whatFailed(failed, (e) => errText(e, 'upload failed')), { duration: 10000 });
+      const good = read.filter((d) => !d.duplicate && d.doc_type !== 'UNKNOWN').length;
       toast.success(`${good} file(s) recognised`);
       await onChanged();
     } catch (e) {

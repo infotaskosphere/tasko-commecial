@@ -17,7 +17,7 @@ from typing import List, Tuple
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
-from backend import ocr_backup, pdf_text
+from backend import ocr_backup, page_draw, pdf_text
 from backend.ai import aiweave_router as aiweave
 from backend.ai_document_reader import require_document_reader
 from backend.dependencies import get_current_user
@@ -71,9 +71,7 @@ def _jpeg(picture) -> Tuple[str, str]:
 
 
 def _upright(raw: bytes):
-    from PIL import Image, ImageOps
-
-    return ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    return page_draw.photo(raw)
 
 
 def _text_of_pages(pages: List[str]) -> str:

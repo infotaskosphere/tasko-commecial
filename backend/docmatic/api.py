@@ -108,6 +108,8 @@ async def run_job(folder: Path, job: dict) -> dict:
     _waiting += 1
     try:
         async with _slots:
+            if not await asyncio.to_thread(server_memory.room_for, server_memory.READING_MB, 60):
+                raise HTTPException(503, server_memory.SHORT)
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-I", str(WORKER), str(folder / "job.json"), env=_environment(folder, job["tool"]),
                 cwd=str(folder), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,

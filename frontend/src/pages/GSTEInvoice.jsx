@@ -18,6 +18,7 @@ import PullIcon from '@/components/icons/PullIcon';
 import { DOC_TYPES, PROBLEM_KINDS, matchesProblem, problemCounts } from '@/lib/einvoiceProblems';
 import { useDark } from '@/hooks/useDark';
 import { PageStatCards } from '@/components/layout/PageHeader';
+import { oneByOne, whatFailed } from '@/lib/oneByOne';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
@@ -1161,11 +1162,18 @@ function ResultsView({ sellers, seller, setSeller, go }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState(null);
   const upload = async (files) => {
-    const fd = new FormData();
-    [...files].forEach((f) => fd.append('files', f));
-    fd.append('seller_gstin', sellerParts(seller).gstin);
     setBusy(true);
-    try { setRes((await api.post(`${API}/import-results`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 300000 })).data); }
+    try {
+      const { results, failed } = await oneByOne(files, async (f) => {
+        const fd = new FormData();
+        fd.append('files', f);
+        fd.append('seller_gstin', sellerParts(seller).gstin);
+        return (await api.post(`${API}/import-results`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 300000 })).data;
+      });
+      const sum = (key) => results.reduce((n, r) => n + (r[key] || 0), 0);
+      setRes({ rows: sum('rows'), registered: sum('registered'), failed: sum('failed'), unmatched_count: sum('unmatched_count'), unmatched: results.flatMap((r) => r.unmatched || []).slice(0, 50) });
+      if (failed.length) toast.error(whatFailed(failed, (e) => errText(e, 'import failed')), { duration: 10000 });
+    }
     catch (e) { toast.error(errText(e, 'Import failed')); } finally { setBusy(false); }
   };
   return (

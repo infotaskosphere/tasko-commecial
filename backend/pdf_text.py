@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from backend import ocr_backup
+from backend import ocr_backup, page_draw
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ def with_scans(raw: bytes, pages: Sequence[str], password: Optional[str] = None,
             numbers: List[int] = []
             for i in blank:
                 stem = os.path.join(folder, f"page{i}")
-                subprocess.run(["pdftoppm", "-r", "200", "-png", "-singlefile", "-f", str(i + 1), "-l", str(i + 1),
+                subprocess.run(["pdftoppm", "-r", str(page_draw.dpi_for(raw, 200, i + 1, password=password)), "-png", "-singlefile", "-f", str(i + 1), "-l", str(i + 1),
                                 *(["-upw", password] if password else []), source, stem],
                                capture_output=True, timeout=120, check=False)
                 if not os.path.exists(stem + ".png"):

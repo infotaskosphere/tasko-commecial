@@ -11,6 +11,9 @@ No other module of the server is imported here: the reading processes load it by
 """
 from __future__ import annotations
 
+import asyncio
+import ctypes
+import gc
 import logging
 import os
 import signal
@@ -23,11 +26,13 @@ logger = logging.getLogger(__name__)
 KEEP_FREE_MB = 60                    # a reading is stopped when less than this is left
 READING_MB = 250                     # what a reading process needs before it starts
 SHORT = "The server is short of memory just now, so this reading was stopped. Try again in a few minutes, or read fewer files at a time."
-_GROUPS = (                          # cgroup v2, then v1: (limit, used, details, reclaimable file cache)
-    ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat", "inactive_file"),
+_GROUPS = (                          # cgroup v2, then v1: (limit, used, details, its names for all / in use / shared file cache)
+    ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat",
+     ("file", "file_mapped", "shmem")),
     ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes",
-     "/sys/fs/cgroup/memory/memory.stat", "total_inactive_file"),
+     "/sys/fs/cgroup/memory/memory.stat", ("total_cache", "total_mapped_file", "total_shmem")),
 )
+_LIBC = None
 
 
 class ShortOfMemory(RuntimeError):
@@ -45,17 +50,49 @@ def _text(path: str) -> str:
 
 def limit_and_free() -> Optional[tuple]:
     """(limit, free) in MB. File cache the system can drop at once counts as free."""
-    for limit_path, used_path, stat_path, cache in _GROUPS:
+    for limit_path, used_path, stat_path, names in _GROUPS:
         limit, used = _text(limit_path).strip(), _text(used_path).strip()
         if limit.isdigit() and used.isdigit() and int(limit) < 1 << 50:           # a huge number means no limit
-            kept = next((int(line.split()[1]) for line in _text(stat_path).splitlines() if line.startswith(cache + " ")), 0)
-            return int(limit) >> 20, max(0, int(limit) - int(used) + kept) >> 20
+            seen = dict(line.split()[:2] for line in _text(stat_path).splitlines() if len(line.split()) == 2)
+            files, in_use, shared = (int(seen.get(name, 0)) for name in names)
+            return int(limit) >> 20, max(0, int(limit) - int(used) + max(0, files - in_use - shared)) >> 20
     return None
 
 
 def free_mb() -> Optional[int]:
     seen = limit_and_free()
     return seen[1] if seen else None
+
+
+def give_back() -> None:
+    """Hands memory this program no longer uses back to the system. Without it a server that has read some PDFs keeps
+    hundreds of MB for itself (1,700 MB fell to 380 MB when measured), and the next reading finds no room."""
+    global _LIBC
+    gc.collect()
+    try:
+        _LIBC = _LIBC or ctypes.CDLL("libc.so.6")
+        _LIBC.malloc_trim(0)
+    except (OSError, AttributeError):            # not Linux
+        pass
+
+
+def _own_mb() -> int:
+    pages = _text("/proc/self/statm").split()
+    return int(pages[1]) * os.sysconf("SC_PAGE_SIZE") >> 20 if len(pages) > 1 else 0
+
+
+async def keep_small(every: float = 60.0, grown: int = 40) -> None:
+    """For the life of the website: whenever it has grown by `grown` MB, what it no longer uses is given back."""
+    lowest = _own_mb()
+    while True:
+        await asyncio.sleep(every)
+        before = _own_mb()
+        if before >= lowest + grown:
+            await asyncio.to_thread(give_back)
+            lowest = _own_mb()
+            if before - lowest >= grown:
+                logger.info("server memory: %s MB given back, the website uses %s MB, %s MB free", before - lowest, lowest, free_mb())
+        lowest = min(lowest, _own_mb())
 
 
 def room_for(mb: int, wait: float = 0.0) -> bool:

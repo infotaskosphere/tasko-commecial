@@ -32,7 +32,7 @@ from docx import Document as DocxDocument
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
-from backend import ocr_backup
+from backend import ocr_backup, page_draw
 from backend.docx_layout import a4
 from backend.live_collection import LiveCollection
 from backend.dependencies import db, check_module_permission, get_current_user
@@ -295,7 +295,7 @@ def _ocr_pdf_text(raw: bytes) -> Tuple[str, int]:
         # one page in memory at a time: a long scan rendered at once would take the whole server's memory
         page_count = min(MAX_OCR_PAGES, int(pdfinfo_from_bytes(raw).get("Pages") or 0))
         for index in range(1, page_count + 1):
-            drawn = convert_from_bytes(raw, dpi=OCR_DPI, first_page=index, last_page=index, fmt="jpeg", thread_count=1)
+            drawn = convert_from_bytes(raw, dpi=page_draw.dpi_for(raw, OCR_DPI, index), first_page=index, last_page=index, fmt="jpeg", thread_count=1)
             if not drawn:
                 break
             image = drawn[0]
@@ -538,10 +538,8 @@ def _extract_pptx_text(raw):
 
 def _extract_image_text(filename, raw):
     try:
-        from PIL import Image
         import pytesseract
-        image = Image.open(io.BytesIO(raw))
-        image.load()
+        image = page_draw.photo(raw)
         try:
             text = pytesseract.image_to_string(
                 image,

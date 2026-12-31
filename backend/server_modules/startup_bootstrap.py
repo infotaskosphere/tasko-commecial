@@ -9,6 +9,7 @@ import pytz
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
+_KEPT: list = []                     # a task nobody holds on to can be thrown away while it runs
 
 
 async def start_bootstrap_tasks(*, db, logger_instance=None):
@@ -22,6 +23,7 @@ async def start_bootstrap_tasks(*, db, logger_instance=None):
 
     seen = server_memory.limit_and_free()
     _logger.info("server memory: %s", f"limit {seen[0]} MB, {seen[1]} MB free" if seen else "no limit can be read here")
+    _KEPT.append(asyncio.create_task(server_memory.keep_small()))
     # ── AUTO-SYNC HOLIDAYS ON EVERY BOOT ─────────────────────────────────────
     # Runs async in the background — never blocks startup.
     # Fetches Indian public holidays (current + next year) from date.nager.at

@@ -25,7 +25,7 @@ import tempfile
 import zipfile
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from backend import ocr_backup
+from backend import ocr_backup, page_draw
 from backend import pdf_text
 
 log = logging.getLogger(__name__)
@@ -411,7 +411,7 @@ class PdfText:
 
             texts = []
             for number in range(1, 13):                 # a page at a time: twelve together took 300 MB
-                images = convert_from_bytes(content, dpi=300, first_page=number, last_page=number)
+                images = convert_from_bytes(content, dpi=page_draw.dpi_for(content, 300, number), first_page=number, last_page=number)
                 if not images:
                     break
                 texts.append(ocr_backup.one(images[0], pytesseract.image_to_string(images[0])))

@@ -281,7 +281,15 @@ async def _run(job_id: str, uploads: Dict[str, tuple], cards: List[tuple]) -> No
             job["ai"] = await _ai_wanted()
             if not await asyncio.to_thread(server_memory.room_for, server_memory.READING_MB, 90):
                 raise server_memory.ShortOfMemory()
-            job["result"] = await asyncio.to_thread(_read, job, uploads, cards, await _learned())
+            learned = await _learned()
+            try:
+                job["result"] = await asyncio.to_thread(_read, job, uploads, cards, learned)
+            except server_memory.ShortOfMemory:                 # once more, when the others have finished
+                job["progress"] = "Waiting for the server to be free"
+                await asyncio.to_thread(server_memory.give_back)
+                if not await asyncio.to_thread(server_memory.room_for, server_memory.READING_MB, 90):
+                    raise
+                job["result"] = await asyncio.to_thread(_read, job, uploads, cards, learned)
         await _keep_meetings(job)
         job.update(status="done", progress="")
     except server_memory.ShortOfMemory as exc:

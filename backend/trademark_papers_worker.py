@@ -1,4 +1,4 @@
-"""Reads the papers for Trademark Document in a process of its own, so the web server stays free for everyone else.
+"""Reads one paper for Trademark Document in a process of its own, so the web server stays free for everyone else.
 
 Started as a script: `python trademark_papers_worker.py <folder>`. It loads only the reading modules, not the server.
 """
@@ -19,8 +19,8 @@ def main(folder: str) -> None:
     from backend import trademark_papers
 
     with open(os.path.join(folder, "in.pkl"), "rb") as fh:
-        files = pickle.load(fh)
-    result = trademark_papers.read_all(files)
+        name, raw = pickle.load(fh)
+    result = trademark_papers.read_file(name, raw)
     with open(os.path.join(folder, "out.pkl"), "wb") as fh:
         pickle.dump(result, fh)
 
