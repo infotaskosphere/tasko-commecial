@@ -291,6 +291,8 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
       }));
 
   const [menuOpen, setMenuOpen] = useState(false);   // phones and small tablets: the menu opens under the header
+  // New customers apply at /onboard. Left out when the saved menu already links there.
+  const showOnboarding = !menuItems.slice(0, 7).some((it) => /^\/onboard/.test(String(it?.destination || "")));
   const contactAt = menuItems.slice(0, 7).findIndex((it) => /contact/i.test(String(it?.label || "")));
 
   return (
@@ -306,8 +308,8 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
         }
       }}
     >
-      <Container width={d.width || "wide"} className="flex min-h-[78px] items-center gap-5">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+      <Container width={d.width || "wide"} className="flex min-h-[78px] items-center gap-5 lg:gap-3 xl:gap-5">
+        <div className="flex min-w-0 flex-1 items-center gap-3 lg:max-w-[340px] lg:flex-none">
           {h.logo !== false && (
             <div
               className={`relative shrink-0 ${editor ? "group cursor-pointer" : ""}`}
@@ -333,7 +335,7 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
             </div>
           )}
           {/* on a phone the logo already carries the name */}
-          <div className={`min-w-0 ${h.logo !== false ? "hidden tablet:block" : ""}`}>
+          <div className={`min-w-0 ${h.logo !== false ? "hidden tablet:block lg:hidden min-[1200px]:block" : ""}`}>
             <div className="truncate text-lg font-extrabold tracking-tight text-slate-900"><T text={siteName} fieldKey="siteName" sectionId="header" editor={editor} onEditText={onEditText} /></div>
             <div className="hidden truncate text-xs text-slate-500 sm:block"><T text={tagline} fieldKey="tagline" sectionId="header" editor={editor} onEditText={onEditText} /></div>
           </div>
@@ -347,7 +349,7 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
                 key={idx}
                 inert={!!editor}
                 href={item.destination || "#"}
-                className="max-w-[150px] truncate whitespace-nowrap rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-950"
+                className="max-w-[150px] truncate whitespace-nowrap rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-950 lg:px-2 xl:px-3"
               >
                 <T text={item.label} fieldKey={`nav:${idx}`} sectionId="header" editor={editor} onEditText={onEditText} />
               </SmartLink>
@@ -359,6 +361,12 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
           </div>
         </nav>
 
+        {showOnboarding && (
+          <SmartLink href="/onboard" inert={!!editor}
+            className="hidden shrink-0 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-800 transition hover:border-slate-400 hover:bg-slate-50 tablet:block">
+            Onboarding
+          </SmartLink>
+        )}
         {h.showLogin !== false && (
           <SmartLink
             href={h.buttonHref || "/login"}
@@ -377,6 +385,7 @@ function Header({ builder, identity, editor, onSelectHeader, onEditImage, onEdit
       </Container>
       {menuOpen && (
         <div role="navigation" aria-label="Menu" className="border-t border-slate-200 bg-white px-4 py-2 lg:hidden" onClick={() => setMenuOpen(false)}>
+          {showOnboarding && <SmartLink href="/onboard" inert={!!editor} className="mb-1 block min-h-[44px] rounded-lg bg-blue-50 px-3 py-3 text-base font-bold text-[#102f62] hover:bg-blue-100 tablet:hidden">Onboarding</SmartLink>}
           {menuItems.slice(0, 7).map((item, idx) => (
             <SmartLink key={idx} inert={!!editor} href={item.destination || "#"} className="block min-h-[44px] rounded-lg px-3 py-3 text-base font-semibold text-slate-700 hover:bg-slate-100">{item.label}</SmartLink>
           ))}

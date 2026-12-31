@@ -192,8 +192,8 @@ export default function OnboardingApply() {
                 const state = i < step ? "done" : i === step ? "now" : "next";
                 return (
                   <button key={s.key} type="button" disabled={i > step} onClick={() => i < step && setStep(i)}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-bold transition sm:text-xs ${state === "now" ? "bg-[#102f62] text-white" : state === "done" ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-slate-100 text-slate-400"}`}>
-                    {state === "done" ? <CheckCircle2 size={14} /> : <Icon size={14} />}<span className="hidden sm:inline">{s.label}</span>
+                    className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2 py-2 text-[11px] font-bold transition sm:text-xs ${state === "now" ? "flex-[3] tablet:flex-1" : "flex-1"} ${state === "now" ? "bg-[#102f62] text-white" : state === "done" ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-slate-100 text-slate-400"}`}>
+                    {state === "done" ? <CheckCircle2 size={14} /> : <Icon size={14} />}<span className={state === "now" ? "inline" : "hidden tablet:inline"}>{s.label}</span>
                   </button>
                 );
               })}
@@ -255,7 +255,7 @@ export default function OnboardingApply() {
                     <div className="mt-2 grid gap-2 sm:grid-cols-2">
                       {APPS.map((a) => (
                         <label key={a.id} className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm transition ${form.modules.includes(a.id) ? "border-[#1769ff] bg-blue-50 text-[#102f62]" : "border-slate-200 text-slate-600 hover:border-slate-300"}`}>
-                          <input type="checkbox" className="accent-[#1769ff]" checked={form.modules.includes(a.id)} onChange={() => toggleApp(a.id)} />{a.label}
+                          <input type="checkbox" className="h-4 w-4 shrink-0 accent-[#1769ff]" checked={form.modules.includes(a.id)} onChange={() => toggleApp(a.id)} />{a.label}
                         </label>
                       ))}
                     </div>
@@ -265,7 +265,7 @@ export default function OnboardingApply() {
                   </div>
                   <Field label="Anything else we should know?" hint="Optional"><textarea rows={3} className={input()} value={form.notes} onChange={set("notes")} /></Field>
                   <label className={`flex items-start gap-2.5 rounded-xl border p-3 text-xs leading-relaxed ${errors.declaration ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-slate-50"} text-slate-600`}>
-                    <input type="checkbox" className="mt-0.5 accent-[#1769ff]" checked={form.declaration} onChange={set("declaration")} />
+                    <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-[#1769ff]" checked={form.declaration} onChange={set("declaration")} />
                     <span>I confirm these details are correct and I am authorised to apply on behalf of this business. I understand the workspace is set up only after approval.</span>
                   </label>
                   {errors.declaration && <p className="text-[11px] font-semibold text-rose-600">{errors.declaration}</p>}

@@ -239,11 +239,12 @@ export default function Login() {
         />
       )}
       <div className="mx-auto flex min-h-screen w-full max-w-[1800px] flex-col">
-        <header className="flex h-[82px] shrink-0 items-center justify-between border-b border-slate-200/80 bg-white px-6 sm:px-10 xl:px-14">
-          <Link to="/" className="inline-flex items-center"><img src="/onenexa-logo.webp" alt="ONENEXA" width="960" height="346" className="h-12 w-auto max-w-[230px] object-contain" /></Link>
-          <nav className="flex items-center gap-5">
-            <Link to="/" className="hidden items-center gap-2 whitespace-nowrap text-sm font-semibold text-slate-500 hover:text-[#102f62] tablet:inline-flex"><Globe2 size={15} /> Explore ONENEXA</Link>
-            <button type="button" onClick={() => setDemoOpen(true)} className="whitespace-nowrap border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#102f62] transition hover:border-slate-300 hover:bg-slate-50">Request a demo</button>
+        <header className="flex h-[82px] shrink-0 items-center justify-between border-b border-slate-200/80 bg-white px-4 tablet:px-10 xl:px-14">
+          <Link to="/" className="inline-flex items-center"><img src="/onenexa-logo.webp" alt="ONENEXA" width="960" height="346" className="h-9 w-auto max-w-[230px] object-contain tablet:h-12" /></Link>
+          <nav className="flex items-center gap-2 tablet:gap-3">
+            <Link to="/" className="mr-2 hidden items-center gap-2 whitespace-nowrap text-sm font-semibold text-slate-500 hover:text-[#102f62] tablet:inline-flex"><Globe2 size={15} /> Explore ONENEXA</Link>
+            <button type="button" onClick={() => setDemoOpen(true)} className="whitespace-nowrap border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-[#102f62] transition hover:border-slate-300 hover:bg-slate-50 tablet:px-4">Request a demo</button>
+            <Link to="/onboard" title="New customer? Apply for your workspace" className="whitespace-nowrap border border-[#102f62] bg-[#102f62] px-3 py-2.5 text-xs font-bold text-white transition hover:bg-[#0b2855] tablet:px-4">Onboarding</Link>
           </nav>
         </header>
         <div className="grid flex-1 lg:grid-cols-[minmax(0,1fr)_410px]">
