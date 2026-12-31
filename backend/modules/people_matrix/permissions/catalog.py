@@ -89,12 +89,13 @@ MODULE_HIERARCHY = {
                "included": True, "parent": "can_view_roc_sphere"} for flag, label in (
                 ("can_view_roc_pvt", "Pvt | Public Ltd Annual Compliance"),
                 ("can_view_roc_s8", "Section 8 Annual Compliance"), ("can_view_roc_llp", "LLP Compliance"))),
-            # Agreements and deeds outside company law. It comes with ROC Sphere and follows it until unticked.
+            # LexDraft (agreements and deeds) and DocMatic (PDF and Office tools) are pages of their own: switching ROC
+            # Sphere on or off never touches them. "comes_with" is only about the licence, plus the starting value
+            # for a person or role saved before the page existed.
             {"flag": "can_view_lexdraft", "label": "LexDraft", "actions": ["view", "create", "export"],
-             "included": True, "parent": "can_view_roc_sphere"},
-            # PDF and Office tools. It comes with ROC Sphere and follows it until unticked.
+             "included": True, "comes_with": "can_view_roc_sphere"},
             {"flag": "can_view_docmatic", "label": "DocMatic", "actions": ["view", "create", "export"],
-             "included": True, "parent": "can_view_roc_sphere"},
+             "included": True, "comes_with": "can_view_roc_sphere"},
             {"flag": "can_view_mis_report", "label": "MIS Report", "actions": ["view", "create", "edit", "delete", "export", "print"]},
             {"flag": "can_view_salary_slips", "label": "Salary Slip Generator", "actions": ["view", "create", "edit", "delete", "export", "print"]},
         ],
@@ -236,9 +237,10 @@ INCLUDED_PAGE_FLAGS = {
     module_id: tuple(page["flag"] for page in module.get("pages", []) if page.get("included"))
     for module_id, module in MODULE_HIERARCHY.items()
 }
-# An included page that belongs to one licensed page comes only with that page.
-INCLUDED_PAGE_PARENTS = {page["flag"]: page["parent"] for module in MODULE_HIERARCHY.values()
-                         for page in module.get("pages", []) if page.get("parent")}
+# An included page that belongs to one licensed page comes only with that page. "parent" also ties their switches
+# together on the permission screens; "comes_with" does not.
+INCLUDED_PAGE_PARENTS = {page["flag"]: page.get("parent") or page["comes_with"] for module in MODULE_HIERARCHY.values()
+                         for page in module.get("pages", []) if page.get("parent") or page.get("comes_with")}
 
 
 def follow_parents(permissions) -> dict:

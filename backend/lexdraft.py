@@ -365,6 +365,12 @@ async def list_drafts(current_user: User = Depends(_allowed("view"))):
     return catalogue()
 
 
+@router.get("/clients-match")
+async def match_client(company_name: str = Query(""), current_user: User = Depends(_allowed("view"))):
+    """Asked before a new client is saved from LexDraft, so it does not need ROC Sphere."""
+    return {"match": await rs.client_already_there(company_name)}
+
+
 @router.post("/drafts/{key}")
 async def make_draft(key: str, req: DraftRequest, preview: bool = False,
                      format: str = Query("docx", pattern="^(docx|pdf)$"),

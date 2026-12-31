@@ -35,7 +35,7 @@ export default function AddClient({ clients, onAdded, isDark }) {
     setBusy(true); setError('');
     try {
       // the directory is also asked, as it may hold the name spelt another way
-      const match = await api.get('/roc-sphere/clients-match', { params: { company_name: name, number: '' }, _silent: true, cache: false })
+      const match = await api.get('/lexdraft/clients-match', { params: { company_name: name }, _silent: true, cache: false })
         .then(({ data }) => data.match, () => null);
       const found = clients.find((c) => (match ? String(c.id) === String(match.client_id) : String(c.company_name || '').trim().toLowerCase() === name.toLowerCase()));
       if (found) { onAdded(found); toast.info(`${found.company_name} is already a client, so it is selected.`); close(); setBusy(false); return; }

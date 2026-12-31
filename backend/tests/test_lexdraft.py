@@ -1,4 +1,4 @@
-"""LexDraft: every draft prints, blanks stay blanks, and it follows ROC Sphere. Every name here is made up."""
+"""LexDraft: every draft prints, blanks stay blanks, and it is a page of its own. Every name here is made up."""
 import asyncio
 import io
 import re
@@ -74,7 +74,7 @@ def test_an_entity_giving_a_power_of_attorney_says_we():
     assert "THAT WE, Sample Traders Private Limited" in body and "our properties" in body and " my " not in body
 
 
-def test_it_comes_with_roc_sphere_and_can_be_unticked():
+def test_it_is_licensed_with_roc_sphere_and_can_be_unticked():
     assert "can_view_lexdraft" in normalize_license_selected_features(LICENCE)["compliance"]
     without = {"modules": ["compliance"], "selected_features": {"compliance": ["can_view_mis_report"]}}
     assert "can_view_lexdraft" not in normalize_license_selected_features(without)["compliance"]
@@ -83,6 +83,31 @@ def test_it_comes_with_roc_sphere_and_can_be_unticked():
     assert get_tenant_user_permissions(None, LICENCE, "staff", dict(user))["can_view_lexdraft"] is True
     off = get_tenant_user_permissions(None, LICENCE, "staff", {**user, "can_view_lexdraft": False})
     assert off["can_view_lexdraft"] is False
+
+
+def test_it_and_docmatic_are_switched_on_their_own():
+    from backend.modules.people_matrix.permissions.catalog import MODULE_HIERARCHY
+    pages = {p["flag"]: p for p in MODULE_HIERARCHY["compliance"]["pages"]}
+    assert not any(pages[f].get("parent") for f in ("can_view_lexdraft", "can_view_docmatic"))
+    assert pages["can_view_roc_pvt"]["parent"] == "can_view_roc_sphere"               # these really are its parts
+    no_roc = {"can_access_compliance": True, "can_view_roc_sphere": False, "can_view_lexdraft": True, "can_view_docmatic": True}
+    got = get_tenant_user_permissions(None, LICENCE, "staff", dict(no_roc))
+    assert got["can_view_lexdraft"] is True and got["can_view_docmatic"] is True and got["can_view_roc_sphere"] is False
+    only_roc = {"can_access_compliance": True, "can_view_roc_sphere": True, "can_view_lexdraft": False, "can_view_docmatic": False}
+    got = get_tenant_user_permissions(None, LICENCE, "staff", dict(only_roc))
+    assert got["can_view_lexdraft"] is False and got["can_view_docmatic"] is False and got["can_view_roc_sphere"] is True
+
+
+def test_adding_a_client_does_not_need_roc_sphere(monkeypatch):
+    async def clients():
+        return [{"id": "c1", "company_name": "Sample Traders Pvt. Ltd."}]
+    monkeypatch.setattr(lx.rs, "_all_clients", clients)
+    user = User(id="u", email="u@sample.example", full_name="Sample Staff", role="staff",
+                permissions={"can_view_lexdraft": True, "can_view_roc_sphere": False})
+    asyncio.run(lx._allowed("view")(user))
+    got = asyncio.run(lx.match_client("Sample Traders Private Limited", user))
+    assert got["match"] == {"client_id": "c1", "company_name": "Sample Traders Pvt. Ltd."}
+    assert asyncio.run(lx.match_client("Somebody Else", user))["match"] is None
 
 
 def test_the_server_refuses_what_is_not_ticked():

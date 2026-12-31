@@ -849,18 +849,22 @@ def _same_name_key(value: Any) -> str:
 @router.get("/clients-match")
 async def match_client(company_name: str = Query(""), number: str = Query(""),
                        current_user: User = Depends(VIEW)):
-    """Is this company already a client? Asked before "New client" saves one. A CIN / LLPIN decides first; the name
-    counts unless both records carry numbers that differ."""
+    return {"match": await client_already_there(company_name, number)}
+
+
+async def client_already_there(company_name: str, number: str = "") -> Optional[dict]:
+    """Is this company already a client? Asked before "New client" saves one (here and in LexDraft). A CIN / LLPIN
+    decides first; the name counts unless both records carry numbers that differ."""
     wanted, key = number.strip().upper(), _same_name_key(company_name)
     by_name = None
     for c in await _all_clients():
         cin, llpin = _client_ids(c)
         have = llpin or cin
         if wanted and have == wanted:
-            return {"match": {"client_id": c.get("id"), "company_name": c.get("company_name")}}
+            return {"client_id": c.get("id"), "company_name": c.get("company_name")}
         if key and _same_name_key(c.get("company_name")) == key and not (wanted and have):
             by_name = by_name or {"client_id": c.get("id"), "company_name": c.get("company_name")}
-    return {"match": by_name}
+    return by_name
 
 
 @router.get("/clients-eligible")
