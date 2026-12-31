@@ -272,7 +272,7 @@ export default function Login() {
                 <div><p className="text-xs font-extrabold text-[#173c70]">Built for control</p><p className="mt-1 text-[11px] leading-5 text-slate-500">Permissions, records and compliance stay organised.</p></div>
                 <div><p className="text-xs font-extrabold text-[#173c70]">Ready to scale</p><p className="mt-1 text-[11px] leading-5 text-slate-500">Modular products grow with the way your business works.</p></div>
               </div>
-              <div className="mt-6 flex flex-wrap items-center gap-x-8 gap-y-2 text-[10px] text-slate-400"><span><strong className="text-sm text-[#163b6e]">500+</strong> businesses</span><span><strong className="text-sm text-[#163b6e]">99.9%</strong> reliability</span><span><strong className="text-sm text-[#163b6e]">24/7</strong> support</span><span className="sm:ml-auto">© 2026 ONENEXA</span></div>
+              <div className="mt-6 flex flex-wrap items-center gap-x-8 gap-y-2 text-[10px] text-slate-400"><span className="sm:ml-auto">© 2026 ONENEXA</span></div>
             </div>
           </main>
           <aside className="relative flex min-w-0 flex-col border-t border-slate-200 bg-white px-6 py-9 sm:px-10 lg:border-l lg:border-t-0 lg:px-10 xl:px-12">
