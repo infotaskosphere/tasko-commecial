@@ -15,20 +15,36 @@ const STRIP = 56;
 const BAR = 34;
 const moving = (on) => document.documentElement.classList.toggle('onxw-moving', on);
 
-/** One movement of the pointer, from pressing to letting go. */
-function follow(e, { start, move, end }) {
+/** While a line or a corner is pulled, only the window's edge follows the pointer: the page in it keeps its size and is
+ *  laid out once, when the pointer lets go. Laying out two full pages for every movement left the line far behind. */
+function holdPages() {
+  const held = [...document.querySelectorAll('.onxw-page iframe')];
+  const own = document.querySelector('main[data-window]')?.firstElementChild;       // the page that stayed in the app
+  if (own) held.push(own);
+  const names = ['width', 'height', 'max-width'];
+  const before = held.map((el) => names.map((n) => [n, el.style.getPropertyValue(n), el.style.getPropertyPriority(n)]));
+  const sizes = held.map((el) => [`${el.offsetWidth}px`, el === own ? '' : `${el.offsetHeight}px`, 'none']);
+  held.forEach((el, i) => names.forEach((n, k) => { if (sizes[i][k]) el.style.setProperty(n, sizes[i][k], 'important'); }));
+  return () => held.forEach((el, i) => before[i].forEach(([n, value, priority]) => (value ? el.style.setProperty(n, value, priority) : el.style.removeProperty(n))));
+}
+
+/** One movement of the pointer, from pressing to letting go. `resizing`: the size of windows changes with it. */
+function follow(e, { start, move, end, resizing }) {
   if (e.button) return;
-  const el = e.currentTarget; const x0 = e.clientX; const y0 = e.clientY; let on = false;
+  const el = e.currentTarget; const x0 = e.clientX; const y0 = e.clientY; let on = false; let next = null; let frame = 0; let release = null;
   try { el.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
   const go = (ev) => {
     if (!on && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
-    if (!on) { on = true; moving(true); start?.(); }
-    move(ev.clientX - x0, ev.clientY - y0, ev.clientX, ev.clientY);
+    if (!on) { on = true; moving(true); if (resizing) release = holdPages(); start?.(); }
+    next = [ev.clientX, ev.clientY];                             // a mouse reports far more often than the screen draws
+    if (!frame) frame = requestAnimationFrame(now);
   };
+  const now = () => { cancelAnimationFrame(frame); frame = 0; if (next) { const [x, y] = next; next = null; move(x - x0, y - y0, x, y); } };
   const stop = (ev, cancelled) => {
     ['pointermove', 'pointerup', 'pointercancel'].forEach((n, i) => el.removeEventListener(n, [go, up, off][i]));
     window.removeEventListener('keydown', key, true);
-    if (on) { moving(false); end?.(!cancelled, ev?.clientX, ev?.clientY); }
+    if (cancelled) { cancelAnimationFrame(frame); next = null; } else now();
+    if (on) { moving(false); end?.(!cancelled, ev?.clientX, ev?.clientY); release?.(); }
   };
   const up = (ev) => stop(ev, false); const off = (ev) => stop(ev, true);
   const key = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); stop(null, true); } };
@@ -124,9 +140,9 @@ export default function WorkWindows({ box, nameOf, dragged, onDropped, mainRef }
   };
   const startLine = (bar) => (e) => {
     const { tree } = getWindows(); const el = e.currentTarget; el.classList.add('pull');
-    follow(e, { move: (dx, dy) => setLine(tree, bar, bar.dir === 'row' ? dx : dy), end: () => el.classList.remove('pull') });
+    follow(e, { resizing: true, move: (dx, dy) => setLine(tree, bar, bar.dir === 'row' ? dx : dy), end: (ok) => { el.classList.remove('pull'); if (!ok) setLine(tree, bar, 0); } });
   };
-  const startEnd = (e) => { const from = getWindows(); follow(e, { move: (dx) => setEnd(from, dx) }); };
+  const startEnd = (e) => { const from = getWindows(); follow(e, { resizing: true, move: (dx) => setEnd(from, dx), end: (ok) => { if (!ok) setEnd(from, 0); } }); };
   const lineKeys = (bar) => (e) => {
     const by = { ArrowLeft: -30, ArrowUp: -30, ArrowRight: 30, ArrowDown: 30 }[e.key];
     if (by) { e.preventDefault(); setLine(getWindows().tree, bar, by); }
@@ -149,7 +165,7 @@ export default function WorkWindows({ box, nameOf, dragged, onDropped, mainRef }
             className={`onxw ${single ? 'single' : ''} ${id === s.live ? 'live' : ''} ${isBig ? 'big' : isFloat ? 'float' : 'docked'} ${held?.id === id ? 'held' : ''}`}>
             {!single && <Bar id={id} name={name} isFloat={isFloat} isBig={isBig} canFloat={leaves(s.tree).length > 1 && s.floats.length < 2} onMove={startMove(id, name)} />}
             {w.native ? <div className="onxw-page" /> : <div className="onxw-page"><Pane id={id} start={w.path} name={name} turn={w.turn} /></div>}
-            {isFloat && !isBig && <i className="onxw-grow" onPointerDown={(e) => { const f = { ...r }; follow(e, { move: (dx, dy) => moveFloat(id, { w: f.w + dx, h: f.h + dy }) }); }} />}
+            {isFloat && !isBig && <i className="onxw-grow" onPointerDown={(e) => { const f = { ...r }; follow(e, { resizing: true, move: (dx, dy) => moveFloat(id, { w: f.w + dx, h: f.h + dy }) }); }} />}
           </section>
         );
       })}

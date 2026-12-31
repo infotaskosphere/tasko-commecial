@@ -18,6 +18,14 @@ export const getScroll = () => scroll;
 export const useWindows = (pick = (s) => s) => useSyncExternalStore(
   (fn) => { listeners.add(fn); return () => listeners.delete(fn); }, () => pick(state), () => null);
 
+/** What the app frame needs. It stays the same while a line is pulled, so the header and menu are not drawn again. */
+let brief = null;
+export function forFrame(s) {
+  if (!s) { brief = null; return null; }
+  if (!brief || brief.menu !== s.menu || brief.live !== s.live || brief.wins !== s.wins) brief = { menu: s.menu, live: s.live, wins: s.wins };
+  return brief;
+}
+
 const KEY = (user) => `onx_windows:${user}`;
 function remember() {
   if (!owner) return;

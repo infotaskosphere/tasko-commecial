@@ -41,7 +41,7 @@ import AgentUpdatePopup from '@/components/AgentUpdatePopup';
 import WorkWindows from '@/components/windows/WorkWindows.jsx';
 import WindowsGuide from '@/components/windows/WindowsGuide.jsx';
 import ModulePeek, { useModulePeek } from '@/components/windows/ModulePeek.jsx';
-import { appMoved, forgetWindows, livePath, nativeId, openInLive, setUp, showMenu, useWindows } from '@/lib/windows/store';
+import { appMoved, forFrame, forgetWindows, livePath, nativeId, openInLive, setUp, showMenu, useWindows } from '@/lib/windows/store';
 import { forgetTyping } from '@/lib/windows/pane';
 
 const COLORS = { deepBlue: '#0D3B66', mediumBlue: '#1F6FB2', lightBlue: '#E0F2FE', emeraldGreen: '#1FAF5A', lightGreen: '#5CCB5F', sidebarBg: '#0D3B66', sidebarBgSoft: '#0A2E52', sidebarBorder: 'rgba(255,255,255,0.08)', sidebarActive: '#2B8CD1' };
@@ -201,7 +201,7 @@ function labelFor(address) {
 const DashboardLayout = ({ children }) => {
   const { user, logout, hasPermission, loading, isPlatformOwner } = useAuth(); const navigate = useNavigate(); const location = useLocation();
   // Several pages at once (components/windows): the menu and the title follow the window in use.
-  const windows = useWindows();
+  const windows = useWindows(forFrame);
   const shownPath = windows ? String(livePath(windows) || '').split(/[?#]/)[0] : location.pathname;
   const pageInApp = !windows || Boolean(nativeId(windows));
   const [guideOpen, setGuideOpen] = useState(false); const [screen, setScreen] = useState(() => (typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 1440, h: 800 }));
