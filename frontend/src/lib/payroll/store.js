@@ -1,45 +1,63 @@
-// store.js — persistence for the Payroll module.
+// store.js — what the Payroll module remembers.
 //
-// Employees are NOT a separate payroll-only list anymore — the roster is the
-// firm's real Users collection (GET /users, the same list People Matrix →
-// Users manages). Payroll only keeps a small local "overlay" per user for
-// the fields Users has no concept of: PAN/Aadhaar, PF (UAN/EPS/VPF), ESI,
-// bank details, salary structure breakdown and monthly TDS. Name, DOB, date
-// of joining, department and active/inactive status are always read live
-// from Users — edit those there, not here — so the two never drift apart.
+// Employees are NOT a separate payroll-only list — the roster is the firm's real Users collection (GET /users, the
+// same list People Matrix → Users manages). Payroll keeps one small record per person for the fields Users has no
+// concept of: PAN/Aadhaar, PF (UAN/EPS/VPF), ESI, bank details, salary structure and monthly TDS. Name, DOB, date of
+// joining, department and active/inactive status are always read live from Users, so the two never drift apart.
 //
-// Payroll runs still try the governed backend first (/payroll records carry
-// a JSON payload in `details`), and always keep a local mirror so the module
-// works offline and while the backend schema catches up.
+// Everything is saved on the server with the firm's other records (backend/payroll_data.py, /payroll/data), so every
+// computer shows the same payroll. Earlier versions kept it only in this browser: moveOldPayroll() sends what is
+// left there once, for people of this firm only, and then removes it from the browser.
 
 import api from '@/lib/api';
-import { DEFAULT_SETTINGS } from './statutory';
+import { DEFAULT_SETTINGS } from './statutory.js';
+import { isOldDefault, ptForState, stateFromCompany } from './professionalTax.js';
 
-const KEY = 'taskosphere.payroll.v1';
+const URL = '/payroll/data';
+const OLD_KEY = 'taskosphere.payroll.v1';
+const blank = () => ({ settings: {}, settingsUpdatedAt: null, overlays: {}, runs: [], companyState: null, loaded: false });
 
-// `employees` was the old (pre-Users-integration) local-only employee list.
-// It is kept around untouched on read/write purely so nobody loses data —
-// export a backup before switching over if you had employees entered here.
-const blank = () => ({ settings: DEFAULT_SETTINGS, overlays: {}, runs: [], employees: [] });
+let state = blank();
+const read = () => state;
 
-function read() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return blank();
-    const parsed = JSON.parse(raw);
-    return {
-      ...blank(),
-      ...parsed,
-      settings: deepMerge(DEFAULT_SETTINGS, parsed.settings || {}),
-    };
-  } catch {
-    return blank();
-  }
+/** What went wrong, in words for the screen. */
+export const payrollError = (e, fallback) => e?.response?.data?.detail && typeof e.response.data.detail === 'string'
+  ? e.response.data.detail : fallback;
+
+/** Reads the firm's payroll from the server. Everything below works on what this brought. */
+export async function loadPayroll() {
+  const { data } = await api.get(URL, { cache: false });
+  state = {
+    settings: data.settings || {}, settingsUpdatedAt: data.settingsUpdatedAt || null,
+    overlays: data.people || {}, runs: data.runs || [], companyState: data.companyState || null, loaded: true,
+  };
+  return state;
 }
 
-function write(state) {
-  localStorage.setItem(KEY, JSON.stringify(state));
-  return state;
+function oldPayroll() {
+  try { return JSON.parse(localStorage.getItem(OLD_KEY) || 'null'); } catch { return null; }
+}
+
+/** Sends payroll details an earlier version left in this browser to the server. What the server already has stays.
+ * Returns how many people and months were taken (0 when there was nothing of this firm). */
+export async function moveOldPayroll() {
+  const old = oldPayroll();
+  const people = Object.fromEntries(Object.entries(old?.overlays || {}).filter(([, v]) => v?.configured));
+  const runs = old?.runs || [];
+  if (!Object.keys(people).length && !runs.length) return 0;
+  const settings = old.settings || {};
+  if (isOldDefault(settings.pt)) delete settings.pt;
+  const { data } = await api.post(`${URL}/import`, { people, runs, settings });
+  // Another firm may use the same browser: only what was taken is removed from it.
+  const taken = new Set(data.people); const months = new Set(data.runs);
+  const left = {
+    ...old,
+    overlays: Object.fromEntries(Object.entries(old.overlays || {}).filter(([id]) => !taken.has(id))),
+    runs: runs.filter((r) => !months.has(`${r.year}-${String(r.month).padStart(2, '0')}`)),
+  };
+  if (Object.values(left.overlays).some((v) => v?.configured) || left.runs.length) localStorage.setItem(OLD_KEY, JSON.stringify(left));
+  else localStorage.removeItem(OLD_KEY);
+  return data.people.length + data.runs.length;
 }
 
 export function deepMerge(base, override) {
@@ -50,15 +68,22 @@ export function deepMerge(base, override) {
   return out;
 }
 
-export const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+/** The firm's settings over the standard ones. Until a state is chosen, professional tax follows the state of the
+ * firm's own company (its GST number). */
+export function getSettings() {
+  const merged = deepMerge(DEFAULT_SETTINGS, read().settings);
+  if (!merged.pt.state || isOldDefault(read().settings.pt)) {
+    merged.pt = { ...ptForState(stateFromCompany(read().companyState), merged.pt), auto: true };
+  }
+  return merged;
+}
 
-export const getState = read;
-export const setState = write;
-
-export function getSettings() { return read().settings; }
-export function saveSettings(settings) {
-  const s = read();
-  return write({ ...s, settings: deepMerge(DEFAULT_SETTINGS, settings) }).settings;
+export async function saveSettings(settings) {
+  const { auto, ...pt } = settings.pt || {};
+  const data = { ...settings, pt };
+  const res = await api.put(`${URL}/settings`, { data, base: state.settingsUpdatedAt });
+  state = { ...state, settings: data, settingsUpdatedAt: res.data.updatedAt };
+  return getSettings();
 }
 
 // ── Users bridge ────────────────────────────────────────────────────────
@@ -102,7 +127,7 @@ function ageFromDob(dob) {
   return Math.floor((Date.now() - d.getTime()) / (365.25 * 24 * 3600 * 1000));
 }
 
-/** Merge one backend User with their local payroll overlay into the shape
+/** Merge one backend User with their payroll details into the shape
  * statutory.js / PayrollRun / exports.js already expect. Personal &
  * employment fields (name, dob, doj, department, status) come straight from
  * the user record and are treated as read-only here. */
@@ -132,7 +157,7 @@ function mergeUserWithOverlay(user, overlay) {
     email: user.email || '',
     mobile: user.phone || '',
     fatherName: ov.fatherName,
-    gender: ov.gender,
+    gender: ov.configured ? ov.gender : (/^f/i.test(user.gender || '') ? 'F' : ov.gender),
     dob: user.birthday || '',
     doj: user.joining_date || '',
     dol: ov.dol,
@@ -148,6 +173,7 @@ function mergeUserWithOverlay(user, overlay) {
     esi: ov.esi,
     bank: { ...ov.bank, accountHolder: ov.bank.accountHolder || user.full_name || '' },
     configured: ov.configured,
+    updatedAt: ov.updatedAt || null,
     monthlySalaryOnFile, // shown as a hint when structure isn't filled in yet
     usingSalaryFallback: structureIsBlank && !!monthlySalaryOnFile,
   };
@@ -174,49 +200,36 @@ export function blankEmployee() {
   return { id: '', ...overlayDefaults() };
 }
 
-/** Saves only the payroll-specific overlay fields for an existing user —
- * name/dob/doj/department/status are never written here, they belong to
- * Users. `emp.id` must be a real Users id (see listUnconfiguredUsers). */
-export function upsertEmployee(emp) {
-  const s = read();
+/** Saves only the payroll-specific fields of an existing user — name/dob/doj/department/status belong to Users.
+ * `emp.id` must be a real Users id (see listUnconfiguredUsers). */
+export async function upsertEmployee(emp) {
   if (!emp?.id) throw new Error('upsertEmployee requires an existing Users id');
-  const overlay = {
-    code: emp.code || '',
-    fatherName: emp.fatherName || '',
-    gender: emp.gender || 'M',
-    dol: emp.dol || '',
-    pan: emp.pan || '',
-    aadhaar: emp.aadhaar || '',
-    monthlyTds: Number(emp.monthlyTds) || 0,
-    structure: emp.structure,
-    pf: emp.pf,
-    esi: emp.esi,
-    bank: emp.bank,
-    configured: true,
-  };
-  write({ ...s, overlays: { ...s.overlays, [emp.id]: overlay } });
-  return overlay;
+  const { code, fatherName, gender, dol, pan, aadhaar, monthlyTds, structure, pf, esi, bank } = emp;
+  const { data } = await api.put(`${URL}/people/${encodeURIComponent(emp.id)}`, {
+    data: { code, fatherName, gender, dol, pan, aadhaar, monthlyTds, structure, pf, esi, bank },
+    base: emp.updatedAt || null,
+  });
+  state = { ...state, overlays: { ...state.overlays, [emp.id]: data } };
+  return data;
 }
 
-/** Clears the payroll overlay for a user (their Users account is untouched
- * — this only removes their salary structure / PF / ESI / bank setup from
- * Payroll, e.g. to redo onboarding). */
-export function removeEmployee(id) {
-  const s = read();
-  const overlays = { ...s.overlays };
+/** Clears the payroll details of a user (their Users account is untouched), e.g. to start again. */
+export async function removeEmployee(id) {
+  await api.delete(`${URL}/people/${encodeURIComponent(id)}`);
+  const overlays = { ...state.overlays };
   delete overlays[id];
-  write({ ...s, overlays });
+  state = { ...state, overlays };
 }
 
 /** Bulk import matches each sheet row to an existing user by email (primary
  * — Users always has one) then falls back to an exact full-name match, and
- * only ever writes the payroll overlay for that user. Rows that don't match
+ * only ever writes the payroll details of that user. Rows that don't match
  * any existing user are skipped (create the person in Users first) — the
  * counts are returned so the UI can report what happened. */
 export async function importEmployees(rows) {
   const s = read();
   const users = await fetchUsers();
-  const overlays = { ...s.overlays };
+  const people = {};
   let matched = 0;
   let skipped = 0;
 
@@ -226,8 +239,8 @@ export async function importEmployees(rows) {
       (r.name && users.find((u) => (u.full_name || '').trim().toLowerCase() === String(r.name).trim().toLowerCase()));
     if (!user) { skipped += 1; return; }
     const uid_ = user.id || user._id;
-    const existing = overlays[uid_] || {};
-    overlays[uid_] = {
+    const existing = people[uid_] || s.overlays[uid_] || {};
+    people[uid_] = {
       ...existing,
       code: r.code || existing.code || '',
       fatherName: r.fatherName || existing.fatherName || '',
@@ -244,7 +257,7 @@ export async function importEmployees(rows) {
     matched += 1;
   });
 
-  write({ ...s, overlays });
+  if (matched) await api.post(`${URL}/import`, { people, replace: true });
   return { matched, skipped, total: rows.length };
 }
 
@@ -258,40 +271,23 @@ export function getRun(month, year) {
   return read().runs.find((r) => r.month === month && r.year === year) || null;
 }
 
-export function saveRun(run) {
-  const s = read();
-  const runs = [...s.runs];
-  const i = runs.findIndex((r) => r.month === run.month && r.year === run.year);
-  const record = { ...run, id: run.id || uid(), updatedAt: new Date().toISOString() };
-  if (i >= 0) runs[i] = record; else runs.push(record);
-  write({ ...s, runs });
-  syncRunToBackend(record);
-  return record;
+/** Saves a month. Refused when someone else saved that month after it was opened here. */
+export async function saveRun(run) {
+  const { month, year, status, inputs, lines, summary } = run;
+  const { data } = await api.put(`${URL}/runs`, { month, year, status, inputs, lines, summary, base: run.updatedAt || null });
+  state = { ...state, runs: [...state.runs.filter((r) => !(r.month === month && r.year === year)), data] };
+  return data;
 }
 
-export function deleteRun(id) {
-  const s = read();
-  write({ ...s, runs: s.runs.filter((r) => r.id !== id) });
+export function exportBackup() {
+  const { settings, overlays, runs } = read();
+  return JSON.stringify({ settings, overlays, runs }, null, 2);
 }
 
-/** Best-effort mirror of a finalised run into the governed /payroll list. */
-async function syncRunToBackend(run) {
-  if (run.status !== 'finalised') return;
-  try {
-    await api.post('/payroll', {
-      title: `Payroll ${run.month}/${run.year} — ${run.lines.length} employees`,
-      details: JSON.stringify({
-        month: run.month, year: run.year, summary: run.summary, status: run.status,
-      }).slice(0, 4000),
-    });
-  } catch {
-    /* offline / no permission — the local mirror is the source of truth */
-  }
-}
-
-export function exportBackup() { return JSON.stringify(read(), null, 2); }
-
-export function importBackup(json) {
+export async function importBackup(json) {
   const parsed = typeof json === 'string' ? JSON.parse(json) : json;
-  return write({ ...blank(), ...parsed, settings: deepMerge(DEFAULT_SETTINGS, parsed.settings || {}) });
+  const people = Object.fromEntries(Object.entries(parsed?.overlays || {}).filter(([, v]) => v?.configured));
+  const { data } = await api.post(`${URL}/import`, { people, runs: parsed?.runs || [], settings: parsed?.settings || {}, replace: true });
+  if (!data.people.length && !data.runs.length && !data.settings) throw new Error('nothing in it');
+  return data;
 }

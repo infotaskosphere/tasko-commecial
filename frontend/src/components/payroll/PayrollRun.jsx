@@ -17,8 +17,9 @@ import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from 'sonner';
+import { ptState } from '@/lib/payroll/professionalTax';
 import { computePayrollLine, summarise, MONTHS, rupee, periodLabel, dueDates } from '@/lib/payroll/statutory';
-import { getRun, saveRun } from '@/lib/payroll/store';
+import { getRun, saveRun, payrollError } from '@/lib/payroll/store';
 import { attendanceSummaryForEmployees, salaryReportForEmployees } from '@/lib/payroll/linkAttendance';
 import { downloadSalaryRegister, downloadBankAdvice, downloadAllPayslips, downloadPayslip } from '@/lib/payroll/exports';
 
@@ -119,13 +120,15 @@ export default function PayrollRun({ employees, employeesLoading = false, settin
   const setInput = (id, key, value) =>
     setInputs((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), [key]: value } }));
 
-  const persist = (status) => {
+  const persist = async (status, message, values = { inputs, lines, summary }) => {
     setBusy(true);
     try {
-      const saved = saveRun({ id: run?.id, month, year, status, inputs, lines, summary });
+      const saved = await saveRun({ month, year, status, ...values, updatedAt: run?.updatedAt });
       setRun(saved);
       onSaved?.();
-      toast.success(status === 'finalised' ? 'Payroll finalised' : 'Draft saved');
+      toast.success(message);
+    } catch (e) {
+      toast.error(payrollError(e, 'Could not save. Check your internet and try again.'));
     } finally { setBusy(false); }
   };
 
@@ -154,12 +157,18 @@ export default function PayrollRun({ employees, employeesLoading = false, settin
         ) : (
           <Badge variant="outline" className="h-9 px-3 flex items-center gap-1"><Unlock className="w-3 h-3" /> Draft</Badge>
         )}
-        <Button variant="outline" disabled={!canEdit || busy || isLocked} onClick={() => persist('draft')}>Save draft</Button>
-        <Button disabled={!canEdit || busy || isLocked || !lines.length} onClick={() => persist('finalised')}>
+        <Button variant="outline" disabled={!canEdit || busy || isLocked} onClick={() => persist('draft', 'Draft saved')}>Save draft</Button>
+        <Button disabled={!canEdit || busy || isLocked || !lines.length} onClick={() => persist('finalised', 'Payroll finalised')}>
           {busy ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Play className="w-4 h-4 mr-2" />}Finalise payroll
         </Button>
-        {isLocked && <Button variant="ghost" disabled={!canEdit} onClick={() => { setRun({ ...run, status: 'draft' }); saveRun({ ...run, status: 'draft' }); }}>Reopen</Button>}
+        {isLocked && <Button variant="ghost" disabled={!canEdit || busy} onClick={() => persist('draft', 'Payroll opened again', run)}>Reopen</Button>}
       </Card>
+
+      {settings.pt.enabled && !ptState(settings.pt.state) && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 px-4 py-2.5 text-sm text-amber-800 dark:text-amber-200">
+          Professional tax is not being taken. Choose your state in the Settings tab.
+        </div>
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         <Stat label="Employees" value={summary.headcount} />

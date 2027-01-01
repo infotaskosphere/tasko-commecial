@@ -1,16 +1,19 @@
 // PayrollSettings.jsx — establishment identifiers and statutory rate config.
-import React, { useState } from 'react';
-import { Save, Download, Upload } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Save, Download, Upload, Plus, Trash2, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
-import { saveSettings, exportBackup, importBackup } from '@/lib/payroll/store';
+import { saveSettings, exportBackup, importBackup, payrollError } from '@/lib/payroll/store';
+import { PT_STATES, ptForState, ptState } from '@/lib/payroll/professionalTax';
 
 export default function PayrollSettings({ settings, onChange, canEdit = true }) {
   const [draft, setDraft] = useState(() => JSON.parse(JSON.stringify(settings)));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setDraft(JSON.parse(JSON.stringify(settings))); }, [settings]);
 
   const set = (path, value) => {
     const next = JSON.parse(JSON.stringify(draft));
@@ -21,7 +24,12 @@ export default function PayrollSettings({ settings, onChange, canEdit = true }) 
     setDraft(next);
   };
 
-  const save = () => { saveSettings(draft); onChange(); toast.success('Payroll settings saved'); };
+  const save = async () => {
+    setBusy(true);
+    try { await saveSettings(draft); onChange(); toast.success('Payroll settings saved'); }
+    catch (e) { toast.error(payrollError(e, 'Could not save. Check your internet and try again.')); }
+    finally { setBusy(false); }
+  };
 
   const backup = () => {
     const blob = new Blob([exportBackup()], { type: 'application/json' });
@@ -34,9 +42,9 @@ export default function PayrollSettings({ settings, onChange, canEdit = true }) 
   const restore = (file) => {
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      try { importBackup(String(reader.result)); onChange(); toast.success('Backup restored'); }
-      catch { toast.error('Invalid backup file'); }
+    reader.onload = async () => {
+      try { await importBackup(String(reader.result)); onChange(true); toast.success('Backup restored'); }
+      catch (e) { toast.error(payrollError(e, 'That is not a payroll backup of this firm')); }
     };
     reader.readAsText(file);
   };
@@ -90,21 +98,7 @@ export default function PayrollSettings({ settings, onChange, canEdit = true }) 
           <div className="text-xs text-muted-foreground">Contribution periods: April–September and October–March. Coverage continues to period end once an employee is covered.</div>
         </Card>
 
-        <Card className="p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="font-semibold text-sm">Professional Tax</div>
-            <Switch checked={draft.pt.enabled} onCheckedChange={(v) => set('pt.enabled', v)} />
-          </div>
-          <F label="State code" v={draft.pt.state} on={(v) => set('pt.state', v.toUpperCase())} />
-          {draft.pt.slabs.map((s, i) => (
-            <div key={i} className="grid grid-cols-3 gap-2 items-end">
-              <F label="Gross up to" type="number" v={s.upto === Infinity ? '' : s.upto}
-                 on={(v) => set(`pt.slabs.${i}.upto`, v === '' ? Infinity : Number(v))} />
-              <F label="PT amount" type="number" v={s.amount} on={(v) => set(`pt.slabs.${i}.amount`, Number(v))} />
-              <F label="February amount" type="number" v={s.februaryAmount ?? ''} on={(v) => set(`pt.slabs.${i}.februaryAmount`, v === '' ? null : Number(v))} />
-            </div>
-          ))}
-        </Card>
+        <ProfessionalTaxCard pt={draft.pt} onChange={(pt) => setDraft({ ...draft, pt })} />
 
         <Card className="p-4 space-y-3">
           <div className="flex items-center justify-between">
@@ -139,10 +133,10 @@ export default function PayrollSettings({ settings, onChange, canEdit = true }) 
       </div>
 
       <Card className="p-4 flex flex-wrap gap-2">
-        <Button disabled={!canEdit} onClick={save}><Save className="w-4 h-4 mr-2" />Save settings</Button>
+        <Button disabled={!canEdit || busy} onClick={save}>{busy ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}Save settings</Button>
         <Button variant="outline" onClick={backup}><Download className="w-4 h-4 mr-2" />Backup payroll data</Button>
         <label className="inline-flex">
-          <input type="file" accept="application/json" hidden onChange={(e) => restore(e.target.files?.[0])} />
+          <input type="file" accept="application/json" hidden disabled={!canEdit} onChange={(e) => restore(e.target.files?.[0])} />
           <Button variant="outline" asChild><span><Upload className="w-4 h-4 mr-2" />Restore backup</span></Button>
         </label>
       </Card>
@@ -150,11 +144,69 @@ export default function PayrollSettings({ settings, onChange, canEdit = true }) 
   );
 }
 
-function F({ label, v, on, type = 'text' }) {
+const BASIS = {
+  month: { upto: 'Salary up to (a month)', amount: 'Tax a month' },
+  year: { upto: 'Salary up to (a year)', amount: 'Tax a year' },
+  half: { upto: 'Salary up to (6 months)', amount: 'Tax for 6 months' },
+};
+
+/** Professional tax: choose the state and its amounts are filled in; each can still be changed. */
+function ProfessionalTaxCard({ pt, onChange }) {
+  const state = ptState(pt.state);
+  const basis = BASIS[pt.basis] || BASIS.month;
+  const slabs = pt.slabs || [];
+  const setSlab = (i, key, v) => onChange({ ...pt, slabs: slabs.map((s, j) => (j === i ? { ...s, [key]: v === '' ? null : Number(v) } : s)) });
+  const monthly = (pt.basis || 'month') === 'month';
+  const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return (
+    <Card className="p-4 space-y-3">
+      <div className="flex items-center justify-between">
+        <div className="font-semibold text-sm">Professional Tax</div>
+        <Switch checked={pt.enabled} onCheckedChange={(v) => onChange({ ...pt, enabled: v })} />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="pt-state" className="text-xs text-muted-foreground">State where your office is</Label>
+        <select id="pt-state" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={pt.state || ''}
+          onChange={(e) => onChange(ptForState(e.target.value, pt))}>
+          <option value="">Choose the state</option>
+          {PT_STATES.map((s) => <option key={s.code} value={s.code}>{s.name}{s.none ? ' (no professional tax)' : ''}</option>)}
+        </select>
+      </div>
+      {pt.auto && state && <div className="text-xs text-muted-foreground">Chosen from your company's details in Master Data. Save settings to keep it.</div>}
+      {state?.none && <div className="text-xs text-muted-foreground">{state.name} does not take professional tax from salaries.</div>}
+      {state && !state.none && (
+        <>
+          <div className="text-xs text-muted-foreground">
+            {state.own || state.check
+              ? `${state.own ? 'Rates for this state are not filled in, because they differ by area or person.' : 'Rates here can differ by area.'} Check with your local office and change them below.`
+              : 'Rates for 2026-27 are filled in. Change them if your state changes them.'}
+            {pt.basis === 'year' && ' A twelfth is taken each month, and the balance in March.'}
+            {pt.basis === 'half' && ` Taken in ${(pt.halfMonths || []).map((x) => MONTH[x - 1]).join(' and ')}.`}
+          </div>
+          {slabs.map((s, i) => (
+            <div key={i} className={`grid gap-2 items-end ${monthly ? 'grid-cols-[1fr_1fr_1fr_36px]' : 'grid-cols-[1fr_1fr_36px]'}`}>
+              <F label={basis.upto} type="number" v={s.upto ?? ''} placeholder="And above" on={(v) => setSlab(i, 'upto', v)} />
+              <F label={basis.amount} type="number" v={s.amount} on={(v) => setSlab(i, 'amount', v === '' ? 0 : v)} />
+              {monthly && <F label="In February" type="number" v={s.februaryAmount ?? ''} placeholder="Same" on={(v) => setSlab(i, 'februaryAmount', v)} />}
+              <Button size="icon" variant="ghost" title="Remove this row" aria-label="Remove this row" disabled={slabs.length < 2}
+                onClick={() => onChange({ ...pt, slabs: slabs.filter((_, j) => j !== i) })}><Trash2 className="w-4 h-4" /></Button>
+            </div>
+          ))}
+          <div className="flex flex-wrap items-end gap-3">
+            <Button size="sm" variant="outline" onClick={() => onChange({ ...pt, slabs: [{ upto: 0, amount: 0 }, ...slabs] })}><Plus className="w-4 h-4 mr-2" />Add a row</Button>
+            {Number(pt.women) > 0 && <div className="text-xs text-muted-foreground">Women earning up to ₹{Number(pt.women).toLocaleString('en-IN')} a month pay nothing.</div>}
+          </div>
+        </>
+      )}
+    </Card>
+  );
+}
+
+function F({ label, v, on, type = 'text', placeholder }) {
   return (
     <div className="space-y-1">
       <Label className="text-xs text-muted-foreground">{label}</Label>
-      <Input type={type} value={v ?? ''} onChange={(e) => on(e.target.value)} />
+      <Input type={type} value={v ?? ''} placeholder={placeholder} aria-label={label} onChange={(e) => on(e.target.value)} />
     </div>
   );
 }

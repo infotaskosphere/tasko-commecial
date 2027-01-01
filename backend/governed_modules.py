@@ -173,4 +173,7 @@ _commercial_master_data_module._company_context = _resilient_commercial_company_
 from backend.performance_reviews import router as performance_reviews_router  # noqa: E402
 
 # Performance uses the real reviews API (backend/performance_reviews.py) instead of the generic stub.
-ALL_GOVERNED_ROUTERS: List[APIRouter] = [leave_router, payroll_router, hr_router, performance_reviews_router, client_discussion_router, master_data_router, roles_router, backup_restore_router, commercial_master_data_router]
+from backend.payroll_data import router as payroll_data_router  # noqa: E402
+
+# /payroll/data must come before the generic /payroll/{record_id}.
+ALL_GOVERNED_ROUTERS: List[APIRouter] = [leave_router, payroll_data_router, payroll_router, hr_router, performance_reviews_router, client_discussion_router, master_data_router, roles_router, backup_restore_router, commercial_master_data_router]

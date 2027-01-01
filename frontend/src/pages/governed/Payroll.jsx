@@ -11,7 +11,11 @@ import PayrollRun from '@/components/payroll/PayrollRun';
 import ComplianceCenter from '@/components/payroll/ComplianceCenter';
 import PayrollReports from '@/components/payroll/PayrollReports';
 import PayrollSettings from '@/components/payroll/PayrollSettings';
-import { listEmployees, listRuns, getSettings } from '@/lib/payroll/store';
+import { Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { listEmployees, listRuns, getSettings, loadPayroll, moveOldPayroll, payrollError } from '@/lib/payroll/store';
 
 const MODULE = 'people_matrix';
 const PAGE = 'can_view_payroll';
@@ -23,23 +27,54 @@ export default function Payroll() {
   const [employees, setEmployees] = useState([]);
   const [employeesLoading, setEmployeesLoading] = useState(true);
   const [runs, setRuns] = useState([]);
-  const [settings, setSettings] = useState(getSettings());
+  const [settings, setSettings] = useState(getSettings);
+  const [ready, setReady] = useState('loading'); // loading | ready | error
   const now = new Date();
   const [month, setMonth] = useState(now.getMonth() === 0 ? 12 : now.getMonth());
   const [year, setYear] = useState(now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear());
 
-  const refresh = useCallback(async () => {
+  // `reload` brings everything from the server; without it only what was just saved here is shown again.
+  const refresh = useCallback(async (reload = false) => {
     setEmployeesLoading(true);
     try {
+      if (reload === true) await loadPayroll();
+      setRuns(listRuns());
+      setSettings(getSettings());
       setEmployees(await listEmployees());
     } finally {
       setEmployeesLoading(false);
     }
-    setRuns(listRuns());
-    setSettings(getSettings());
   }, []);
 
-  useEffect(() => { refresh(); }, [refresh]);
+  const open = useCallback(async () => {
+    setReady('loading');
+    try {
+      let moved = 0;
+      if (canEdit) {
+        try { moved = await moveOldPayroll(); } catch { /* stays in this browser; tried again next time */ }
+      }
+      await refresh(true);
+      setReady('ready');
+      if (moved) toast.success('Payroll details from this computer are now saved in OneNexa. Every computer of your office will show them.');
+    } catch (e) {
+      setReady('error');
+      toast.error(payrollError(e, 'Payroll could not be opened. Check your internet and try again.'));
+    }
+  }, [canEdit, refresh]);
+
+  useEffect(() => { open(); }, [open]);
+
+  if (ready !== 'ready') {
+    return (
+      <div className="p-6 max-w-[1400px] mx-auto">
+        <Card className="p-10 text-center text-muted-foreground">
+          {ready === 'loading'
+            ? <><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Opening payroll…</>
+            : <div className="space-y-3"><p>Payroll could not be opened. Nothing is lost.</p><Button onClick={open}>Try again</Button></div>}
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="p-6 max-w-[1400px] mx-auto space-y-6">

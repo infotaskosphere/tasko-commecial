@@ -20,7 +20,7 @@ import { Switch } from '@/components/ui/switch';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from 'sonner';
-import { blankEmployee, upsertEmployee, removeEmployee, importEmployees, listUnconfiguredUsers } from '@/lib/payroll/store';
+import { blankEmployee, upsertEmployee, removeEmployee, importEmployees, listUnconfiguredUsers, payrollError } from '@/lib/payroll/store';
 import { downloadEmployeeTemplate, parseEmployeeSheet } from '@/lib/payroll/exports';
 import { rupee } from '@/lib/payroll/statutory';
 
@@ -31,6 +31,7 @@ export default function EmployeeMasterPayroll({ employees, loading = false, onCh
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState(null);
   const [picker, setPicker] = useState(null); // { loading, users } while "Add employee" is open
+  const [saving, setSaving] = useState(false);
   const fileRef = useRef(null);
 
   const filtered = useMemo(() => {
@@ -42,11 +43,21 @@ export default function EmployeeMasterPayroll({ employees, loading = false, onCh
     );
   }, [employees, query]);
 
-  const save = () => {
-    upsertEmployee(editing);
-    setEditing(null);
-    onChange();
-    toast.success('Payroll details saved');
+  const save = async () => {
+    setSaving(true);
+    try {
+      await upsertEmployee(editing);
+      setEditing(null);
+      onChange();
+      toast.success('Payroll details saved');
+    } catch (e) {
+      toast.error(payrollError(e, 'Could not save. Check your internet and try again.'));
+    } finally { setSaving(false); }
+  };
+
+  const reset = async (emp) => {
+    try { await removeEmployee(emp.id); onChange(); toast.success(`Payroll details of ${emp.name} removed`); }
+    catch (e) { toast.error(payrollError(e, 'Could not remove. Check your internet and try again.')); }
   };
 
   const openAddPicker = async () => {
@@ -81,14 +92,14 @@ export default function EmployeeMasterPayroll({ employees, loading = false, onCh
       const rows = await parseEmployeeSheet(file);
       const valid = rows.filter((r) => r.name);
       const { matched, skipped } = await importEmployees(valid);
-      onChange();
+      onChange(true);
       if (skipped > 0) {
         toast.warning(`Matched ${matched} to existing users, skipped ${skipped} — no matching user by email/name. Create them in Users first.`);
       } else {
         toast.success(`Updated payroll details for ${matched} employees`);
       }
-    } catch {
-      toast.error('Could not read that file — use the template layout');
+    } catch (e) {
+      toast.error(payrollError(e, 'Could not read that file — use the template layout'));
     }
     if (fileRef.current) fileRef.current.value = '';
   };
@@ -159,7 +170,7 @@ export default function EmployeeMasterPayroll({ employees, loading = false, onCh
                       {e.configured ? <Pencil className="w-4 h-4" /> : <UserCog className="w-4 h-4" />}
                     </Button>
                     <Button size="icon" variant="ghost" title="Reset payroll setup (does not delete the user)"
-                      disabled={!canEdit || !e.configured} onClick={() => { removeEmployee(e.id); onChange(); }}>
+                      disabled={!canEdit || !e.configured} onClick={() => reset(e)}>
                       <Trash2 className="w-4 h-4" />
                     </Button>
                   </div>
@@ -264,7 +275,7 @@ export default function EmployeeMasterPayroll({ employees, loading = false, onCh
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button onClick={save}>Save</Button>
+            <Button disabled={saving} onClick={save}>{saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Save</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

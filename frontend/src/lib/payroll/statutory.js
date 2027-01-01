@@ -1,6 +1,7 @@
 // statutory.js — India payroll statutory computation engine (EPF/EPS/EDLI, ESI,
 // PT, LWF, TDS). All rates/ceilings live in DEFAULT_SETTINGS so a firm can
 // override them from Payroll → Settings without code changes.
+import { professionalTax } from './professionalTax.js';
 
 export const DEFAULT_SETTINGS = {
   employer: {
@@ -10,7 +11,6 @@ export const DEFAULT_SETTINGS = {
     esicEmployerCode: '',      // 17-digit
     tan: '',
     pan: '',
-    ptStateCode: 'MH',
   },
   pf: {
     enabled: true,
@@ -36,15 +36,8 @@ export const DEFAULT_SETTINGS = {
       { label: 'Oct–Mar', months: [10, 11, 12, 1, 2, 3] },
     ],
   },
-  pt: {
-    enabled: true,
-    state: 'MH',
-    slabs: [
-      { upto: 7500, amount: 0 },
-      { upto: 10000, amount: 175 },
-      { upto: Infinity, amount: 200, februaryAmount: 300 },
-    ],
-  },
+  // Filled from the firm's state (lib/payroll/professionalTax.js).
+  pt: { enabled: true, state: '', basis: 'month', women: 0, slabs: [] },
   lwf: { enabled: false, employee: 25, employer: 75, months: [6, 12] },
   gratuity: { enabled: true, rate: 4.81 },
   bonus: { enabled: true, minRate: 8.33, maxRate: 20, wageCeiling: 21000, calcCeiling: 7000 },
@@ -172,12 +165,9 @@ export function computeEsi(employee, earn, settings) {
   return { applicable: true, wages, employee: employee_, employer, total: employee_ + employer };
 }
 
-export function computePt(earn, settings, month) {
-  const cfg = settings.pt;
-  if (!cfg.enabled) return 0;
-  const slab = cfg.slabs.find((s) => earn.gross <= s.upto) || cfg.slabs[cfg.slabs.length - 1];
-  if (month === 2 && slab.februaryAmount != null) return slab.februaryAmount;
-  return slab.amount || 0;
+export function computePt(earn, settings, month, employee = {}) {
+  const full = Object.values(employee.structure || {}).reduce((sum, v) => sum + (Number(v) || 0), 0);
+  return professionalTax(settings.pt, { gross: earn.gross, full, month, gender: employee.gender });
 }
 
 export function computeLwf(settings, month) {
@@ -192,7 +182,7 @@ export function computePayrollLine(employee, input, settings) {
   const earn = proratedEarnings(employee, month, year, lopDays, input);
   const pf = computePf(employee, earn, settings);
   const esi = computeEsi(employee, earn, settings);
-  const pt = computePt(earn, settings, month);
+  const pt = computePt(earn, settings, month, employee);
   const lwf = computeLwf(settings, month);
   const tds = round(input.tds ?? employee.monthlyTds ?? 0);
   const advance = round(input.advance);

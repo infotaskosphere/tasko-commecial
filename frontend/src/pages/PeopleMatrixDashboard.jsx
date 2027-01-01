@@ -8,7 +8,7 @@ import { useNavigate } from 'react-router-dom';
 import api from '@/lib/api';
 import useDark from '@/hooks/useDark';
 import { useAuth } from '@/contexts/AuthContext.jsx';
-import { listRuns } from '@/lib/payroll/store';
+import { listRuns, loadPayroll } from '@/lib/payroll/store';
 
 const MODULES = [
   { path: '/users', icon: Users, label: 'Users', description: 'Manage staff accounts, roles and permissions.', color: '#1F6FB2', permission: 'can_view_user_page', countKey: 'users' },
@@ -148,9 +148,14 @@ export default function PeopleMatrixDashboard() {
           next[key] = extractCount(data);
         }
       });
-      try { next.payrollRuns = (listRuns() || []).length; } catch { next.payrollRuns = null; }
+      next.payrollRuns = null;
       setCounts(next);
       setLoading(false);
+      if (!canSee({ permission: 'can_view_payroll' })) return;
+      try {
+        await loadPayroll();
+        if (!cancelled) setCounts((now) => ({ ...now, payrollRuns: listRuns().length }));
+      } catch { /* the card shows a dash */ }
     })();
     return () => { cancelled = true; };
   }, []);

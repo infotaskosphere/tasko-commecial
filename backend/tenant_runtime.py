@@ -75,6 +75,7 @@ TENANT_COLLECTIONS = {
     # HR, Attendance & Payroll
     "attendance", "identix_attendance", "salary_slips", "salary_employees", "departments", "designations",
     "salary_manual_companies", "interview_candidates", "leaves", "holidays", "staff_activity", "performance_reviews",
+    "payroll_people", "payroll_settings", "payroll_runs",
     # MIS & Analytics
     "mis_manual", "mis_transactions", "mis_uploads", "analytics_data", "kpi_history",
     # AI & Workflow
@@ -238,6 +239,7 @@ OFFICE_COLLECTIONS = frozenset({
     "desktop_agents", "desktop_activity", "desktop_productivity", "desktop_dsc", "desktop_usb", "desktop_health",
     "desktop_browser", "desktop_screenshots", "desktop_commands", "desktop_consents", "desktop_computer_activity",
     "attendance", "identix_attendance", "leaves", "holidays", "notifications", "activity_logs", "staff_activity",
+    "payroll_people", "payroll_settings", "payroll_runs",
 })
 _current_office_company_ids: ContextVar[frozenset[str]] = ContextVar(
     "taskosphere_office_company_ids", default=frozenset()
