@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import DownloadMenu from "@/components/website/DownloadMenu";
 import LegalLinks from "@/components/website/LegalLinks";
+import { LAUNCH_OFFER, launchOfferIsOn, plansWithoutPrice } from "./pricingPlans";
 import { ensureFonts, fontStack, fontsUsedBy, textStyleCss } from "./fonts";
 import { Link } from "react-router-dom";
 import { lighter } from "@/lib/lightImage";
@@ -49,11 +50,7 @@ export const DEFAULT_BUILDER = {
         ]
       }},
       { id: "why", type: "text", title: "Why ONENEXA", visible: true, data: { heading: "Run your business from one connected workspace", body: "Assign and track work, communicate with your team, manage documents, monitor productivity and keep financial and compliance operations connected — without scattering information across different systems." }},
-      { id: "pricing", type: "pricing", title: "Pricing & Licenses", visible: true, data: { heading: "Transparent Commercial Licensing", subtitle: "Activate standalone modular packages or deploy the complete enterprise business suite.", items: [
-        { name: "Starter Suite", price: "₹4,999", period: "/ month", description: "Tasks, billing and client records.", featured: false },
-        { name: "Professional Suite", price: "₹9,999", period: "/ month", description: "Invoicing, accounting, HRMS and compliance.", featured: true },
-        { name: "Enterprise Custom", price: "Custom", period: "/ year", description: "Dedicated cloud, integrations and tailored workflows.", featured: false }
-      ]}},
+      { id: "pricing", type: "pricing", title: "Pricing & Licenses", visible: true, data: { heading: "Transparent Commercial Licensing", subtitle: "Activate standalone modular packages or deploy the complete enterprise business suite.", items: plansWithoutPrice()}},
       { id: "cta", type: "cta", title: "Call to Action", visible: true, data: { heading: "Ready to build your ONENEXA workspace?", text: "Configure the capabilities your business needs and get started today.", button: "Sign in to workspace", href: "/login" }}
     ]
   }],
@@ -783,6 +780,27 @@ function TextSection({ section, global, editor, onEditText }) {
   );
 }
 
+/** The launch offer above the plans. Switched on or off in Website Studio → Pricing; ends by itself. */
+function LaunchOfferStrip({ design, editor }) {
+  const o = LAUNCH_OFFER;
+  return (
+    <aside aria-label={o.label} className="mb-8 flex flex-col gap-6 p-7 text-white sm:p-9 lg:flex-row lg:items-center lg:justify-between" style={{ background: design.primary || "#0D3B66" }}>
+      <div>
+        <p className="text-base font-bold">{o.label}</p>
+        <p className="mt-1 flex flex-wrap items-baseline gap-x-3">
+          <span className="text-5xl font-black tracking-tight">{o.price}</span>
+          <span className="text-xl font-bold">{o.period}</span>
+        </p>
+      </div>
+      <div className="text-base leading-7 lg:flex-1 lg:px-6">
+        <p>{o.details}</p>
+        <p className="font-bold">{o.limit}</p>
+      </div>
+      <SmartLink href={o.href} inert={!!editor} className="block shrink-0 rounded-xl bg-white px-8 py-3 text-center text-sm font-bold text-slate-900 shadow-sm transition hover:bg-slate-100">{o.button}</SmartLink>
+    </aside>
+  );
+}
+
 function Pricing({ section, global, editor, onEditText }) {
   const d = section.data || {};
   const design = global.design || {};
@@ -797,6 +815,7 @@ function Pricing({ section, global, editor, onEditText }) {
             <DirectEditableText tag="span" text={d.subtitle || "Choose a package"} fieldKey="subtitle" sectionId={section.id} editor={editor} onEditText={onEditText} />
           </p>
         </div>
+        {launchOfferIsOn(d) && <LaunchOfferStrip design={design} editor={editor} />}
         <div className="grid gap-6 lg:grid-cols-3">
           {(d.items || []).map((item, i) => (
             <div key={i} className={`rounded-3xl border p-7 ${item.featured ? "border-2 shadow-xl ring-2 ring-blue-500/20" : "border-slate-200 shadow-sm"}`} style={item.featured ? { borderColor: design.accent || "#1FAF5A" } : undefined}>

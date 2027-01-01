@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { plansWithoutPrice } from "./pricingPlans";
 import {
   Layers,
   Sparkles,
@@ -155,11 +156,7 @@ export const SECTION_CATALOG = [
         data: {
           heading: "Transparent Commercial Packages",
           subtitle: "Choose the package tailored to your team's operational requirements.",
-          items: [
-            { name: "Starter Suite", price: "₹4,999", period: "/ month", description: "Tasks, invoices, and basic customer vault.", featured: false },
-            { name: "Professional Suite", price: "₹9,999", period: "/ month", description: "Everything in Starter plus HRMS, Banking and Compliance.", featured: true },
-            { name: "Enterprise Custom", price: "Custom", period: "/ year", description: "Dedicated cloud deployment, custom workflows and white-labeling.", featured: false },
-          ],
+          items: plansWithoutPrice(),
         },
       },
       {

@@ -1,3 +1,4 @@
+import { plansWithoutPrice } from "./pricingPlans.js";
 /**
  * Curated theme presets and templates for Website Studio.
  * Designed for complete non-technical users to quickly style or populate professional websites.
@@ -361,11 +362,7 @@ export const PAGE_TEMPLATES = [
         data: {
           heading: "Choose Your Commercial Package",
           subtitle: "Every plan includes complete security, automated backups, and dedicated support.",
-          items: [
-            { name: "Starter", price: "₹4,999", period: "/ month", description: "Ideal for early-stage companies needing tasks and invoicing.", featured: false },
-            { name: "Professional", price: "₹9,999", period: "/ month", description: "Complete package including HRMS, Compliance & Banking.", featured: true },
-            { name: "Enterprise", price: "₹24,999", period: "/ month", description: "Dedicated cloud, unlimited users, and customized workflows.", featured: false },
-          ],
+          items: plansWithoutPrice(),
         },
       },
       {

@@ -1,4 +1,5 @@
 import copy
+import re
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends
@@ -104,6 +105,28 @@ DEFAULT_WEBSITE_CONFIG: Dict[str, Any] = {
 }
 
 
+_BARE_AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_PERIOD = re.compile(r"/\s*(year|month)", re.IGNORECASE)
+
+
+def _tidy_plans(builder: Dict[str, Any]) -> None:
+    """Show every plan the same way: an amount typed without ₹ gets it, and the period reads "/ Year"."""
+    for page in builder.get("pages") or []:
+        for section in (page or {}).get("sections") or []:
+            if not isinstance(section, dict) or section.get("type") != "pricing":
+                continue
+            for plan in (section.get("data") or {}).get("items") or []:
+                if not isinstance(plan, dict):
+                    continue
+                price, period, text = plan.get("price"), plan.get("period"), plan.get("description")
+                if isinstance(price, str) and _BARE_AMOUNT.fullmatch(price.strip()):
+                    plan["price"] = f"₹{price.strip()}"
+                if isinstance(period, str) and (found := _PERIOD.fullmatch(period.strip())):
+                    plan["period"] = f"/ {found[1].capitalize()}"
+                if isinstance(text, str):
+                    plan["description"] = re.sub(r"\b(Any (?:Two|Three|Four|Five|Six)) module\b", r"\1 modules", text)
+
+
 def _public_config(doc: Dict[str, Any] | None) -> Dict[str, Any]:
     config = copy.deepcopy(DEFAULT_WEBSITE_CONFIG)
     if doc:
@@ -111,6 +134,8 @@ def _public_config(doc: Dict[str, Any] | None) -> Dict[str, Any]:
     # Extract synchronized root fields from builder if present
     builder = config.get("builder")
     if isinstance(builder, dict):
+        config["builder"] = builder = copy.deepcopy(builder)
+        _tidy_plans(builder)
         identity = builder.get("global", {}).get("identity", {})
         if identity.get("siteName"):
             config["site_name"] = identity["siteName"]

@@ -6,6 +6,7 @@ import {
   Image as ImageIcon, Plus, RotateCcw, Trash2,
 } from "lucide-react";
 import { HERO_MODULES, SHOW_SLIDE_EVENT } from "./WebsiteRenderer";
+import { LAUNCH_OFFER, launchOfferIsOn } from "./pricingPlans";
 
 const input = "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
 const label = "block text-[11px] font-bold text-slate-600";
@@ -24,6 +25,24 @@ function IconButton({ title, onClick, disabled, children, danger }) {
       className={`rounded-lg p-1.5 transition disabled:opacity-30 ${danger ? "text-slate-400 hover:bg-red-50 hover:text-red-600" : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"}`}>
       {children}
     </button>
+  );
+}
+
+/** Pricing → Launch offer strip: on or off. It also goes away by itself after its last day. */
+export function LaunchOfferSwitch({ section, onPatchData }) {
+  const chosen = (section.data || {}).launchOffer !== false;
+  const ended = chosen && !launchOfferIsOn(section.data);
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-blue-50/40 p-3.5">
+      <div>
+        <p className="text-xs font-black text-slate-800">Launch offer strip</p>
+        <p className="text-[11px] text-slate-500">{ended ? "The offer has ended, so visitors no longer see it." : `${LAUNCH_OFFER.price} ${LAUNCH_OFFER.period}. ${LAUNCH_OFFER.limit}. Ends by itself.`}</p>
+      </div>
+      <button type="button" role="switch" aria-checked={chosen} aria-label="Launch offer strip" onClick={() => onPatchData(section.id, { launchOffer: !chosen })}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition ${chosen ? "bg-blue-600" : "bg-slate-300"}`}>
+        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition ${chosen ? "left-[22px]" : "left-0.5"}`} />
+      </button>
+    </div>
   );
 }
 

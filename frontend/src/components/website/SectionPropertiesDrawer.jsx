@@ -17,7 +17,7 @@ import {
   ChevronDown,
   ChevronUp
 } from "lucide-react";
-import { HeroSlidesEditor, ItemsEditor } from "./DrawerEditors";
+import { HeroSlidesEditor, ItemsEditor, LaunchOfferSwitch } from "./DrawerEditors";
 
 export default function SectionPropertiesDrawer({
   section,
@@ -119,6 +119,8 @@ export default function SectionPropertiesDrawer({
                 />
               </div>
             )}
+
+            {section.type === "pricing" && <LaunchOfferSwitch section={section} onPatchData={onPatchSectionData} />}
 
             {section.type === "hero" && slides && onPatchSlides && (
               <HeroSlidesEditor section={section} slides={slides} onPatchData={onPatchSectionData}

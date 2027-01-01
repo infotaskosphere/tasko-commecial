@@ -486,7 +486,7 @@ export default function WebsiteStudio() {
   };
   const NEW_ITEM = {
     features: { title: "New feature", description: "Describe what this does for your customers.", route: "" },
-    pricing: { name: "New plan", price: "₹0", period: "/ month", description: "What is included.", featured: false },
+    pricing: { name: "New plan", price: "₹0", period: "/ Year", description: "What is included.", featured: false },
     testimonials: { quote: "Write what your customer said.", name: "Customer name", role: "Role, Company" },
     faq: { question: "New question?", answer: "Write the answer here." },
     ecosystem: { name: "New module", description: "Short description", logo: "" },
