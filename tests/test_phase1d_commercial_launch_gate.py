@@ -122,8 +122,22 @@ def test_unowned_sensitive_v2_route_is_fail_closed_for_customer():
     from backend.commercial_module_guard import COMMERCIAL_BLOCKED_PREFIXES
     from backend.commercial_module_guard import module_for_path
 
-    assert "/v2/search" in COMMERCIAL_BLOCKED_PREFIXES
+    assert "/v2/platform" in COMMERCIAL_BLOCKED_PREFIXES and "/v2/exports" in COMMERCIAL_BLOCKED_PREFIXES
     assert module_for_path("/v2/search") is None
+
+
+def test_the_search_open_to_customers_reads_only_through_each_lists_own_route():
+    """/v2/search was closed while it read the database directly. It is open now because it cannot: every list is asked
+    for with the person's own sign-in (backend/office_search.py; what each person finds: test_ai_search_office.py)."""
+    import inspect
+
+    from backend import office_search
+    from backend.api_v2 import router_v2
+
+    code = inspect.getsource(office_search)
+    assert "_api_for(request)" in code and "allowed(user" in code
+    assert "dependencies" not in code and "db." not in code and "_raw_db" not in code
+    assert "EnterpriseSearch" not in inspect.getsource(router_v2)
 
 
 def test_finix_ledger_export_is_not_shadowed_by_generic_v2_block():

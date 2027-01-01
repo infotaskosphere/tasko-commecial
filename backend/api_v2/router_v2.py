@@ -1,6 +1,6 @@
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from backend.dependencies import get_current_user
 
@@ -8,7 +8,7 @@ from backend.dependencies import get_current_user
 from backend.platform.tenant_manager import TenantManager
 from backend.platform.feature_manager import FeatureManager
 from backend.copilot.action_engine import ActionEngine
-from backend.search.enterprise_search import EnterpriseSearch
+from backend import office_search
 from backend.exports.json_export import JSONExport
 from backend.exports.xml_export import XMLExport
 from backend.exports.pdf_export import PDFExport
@@ -60,32 +60,19 @@ async def api_copilot_action(body: CopilotActionRequest, user=Depends(get_curren
 
 @router.get("/search")
 async def api_enterprise_search(
-    query: str = Query(..., min_length=1),
+    request: Request,
+    query: str = Query(..., min_length=1, max_length=120),
     category: Optional[str] = Query("all"),
-    company_id: Optional[str] = Query(None),
     user=Depends(get_current_user)
 ):
-    """Universal search across clients (companies), directors/individuals,
-    tasks, compliance assignments, uploaded documents and ledger entries.
-
-    NOTE: this used to force a `company_id` of "default_comp" (an attribute
-    real users don't have) and only searched OCR text + the legacy `journals`
-    collection, so searching a company or a person's name always returned
-    "No records found". Entity groups are not tenant-scoped in this codebase;
-    only the document/ledger groups accept an optional company_id.
-    """
-    resolved_company = company_id or getattr(user, "company_id", None)
-    results = await EnterpriseSearch.global_enterprise_search(
-        resolved_company, query, category or "all"
-    )
-    return results
+    """Search the office's records: clients, people, tasks, due dates, papers, DSCs and invoices the person may see."""
+    return await office_search.search(request, user, query, category or "all")
 
 
 @router.get("/search/client/{client_id}")
-async def api_search_client_profile(client_id: str, user=Depends(get_current_user)):
-    """360-degree profile behind a clicked search result: the company, who it
-    is assigned to, its directors, its compliances and its tasks."""
-    profile = await EnterpriseSearch.client_360(client_id)
+async def api_search_client_profile(client_id: str, request: Request, user=Depends(get_current_user)):
+    """The client behind a clicked search result."""
+    profile = await office_search.client_profile(request, user, client_id)
     if not profile:
         raise HTTPException(status_code=404, detail="Client not found")
     return profile

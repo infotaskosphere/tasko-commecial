@@ -8,9 +8,9 @@ const back = (p) => readFileSync(new URL(`../../backend/${p}`, import.meta.url),
 
 test("the page has a route, a menu entry, a permission mapping and branding", () => {
   assert.match(src("AppRoutes.jsx"), /path="\/accounting-books" element=\{<ModuleGate module="finix"><AccountingBooks\s*\/>/);
-  assert.match(src("components/layout/DashboardLayout.jsx"), /path: '\/accounting-books'.*can_view_extended_accounts_reports/);
+  assert.match(src("components/layout/DashboardLayout.jsx"), /path: '\/accounting-books'.*permission: 'can_view_accounting_books'/);
   assert.match(src("components/ModuleGate.jsx"), /'can_view_extended_accounts_reports', '\/accounting-books'/);
-  assert.match(src("lib/commercialPermissionMatrix.js"), /"can_view_extended_accounts_reports", "\/accounting-books"/);
+  assert.match(src("lib/commercialPermissionMatrix.js"), /"can_view_accounting_books", "\/accounting-books"/);
   assert.match(src("module-branding.js"), /\|accounting-books\|[^\n]*return 'accounts';/, "branded as Finix");
 });
 

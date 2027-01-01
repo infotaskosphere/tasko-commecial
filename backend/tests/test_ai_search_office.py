@@ -216,3 +216,55 @@ def test_testing_all_accounts_records_who_really_answered(env, monkeypatch):
     assert "sk-abcdefgh" not in res.text
     assert env["client"].post("/api/aiweave/accounts/check", headers=auth(env, "boss")).status_code == 429
     run(env["db"].aiweave_provider_accounts.delete_many({}))
+
+
+# ── the search box at the top ───────────────────────────────────────────────
+
+def find(env, who, query, category="all"):
+    res = env["client"].get("/api/v2/search", params={"query": query, "category": category}, headers=auth(env, who))
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_the_top_search_finds_what_the_person_may_see(env):
+    db = env["db"]
+    run(db.clients.delete_many({}))
+    run(db.clients.insert_many([
+        {"id": "c1", "company_id": "ofc", "company_name": "Sample Traders", "client_type": "proprietor", "gstin": "24AAAAA0001A1Z5", "status": "active",
+         "created_by": "ofc-admin", "created_at": "2026-12-01T00:00:00+00:00",
+         "contact_persons": [{"name": "Asha Rao", "designation": "Owner"}]},
+        {"id": "c2", "company_id": "elsewhere", "company_name": "Sample Of Another Firm"}]))
+    run(db.tasks.insert_one({"id": "t1", "company_id": "ofc", "title": "GST return", "client_id": "c1", "client_name": "Sample Traders",
+                             "status": "pending", "assigned_to": "ofc-admin", "created_by": "ofc-admin", "created_at": datetime.now(timezone.utc).isoformat()}))
+    run(db.dsc_register.insert_one({"id": "d1", "company_id": "ofc", "holder_name": "Asha Rao", "associated_with": "Sample Traders",
+                                    "issue_date": "2026-01-01T00:00:00+00:00", "expiry_date": "2027-06-01T00:00:00+00:00", "current_status": "IN", "created_by": "ofc-admin",
+                                    "created_at": "2026-12-01T00:00:00+00:00"}))
+    boss = find(env, "boss", "sample trad")
+    assert [c["title"] for c in boss["clients"]] == ["Sample Traders"] and boss["clients"][0]["open_task_count"] == 1
+    assert [t["title"] for t in boss["tasks"]] == ["GST return"]
+    assert [d["title"] for d in boss["documents"]] == ["DSC of Asha Rao"]
+    assert [p["company_name"] for p in find(env, "boss", "asha", "clients")["individuals"]] == ["Sample Traders"]
+    assert find(env, "boss", "0001A1")["clients"][0]["id"] == "c1"
+    assert find(env, "boss", "another firm")["total"] == 0
+    profile = env["client"].get("/api/v2/search/client/c1", headers=auth(env, "boss"))
+    assert profile.status_code == 200 and profile.json()["client"]["company_name"] == "Sample Traders"
+    assert env["client"].get("/api/v2/search/client/c2", headers=auth(env, "boss")).status_code == 404
+    riya = find(env, "riya", "sample trad")                 # no Clients page, no DSC Register, not her task
+    assert riya["clients"] == [] and riya["documents"] == [] and riya["tasks"] == []
+    assert env["client"].get("/api/v2/search/client/c1", headers=auth(env, "riya")).status_code == 404
+
+
+def test_a_created_invoice_counts_as_unpaid():
+    class Fake:
+        user, now = None, datetime.now(timezone.utc)
+        today = TODAY
+
+        async def api(self, method, path, **kw):
+            day = (TODAY - timedelta(days=3)).isoformat()
+            base = {"invoice_type": "tax_invoice", "grand_total": 100, "amount_due": 100, "due_date": day}
+            return {"invoices": [{**base, "invoice_no": "A1", "client_name": "Sample Traders", "status": "draft"},
+                                 {**base, "invoice_no": "A2", "client_name": "Demo", "status": "paid", "amount_due": 0},
+                                 {**base, "invoice_no": "A3", "client_name": "Demo", "status": "cancelled"}]}
+
+    said = run(office.look_invoices(Fake(), {"which": "unpaid"}))
+    assert "A1" in said and "A2" not in said and "A3" not in said

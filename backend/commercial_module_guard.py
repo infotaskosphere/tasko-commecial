@@ -87,8 +87,9 @@ CORE_REPORT_PREFIXES = (
     "/reports/export",
 )
 
+# /v2/search is open to customers: it reads every list through that list's own route, with the person's own sign-in
+# (backend/office_search.py), so the licence and the Permission Matrix decide what can be found.
 COMMERCIAL_BLOCKED_PREFIXES = (
-    "/v2/search",
     "/v2/platform",
     "/v2/exports",
 )

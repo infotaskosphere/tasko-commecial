@@ -547,7 +547,8 @@ async def look_invoices(ask: Ask, args: dict) -> Optional[str]:
         if r.get("amount_due") is not None:
             return float(r.get("amount_due") or 0)
         return float(r.get("grand_total") or 0) - float(r.get("amount_paid") or 0)
-    rows = [r for r in rows if str(r.get("status") or "").lower() not in ("draft", "cancelled", "paid", "credit_note")
+    # A created invoice is stored as "draft" until something happens to it; the Sales page shows it as "Invoiced".
+    rows = [r for r in rows if str(r.get("status") or "").lower() not in ("cancelled", "paid", "credit_note")
             and str(r.get("invoice_type") or "tax_invoice") == "tax_invoice" and due(r) > 0.5]
     overdue = str(args.get("which") or "unpaid") == "overdue"
     if overdue:
