@@ -14,7 +14,8 @@ const APPS = [
   { id: "taskosphere", label: "Task Management" }, { id: "finix", label: "Finix (accounting)" },
   { id: "compliance", label: "CompliGenie (compliance)" }, { id: "records", label: "ClientSync (client records)" },
   { id: "proposals", label: "LeadSense (leads & proposals)" }, { id: "people_matrix", label: "People Matrix (HR & payroll)" },
-  { id: "aiweave", label: "AIWeave (AI tools)" },
+  { id: "aiweave", label: "AIWeave (AI tools)" }, { id: "engagex", label: "EngageX (WhatsApp & email)" },
+  { id: "meetrix", label: "Meetrix (meetings & voice typing)" },
 ];
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
@@ -266,7 +267,7 @@ export default function OnboardingApply() {
                   <Field label="Anything else we should know?" hint="Optional"><textarea rows={3} className={input()} value={form.notes} onChange={set("notes")} /></Field>
                   <label className={`flex items-start gap-2.5 rounded-xl border p-3 text-xs leading-relaxed ${errors.declaration ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-slate-50"} text-slate-600`}>
                     <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-[#1769ff]" checked={form.declaration} onChange={set("declaration")} />
-                    <span>I confirm these details are correct and I am authorised to apply on behalf of this business. I understand the workspace is set up only after approval.</span>
+                    <span>I confirm these details are correct and I am authorised to apply on behalf of this business. I understand the workspace is set up only after approval. I accept the <Link to="/terms" target="_blank" className="font-semibold text-[#1769ff] underline">Terms of Service</Link> and have read the <Link to="/privacy" target="_blank" className="font-semibold text-[#1769ff] underline">Privacy Policy</Link>.</span>
                   </label>
                   {errors.declaration && <p className="text-[11px] font-semibold text-rose-600">{errors.declaration}</p>}
                 </div>
@@ -278,10 +279,11 @@ export default function OnboardingApply() {
                 {step > 0 ? (
                   <button type="button" onClick={() => setStep((s) => s - 1)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-50"><ArrowLeft size={16} /> Back</button>
                 ) : <span />}
+                {/* keys: without them Continue becomes Submit during the same click, and the form is sent at once */}
                 {step < STEPS.length - 1 ? (
-                  <button type="button" onClick={next} className="inline-flex items-center gap-1.5 rounded-xl bg-[#102f62] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#0c2550]">Continue <ArrowRight size={16} /></button>
+                  <button key="next" type="button" onClick={next} className="inline-flex items-center gap-1.5 rounded-xl bg-[#102f62] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#0c2550]">Continue <ArrowRight size={16} /></button>
                 ) : (
-                  <button type="submit" disabled={busy} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
+                  <button key="send" type="submit" disabled={busy} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
                     {busy ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />} Submit application
                   </button>
                 )}

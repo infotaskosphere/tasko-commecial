@@ -1,5 +1,6 @@
 import React from "react";
 import DownloadMenu from "@/components/website/DownloadMenu";
+import LegalLinks from "@/components/website/LegalLinks";
 import { Link } from "react-router-dom";
 import { ArrowRight, BarChart3, Bell, CalendarDays, Check, CircleDollarSign, ClipboardList, Home as HomeIcon, Search, Settings, ShieldCheck, Sparkles, TrendingUp, UserRound, Users, Zap } from "lucide-react";
 
@@ -206,7 +207,7 @@ export default function ModernOneNexaHome() {
         <section className="relative overflow-hidden bg-[linear-gradient(135deg,#102A56_0%,#0b426d_55%,#087f75_100%)] py-16 text-white"><div className="mx-auto max-w-4xl px-5 text-center sm:px-8"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-emerald-200">Ready to transform your business?</p><h2 className="mt-3 text-3xl font-black tracking-[-.045em] sm:text-5xl">Get started with OneNexa today.</h2><p className="mx-auto mt-4 max-w-2xl text-white/75">All modules are just ₹2,999 per year. Bring your business functions together in one modern workspace.</p><div className="mt-8 flex flex-wrap justify-center gap-3"><Link to="/login" className="inline-flex items-center rounded-xl bg-white px-6 py-3.5 text-sm font-bold text-[#102A56]">Get Started <ArrowRight size={16} className="ml-2"/></Link><a href="#modules" className="inline-flex items-center rounded-xl border border-white/25 bg-white/10 px-6 py-3.5 text-sm font-bold text-white">View Modules</a></div></div></section>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-10"><div className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-5 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-8"><div><span className="font-extrabold text-slate-900">OneNexa</span> — One Platform. Every Business Function.</div><div>© 2026 OneNexa. All rights reserved.</div></div></footer>
+      <footer className="border-t border-slate-200 bg-white py-10"><div className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-5 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-8"><div><span className="font-extrabold text-slate-900">OneNexa</span> — One Platform. Every Business Function.</div><div className="space-y-1.5"><LegalLinks /><div>© 2026 OneNexa. All rights reserved.</div></div></div></footer>
     </div>
   );
 }

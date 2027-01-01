@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import DownloadMenu from "@/components/website/DownloadMenu";
+import LegalLinks from "@/components/website/LegalLinks";
 import { ensureFonts, fontStack, fontsUsedBy, textStyleCss } from "./fonts";
 import { Link } from "react-router-dom";
 import { lighter } from "@/lib/lightImage";
@@ -1298,7 +1299,8 @@ export default function WebsiteRenderer({
                 </div>
               )}
             </div>
-            <div className="text-xs text-slate-400">
+            <div className="space-y-1.5 text-xs text-slate-400">
+              <LegalLinks className={editor ? "pointer-events-none" : ""} />
               <T text={global.footer?.copyright || identity.footer_copyright || "© 2026 ONENEXA. All rights reserved."} fieldKey="copyright" editor={editor} onEditText={onEditText} />
             </div>
           </Container>

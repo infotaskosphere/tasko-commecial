@@ -12,6 +12,7 @@ import { getPublicWebsiteConfig } from "@/lib/websiteApi";
 import { lookupLicensedCompany, createLicensedAdmin } from "@/lib/licenseApi";
 import { Input } from "@/components/ui/input";
 import RequestDemo from "@/components/website/RequestDemo";
+import LegalLinks from "@/components/website/LegalLinks";
 import TradeMarxAttribution from "@/components/trademark/TradeMarxAttribution.jsx";
 import { toast } from "sonner";
 
@@ -325,7 +326,7 @@ export default function Login() {
                 </form>}
               </>}
             </div>
-            <div className="mt-auto pt-8 text-center text-[10px] text-slate-400"><ShieldCheck size={13} className="mx-auto mb-2" />Secure access · Privacy · Terms · Support</div>
+            <div className="mt-auto pt-8 text-center text-[10px] text-slate-400"><ShieldCheck size={13} className="mx-auto mb-2" />Secure access<LegalLinks className="mt-1.5 justify-center" /></div>
           </aside>
         </section>
       </div>

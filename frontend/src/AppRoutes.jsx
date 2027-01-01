@@ -20,6 +20,7 @@ const WebsiteHome = lazy(() => import('./pages/WebsiteHome.jsx'));
 const Register = lazy(() => import('./pages/Register.jsx'));
 const DesktopReturn = lazy(() => import('./pages/DesktopReturn.jsx'));
 const OnboardingApply = lazy(() => import('./pages/OnboardingApply.jsx'));
+const LegalPage = lazy(() => import('./pages/LegalPage.jsx'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
 const ForgotEmail = lazy(() => import('./pages/ForgotEmail.jsx'));
 const VerifyEmail = lazy(() => import('./pages/VerifyEmail.jsx'));
@@ -318,6 +319,10 @@ export default function AppRoutes() {
         <Route path="/register" element={<PublicOnly><Register /></PublicOnly>} />
         {/* Public onboarding application (link shared from Commercial Console → Onboarding Approval) */}
         <Route path="/onboard" element={<OnboardingApply />} />
+        <Route path="/terms" element={<LegalPage page="terms" />} />
+        <Route path="/privacy" element={<LegalPage page="privacy" />} />
+        <Route path="/refund-policy" element={<LegalPage page="refund" />} />
+        <Route path="/support" element={<LegalPage page="support" />} />
         <Route path="/forgot-password" element={<PublicOnly><ForgotPassword /></PublicOnly>} />
         <Route path="/forgot-email" element={<PublicOnly><ForgotEmail /></PublicOnly>} />
         <Route path="/desktop-return" element={<DesktopReturn />} />
