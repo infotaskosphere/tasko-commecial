@@ -272,8 +272,10 @@ async def get_today_attendance(current_user: User = Depends(get_current_user)):
             "punch_out": None,
             "leave_reason": None,
         }
+    # Nothing is recorded yet. "not_marked" lets a page say "not punched in yet" instead of "absent".
     return {
         "status": "absent",
+        "not_marked": True,
         "punch_in": None,
         "punch_out": None,
         "leave_reason": None,

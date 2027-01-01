@@ -97,6 +97,9 @@ if (typeof document !== 'undefined' && !document.getElementById('todo-slim-scrol
   document.head.appendChild(s);
 }
 
+// Work is overdue only once its due day is over: something due today is still due today.
+const isOverdueDate = (d) => isPast(d) && !isToday(d);
+
 // ── DUE LABEL HELPER ──────────────────────────────────────────────────────────
 const getDueLabel = (due_date) => {
   if (!due_date) return null;
@@ -104,7 +107,7 @@ const getDueLabel = (due_date) => {
     const d = parseISO(due_date);
     if (isToday(d))    return { label: 'Today',    color: COLORS.amber  };
     if (isTomorrow(d)) return { label: 'Tomorrow', color: '#1F6FB2'     };
-    if (isPast(d))     return { label: 'Overdue',  color: COLORS.coral  };
+    if (isOverdueDate(d))     return { label: 'Overdue',  color: COLORS.coral  };
     return { label: format(d, 'MMM d'), color: '#94A3B8' };
   } catch { return null; }
 };
@@ -114,7 +117,7 @@ const getTodoStripeColor = (todo) => {
   const isCompleted = todo.is_completed === true || todo.status === 'completed';
   if (isCompleted) return 'bg-blue-600';
   if (!todo.due_date) return 'bg-slate-300';
-  try { if (isPast(parseISO(todo.due_date))) return 'bg-red-700'; } catch {}
+  try { if (isOverdueDate(parseISO(todo.due_date))) return 'bg-red-700'; } catch {}
   return 'bg-emerald-500';
 };
 
@@ -1287,7 +1290,7 @@ export default function TodoDashboard() {
     const overdue   = todos.filter(t => {
       if (!t.due_date) return false;
       if (t.is_completed === true || t.status === 'completed') return false;
-      try { return isPast(parseISO(t.due_date)); } catch { return false; }
+      try { return isOverdueDate(parseISO(t.due_date)); } catch { return false; }
     }).length;
     const completionRate = total > 0 ? Math.round((completed / total) * 100) : 0;
     const healthScore    = Math.max(0, Math.min(100, 100 - (overdue * 10)));
@@ -1312,7 +1315,7 @@ export default function TodoDashboard() {
       case 'overdue':
         list = list.filter(t => {
           if (!t.due_date || t.is_completed === true || t.status === 'completed') return false;
-          try { return isPast(parseISO(t.due_date)); } catch { return false; }
+          try { return isOverdueDate(parseISO(t.due_date)); } catch { return false; }
         });
         break;
       default: break;
@@ -2043,7 +2046,7 @@ export default function TodoDashboard() {
                                       items: filteredTodos.filter(t => {
                                         const done = t.is_completed === true || t.status === 'completed';
                                         if (done) return false;
-                                        try { return t.due_date ? !isPast(parseISO(t.due_date)) : true; } catch { return true; }
+                                        try { return t.due_date ? !isOverdueDate(parseISO(t.due_date)) : true; } catch { return true; }
                                       }),
                                     },
                                     {
@@ -2054,7 +2057,7 @@ export default function TodoDashboard() {
                                       items: filteredTodos.filter(t => {
                                         if (t.is_completed === true || t.status === 'completed') return false;
                                         if (!t.due_date) return false;
-                                        try { return isPast(parseISO(t.due_date)); } catch { return false; }
+                                        try { return isOverdueDate(parseISO(t.due_date)); } catch { return false; }
                                       }),
                                     },
                                     {
@@ -2176,12 +2179,12 @@ export default function TodoDashboard() {
                                 const overdueTodos = todos.filter(t => {
                                   if (t.is_completed === true || t.status === 'completed') return false;
                                   if (!t.due_date) return false;
-                                  try { return isPast(parseISO(t.due_date)); } catch { return false; }
+                                  try { return isOverdueDate(parseISO(t.due_date)); } catch { return false; }
                                 });
                                 const pendingTodos = todos.filter(t => {
                                   if (t.is_completed === true || t.status === 'completed') return false;
                                   if (!t.due_date) return true;
-                                  try { return !isPast(parseISO(t.due_date)); } catch { return true; }
+                                  try { return !isOverdueDate(parseISO(t.due_date)); } catch { return true; }
                                 });
                                 const focusList = [...overdueTodos, ...pendingTodos].slice(0, 6);
                                 if (focusList.length === 0) return (
@@ -2192,7 +2195,7 @@ export default function TodoDashboard() {
                                 );
                                 return focusList.map((t, i) => {
                                   const isOvrd = t.due_date && !t.is_completed
-                                    ? (() => { try { return isPast(parseISO(t.due_date)); } catch { return false; } })()
+                                    ? (() => { try { return isOverdueDate(parseISO(t.due_date)); } catch { return false; } })()
                                     : false;
                                   return (
                                     <motion.div

@@ -1681,7 +1681,7 @@ export default function Dashboard() {
   const GreetIcon = getGreetingIcon();
 
   const overdueTaskCount = useMemo(
-    () => dashboardTaskSummary?.my_overdue_count ?? myTasks.filter(t => t.status !== 'completed' && t.due_date && new Date(t.due_date) < new Date()).length,
+    () => dashboardTaskSummary?.my_overdue_count ?? myTasks.filter(t => t.status !== 'completed' && t.due_date && new Date(t.due_date) < startOfDay(new Date())).length,
     [dashboardTaskSummary, myTasks]
   );
 

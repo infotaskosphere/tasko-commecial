@@ -2169,7 +2169,8 @@ export default function Attendance() {
   const displayTodayAttendance = useMemo(() => {
     if (isViewingOther)
       return (Array.isArray(attendanceHistory) ? attendanceHistory : []).find(a => a.date === todayDateStr) || null;
-    return todayAttendance;
+    // No record yet is not an absence: show "not punched in yet" and keep the Punch In button.
+    return todayAttendance?.not_marked ? { ...todayAttendance, status: 'not_marked' } : todayAttendance;
   }, [isViewingOther, attendanceHistory, todayAttendance, todayDateStr]);
 
   // ── Machine-sync detection ─────────────────────────────────────────────────
@@ -2242,6 +2243,7 @@ export default function Attendance() {
 
   // Reminder popup checker
   useEffect(() => {
+    if (isViewingOther) { setFiredReminder(null); return undefined; }   // a team member's pop-ups are theirs, not ours
     const check = () => {
       const now = new Date();
       const persistedFiredIds = getFiredIds();
@@ -2257,7 +2259,7 @@ export default function Attendance() {
     check();
     const id = setInterval(check, 30000);
     return () => clearInterval(id);
-  }, [reminders]);
+  }, [reminders, isViewingOther]);
 
   useEffect(() => {
     const resolveLocations = async () => {
@@ -4229,6 +4231,7 @@ Taskosphere HR Management System · Confidential
                         : todayIsHoliday ? 'Office closed'
                         : (!isViewingOther && displayTodayAttendance?.punch_in && !displayTodayAttendance?.punch_out
                             ? 'Live — updating every minute'
+                            : displayTodayAttendance?.status === 'not_marked' ? 'Not punched in yet'
                             : 'Total for today')}
                     </p>
 

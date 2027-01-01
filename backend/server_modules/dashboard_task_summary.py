@@ -196,7 +196,7 @@ def _analytics_pipeline(
     overdue_expression = {
         "$and": [
             {"$ne": ["$_dashboard_due_at", None]},
-            {"$lt": ["$_dashboard_due_at", now_utc]},
+            {"$lt": ["$_dashboard_due_at", today_start_utc]},  # due today is not overdue yet
             {"$ne": ["$status", "completed"]},
         ]
     }
