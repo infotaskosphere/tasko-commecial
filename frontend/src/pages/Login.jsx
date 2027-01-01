@@ -247,7 +247,8 @@ export default function Login() {
             <Link to="/onboard" title="New customer? Apply for your workspace" className="whitespace-nowrap border border-[#102f62] bg-[#102f62] px-3 py-2.5 text-xs font-bold text-white transition hover:bg-[#0b2855] tablet:px-4">Onboarding</Link>
           </nav>
         </header>
-        <div className="grid flex-1 lg:grid-cols-[minmax(0,1fr)_410px]">
+        {/* a section, not a div: the tab-strip styling matches "header + div" and would strip the Sign in button's colour */}
+        <section className="grid flex-1 lg:grid-cols-[minmax(0,1fr)_410px]">
           <main className="relative flex min-w-0 overflow-hidden px-6 py-10 sm:px-10 lg:px-14 xl:px-20">
             <div className="pointer-events-none absolute -left-32 top-20 h-96 w-96 rounded-full bg-emerald-200/25 blur-3xl" />
             <div className="pointer-events-none absolute right-0 top-0 h-[34rem] w-[34rem] rounded-full bg-blue-100/45 blur-3xl" />
@@ -326,7 +327,7 @@ export default function Login() {
             </div>
             <div className="mt-auto pt-8 text-center text-[10px] text-slate-400"><ShieldCheck size={13} className="mx-auto mb-2" />Secure access · Privacy · Terms · Support</div>
           </aside>
-        </div>
+        </section>
       </div>
     </div>
     <RequestDemo open={demoOpen} onOpenChange={setDemoOpen} />
