@@ -4,7 +4,7 @@ import os
 import uuid
 import secrets
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -25,8 +25,11 @@ MODULE_KEYS = {
     "aiweave": "aiweave", "records": "records", "crm": "proposals", "crm_leads": "proposals",
     "leads": "proposals", "leadsense": "proposals", "proposals": "proposals",
     "payroll": "people_matrix", "hr": "people_matrix", "people_matrix": "people_matrix",
+    "engagex": "engagex", "engage_x": "engagex", "meetrix": "meetrix",
 }
 ALLOWED_STATUSES = {"pending", "under_review", "approved", "rejected"}
+# An approval still "in progress" after this long was cut off (the server restarted), so it may be tried again.
+APPROVAL_CUT_OFF = timedelta(minutes=10)
 
 
 def _now() -> str:
@@ -276,20 +279,22 @@ async def review_submission(application_id: str, body: ReviewDecision, user=Depe
         raise HTTPException(status_code=409, detail="Application is already approved")
     if status_now == "rejected":
         raise HTTPException(status_code=409, detail="Application is already rejected")
-    if (current.get("provisioning") or {}).get("status") in {"in_progress", "failed"}:
-        raise HTTPException(
-            status_code=409,
-            detail="Provisioning has already started or failed. Inspect the tenant/license records before retrying to avoid duplicates.",
-        )
+    # A failed approval may be tried again, rejected or kept under review: generate_custom_license undoes its own
+    # work when it fails, reuses a draft customer, and refuses a customer who already has a licence.
+    not_running = {"$or": [
+        {"provisioning.status": {"$ne": "in_progress"}},
+        {"updated_at": {"$lt": (datetime.now(timezone.utc) - APPROVAL_CUT_OFF).isoformat()}},
+    ]}
+    running = "This application is being approved just now. Wait a minute, then refresh the list."
 
     now = _now()
     if body.action == "under_review":
         result = await db.commercial_onboarding_applications.update_one(
-            {"application_id": application_id, "status": {"$in": ["pending", "under_review"]}},
+            {"application_id": application_id, "status": {"$in": ["pending", "under_review"]}, **not_running},
             {"$set": {"status": "under_review", "updated_at": now, "reviewed_by": getattr(user, "id", None), "review_notes": body.review_notes}},
         )
         if getattr(result, "modified_count", 1) == 0:
-            raise HTTPException(status_code=409, detail="Application was changed by another reviewer")
+            raise HTTPException(status_code=409, detail=running)
         return {"success": True, "application_id": application_id, "status": "under_review"}
 
     if body.action == "reject":
@@ -297,12 +302,13 @@ async def review_submission(application_id: str, body: ReviewDecision, user=Depe
             {
                 "application_id": application_id,
                 "status": {"$in": ["pending", "under_review"]},
-                "provisioning.status": {"$nin": ["in_progress", "failed", "completed"]},
+                "provisioning.status": {"$ne": "completed"},
+                **not_running,
             },
             {"$set": {"status": "rejected", "updated_at": now, "reviewed_at": now, "reviewed_by": getattr(user, "id", None), "review_notes": body.review_notes, "provisioning": {"status": "not_required"}}},
         )
         if getattr(result, "modified_count", 1) == 0:
-            raise HTTPException(status_code=409, detail="Application was changed by another reviewer or provisioning has already started")
+            raise HTTPException(status_code=409, detail=running)
         await db.commercial_onboarding_audit.insert_one({
             "id": str(uuid.uuid4()), "action": "commercial_onboarding_rejected",
             "status": "SUCCESS", "actor_user_id": getattr(user, "id", None),
@@ -315,9 +321,13 @@ async def review_submission(application_id: str, body: ReviewDecision, user=Depe
     normalised_modules = []
     for raw in modules:
         value = str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
-        value = MODULE_KEYS.get(value, "")
-        if value and value not in normalised_modules:
-            normalised_modules.append(value)
+        if value == "admin":                                 # every licence has it; it is not sold as a module
+            continue
+        known = MODULE_KEYS.get(value, "")
+        if not known and body.approved_modules:              # never leave out something the owner ticked without saying so
+            raise HTTPException(status_code=422, detail=f"This module cannot be put on a licence: {raw}")
+        if known and known not in normalised_modules:
+            normalised_modules.append(known)
     modules = normalised_modules
     if not modules:
         raise HTTPException(status_code=422, detail="Choose one or more supported commercial modules")
@@ -330,7 +340,7 @@ async def review_submission(application_id: str, body: ReviewDecision, user=Depe
         raise HTTPException(status_code=422, detail="Select the invoice issuer company before approving")
 
     claim = await db.commercial_onboarding_applications.update_one(
-        {"application_id": application_id, "status": {"$in": ["pending", "under_review"]}},
+        {"application_id": application_id, "status": {"$in": ["pending", "under_review"]}, **not_running},
         {"$set": {
             "status": "under_review", "updated_at": now,
             "reviewed_by": str(getattr(user, "id", "")), "review_notes": body.review_notes,
@@ -339,7 +349,7 @@ async def review_submission(application_id: str, body: ReviewDecision, user=Depe
         }},
     )
     if getattr(claim, "modified_count", 1) == 0:
-        raise HTTPException(status_code=409, detail="Application changed by another reviewer")
+        raise HTTPException(status_code=409, detail=running)
 
     try:
         # The commercial generator provisions the existing commercial customer,
@@ -424,4 +434,4 @@ async def review_submission(application_id: str, body: ReviewDecision, user=Depe
             {"application_id": application_id},
             {"$set": {"provisioning": {"status": "failed", "error": str(exc)[:1000]}, "updated_at": _now()}},
         )
-        raise HTTPException(status_code=500, detail="Approval provisioning failed; inspect commercial customer/license records before retrying.") from exc
+        raise HTTPException(status_code=500, detail="The approval did not finish. Please approve it again.") from exc
