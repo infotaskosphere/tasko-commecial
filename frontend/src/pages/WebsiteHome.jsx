@@ -5,12 +5,13 @@ import { getPublicWebsiteConfig } from "@/lib/websiteApi";
 
 const STORAGE_KEY = "taskosphere_saved_website_config";
 
-const rebrandPublicText = (value) => typeof value === "string"
-  ? value
-    .replace(/\btaskosphere\b/gi, "Task Management")
-    .replace(/\bonenexa\b/gi, "ONENEXA")
-    .replace(/\/onenexa-logo\.svg/gi, "/onenexa-logo.png")
-  : value;
+// Only words are changed: in an address ("/onenexa-logo.png") the capital letters would break the picture or link.
+const ADDRESS = /^(\/|#|https?:|mailto:|tel:|data:)/i;
+const rebrandPublicText = (value) => {
+  if (typeof value !== "string") return value;
+  if (ADDRESS.test(value)) return value.replace(/^\/onenexa-logo\.(svg|png)$/i, "/onenexa-logo.png");
+  return value.replace(/\btaskosphere\b/gi, "Task Management").replace(/\bonenexa\b/gi, "ONENEXA");
+};
 
 const rebrandBuilder = (value) => {
   if (Array.isArray(value)) return value.map(rebrandBuilder);

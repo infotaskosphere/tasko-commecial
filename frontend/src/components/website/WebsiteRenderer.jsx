@@ -646,12 +646,13 @@ export const DEFAULT_ECOSYSTEM = [
 
 // The standard strip before DocMatic, ChatPilot and WorkBox joined it. A website that saved exactly these tiles never
 // changed them, so it gets the new standard strip; a strip someone edited stays as they made it.
-const FORMER_ECOSYSTEM = ["Taskosphere", "Finix", "People Matrix", "CompliGenie", "LeadSense", "Meetrix", "ONENEXA"].join("|");
+// The public page says "Task Management" for Taskosphere (WebsiteHome.jsx), Website Studio keeps the saved name.
+const FORMER_ECOSYSTEM = /^(Taskosphere|Task Management)\|Finix\|People Matrix\|CompliGenie\|LeadSense\|Meetrix\|ONENEXA$/i;
 
 /** The strip's tiles: the website's own when edited, otherwise the standard ones. */
 export function ecosystemTiles(data) {
   const own = data?.ecosystem;
-  if (!Array.isArray(own) || own.map((m) => m?.name).join("|") === FORMER_ECOSYSTEM) return DEFAULT_ECOSYSTEM;
+  if (!Array.isArray(own) || FORMER_ECOSYSTEM.test(own.map((m) => String(m?.name || "").trim()).join("|"))) return DEFAULT_ECOSYSTEM;
   return own;
 }
 
