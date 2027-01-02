@@ -2738,6 +2738,7 @@ export default function Users() {
       const payload = {
         ...permissions,
         view_password_departments: ensureArray(permissions.view_password_departments),
+        view_compliance_departments: ensureArray(permissions.view_compliance_departments),
         assigned_clients: ensureArray(permissions.assigned_clients),
         view_other_tasks: ensureArray(permissions.view_other_tasks),
         view_other_attendance: ensureArray(permissions.view_other_attendance),

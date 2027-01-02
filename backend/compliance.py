@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from backend import dependencies as _dependencies
 from backend import answer_cache
 from backend.lazy_modules import pd  # loads pandas on first use
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, Query
 from pydantic import BaseModel, Field, ConfigDict
 
 from backend.dependencies import db, get_current_user, check_module_permission
@@ -24,7 +24,6 @@ from backend.invoicing import (
 from backend.upload_limits import read_upload
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/compliance", tags=["compliance"])
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -50,20 +49,51 @@ DEPT_CATEGORY_MAP: dict = {
     "other":        ["OTHER"],
 }
 
-def get_allowed_categories(user: User) -> Optional[List[str]]:
+def _perms(user) -> dict:
+    perms = getattr(user, "permissions", None)
+    return perms if isinstance(perms, dict) else perms.model_dump() if hasattr(perms, "model_dump") else {}
+
+
+def get_allowed_categories(user: User, write: bool = False) -> Optional[List[str]]:
     """
-    Returns the list of compliance categories the user may access,
-    or None meaning 'all' (admin).
+    The compliance categories this user may see, or None meaning 'all' (admin).
+
+    Everyone sees their own departments. Other departments are seen only when the admin ticked them for this person
+    in the Permission Matrix (``view_compliance_departments``), and then only to look: with ``write=True`` the
+    answer is the person's own departments alone.
     """
     if user.role == "admin":
         return None  # no restriction
-    depts = [d.lower() for d in (user.departments or [])]
-    if not depts:
-        return []  # no departments → no access
     cats: set = set()
-    for dept in depts:
-        cats.update(DEPT_CATEGORY_MAP.get(dept, []))
-    return list(cats) if cats else []
+    for dept in (user.departments or []):
+        code = str(dept).strip().lower()
+        cats.update(DEPT_CATEGORY_MAP.get(code) or [c for c in CATEGORIES if c.lower() == code])
+    if not write:
+        cats.update(c for c in (_perms(user).get("view_compliance_departments") or []) if c in CATEGORIES)
+    return [c for c in CATEGORIES if c in cats]
+
+
+def can_bill(user: User) -> bool:
+    """Whoever makes invoices sees and settles every department's government fees, or they would be left off the bill."""
+    return user.role == "admin" or bool(_perms(user).get("can_manage_invoices"))
+
+
+async def _department_gate(request: Request, current_user: User = Depends(get_current_user)) -> None:
+    """One check for every ``/compliance/{compliance_id}/...`` route: the compliance must be of a department this
+    person may see, and of their own department to change anything in it."""
+    compliance_id = request.path_params.get("compliance_id")
+    if not compliance_id or current_user.role == "admin":
+        return
+    reading = request.method == "GET"
+    if not reading and request.url.path.endswith("/govt-fee") and can_bill(current_user):
+        return
+    master = await db.compliance_masters.find_one({"id": compliance_id}, {"_id": 0, "category": 1})
+    if master and master.get("category") not in get_allowed_categories(current_user, write=not reading):
+        raise HTTPException(403, "This compliance belongs to another department." if reading else
+                            "Only the department that handles this compliance can change it.")
+
+
+router = APIRouter(prefix="/compliance", tags=["compliance"], dependencies=[Depends(_department_gate)])
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -316,7 +346,7 @@ async def create_compliance_master(
         raise HTTPException(400, f"Invalid frequency. Choose from: {FREQUENCIES}")
 
     # Non-admins can only create in their department's categories
-    allowed_cats = get_allowed_categories(current_user)
+    allowed_cats = get_allowed_categories(current_user, write=True)
     if allowed_cats is not None and data.category not in allowed_cats:
         raise HTTPException(403, f"Your department is not authorised to manage '{data.category}' compliance items")
 
@@ -356,6 +386,26 @@ def _compliance_summary_user(current_user: User = Depends(get_current_user)) -> 
     raise HTTPException(status_code=403, detail="You do not have permission to view this summary.")
 
 
+@router.get("/company-search")
+async def company_search(
+    q: str = Query("", max_length=100),
+    current_user: User = Depends(check_module_permission("compliance", "view")),
+):
+    """Every compliance a company is in: {"items": [{compliance_id, client_name, status}]}, only from the departments
+    this person may see."""
+    words = [re.escape(w) for w in q.split()][:6]
+    if sum(map(len, words)) < 2:
+        return {"items": []}
+    query: dict = {"$and": [{"client_name": {"$regex": w, "$options": "i"}} for w in words]}
+    allowed = get_allowed_categories(current_user)
+    if allowed is not None:
+        query["compliance_id"] = {"$in": [m["id"] async for m in db.compliance_masters.find(
+            {"category": {"$in": allowed}}, {"_id": 0, "id": 1})]}
+    rows = await db.compliance_assignments.find(
+        query, {"_id": 0, "compliance_id": 1, "client_name": 1, "status": 1}).sort("client_name", 1).to_list(1000)
+    return {"items": rows}
+
+
 @router.get("/dashboard/summary")
 async def compliance_dashboard(current_user: User = Depends(_compliance_summary_user)):
     # ── Permission gate ─────────────────────────────────────────────────────
@@ -373,15 +423,16 @@ async def compliance_dashboard(current_user: User = Depends(_compliance_summary_
                 "total_compliance_types": 0, "total_assignments": 0,
                 "completed_or_filed": 0, "pending": 0, "overall_pct": 0.0,
                 "overdue": 0, "due_this_month": 0, "by_category": {},
+                "allowed_categories": [], "own_categories": [],
             }
         scope_filter = {"category": {"$in": allowed_cats}}
 
     return await answer_cache.answer(
         _dependencies.db, "compliance_summary", current_user, ("compliance_masters", "compliance_assignments"),
-        lambda: _compliance_figures(allowed_cats, scope_filter), ttl=300)
+        lambda: _compliance_figures(allowed_cats, scope_filter, get_allowed_categories(current_user, write=True)), ttl=300)
 
 
-async def _compliance_figures(allowed_cats, scope_filter: dict):
+async def _compliance_figures(allowed_cats, scope_filter: dict, own_cats=None):
     total_types = await db.compliance_masters.count_documents(scope_filter)
 
     # For assignments, first gather scoped compliance IDs
@@ -403,9 +454,13 @@ async def _compliance_figures(allowed_cats, scope_filter: dict):
     # Exclude closed compliance items from overdue / due-this-month dashboard counters
     not_closed_filter = {"is_closed": {"$ne": True}}
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    overdue = await db.compliance_masters.count_documents({
-        **scope_filter, **not_closed_filter, "due_date": {"$lt": now_str, "$ne": None},
-    })
+    past = [m["id"] async for m in db.compliance_masters.find(
+        {**scope_filter, **not_closed_filter, "due_date": {"$lt": now_str, "$nin": [None, ""]}}, {"_id": 0, "id": 1})]
+    # one whose every client is done is not overdue, closed or not
+    with_clients = set(await db.compliance_assignments.distinct("compliance_id", {"compliance_id": {"$in": past}}))
+    waiting = set(await db.compliance_assignments.distinct(
+        "compliance_id", {"compliance_id": {"$in": past}, "status": {"$in": ["not_started", "in_progress"]}}))
+    overdue = sum(1 for cid in past if cid in waiting or cid not in with_clients)
 
     import calendar as cal
     now = datetime.now(IST)
@@ -424,7 +479,8 @@ async def _compliance_figures(allowed_cats, scope_filter: dict):
         "overdue":                overdue,
         "due_this_month":         due_this_month,
         "by_category":            {r["_id"]: r["count"] for r in by_cat},
-        "allowed_categories":     allowed_cats,   # frontend uses this to hide tabs
+        "allowed_categories":     allowed_cats,   # the departments this person sees (None = all)
+        "own_categories":         own_cats,       # the ones they can also change
     }
 
 
@@ -516,7 +572,7 @@ async def update_compliance_master(
         raise HTTPException(404, "Compliance not found")
 
     # Non-admins can only edit items in their department's categories
-    allowed_cats = get_allowed_categories(current_user)
+    allowed_cats = get_allowed_categories(current_user, write=True)
     if allowed_cats is not None and existing.get("category") not in allowed_cats:
         raise HTTPException(403, "You are not authorised to edit this compliance item")
 
@@ -716,7 +772,7 @@ async def bulk_assign_clients(
 
     # Dept scope check
     if current_user.role != "admin":
-        allowed_cats = get_allowed_categories(current_user)
+        allowed_cats = get_allowed_categories(current_user, write=True)
         if allowed_cats is not None and (cm.get("category") or "") not in allowed_cats:
             raise HTTPException(403, "You are not authorised to manage this compliance item")
 
@@ -813,7 +869,7 @@ async def bulk_update_status(
     if current_user.role != "admin":
         cm_doc = await db.compliance_masters.find_one({"id": compliance_id}, {"_id": 0, "category": 1})
         if cm_doc:
-            allowed_cats = get_allowed_categories(current_user)
+            allowed_cats = get_allowed_categories(current_user, write=True)
             if allowed_cats is not None and cm_doc.get("category") not in allowed_cats:
                 raise HTTPException(403, "You are not authorised to update this compliance item")
 
@@ -854,7 +910,7 @@ async def update_single_assignment(
     if current_user.role != "admin":
         cm_doc = await db.compliance_masters.find_one({"id": compliance_id}, {"_id": 0, "category": 1})
         if cm_doc:
-            allowed_cats = get_allowed_categories(current_user)
+            allowed_cats = get_allowed_categories(current_user, write=True)
             if allowed_cats is not None and cm_doc.get("category") not in allowed_cats:
                 raise HTTPException(403, "You are not authorised to update this compliance item")
 
@@ -1213,7 +1269,7 @@ async def update_monthly_status(
     if current_user.role != "admin":
         cm_doc = await db.compliance_masters.find_one({"id": compliance_id}, {"_id": 0, "category": 1})
         if cm_doc:
-            allowed_cats = get_allowed_categories(current_user)
+            allowed_cats = get_allowed_categories(current_user, write=True)
             if allowed_cats is not None and cm_doc.get("category") not in allowed_cats:
                 raise HTTPException(403, "You are not authorised to update this compliance item")
 
@@ -1276,6 +1332,8 @@ async def list_compliance_for_client(
     cm_query: dict = {"id": {"$in": cm_ids}}
     if govt_fees:
         cm_query["govt_fees"] = True
+    if not can_bill(current_user):
+        cm_query["category"] = {"$in": get_allowed_categories(current_user)}
     masters = await db.compliance_masters.find(cm_query, {"_id": 0}).to_list(2000)
     master_map = {m["id"]: m for m in masters}
 
@@ -1636,6 +1694,14 @@ class StandaloneGovtFeeBatchIn(BaseModel):
     payments: list[StandaloneGovtFeeBatchItem]
 
 
+async def _own_fee(fee_id: str, user: User) -> None:
+    """A direct payment is changed by its own department, by whoever added it, or by whoever bills it."""
+    fee = await db.standalone_govt_fees.find_one({"id": fee_id}, {"_id": 0, "category": 1, "created_by": 1})
+    if fee and not can_bill(user) and fee.get("created_by") != user.id \
+            and (fee.get("category") or "OTHER") not in get_allowed_categories(user, write=True):
+        raise HTTPException(403, "This payment belongs to another department.")
+
+
 class StandaloneGovtFeeUpdate(BaseModel):
     title:             Optional[str]   = None
     category:          Optional[str]   = None
@@ -1657,10 +1723,12 @@ async def list_standalone_govt_fees(
     client_id: Optional[str] = Query(None),
     current_user: User = Depends(check_module_permission("compliance", "view")),
 ):
-    """List ad-hoc govt fees. Optionally filter by client_id."""
+    """List ad-hoc govt fees: those of the person's departments and the ones they added. Optionally for one client."""
     q: dict = {}
     if client_id:
         q["client_id"] = client_id
+    if not can_bill(current_user):
+        q["$or"] = [{"category": {"$in": get_allowed_categories(current_user)}}, {"created_by": current_user.id}]
     rows = await db.standalone_govt_fees.find(q, {"_id": 0}) \
         .sort("created_at", -1).to_list(5000)
 
@@ -1763,6 +1831,7 @@ async def update_standalone_govt_fee(
     data: StandaloneGovtFeeUpdate,
     current_user: User = Depends(check_module_permission("compliance", "create")),
 ):
+    await _own_fee(fee_id, current_user)
     update = {k: v for k, v in data.model_dump(exclude_none=True).items()}
     unset_doc = {}
     if "amount" in update:
@@ -1796,6 +1865,7 @@ async def delete_standalone_govt_fee(
     fee_id: str,
     current_user: User = Depends(check_module_permission("compliance", "delete")),
 ):
+    await _own_fee(fee_id, current_user)
     res = await db.standalone_govt_fees.delete_one({"id": fee_id})
     if res.deleted_count == 0:
         raise HTTPException(404, "Standalone govt fee not found")
@@ -1804,3 +1874,5 @@ async def delete_standalone_govt_fee(
 
 # Referred By / Auditor and the full-tracker workbook (registers /export-full and /import-full on this router).
 from backend import compliance_exchange as _exchange  # noqa: E402
+# Reading MCA payment receipts (registers /receipts/read, /receipts/places and /receipts/save on this router).
+from backend import compliance_receipts as _receipts  # noqa: E402,F401

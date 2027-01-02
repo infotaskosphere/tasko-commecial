@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { PopupHeader } from '@/components/ui/popup-header';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '@/contexts/AuthContext';
+import { useGovernance } from '@/hooks/useGovernance';
 import { Button } from '@/components/ui/button';
 import api from '@/lib/api';
 import { toast } from 'sonner';
@@ -17,9 +18,9 @@ import {
   Users, Trash2, Edit2, Loader2, RefreshCw, ChevronRight,
   FileUp, Zap, Target, Calendar, BookOpen, FolderOpen,
   ArrowLeft, StickyNote, ShieldCheck, AlertTriangle,
-  Info, Repeat, LayoutGrid, List, MessageSquare, Send,
+  Info, Repeat, Eye, LayoutGrid, List, MessageSquare, Send,
   BarChart3, ChevronLeft, TrendingUp, Settings2, Sparkles,
-  IndianRupee, Download, FileSpreadsheet, Filter, CalendarClock,
+  IndianRupee, Download, Receipt, FileSpreadsheet, Filter, CalendarClock,
 } from 'lucide-react';
 import LayoutCustomizer from '@/components/layout/LayoutCustomizer';
 import AIFileInsights from '@/components/ui/AIFileInsights.jsx';
@@ -29,6 +30,10 @@ import { detectComplianceDuplicates } from '@/lib/aiDuplicateEngine';
 import StandaloneGovtFeeDialog from '@/components/StandaloneGovtFeeDialog';
 import { getXLSX, getJsPDF, getAutoTable } from '@/lib/lazyLibs';
 import { currentDepartments } from '@/lib/departments';
+import DepartmentBoard from '@/components/compliance/DepartmentBoard';
+import CalendarRail from '@/components/compliance/CalendarRail';
+import { STATE, byUrgency, stateOf } from '@/lib/complianceBoard';
+import { ReceiptUploadDialog } from '@/components/ReceiptUpload';
 import { PartyLine, PartySelect, ExportTrackerButton, ImportTrackerButton } from '@/components/ComplianceExchange';
 
 const D = {
@@ -511,9 +516,9 @@ function computeDueDates(frequency, applicablePeriods, recurDay, recurMonth, fyY
   return results;
 }
 
-function ComplianceFormModal({existing,onClose,onSave,isDark}){
+function ComplianceFormModal({existing,onClose,onSave,isDark,categories=CATEGORIES}){
   const[name,setName]=useState(existing?.name||'');
-  const[category,setCategory]=useState(existing?.category||'ROC');
+  const[category,setCategory]=useState(existing?.category||categories[0]||'OTHER');
   const[frequency,setFrequency]=useState(existing?.frequency||'annual');
   const[fyYear,setFyYear]=useState(existing?.fy_year||'2025-26');
   const[period,setPeriod]=useState(existing?.period_label||'');
@@ -699,7 +704,7 @@ function ComplianceFormModal({existing,onClose,onSave,isDark}){
             <div>
               <label className="text-sm font-semibold mb-1.5 block" style={{color:isDark?D.muted:'#374151'}}>Category</label>
               <select value={category} onChange={e=>setCategory(e.target.value)} className={inputCls} style={inputStyle}>
-                {CATEGORIES.map(c=><option key={c} value={c}>{CATEGORY_CFG[c]?.label||c}</option>)}
+                {CATEGORIES.filter(c=>categories.includes(c)||c===existing?.category).map(c=><option key={c} value={c}>{CATEGORY_CFG[c]?.label||c}</option>)}
               </select>
             </div>
             <div>
@@ -1402,7 +1407,7 @@ function AssignClientsModal({compliance,onClose,onAssigned,isDark,allUsers=[]}){
   );
 }
 // ── Full Page Detail View ──────────────────────────────────────────────────
-function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUsers}){
+function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUsers,viewOnly=false}){
   const{user}=useAuth();
   const[compliance,setCompliance]=useState(initialCompliance);
   const[items,setItems]=useState([]);
@@ -1448,6 +1453,8 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
   const[rowCommentsCache,setRowCommentsCache]=useState({}); // {client_id: comment[]}
   const[rowCommentsLoading,setRowCommentsLoading]=useState({}); // {client_id: bool}
   const[hoveredCommentRow,setHoveredCommentRow]=useState(null); // assignment id
+  // Upload Receipt: null = closed, {} = for any client, a row = opened from that client
+  const[receiptFor,setReceiptFor]=useState(null);
   // Row detail modal
   const[detailRow,setDetailRow]=useState(null); // assignment object
 
@@ -1773,6 +1780,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
                 Due {fmtDate(compliance.due_date)}{overdue?' · OVERDUE':''}
               </span>
             )}
+            {viewOnly&&<span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 bg-blue-50 text-blue-700 flex-shrink-0" title="Only the department that handles this compliance can change it"><Eye className="w-3 h-3"/>View only</span>}
             {compliance.period_label&&!compliance.due_date&&<span className="text-[11px] flex-shrink-0" style={{color:isDark?D.muted:'#64748b'}}>{compliance.period_label}</span>}
           </div>
           <div className="flex items-center gap-3 flex-shrink-0">
@@ -1843,6 +1851,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
           <PartySelect label="Referred By" value={referrerFilter} onChange={setReferrerFilter} options={partyOptions.referred_by} isDark={isDark}/>
           <PartySelect label="Auditors" value={auditorFilter} onChange={setAuditorFilter} options={partyOptions.auditor} isDark={isDark}/>
 {/* placeholder — bulk bar is rendered as floating overlay below */}
+          {!viewOnly&&<>
           <button onClick={()=>setShowAssign(true)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-semibold border hover:opacity-80"
             style={{backgroundColor:isDark?D.raised:'#f8fafc',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#374151'}}>
             <Plus className="w-3.5 h-3.5"/>Add Clients
@@ -1851,9 +1860,14 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
             style={{backgroundColor:isDark?D.raised:'#f8fafc',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#374151'}}>
             <Upload className="w-3.5 h-3.5"/>Import Excel
           </button>
+          <button onClick={()=>setReceiptFor({})} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-semibold border hover:opacity-80"
+            style={{backgroundColor:isDark?D.raised:'#f8fafc',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#374151'}}>
+            <Receipt className="w-3.5 h-3.5"/>Upload Receipts
+          </button>
+          </>}
           <ExportTrackerButton complianceId={compliance.id} isDark={isDark}/>
 {/* delete in floating bar */}
-          <button
+          {!viewOnly&&<button
             onClick={()=>{
               if(detectingDetailDups)return;
               setDetectingDetailDups(true);
@@ -1904,7 +1918,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-semibold border hover:opacity-80 disabled:opacity-50 disabled:cursor-not-allowed"
             style={{backgroundColor:isDark?D.raised:'#f8fafc',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#374151'}}>
             {detectingDetailDups?<><Loader2 className="w-3.5 h-3.5 animate-spin"/>Scanning…</>:<><Sparkles className="w-3.5 h-3.5"/>AI Duplicates</>}
-          </button>
+          </button>}
           <button onClick={()=>setRefreshKey(k=>k+1)} className="p-1.5 rounded-lg hover:opacity-70" style={{color:isDark?D.dimmer:'#94a3b8'}}>
             <RefreshCw className={`w-3.5 h-3.5 ${loading?'animate-spin':''}`}/>
           </button>
@@ -1929,7 +1943,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
         {/* Table */}
         <div className="flex-1 overflow-auto" style={{scrollbarWidth:'thin'}}>
           <div className="sticky top-0 z-10 grid px-4 py-2.5 gap-2 text-[10px] font-bold uppercase tracking-wider border-b whitespace-nowrap"
-            style={{gridTemplateColumns:'36px 44px minmax(220px,1fr) 120px 140px 100px 100px 100px 100px 150px 44px 76px 36px',backgroundColor:isDark?D.raised:'#f8fafc',color:isDark?D.dimmer:'#94a3b8',borderColor:isDark?D.border:'#e2e8f0'}}>
+            style={{gridTemplateColumns:'36px 44px minmax(200px,1fr) 120px 140px 100px 90px 100px 92px 130px 40px 104px 72px 32px',backgroundColor:isDark?D.raised:'#f8fafc',color:isDark?D.dimmer:'#94a3b8',borderColor:isDark?D.border:'#e2e8f0'}}>
             <div className="flex items-center justify-center">
               <button onClick={()=>allSelected?setSelectedIds(new Set()):setSelectedIds(new Set(items.map(a=>a.id)))}
                 className="w-4 h-4 rounded border-2 flex items-center justify-center"
@@ -1947,6 +1961,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
             <div>Applicability</div>
             <div>Reimbursed</div>
             <div className="text-center">Cmts</div>
+            <div className="text-center">Upload Receipt</div>
             <div>Updated</div>
             <div/>
           </div>
@@ -1964,14 +1979,14 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
               )}
             </div>
           ):(
-            <div className="divide-y" style={{borderColor:isDark?D.border:'#f1f5f9'}}>
+            <div className={`divide-y ${viewOnly?'compliance-view-only':''}`} style={{borderColor:isDark?D.border:'#f1f5f9'}}>
               {items.map((a,idx)=>{
                 const isSel=selectedIds.has(a.id);
                 const isEditNote=editingNote?.id===a.id;
                 return(
                   <motion.div key={a.id}
                     className="group grid px-4 py-2.5 items-center gap-2 transition-colors"
-                    style={{gridTemplateColumns:'36px 44px minmax(220px,1fr) 120px 140px 100px 100px 100px 100px 150px 44px 76px 36px',backgroundColor:isSel?(isDark?'rgba(59,130,246,0.06)':'#eff6ff'):a.status==='filed'?(isDark?'rgba(31,175,90,0.10)':'#f0fdf4'):'transparent',borderLeft:a.status==='filed'?'3px solid #1FAF5A':'3px solid transparent'}}
+                    style={{gridTemplateColumns:'36px 44px minmax(200px,1fr) 120px 140px 100px 90px 100px 92px 130px 40px 104px 72px 32px',backgroundColor:isSel?(isDark?'rgba(59,130,246,0.06)':'#eff6ff'):a.status==='filed'?(isDark?'rgba(31,175,90,0.10)':'#f0fdf4'):'transparent',borderLeft:a.status==='filed'?'3px solid #1FAF5A':'3px solid transparent'}}
                     whileHover={{backgroundColor:a.status==='filed'?(isDark?'rgba(31,175,90,0.14)':'#dcfce7'):(isDark?'rgba(255,255,255,0.03)':'#fafafa')}}>
                     <div className="flex items-center justify-center">
                       <button onClick={()=>setSelectedIds(prev=>{const s=new Set(prev);isSel?s.delete(a.id):s.add(a.id);return s;})}
@@ -2190,6 +2205,21 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
                         )}
                       </AnimatePresence>
                     </div>
+                    <div className="flex-shrink-0 flex items-center justify-center" onClick={e=>e.stopPropagation()}>
+                      {a.govt_fee_receipt?(
+                        <button onClick={()=>setReceiptFor(a)} title={`${a.govt_fee_receipt.form||'Receipt'} · SRN ${a.govt_fee_receipt.srn} · ₹${Number(a.govt_fees_amount||0).toLocaleString('en-IN')}\n${a.govt_fee_receipt.file||''}`}
+                          className="h-7 px-2 inline-flex items-center gap-1 text-[10px] font-bold"
+                          style={{backgroundColor:'rgba(31,175,90,0.12)',color:'#15803d'}}>
+                          <CheckCircle2 className="w-3.5 h-3.5"/>Added
+                        </button>
+                      ):(
+                        <button onClick={()=>setReceiptFor(a)} title={`Upload the payment receipt of ${a.client_name||'this client'}`} aria-label="Upload Receipt"
+                          className="h-7 px-2 inline-flex items-center gap-1 text-[10px] font-bold transition-all hover:opacity-80"
+                          style={{backgroundColor:isDark?'rgba(59,130,246,0.12)':'rgba(59,130,246,0.08)',color:'#3B82F6'}}>
+                          <Upload className="w-3.5 h-3.5"/>Upload
+                        </button>
+                      )}
+                    </div>
                     <div className="flex-shrink-0">
                       <p className="text-[11px] tabular-nums" style={{color:isDark?D.dimmer:'#94a3b8'}}>{timeAgo(a.updated_at)}</p>
                     </div>
@@ -2233,6 +2263,11 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
           label="clients"
         />
       </>)}
+
+      <ReceiptUploadDialog open={!!receiptFor} onOpenChange={o=>{if(!o)setReceiptFor(null);}}
+        title={receiptFor?.client_name?`Upload Receipt · ${receiptFor.client_name}`:`Upload Receipts · ${compliance.name}`}
+        complianceId={compliance.id} clientId={receiptFor?.client_id||null}
+        onSaved={()=>{setRefreshKey(k=>k+1);try{window.dispatchEvent(new CustomEvent('compliance:govt-fee-updated',{detail:{}}));}catch{}}}/>
 
       {/* ─── MONTHLY TRACKER TAB ─────────────────────────────────────────── */}
       {activeTab==='monthly'&&(
@@ -2414,7 +2449,7 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
                 ))}
               </div>
               {/* Add comment input */}
-              <div className="px-4 py-3 border-t flex-shrink-0" style={{borderColor:isDark?D.border:'#e2e8f0',backgroundColor:isDark?D.card:'#fff'}}>
+              <div className={`px-4 py-3 border-t flex-shrink-0 ${viewOnly?'hidden':''}`} style={{borderColor:isDark?D.border:'#e2e8f0',backgroundColor:isDark?D.card:'#fff'}}>
                 <div className="flex items-end gap-2">
                   <textarea value={popupCommentText} onChange={e=>setPopupCommentText(e.target.value)}
                     onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))submitPopupComment();}}
@@ -2694,22 +2729,20 @@ function ComplianceDetailPage({compliance:initialCompliance,onBack,isDark,allUse
   );
 }
 
-function ComplianceCard({item,onClick,onEdit,onDelete,onClose,isDark,viewMode='board'}){
+function ComplianceListRow({item,onClick,onEdit,onDelete,onClose,isDark,viewOnly}){
   const cfg=CATEGORY_CFG[item.category]||CATEGORY_CFG.OTHER;
   const stats=item._stats||{};
   const freqLabel=FREQUENCIES.find(f=>f.value===item.frequency)?.label||item.frequency;
-  const overdue=item.due_date&&isPast(safeDate(item.due_date))&&(stats.done||0)<(stats.total||0);
+  const overdue=stateOf(item).key==='late';
   const dueLabel=item.period_label||(item.due_date?`Due ${fmtDate(item.due_date)}`:null);
   const isClosed=!!item.is_closed;
 
-  // ── LIST ROW ──────────────────────────────────────────────────────────────
-  if(viewMode==='list'){
     return(
       <motion.div variants={itemVariants}
         className="grid items-center px-4 py-3 gap-3 cursor-pointer border-b group transition-colors"
         style={{
-          gridTemplateColumns:'4px 1fr 110px 100px 130px 100px 80px 72px',
-          backgroundColor:'transparent',
+          gridTemplateColumns:'4px 1fr 110px 100px 130px 60px 80px 100px',
+          backgroundColor:isClosed?(isDark?'rgba(255,255,255,0.03)':'#f8fafc'):'transparent',
           borderColor:isDark?D.border:'#f1f5f9',
         }}
         whileHover={{backgroundColor:isDark?'rgba(255,255,255,0.025)':'#f8fafc'}}
@@ -2724,6 +2757,8 @@ function ComplianceCard({item,onClick,onEdit,onDelete,onClose,isDark,viewMode='b
               style={{backgroundColor:cfg.bg,color:cfg.color,border:`1px solid ${cfg.border}`}}>{cfg.label}</span>
             <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded"
               style={{backgroundColor:isDark?D.raised:'#f1f5f9',color:isDark?D.dimmer:'#64748b'}}>{freqLabel}</span>
+            {isClosed&&<span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">CLOSED</span>}
+            {viewOnly&&<span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">VIEW ONLY</span>}
           </div>
         </div>
         {/* FY */}
@@ -2759,732 +2794,15 @@ function ComplianceCard({item,onClick,onEdit,onDelete,onClose,isDark,viewMode='b
               {isClosed?<CheckCircle2 className="w-3.5 h-3.5 text-green-500"/>:<X className="w-3.5 h-3.5" style={{color:'#64748b'}}/>}
             </button>
           )}
-          <button onClick={onEdit} className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-100 opacity-60"
-            style={{backgroundColor:isDark?D.raised:'#f1f5f9'}}><Edit2 className="w-3.5 h-3.5" style={{color:isDark?D.muted:'#64748b'}}/></button>
-          <button onClick={onDelete} className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-100 opacity-60"
-            style={{backgroundColor:isDark?D.raised:'#f1f5f9'}}><Trash2 className="w-3.5 h-3.5 text-red-400"/></button>
+          {onEdit&&<button onClick={onEdit} className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-100 opacity-60"
+            style={{backgroundColor:isDark?D.raised:'#f1f5f9'}}><Edit2 className="w-3.5 h-3.5" style={{color:isDark?D.muted:'#64748b'}}/></button>}
+          {onDelete&&<button onClick={onDelete} className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-100 opacity-60"
+            style={{backgroundColor:isDark?D.raised:'#f1f5f9'}}><Trash2 className="w-3.5 h-3.5 text-red-400"/></button>}
         </div>
       </motion.div>
     );
-  }
-
-  // ── BOARD CARD (uniform height via flex-col) ─────────────────────────────
-  return(
-    <motion.div variants={itemVariants} whileHover={{y:-3,transition:{duration:0.18}}} whileTap={{scale:0.985}} className="group h-full">
-      <div className="rounded-2xl border overflow-hidden cursor-pointer transition-all hover:shadow-lg h-full flex flex-col"
-        style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',borderLeft:`4px solid ${cfg.color}`}} onClick={onClick}>
-        <div className="p-4 flex-1 flex flex-col">
-          {/* Tags row */}
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div className="flex flex-wrap gap-1.5 flex-1 min-w-0">
-              <span className="text-[9px] font-black px-1.5 py-0.5 rounded uppercase tracking-widest flex-shrink-0"
-                style={{backgroundColor:cfg.bg,color:cfg.color,border:`1px solid ${cfg.border}`}}>{cfg.label}</span>
-              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0"
-                style={{backgroundColor:isDark?D.raised:'#f1f5f9',color:isDark?D.dimmer:'#64748b'}}>{freqLabel}</span>
-              {item.fy_year&&<span className="text-[9px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0"
-                style={{backgroundColor:isDark?'rgba(31,111,178,0.12)':'#eff6ff',color:'#1F6FB2'}}>FY {item.fy_year}</span>}
-              {overdue&&<span className="text-[9px] font-black px-1.5 py-0.5 rounded text-red-500 flex-shrink-0"
-                style={{backgroundColor:'rgba(239,68,68,0.12)'}}>OVERDUE</span>}
-              {isClosed&&<span className="text-[9px] font-black px-1.5 py-0.5 rounded flex-shrink-0"
-                style={{backgroundColor:'rgba(100,116,139,0.12)',color:'#64748b'}}>CLOSED</span>}
-            </div>
-            <div className="flex items-center gap-1 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" onClick={e=>e.stopPropagation()}>
-              <button onClick={onEdit} className="w-6 h-6 rounded-lg flex items-center justify-center hover:opacity-100 opacity-60"
-                style={{backgroundColor:isDark?D.raised:'#f8fafc'}}><Edit2 className="w-3 h-3" style={{color:isDark?D.muted:'#64748b'}}/></button>
-              <button onClick={onDelete} className="w-6 h-6 rounded-lg flex items-center justify-center hover:opacity-100 opacity-60"
-                style={{backgroundColor:isDark?D.raised:'#f8fafc'}}><Trash2 className="w-3 h-3 text-red-400"/></button>
-            </div>
-          </div>
-
-          <h3 className="text-sm font-bold leading-snug mb-0.5" style={{color:isDark?D.text:'#0f172a'}}>{item.name}</h3>
-          {/* Fixed height due date line to keep all cards aligned */}
-          <div className="h-5 mb-3">
-            {dueLabel&&<p className="text-[11px] flex items-center gap-1" style={{color:overdue?'#ef4444':isDark?D.dimmer:'#94a3b8'}}>
-              <Calendar className="w-3 h-3 flex-shrink-0"/>{dueLabel}</p>}
-          </div>
-
-          {/* Push stats to bottom */}
-          <div className="mt-auto">
-            <div className="mb-1.5"><ProgressBar pct={stats.pct||0} color={cfg.color} isDark={isDark}/></div>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-black" style={{color:cfg.color}}>{stats.pct||0}%</span>
-              <span className="text-[11px]" style={{color:isDark?D.dimmer:'#94a3b8'}}>{stats.done||0} / {stats.total||0}</span>
-            </div>
-
-            {/* Status bar */}
-            <div className="flex h-1 rounded-full overflow-hidden gap-px mb-3">
-              {[['filed'],['completed'],['in_progress'],['not_started']].map(([k])=>
-                (stats[k]||0)>0?<div key={k} style={{width:`${(stats[k]||0)/(stats.total||1)*100}%`,backgroundColor:STATUS_CFG[k]?.dot,opacity:0.8}}/>:null
-              )}
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {[['not_started','pending'],['in_progress','WIP'],['completed','done'],['filed','filed']].map(([k,abbr])=>
-                (stats[k]||0)>0?<span key={k} className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md"
-                  style={{backgroundColor:STATUS_CFG[k]?.bg,color:STATUS_CFG[k]?.color}}>{stats[k]} {abbr}</span>:null
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="px-4 py-2 border-t flex items-center justify-between flex-shrink-0"
-          style={{borderColor:isDark?D.border:'#f9fafb',backgroundColor:isDark?'rgba(255,255,255,0.02)':'#fafafa'}}>
-          <span className="text-[10px] font-semibold" style={{color:isDark?D.dimmer:'#94a3b8'}}>{stats.total||0} clients</span>
-          <div className="flex items-center gap-2">
-            {onClose&&(
-              <button
-                onClick={e=>{e.stopPropagation();onClose(item);}}
-                title={isClosed?'Re-open compliance':'Close compliance (hide from dashboard)'}
-                className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border transition-colors"
-                style={{
-                  color:isClosed?'#1FAF5A':'#64748b',
-                  borderColor:isClosed?'#1FAF5A':'#cbd5e1',
-                  backgroundColor:isClosed?'rgba(31,175,90,0.08)':'transparent',
-                }}>
-                {isClosed?<><CheckCircle2 className="w-3 h-3"/>Re-open</>:<><X className="w-3 h-3"/>Close</>}
-              </button>
-            )}
-            <div className="flex items-center gap-1 text-[10px] font-bold" style={{color:cfg.color}}>Open<ChevronRight className="w-3 h-3"/></div>
-          </div>
-        </div>
-      </div>
-    </motion.div>
-  );
 }
 
-// ── Compliance Calendar Panel (embedded in Tracker) ─────────────────────────
-const CAL_STATUS_STYLES = {
-  pending:   { bg:'bg-amber-50 dark:bg-amber-900/20',   text:'text-amber-700',   border:'border-amber-200',   dot:'bg-amber-400',   label:'Pending'   },
-  completed: { bg:'bg-emerald-50 dark:bg-emerald-900/20',text:'text-emerald-700',border:'border-emerald-200',dot:'bg-emerald-400',label:'Completed' },
-  overdue:   { bg:'bg-red-50 dark:bg-red-900/20',        text:'text-red-700',     border:'border-red-200',     dot:'bg-red-400',     label:'Overdue'   },
-  upcoming:  { bg:'bg-blue-50 dark:bg-blue-900/20',      text:'text-blue-700',    border:'border-blue-200',    dot:'bg-blue-400',    label:'Upcoming'  },
-};
-
-function ComplianceCalendarPanel({ isDark, showAddCal, setShowAddCal, changed }) {
-  const { user } = useAuth();
-  const [dueDates, setDueDates]     = useState([]);
-  const [calLoading, setCalLoading] = useState(false);
-  const [collapsed, setCollapsed]   = useState(false);
-  const [calFilter, setCalFilter]   = useState('all');
-  const [calSearch, setCalSearch]   = useState('');
-  const [calForm, setCalForm]       = useState({ title:'', due_date:'', category:'Other', department:'OTHER', status:'pending', description:'' });
-  const [savingCal, setSavingCal]   = useState(false);
-  // Quick-add from calendar cell click
-  const [clickedDate, setClickedDate] = useState(null); // 'YYYY-MM-DD' string
-  const [quickForm, setQuickForm]   = useState({ title:'', category:'Other', description:'' });
-  const [savingQuick, setSavingQuick] = useState(false);
-  // Calendar navigation
-  const [viewYear,  setViewYear]    = useState(() => new Date().getFullYear());
-  const [viewMonth, setViewMonth]   = useState(() => new Date().getMonth()); // 0-indexed
-
-  const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-  const DAY_NAMES   = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-
-  const getCalStatus = useCallback((dd) => {
-    if (dd.status === 'completed') return 'completed';
-    const d = differenceInDays(new Date(dd.due_date), new Date());
-    return d < 0 ? 'overdue' : d <= 7 ? 'upcoming' : 'pending';
-  }, []);
-
-  const fetchCal = useCallback(async () => {
-    setCalLoading(true);
-    try { const r = await api.get('/duedates?include_compliance=true'); setDueDates(Array.isArray(r.data) ? r.data : []); }
-    catch {}
-    finally { setCalLoading(false); }
-  }, []);
-
-  useEffect(() => { fetchCal(); }, [fetchCal, changed]);  // reload when a compliance is added or edited
-
-  const calStats = useMemo(() => ({
-    total:     dueDates.length,
-    upcoming:  dueDates.filter(d => { const x = differenceInDays(new Date(d.due_date), new Date()); return d.status !== 'completed' && x >= 0 && x <= 7; }).length,
-    pending:   dueDates.filter(d => { const x = differenceInDays(new Date(d.due_date), new Date()); return d.status !== 'completed' && x > 7; }).length,
-    overdue:   dueDates.filter(d => { const x = differenceInDays(new Date(d.due_date), new Date()); return d.status !== 'completed' && x < 0; }).length,
-    completed: dueDates.filter(d => d.status === 'completed').length,
-  }), [dueDates]);
-
-  // Group due dates by "YYYY-MM-DD" key for fast calendar lookup
-  const dateMap = useMemo(() => {
-    const m = {};
-    dueDates.forEach(dd => {
-      const key = dd.due_date ? String(dd.due_date).slice(0, 10) : null;
-      if (!key) return;
-      if (!m[key]) m[key] = [];
-      m[key].push(dd);
-    });
-    return m;
-  }, [dueDates]);
-
-  // Filtered list for the sidebar (search + status filter)
-  const filteredCal = useMemo(() => dueDates.filter(dd => {
-    const mq  = !calSearch || dd.title.toLowerCase().includes(calSearch.toLowerCase());
-    const mst = calFilter === 'all' || getCalStatus(dd) === calFilter;
-    return mq && mst;
-  }), [dueDates, calSearch, calFilter, getCalStatus]);
-
-  // Due dates for current viewed month (for sidebar when no filter active)
-  const monthDueDates = useMemo(() => {
-    return dueDates.filter(dd => {
-      if (!dd.due_date) return false;
-      const d = new Date(dd.due_date);
-      return d.getFullYear() === viewYear && d.getMonth() === viewMonth;
-    }).sort((a, b) => new Date(a.due_date) - new Date(b.due_date));
-  }, [dueDates, viewYear, viewMonth]);
-
-  const displayList = clickedDate
-    ? (dateMap[clickedDate] || [])
-    : calSearch || calFilter !== 'all' ? filteredCal : monthDueDates;
-
-  const handleSaveCal = async () => {
-    if (!calForm.title || !calForm.due_date) { toast.error('Title and due date are required'); return; }
-    setSavingCal(true);
-    try {
-      await api.post('/duedates', { ...calForm, due_date: new Date(calForm.due_date).toISOString(), reminder_days: 30 });
-      toast.success('Due date added!');
-      setShowAddCal(false);
-      setCalForm({ title:'', due_date:'', category:'Other', department:'OTHER', status:'pending', description:'' });
-      fetchCal();
-    } catch { toast.error('Failed to save due date'); }
-    finally { setSavingCal(false); }
-  };
-
-  const handleMarkDone = async (dd) => {
-    try {
-      await api.put(`/duedates/${dd.id}`, { ...dd, status: 'completed', due_date: new Date(dd.due_date).toISOString() });
-      fetchCal();
-      toast.success('Marked as completed');
-    } catch { toast.error('Failed to update'); }
-  };
-
-  const handleSaveQuick = async () => {
-    if (!quickForm.title || !clickedDate) { toast.error('Title is required'); return; }
-    setSavingQuick(true);
-    try {
-      await api.post('/duedates', {
-        title: quickForm.title,
-        due_date: new Date(clickedDate).toISOString(),
-        category: quickForm.category,
-        department: 'OTHER',
-        status: 'pending',
-        description: quickForm.description || '',
-        reminder_days: 30,
-      });
-      toast.success('Due date added!');
-      setClickedDate(null);
-      setQuickForm({ title:'', category:'Other', description:'' });
-      fetchCal();
-    } catch { toast.error('Failed to save due date'); }
-    finally { setSavingQuick(false); }
-  };
-
-  // Build calendar grid cells
-  const firstDayOfMonth = new Date(viewYear, viewMonth, 1).getDay();
-  const daysInMonth     = new Date(viewYear, viewMonth + 1, 0).getDate();
-  const today           = new Date();
-  const cells = [];
-  for (let i = 0; i < firstDayOfMonth; i++) cells.push(null);
-  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
-  while (cells.length % 7 !== 0) cells.push(null);
-
-  const prevMonth = () => { if (viewMonth === 0) { setViewMonth(11); setViewYear(y => y - 1); } else setViewMonth(m => m - 1); };
-  const nextMonth = () => { if (viewMonth === 11) { setViewMonth(0); setViewYear(y => y + 1); } else setViewMonth(m => m + 1); };
-  const goToday   = () => { setViewYear(today.getFullYear()); setViewMonth(today.getMonth()); };
-
-  const STATUS_DOT_COLOR = { overdue: '#EF4444', upcoming: '#F59E0B', pending: '#94a3b8', completed: '#1FAF5A' };
-
-  return (
-    <motion.div variants={itemVariants} className="rounded-2xl border overflow-hidden"
-      style={{ backgroundColor: isDark ? D.card : '#fff', borderColor: isDark ? D.border : '#e2e8f0' }}>
-
-      {/* Panel Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b cursor-pointer select-none"
-        style={{ backgroundColor: isDark ? D.raised : '#f8fafc', borderColor: isDark ? D.border : '#e2e8f0' }}
-        onClick={() => setCollapsed(c => !c)}>
-        <div className="flex items-center gap-2.5">
-          <div className="p-1.5 rounded-lg" style={{ backgroundColor: isDark ? 'rgba(31,111,178,0.2)' : '#dbeafe' }}>
-            <Calendar className="w-4 h-4" style={{ color: '#1F6FB2' }} />
-          </div>
-          <div>
-            <h3 className="font-bold text-sm" style={{ color: isDark ? D.text : '#0f172a' }}>Compliance Calendar</h3>
-            <p className="text-[11px]" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-              {calStats.total} deadlines · {calStats.overdue > 0
-                ? <span style={{ color: '#EF4444' }}>{calStats.overdue} overdue</span>
-                : 'none overdue'} · {calStats.upcoming} due soon
-            </p>
-          </div>
-          {calStats.overdue > 0 && (
-            <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-red-500 text-white">{calStats.overdue}</span>
-          )}
-        </div>
-        <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
-          <button onClick={fetchCal} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-            <RefreshCw className={`w-3.5 h-3.5 ${calLoading ? 'animate-spin' : ''}`} />
-          </button>
-          <ChevronDown className={`w-4 h-4 transition-transform ${collapsed ? '-rotate-90' : ''}`}
-            style={{ color: isDark ? D.dimmer : '#94a3b8' }} />
-        </div>
-      </div>
-
-      <AnimatePresence>
-        {!collapsed && (
-          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.25, ease: 'easeInOut' }}
-            style={{ overflow: 'hidden' }}>
-
-            {/* Stats row */}
-            <div className="grid grid-cols-5 border-b" style={{ borderColor: isDark ? D.border : '#f1f5f9' }}>
-              {[
-                { label: 'Total',     val: calStats.total,     color: '#1F6FB2', status: 'all'       },
-                { label: 'Upcoming',  val: calStats.upcoming,  color: '#3B82F6', status: 'upcoming'  },
-                { label: 'Pending',   val: calStats.pending,   color: '#F59E0B', status: 'pending'   },
-                { label: 'Overdue',   val: calStats.overdue,   color: '#EF4444', status: 'overdue'   },
-                { label: 'Completed', val: calStats.completed, color: '#1FAF5A', status: 'completed' },
-              ].map((s, i) => (
-                <button key={s.status} onClick={() => setCalFilter(f => f === s.status ? 'all' : s.status)}
-                  className="flex flex-col items-center py-2.5 transition-all hover:opacity-80"
-                  style={{
-                    backgroundColor: calFilter === s.status ? `${s.color}12` : 'transparent',
-                    borderRight: i < 4 ? `1px solid ${isDark ? D.border : '#f1f5f9'}` : 'none',
-                  }}>
-                  <span className="text-lg font-black tabular-nums" style={{ color: s.color }}>{s.val}</span>
-                  <span className="text-[10px] font-semibold" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>{s.label}</span>
-                </button>
-              ))}
-            </div>
-
-            {/* ── CALENDAR GRID + SIDEBAR ── */}
-            <div className="grid grid-cols-1 lg:grid-cols-[1fr_280px]" style={{ minHeight: 340 }}>
-
-              {/* LEFT: Calendar Grid */}
-              <div className="border-r" style={{ borderColor: isDark ? D.border : '#f1f5f9' }}>
-
-                {/* Month navigation */}
-                <div className="flex items-center justify-between px-4 py-2.5 border-b"
-                  style={{ borderColor: isDark ? D.border : '#f1f5f9', backgroundColor: isDark ? D.raised : '#fafafa' }}>
-                  <button onClick={prevMonth}
-                    className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-70 transition-opacity border"
-                    style={{ backgroundColor: isDark ? D.card : '#fff', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.muted : '#64748b' }}>
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm" style={{ color: isDark ? D.text : '#0f172a' }}>
-                      {MONTH_NAMES[viewMonth]} {viewYear}
-                    </span>
-                    <button onClick={goToday}
-                      className="px-2 py-0.5 rounded-md text-[10px] font-bold border transition-all hover:opacity-80"
-                      style={{ backgroundColor: isDark ? 'rgba(31,111,178,0.15)' : '#eff6ff', borderColor: '#1F6FB230', color: '#1F6FB2' }}>
-                      Today
-                    </button>
-                  </div>
-
-                  <button onClick={nextMonth}
-                    className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-70 transition-opacity border"
-                    style={{ backgroundColor: isDark ? D.card : '#fff', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.muted : '#64748b' }}>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* Day headers */}
-                <div className="grid grid-cols-7 border-b" style={{ borderColor: isDark ? D.border : '#f1f5f9' }}>
-                  {DAY_NAMES.map(d => (
-                    <div key={d} className="text-center py-1.5 text-[10px] font-black uppercase tracking-wider"
-                      style={{ color: isDark ? D.dimmer : '#94a3b8' }}>{d}</div>
-                  ))}
-                </div>
-
-                {/* Calendar cells */}
-                <div className="grid grid-cols-7">
-                  {cells.map((day, idx) => {
-                    if (!day) return (
-                      <div key={`empty-${idx}`} className="min-h-[60px] border-b border-r"
-                        style={{ borderColor: isDark ? D.border + '60' : '#f1f5f9' }} />
-                    );
-
-                    const mm  = String(viewMonth + 1).padStart(2, '0');
-                    const dd  = String(day).padStart(2, '0');
-                    const key = `${viewYear}-${mm}-${dd}`;
-                    const events = dateMap[key] || [];
-                    const isToday = today.getFullYear() === viewYear && today.getMonth() === viewMonth && today.getDate() === day;
-                    const isWeekend = (idx % 7 === 0) || (idx % 7 === 6);
-                    const isClickedDate = clickedDate === key;
-
-                    return (
-                      <div key={key}
-                        className="min-h-[60px] border-b border-r p-1 flex flex-col gap-0.5 transition-all cursor-pointer group/cell"
-                        title={`Click to add compliance on ${key}`}
-                        onClick={() => {
-                          setClickedDate(key);
-                          setQuickForm({ title:'', category:'Other', description:'' });
-                        }}
-                        style={{
-                          borderColor: isDark ? D.border + '60' : '#f1f5f9',
-                          backgroundColor: isClickedDate
-                            ? isDark ? 'rgba(31,111,178,0.22)' : '#dbeafe'
-                            : isToday
-                            ? isDark ? 'rgba(31,111,178,0.12)' : '#eff6ff'
-                            : isWeekend
-                            ? isDark ? 'rgba(255,255,255,0.01)' : '#fafafa'
-                            : 'transparent',
-                          outline: isClickedDate ? '2px solid #1F6FB2' : 'none',
-                          outlineOffset: '-1px',
-                        }}>
-                        {/* Day number row */}
-                        <div className="flex items-center justify-between">
-                          <span className={`text-[11px] font-bold w-5 h-5 flex items-center justify-center rounded-full ${
-                            isToday ? 'bg-blue-600 text-white' : ''
-                          }`}
-                            style={{ color: isToday ? '#fff' : isWeekend ? (isDark ? '#64748b' : '#94a3b8') : (isDark ? D.muted : '#475569') }}>
-                            {day}
-                          </span>
-                          {/* + button on hover */}
-                          <span
-                            className="opacity-0 group-hover/cell:opacity-100 transition-opacity w-4 h-4 rounded flex items-center justify-center text-[10px] font-black"
-                            style={{ backgroundColor: '#1F6FB220', color: '#1F6FB2' }}>
-                            +
-                          </span>
-                        </div>
-
-                        {/* Event chips */}
-                        <div className="flex flex-col gap-0.5 overflow-hidden">
-                          {events.slice(0, 2).map(ev => {
-                            const evStatus = getCalStatus(ev);
-                            const chipColor = evStatus === 'overdue' ? '#EF4444' : evStatus === 'upcoming' ? '#F59E0B' : evStatus === 'completed' ? '#1FAF5A' : '#1F6FB2';
-                            return (
-                              <div key={ev.id}
-                                title={ev.title}
-                                className="truncate text-[9px] font-bold px-1 py-0.5 rounded"
-                                style={{ backgroundColor: `${chipColor}18`, color: chipColor, lineHeight: '1.2' }}>
-                                {ev.title}
-                              </div>
-                            );
-                          })}
-                          {events.length > 2 && (
-                            <div className="text-[9px] font-bold px-1" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-                              +{events.length - 2} more
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Legend + hint */}
-                <div className="flex items-center justify-between px-4 py-2 border-t" style={{ borderColor: isDark ? D.border : '#f1f5f9' }}>
-                  <div className="flex items-center gap-4">
-                  {[
-                    { color: '#EF4444', label: 'Overdue'   },
-                    { color: '#F59E0B', label: 'Due soon'  },
-                    { color: '#1F6FB2', label: 'Pending'   },
-                    { color: '#1FAF5A', label: 'Completed' },
-                  ].map(l => (
-                    <div key={l.label} className="flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-sm flex-shrink-0" style={{ backgroundColor: `${l.color}80` }} />
-                      <span className="text-[10px] font-semibold" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>{l.label}</span>
-                    </div>
-                  ))}
-                  </div>
-                  <span className="text-[10px] font-semibold flex items-center gap-1" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-                    <Plus className="w-3 h-3" /> Click any date to add
-                  </span>
-                </div>
-              </div>
-
-              {/* RIGHT: Sidebar — due dates for current month (or filtered) */}
-              <div className="flex flex-col">
-                {/* Sidebar search + filter */}
-                <div className="px-3 py-2 border-b space-y-1.5" style={{ borderColor: isDark ? D.border : '#f1f5f9' }}>
-                  <div className="relative">
-                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3 h-3" style={{ color: isDark ? D.dimmer : '#94a3b8' }} />
-                    <input value={calSearch} onChange={e => setCalSearch(e.target.value)} placeholder="Search…"
-                      className="w-full pl-7 pr-3 py-1.5 border rounded-lg text-[11px] focus:outline-none focus:ring-1 focus:ring-blue-500"
-                      style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.text : '#1e293b' }} />
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {['all','upcoming','overdue','pending','completed'].map(s => (
-                      <button key={s} onClick={() => setCalFilter(f => f === s ? 'all' : s)}
-                        className="px-2 py-0.5 rounded text-[10px] font-bold border capitalize transition-all"
-                        style={{
-                          backgroundColor: calFilter === s ? '#1F6FB215' : 'transparent',
-                          borderColor:     calFilter === s ? '#1F6FB2' : (isDark ? D.border : '#e2e8f0'),
-                          color:           calFilter === s ? '#1F6FB2' : (isDark ? D.dimmer : '#64748b'),
-                        }}>
-                        {s === 'all' ? 'All' : s.charAt(0).toUpperCase() + s.slice(1)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Sidebar heading */}
-                <div className="px-3 py-1.5 border-b flex items-center justify-between" style={{ borderColor: isDark ? D.border : '#f1f5f9', backgroundColor: isDark ? D.raised + '80' : '#fafafa' }}>
-                  <p className="text-[10px] font-black uppercase tracking-wider" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-                    {clickedDate
-                      ? (() => { try { const [y,m,d]=clickedDate.split('-'); return new Date(Number(y),Number(m)-1,Number(d)).toLocaleDateString('en-IN',{day:'numeric',month:'short'}); } catch { return clickedDate; } })() + ` — ${(dateMap[clickedDate]||[]).length} event${(dateMap[clickedDate]||[]).length!==1?'s':''}`
-                      : calSearch || calFilter !== 'all'
-                      ? `${filteredCal.length} matching`
-                      : `${MONTH_NAMES[viewMonth]} — ${monthDueDates.length} deadline${monthDueDates.length !== 1 ? 's' : ''}`}
-                  </p>
-                  {clickedDate && (
-                    <button onClick={() => setClickedDate(null)} className="text-[10px] font-bold hover:opacity-70 flex items-center gap-0.5" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-                      <X className="w-2.5 h-2.5" /> Clear
-                    </button>
-                  )}
-                </div>
-
-                {/* Sidebar list */}
-                <div className="flex-1 overflow-y-auto" style={{ maxHeight: 340, scrollbarWidth: 'thin' }}>
-                  {calLoading && dueDates.length === 0 ? (
-                    <div className="flex items-center justify-center py-10">
-                      <Loader2 className="w-5 h-5 text-blue-500 animate-spin" />
-                    </div>
-                  ) : displayList.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-8 gap-2">
-                      <Calendar className="w-6 h-6" style={{ color: isDark ? D.border : '#d1d5db' }} />
-                      <p className="text-[11px] font-semibold text-center px-3" style={{ color: isDark ? D.muted : '#94a3b8' }}>
-                        {clickedDate ? 'No events on this date' : calSearch || calFilter !== 'all' ? 'No matching due dates' : `No deadlines in ${MONTH_NAMES[viewMonth]}`}
-                      </p>
-                      {clickedDate && (
-                        <button
-                          onClick={() => { /* already open via state */ }}
-                          className="flex items-center gap-1 text-[11px] font-bold px-3 py-1.5 rounded-lg transition-all hover:opacity-80"
-                          style={{ backgroundColor: '#1F6FB215', color: '#1F6FB2', border: '1px solid #1F6FB230' }}>
-                          <Plus className="w-3 h-3" /> Add compliance for this date
-                        </button>
-                      )}
-                    </div>
-                  ) : displayList.map(dd => {
-                    const ds = getCalStatus(dd);
-                    const dLeft = differenceInDays(new Date(dd.due_date), new Date());
-                    const dotColor = STATUS_DOT_COLOR[ds];
-                    const sty = CAL_STATUS_STYLES[ds];
-                    return (
-                      <div key={dd.id}
-                        className="flex items-start gap-2.5 px-3 py-2.5 border-b hover:opacity-90 transition-opacity"
-                        style={{ borderColor: isDark ? D.border + '60' : '#f1f5f9' }}>
-                        <div className="flex-shrink-0 mt-1 w-1.5 h-1.5 rounded-full" style={{ backgroundColor: dotColor }} />
-                        <div className="flex-1 min-w-0">
-                          <p className={`text-[11px] font-semibold truncate ${isDark ? 'text-slate-200' : 'text-slate-800'} ${ds === 'completed' ? 'line-through opacity-50' : ''}`}>
-                            {dd.title}
-                          </p>
-                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                            <span className="text-[10px]" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-                              {format(new Date(dd.due_date), 'dd MMM')}
-                            </span>
-                            <span className={`inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${sty.bg} ${sty.text} ${sty.border}`}>
-                              <span className={`w-1 h-1 rounded-full ${sty.dot}`} />{sty.label}
-                            </span>
-                            {dd.category && (
-                              <span className="text-[9px] font-bold px-1 py-0.5 rounded" style={{ background: '#1F6FB215', color: '#1F6FB2' }}>{dd.category}</span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex-shrink-0 flex flex-col items-end gap-1">
-                          <span className={`text-[10px] font-bold tabular-nums ${dLeft < 0 ? 'text-red-500' : dLeft <= 7 ? 'text-amber-500' : (isDark ? 'text-slate-500' : 'text-slate-400')}`}>
-                            {dd.status === 'completed' ? '✓' : dLeft < 0 ? `${Math.abs(dLeft)}d over` : `${dLeft}d`}
-                          </span>
-                          {dd.status !== 'completed' && !String(dd.id).startsWith('compliance:') && (user?.role === 'admin' || user?.role === 'manager') && (
-                            <button onClick={() => handleMarkDone(dd)}
-                              className="p-0.5 rounded hover:bg-emerald-50 text-slate-300 hover:text-emerald-600 transition-colors" title="Mark done">
-                              <CheckCircle2 className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Sidebar footer */}
-                <div className="px-3 py-2 border-t flex items-center justify-between"
-                  style={{ borderColor: isDark ? D.border : '#f1f5f9', backgroundColor: isDark ? D.raised + '80' : '#fafafa' }}>
-                  <span className="text-[10px]" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>
-                    {dueDates.length} total
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {clickedDate && (
-                      <button
-                        onClick={() => { /* Quick add modal already open */ }}
-                        className="flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-lg transition-all hover:opacity-80"
-                        style={{ backgroundColor: '#1F6FB215', color: '#1F6FB2', border: '1px solid #1F6FB230' }}>
-                        <Plus className="w-3 h-3" /> Add for this date
-                      </button>
-                    )}
-                    {(calFilter !== 'all' || calSearch) && (
-                      <button onClick={() => { setCalFilter('all'); setCalSearch(''); }}
-                        className="flex items-center gap-0.5 text-[10px] font-semibold text-red-500 hover:text-red-700">
-                        <X className="w-2.5 h-2.5" /> Clear
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Add Due Date Modal — triggered from banner button */}
-      <AnimatePresence>
-        {showAddCal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4"
-            style={{ backgroundColor: 'rgba(6,78,59,0.4)' }}
-            onClick={() => setShowAddCal(false)}>
-            <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
-              className="w-full max-w-md max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-2xl border shadow-2xl p-6 space-y-4"
-              style={{ backgroundColor: isDark ? D.card : '#fff', borderColor: isDark ? D.border : '#e2e8f0' }}
-              onClick={e => e.stopPropagation()}>
-              <PopupHeader className="-mx-6 -mt-6" icon={Calendar} eyebrow="Compliance calendar" title="Add New Due Date" titleAs="h3" onClose={() => setShowAddCal(false)} />
-              <div className="space-y-3">
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider block mb-1" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>Title *</label>
-                  <input value={calForm.title} onChange={e => setCalForm(f => ({ ...f, title: e.target.value }))} placeholder="e.g. GST Return Q4"
-                    className="w-full px-3 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.text : '#1e293b' }} />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider block mb-1" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>Due Date *</label>
-                    <input type="date" value={calForm.due_date} onChange={e => setCalForm(f => ({ ...f, due_date: e.target.value }))}
-                      className="w-full px-3 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.text : '#1e293b' }} />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider block mb-1" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>Category</label>
-                    <select value={calForm.category} onChange={e => setCalForm(f => ({ ...f, category: e.target.value }))}
-                      className="w-full px-3 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.text : '#1e293b' }}>
-                      {['GST','Income Tax','TDS','ROC','Audit','Trademark','RERA','FEMA','Other'].map(c => <option key={c} value={c}>{c}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider block mb-1" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>Description</label>
-                  <textarea value={calForm.description} onChange={e => setCalForm(f => ({ ...f, description: e.target.value }))} rows={2} placeholder="Optional notes…"
-                    className="w-full px-3 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
-                    style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.text : '#1e293b' }} />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button onClick={() => setShowAddCal(false)} className="px-4 py-2 rounded-xl text-sm font-semibold border"
-                  style={{ borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.muted : '#64748b' }}>Cancel</button>
-                <button onClick={handleSaveCal} disabled={savingCal || !calForm.title || !calForm.due_date}
-                  className="px-5 py-2 rounded-xl text-sm font-bold text-white disabled:opacity-50"
-                  style={{ background: 'linear-gradient(135deg,#0D3B66,#1F6FB2)' }}>
-                  {savingCal ? 'Saving…' : 'Add Due Date'}
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* ── Quick-Add modal: triggered by clicking a calendar date ── */}
-      <AnimatePresence>
-        {clickedDate && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-            style={{ backgroundColor: 'rgba(6,78,59,0.5)', backdropFilter: 'blur(4px)' }}
-            onClick={() => setClickedDate(null)}>
-            <motion.div
-              initial={{ scale: 0.93, y: 16, opacity: 0 }}
-              animate={{ scale: 1, y: 0, opacity: 1 }}
-              exit={{ scale: 0.93, y: 16, opacity: 0 }}
-              transition={{ type: 'spring', stiffness: 260, damping: 22 }}
-              className="w-full max-w-sm rounded-2xl border shadow-2xl overflow-hidden"
-              style={{ backgroundColor: isDark ? D.card : '#fff', borderColor: isDark ? D.border : '#e2e8f0' }}
-              onClick={e => e.stopPropagation()}>
-              {/* Header */}
-              <div className="px-5 py-4 text-white flex items-center justify-between"
-                style={{ background: 'linear-gradient(135deg,#0D3B66,#1F6FB2)' }}>
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 bg-white/20 rounded-xl flex items-center justify-center flex-shrink-0">
-                    <Calendar className="w-4 h-4 text-white" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-blue-200 mb-0.5">Add Compliance</p>
-                    <h3 className="text-base font-black">
-                      {(() => {
-                        try {
-                          const [y, m, d] = clickedDate.split('-');
-                          return new Date(Number(y), Number(m)-1, Number(d)).toLocaleDateString('en-IN', { day:'numeric', month:'long', year:'numeric' });
-                        } catch { return clickedDate; }
-                      })()}
-                    </h3>
-                  </div>
-                </div>
-                <button onClick={() => setClickedDate(null)} className="w-8 h-8 rounded-xl bg-white/20 hover:bg-white/30 flex items-center justify-center">
-                  <X className="w-4 h-4 text-white" />
-                </button>
-              </div>
-
-              {/* Body */}
-              <div className="p-5 space-y-4">
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider block mb-1.5" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>Title *</label>
-                  <input
-                    autoFocus
-                    value={quickForm.title}
-                    onChange={e => setQuickForm(f => ({ ...f, title: e.target.value }))}
-                    onKeyDown={e => { if (e.key === 'Enter' && quickForm.title) handleSaveQuick(); }}
-                    placeholder="e.g. GST Return Q4, FORM 11…"
-                    className="w-full px-3.5 py-2.5 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
-                    style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#d1d5db', color: isDark ? D.text : '#1e293b' }} />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider block mb-1.5" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>Category</label>
-                  <select value={quickForm.category} onChange={e => setQuickForm(f => ({ ...f, category: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
-                    style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#d1d5db', color: isDark ? D.text : '#1e293b' }}>
-                    {['GST','Income Tax','TDS','ROC','Audit','Trademark','RERA','FEMA','Other'].map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider block mb-1.5" style={{ color: isDark ? D.dimmer : '#94a3b8' }}>Notes (optional)</label>
-                  <textarea value={quickForm.description} onChange={e => setQuickForm(f => ({ ...f, description: e.target.value }))}
-                    rows={2} placeholder="Any notes…"
-                    className="w-full px-3.5 py-2.5 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none transition-all"
-                    style={{ backgroundColor: isDark ? D.raised : '#fff', borderColor: isDark ? D.border : '#d1d5db', color: isDark ? D.text : '#1e293b' }} />
-                </div>
-              </div>
-
-              {/* Footer */}
-              <div className="px-5 py-4 border-t flex items-center justify-between"
-                style={{ borderColor: isDark ? D.border : '#f1f5f9', backgroundColor: isDark ? D.raised : '#f8fafc' }}>
-                <button onClick={() => setClickedDate(null)}
-                  className="px-4 py-2 rounded-xl text-sm font-semibold border transition-all hover:opacity-80"
-                  style={{ borderColor: isDark ? D.border : '#e2e8f0', color: isDark ? D.muted : '#64748b', backgroundColor: 'transparent' }}>
-                  Cancel
-                </button>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      setShowAddCal(true);
-                      setCalForm(f => ({ ...f, due_date: clickedDate, title: quickForm.title, category: quickForm.category, description: quickForm.description }));
-                      setClickedDate(null);
-                    }}
-                    className="px-4 py-2 rounded-xl text-sm font-semibold border transition-all hover:opacity-80"
-                    style={{ borderColor: isDark ? 'rgba(31,111,178,0.4)' : '#bfdbfe', color: '#1F6FB2', backgroundColor: isDark ? 'rgba(31,111,178,0.1)' : '#eff6ff' }}>
-                    More Options
-                  </button>
-                  <button onClick={handleSaveQuick} disabled={savingQuick || !quickForm.title}
-                    className="px-5 py-2 rounded-xl text-sm font-bold text-white disabled:opacity-50 flex items-center gap-2 transition-all hover:shadow-md"
-                    style={{ background: 'linear-gradient(135deg,#0D3B66,#1F6FB2)' }}>
-                    {savingQuick ? <><Loader2 className="w-4 h-4 animate-spin" />Saving…</> : <><CheckCircle2 className="w-4 h-4" />Add</>}
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </motion.div>
-  );
-}
-
-// ── Main Page ──────────────────────────────────────────────────────────────
 const COMPLIANCE_SECTIONS = ['banner', 'stats', 'filters', 'content'];
 const COMPLIANCE_LABELS   = {
   banner:  { name: 'Header Banner',    icon: '🏷️', desc: 'Title, back button and status' },
@@ -3497,7 +2815,11 @@ export default function CompliancePage(){
   const isDark=useDark();
   const{user,hasPermission}=useAuth();
   const isAdmin = user?.role === 'admin';
-  const canManage = isAdmin || hasPermission('can_manage_compliance');
+  // the Permission Matrix ticks of the Compliance Tracker: Create adds, Edit changes and closes
+  const { hasActionAccess } = useGovernance();
+  const may = (action) => isAdmin || hasPermission('can_manage_compliance') || hasActionAccess('compliance', 'can_view_compliance', action);
+  const canManage = may('create');
+  const canEdit = may('edit');
   const { order: cpOrder, moveSection: cpMove, resetOrder: cpReset } = usePageLayout('compliance', COMPLIANCE_SECTIONS);
   const [showLayoutCustomizer, setShowLayoutCustomizer] = useState(false);
   // Categories this user is allowed to see (null = all, for admin)
@@ -3515,6 +2837,10 @@ export default function CompliancePage(){
   const[detailItem,setDetailItem]=useState(null);
   const[refreshKey,setRefreshKey]=useState(0);
   const[viewMode,setViewMode]=useState('board'); // 'board' | 'list'
+  const[openTab,setOpenTab]=useState('open');     // 'open' | 'closed' | 'all'
+  const[stateFilter,setStateFilter]=useState(''); // '' | 'late' | 'soon' | 'done'
+  const[dayFilter,setDayFilter]=useState(null);   // a day picked on the calendar
+  const[companyHits,setCompanyHits]=useState({}); // {compliance id: [{client_name,status}]} for the search box
   const[compliancePage,setCompliancePage]=useState(1);
   const[compliancePageSize,setCompliancePageSize]=useState(25);
   // AI Duplicate Detection
@@ -3810,14 +3136,11 @@ export default function CompliancePage(){
   const fetchAll=useCallback(async()=>{
     setLoading(true);
     try{
-      const params=new URLSearchParams();
-      if(catFilter!=='all')params.set('category',catFilter);
-      if(fyFilter!=='all')params.set('fy_year',fyFilter);
       const[listRes,dashRes,usersRes]=await Promise.all([
         // FastAPI deployments may expose collection routes with a trailing
         // slash. Request the canonical slash form so older deployments do
         // not return a collection-level 404.
-        api.get(`/compliance/${params.toString() ? `?${params}` : ''}`),
+        api.get('/compliance/'),
         api.get('/compliance/dashboard/summary'),
         api.get('/users').catch(()=>({data:[]})),
       ]);
@@ -3849,7 +3172,7 @@ export default function CompliancePage(){
       toast.error(msg);
     }
     finally{setLoading(false);}
-  },[catFilter,fyFilter,refreshKey]);
+  },[refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(()=>{fetchAll();},[fetchAll]);
 
@@ -3862,7 +3185,7 @@ export default function CompliancePage(){
   const handleClose=async(item)=>{
     const isClosed=!!item.is_closed;
     const action=isClosed?'Re-open':'Close';
-    if(!confirm(`${action} "${item.name}"? ${isClosed?'It will reappear on the dashboard.':'It will be hidden from the dashboard overdue/upcoming counters but remain visible here.'}`))return;
+    if(!confirm(`${action} "${item.name}"? ${isClosed?'It will reappear on the dashboard.':'It moves to Closed and leaves the overdue and upcoming counts. You can re-open it at any time.'}`))return;
     try{
       const updated=await api.patch(`/compliance/${item.id}/close`);
       // Clear the dashboard session cache so the next dashboard visit re-fetches
@@ -3925,18 +3248,50 @@ export default function CompliancePage(){
     return CATEGORIES.filter(c=>allowedCategories.includes(c));
   },[allowedCategories]);
 
-  const filtered=useMemo(()=>{
-    let list=compliance;
-    if(!searchQ.trim())return list;
-    const q=searchQ.toLowerCase();
-    return list.filter(c=>c.name.toLowerCase().includes(q)||(CATEGORY_CFG[c.category]?.label||'').toLowerCase().includes(q));
-  },[compliance,searchQ]);
+  // A typed name is looked up among the companies too, so one search shows everything a company is in.
+  useEffect(()=>{
+    const q=searchQ.trim();
+    if(q.length<2){setCompanyHits({});return undefined;}
+    let live=true;
+    const t=setTimeout(async()=>{
+      try{
+        const{data}=await api.get('/compliance/company-search',{params:{q}});
+        if(!live)return;
+        const by={};(data?.items||[]).forEach(r=>{(by[r.compliance_id]=by[r.compliance_id]||[]).push(r);});
+        setCompanyHits(by);
+      }catch{if(live)setCompanyHits({});}
+    },250);
+    return()=>{live=false;clearTimeout(t);};
+  },[searchQ]);
 
-  const fyYears=useMemo(()=>[...new Set(compliance.map(c=>c.fy_year).filter(Boolean))],[compliance]);
+  // search, department and year first; then open / closed; then the state; the picked day last
+  const scoped=useMemo(()=>{
+    const q=searchQ.trim().toLowerCase();
+    return compliance.filter(c=>(catFilter==='all'||c.category===catFilter)&&(fyFilter==='all'||c.fy_year===fyFilter)
+      &&(!q||companyHits[c.id]||c.name.toLowerCase().includes(q)||(CATEGORY_CFG[c.category]?.label||'').toLowerCase().includes(q)));
+  },[compliance,searchQ,companyHits,catFilter,fyFilter]);
+  const closedCount=scoped.filter(c=>c.is_closed).length;
+  const tabbed=useMemo(()=>scoped.filter(c=>openTab==='all'||!!c.is_closed===(openTab==='closed')),[scoped,openTab]);
+  const stateCounts=useMemo(()=>tabbed.reduce((m,c)=>{const k=stateOf(c).key;m[k]=(m[k]||0)+1;return m;},{}),[tabbed]);
+  const shown=useMemo(()=>(stateFilter?tabbed.filter(c=>stateOf(c).key===stateFilter):tabbed),[tabbed,stateFilter]);
+  const filtered=useMemo(()=>(dayFilter?shown.filter(c=>String(c.due_date||'').slice(0,10)===dayFilter):[...shown]).sort(byUrgency),[shown,dayFilter]);
+  const filtering=!!(searchQ.trim()||stateFilter||dayFilter||catFilter!=='all'||fyFilter!=='all');
+  const ownCategories=isAdmin?null:(dashboard?.own_categories||null);
+  const canChange=(item)=>canEdit&&(!ownCategories||ownCategories.includes(item.category));
+
+  const pageTabs=(
+    <div className="onx-tabs flex-shrink-0">
+      {[['compliance',BookOpen,'Compliances'],['govtfees',IndianRupee,'Govt Fees']].map(([k,Icon,l])=>(
+        <button key={k} type="button" data-on={pageView===k} onClick={()=>setPageView(k)}><Icon className="w-4 h-4"/>{l}</button>
+      ))}
+    </div>
+  );
+
+  const fyYears=useMemo(()=>[...new Set(compliance.map(c=>c.fy_year).filter(Boolean))].sort().reverse(),[compliance]);
 
   useEffect(()=>{
     setCompliancePage(1);
-  },[searchQ,catFilter,fyFilter,compliancePageSize]);
+  },[searchQ,catFilter,fyFilter,openTab,stateFilter,dayFilter,compliancePageSize]);
 
   const pagedCompliance=useMemo(()=>{
     const start=(compliancePage-1)*compliancePageSize;
@@ -3948,7 +3303,7 @@ export default function CompliancePage(){
     return(
       <AnimatePresence mode="wait">
         <ComplianceDetailPage key={detailItem.id} compliance={detailItem} isDark={isDark} allUsers={allUsers}
-          canManage={canManage}
+          viewOnly={!!ownCategories&&!ownCategories.includes(detailItem.category)}
           onBack={()=>{setDetailItem(null);setRefreshKey(k=>k+1);}}/>
       </AnimatePresence>
     );
@@ -3966,7 +3321,7 @@ export default function CompliancePage(){
         isDark={isDark}
       />
     <div className="min-h-full" style={{background:isDark?D.bg:undefined}}>
-      <motion.div className="w-full min-w-0 space-y-6" variants={containerVariants} initial="hidden" animate="visible">
+      <motion.div className="w-full min-w-0 space-y-2.5" variants={containerVariants} initial="hidden" animate="visible">
 
         {cpOrder.map((sectionId) => {
 
@@ -3984,7 +3339,7 @@ export default function CompliancePage(){
                     <p className="text-white/60 text-sm mt-1">
                       {isAdmin
                         ? 'Track ROC, GST, ITR, TDS filings across all clients in real time'
-                        : `Viewing compliance for: ${(user?.departments||[]).join(', ')||'your department'}`
+                        : 'Track the filings of your department across all clients in real time'
                       }
                     </p>
                   </div>
@@ -3996,7 +3351,7 @@ export default function CompliancePage(){
                         <Plus className="w-4 h-4"/>Add Compliance
                       </button>
                     )}
-                    <button onClick={()=>setShowAddCal(true)}
+                    <button onClick={()=>{setPageView('compliance');setShowAddCal(true);}}
                       className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white border border-white/30 hover:bg-white/15 transition-all">
                       <Calendar className="w-4 h-4"/>Add Due Date
                     </button>
@@ -4008,24 +3363,15 @@ export default function CompliancePage(){
                         ? <><Loader2 className="w-4 h-4 animate-spin"/>Scanning…</>
                         : <><Sparkles className="w-4 h-4"/>AI Duplicates</>}
                     </button>
+                    <ExportTrackerButton label="Export full tracker" isDark={isDark}/>
+                    {canManage&&<ImportTrackerButton onDone={()=>fetchAll()} isDark={isDark}/>}
+                    <button onClick={()=>setShowLayoutCustomizer(true)}
+                      className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white border border-white/30 hover:bg-white/15 transition-all">
+                      <Settings2 className="w-4 h-4"/>Customize Layout
+                    </button>
                   </div>
                 </div>
               </div>
-            </motion.div>
-            <motion.div variants={itemVariants} className="flex justify-end items-center gap-2 flex-wrap">
-              <ExportTrackerButton label="Export full tracker" isDark={isDark}/>
-              {canManage&&<ImportTrackerButton onDone={()=>fetchAll()} isDark={isDark}/>}
-              <button
-                onClick={() => setShowLayoutCustomizer(true)}
-                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border transition-all active:scale-95"
-                style={{
-                  background:  isDark ? 'rgba(31,111,178,0.15)' : 'rgba(31,111,178,0.07)',
-                  borderColor: isDark ? 'rgba(31,111,178,0.4)'  : 'rgba(31,111,178,0.22)',
-                  color:       isDark ? '#60a5fa'                : '#1F6FB2',
-                }}
-              >
-                <Settings2 size={13} /> Customize Layout
-              </button>
             </motion.div>
             </React.Fragment>
           );
@@ -4040,29 +3386,27 @@ export default function CompliancePage(){
                   style={{backgroundColor:isDark?'rgba(31,111,178,0.12)':'#eff6ff',borderColor:isDark?'rgba(31,111,178,0.3)':'#bfdbfe',color:isDark?'#93c5fd':'#1d4ed8'}}>
                   <ShieldCheck className="w-4 h-4 flex-shrink-0"/>
                   <span>
-                    You are viewing compliance items for your department
-                    {' '}({allowedCategories.map(c=>CATEGORY_CFG[c]?.label||c).join(', ')}).
-                    {!canManage&&' Contact your admin to create or delete compliance types.'}
+                    Your department: {(ownCategories||allowedCategories).map(c=>CATEGORY_CFG[c]?.label||c).join(', ')||'none'}.
+                    {ownCategories&&allowedCategories.some(c=>!ownCategories.includes(c))&&` Approved for you to view: ${allowedCategories.filter(c=>!ownCategories.includes(c)).map(c=>CATEGORY_CFG[c]?.label||c).join(', ')}.`}
+                    {!canManage&&' Ask your admin to add or close a compliance.'}
                   </span>
                 </motion.div>
               )}
               {dashboard&&(
-                <motion.div variants={itemVariants} className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <motion.div variants={itemVariants} className="compliance-counts grid gap-3">
                   {[
                     {icon:BookOpen,     label:'Compliance Types',   value:dashboard.total_compliance_types, unit:'defined',color:'#1F6FB2'},
                     {icon:Users,        label:'Client Assignments', value:dashboard.total_assignments,      unit:'total records',color:'#8B5CF6'},
                     {icon:CheckCircle2, label:'Completed / Filed',  value:dashboard.completed_or_filed,     unit:`${dashboard.overall_pct}% done`,color:'#1FAF5A'},
                     {icon:AlertTriangle,label:'Pending',            value:dashboard.pending,unit:`${dashboard.overdue>0?dashboard.overdue+' overdue':'none overdue'}`,color:dashboard.overdue>0?'#EF4444':'#F59E0B'},
                   ].map(({icon:Icon,label,value,unit,color})=>(
-                    <div key={label} className="rounded-2xl border p-4 hover:shadow-md transition-all"
+                    <div key={label} className="flex items-center gap-3 rounded-2xl border px-3.5 py-2.5"
                       style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
-                      <div className="flex items-start justify-between mb-2">
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wider mb-1" style={{color:isDark?D.dimmer:'#94a3b8'}}>{label}</p>
-                          <p className="text-2xl font-black" style={{color}}>{value??'—'}</p>
-                          <p className="text-[11px] mt-0.5" style={{color:isDark?D.dimmer:'#94a3b8'}}>{unit}</p>
-                        </div>
-                        <div className="p-2 rounded-xl" style={{backgroundColor:`${color}15`}}><Icon className="w-4 h-4" style={{color}}/></div>
+                      <div className="p-2 rounded-xl flex-shrink-0" style={{backgroundColor:`${color}15`}}><Icon className="w-4 h-4" style={{color}}/></div>
+                      <p className="text-2xl font-black leading-none flex-shrink-0 whitespace-nowrap" style={{color}}>{value??'—'}</p>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-bold uppercase tracking-wider truncate" style={{color:isDark?D.muted:'#64748b'}}>{label}</p>
+                        <p className="text-[11px] truncate" style={{color:isDark?D.dimmer:'#64748b'}}>{unit}</p>
                       </div>
                     </div>
                   ))}
@@ -4073,31 +3417,11 @@ export default function CompliancePage(){
 
           /* ── FILTERS ── */
           if (sectionId === 'filters') return (
-            <motion.div key="filters" variants={itemVariants} className="space-y-3">
-
-              {/* ── Top-level: Govt Fees | Compliance Types ── */}
-              <div className="flex items-center gap-2 border-b pb-2"
-                style={{borderColor:isDark?D.border:'#e2e8f0'}}>
-                <button onClick={()=>setPageView('govtfees')}
-                  className="flex items-center gap-1.5 px-3 py-2 text-sm font-bold rounded-t-lg border-b-2 transition-all"
-                  style={{
-                    borderColor: pageView==='govtfees' ? '#1F6FB2' : 'transparent',
-                    color: pageView==='govtfees' ? '#1F6FB2' : (isDark?D.dimmer:'#64748b'),
-                  }}>
-                  <IndianRupee className="w-4 h-4" /> Govt Fees
-                </button>
-                <button onClick={()=>setPageView('compliance')}
-                  className="flex items-center gap-1.5 px-3 py-2 text-sm font-bold rounded-t-lg border-b-2 transition-all"
-                  style={{
-                    borderColor: pageView==='compliance' ? '#1F6FB2' : 'transparent',
-                    color: pageView==='compliance' ? '#1F6FB2' : (isDark?D.dimmer:'#64748b'),
-                  }}>
-                  <BookOpen className="w-4 h-4" /> Compliance Types
-                </button>
-              </div>
+            <motion.div key="filters" variants={itemVariants} className="space-y-3 pt-1.5">
 
               {pageView==='govtfees' ? (
                 <div className="space-y-3">
+                  {pageTabs}
                   {/* ── Sub-tabs: Direct Payments | All Payments ── */}
                   <div className="onx-tabs flex items-center gap-1 p-1 rounded-xl w-fit"
                     style={{backgroundColor:isDark?D.raised:'#f1f5f9'}}>
@@ -4261,60 +3585,45 @@ export default function CompliancePage(){
                   </div>
                 </div>
               ) : (
-              <div className="flex items-center gap-3 flex-wrap">
-              <div className="relative flex-1 min-w-[180px] max-w-xs">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4" style={{color:isDark?D.dimmer:'#94a3b8'}}/>
-                <input value={searchQ} onChange={e=>setSearchQ(e.target.value)} placeholder="Search compliance…"
-                  className="w-full pl-9 pr-3 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.text:'#1e293b'}}/>
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {(visibleCategories.length>1||isAdmin)&&(
-                  <button key="all" onClick={()=>setCatFilter('all')}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all"
-                    style={{backgroundColor:catFilter==='all'?(isDark?D.raised:'#f1f5f9'):(isDark?D.card:'#fff'),
-                      borderColor:catFilter==='all'?'#1F6FB2':(isDark?D.border:'#e2e8f0'),
-                      color:catFilter==='all'?'#1F6FB2':(isDark?D.muted:'#64748b')}}>
-                    All
+              <div className="flex items-center gap-2 flex-wrap">
+                {pageTabs}
+                <div className="relative" style={{flex:'1 1 240px',minWidth:190}}>
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4" style={{color:isDark?D.dimmer:'#94a3b8'}}/>
+                  <input value={searchQ} onChange={e=>setSearchQ(e.target.value)} placeholder="Search a compliance or a company…" aria-label="Search a compliance or a company"
+                    className="w-full h-10 pl-9 pr-8 border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.text:'#1e293b'}}/>
+                  {searchQ&&<button onClick={()=>setSearchQ('')} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 p-1" style={{color:isDark?D.dimmer:'#94a3b8'}}><X className="w-3.5 h-3.5"/></button>}
+                </div>
+                <div className="onx-tabs" aria-label="Open or closed">
+                  {[['open','Open',scoped.length-closedCount],['closed','Closed',closedCount],['all','All',scoped.length]].map(([k,l,n])=>(
+                    <button key={k} type="button" data-on={openTab===k} onClick={()=>{setOpenTab(k);setStateFilter('');}}
+                      title={k==='closed'?'Compliances put away with Close. They are left out of the overdue counts.':undefined}>{l}<span className="text-[11px] opacity-70">{n}</span></button>
+                  ))}
+                </div>
+                {openTab!=='closed'&&['late','soon','done'].map(k=>(
+                  <button key={k} type="button" aria-pressed={stateFilter===k} onClick={()=>setStateFilter(f=>f===k?'':k)}
+                    className="inline-flex h-10 items-center gap-1.5 border px-2.5 text-xs font-semibold"
+                    style={{backgroundColor:stateFilter===k?STATE[k].bg:(isDark?D.card:'#fff'),borderColor:stateFilter===k?STATE[k].color:(isDark?D.border:'#e2e8f0'),color:stateFilter===k?STATE[k].text:(isDark?D.muted:'#475569')}}>
+                    <span className="w-2 h-2" style={{backgroundColor:STATE[k].color}}/>{STATE[k].label}<b style={{color:STATE[k].color}}>{stateCounts[k]||0}</b>
                   </button>
+                ))}
+                {fyYears.length>0&&(
+                  <select value={fyFilter} onChange={e=>setFyFilter(e.target.value)} aria-label="Financial year" className="h-10 px-2 border text-sm focus:outline-none"
+                    style={{backgroundColor:isDark?D.card:'#fff',borderColor:fyFilter!=='all'?'#1F6FB2':(isDark?D.border:'#e2e8f0'),color:isDark?D.text:'#1e293b'}}>
+                    <option value="all">All FY</option>
+                    {fyYears.map(y=><option key={y} value={y}>FY {y}</option>)}
+                  </select>
                 )}
-                {visibleCategories.map(cat=>{
-                  const cfg=CATEGORY_CFG[cat];const active=catFilter===cat;
-                  return(<button key={cat} onClick={()=>setCatFilter(cat)}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all"
-                    style={{backgroundColor:active?(cfg?.bg||(isDark?D.raised:'#f1f5f9')):(isDark?D.card:'#fff'),borderColor:active?(cfg?.color||'#1F6FB2'):(isDark?D.border:'#e2e8f0'),color:active?(cfg?.color||'#1F6FB2'):(isDark?D.muted:'#64748b')}}>
-                    {cfg?.label||cat}
-                  </button>);
-                })}
-              </div>
-              {fyYears.length>0&&(
-                <select value={fyFilter} onChange={e=>setFyFilter(e.target.value)}
-                  className="px-3 py-2 border rounded-xl text-sm focus:outline-none"
-                  style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.text:'#1e293b'}}>
-                  <option value="all">All FY</option>
-                  {fyYears.map(y=><option key={y} value={y}>FY {y}</option>)}
-                </select>
-              )}
-              <button onClick={()=>setRefreshKey(k=>k+1)} className="p-2 rounded-xl border hover:opacity-80"
-                style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#64748b'}}>
-                <RefreshCw className={`w-4 h-4 ${loading?'animate-spin':''}`}/>
-              </button>
-              <div className="flex items-center border rounded-xl overflow-hidden flex-shrink-0"
-                style={{borderColor:isDark?D.border:'#e2e8f0',backgroundColor:isDark?D.card:'#fff'}}>
-                <button onClick={()=>setViewMode('board')} title="Board View"
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold transition-all"
-                  style={{backgroundColor:viewMode==='board'?(isDark?D.raised:'#f1f5f9'):'transparent',
-                    color:viewMode==='board'?'#1F6FB2':(isDark?D.dimmer:'#94a3b8')}}>
-                  <LayoutGrid className="w-3.5 h-3.5"/><span className="hidden sm:inline">Board</span>
+                <div className="flex items-center border flex-shrink-0" style={{borderColor:isDark?D.border:'#e2e8f0',backgroundColor:isDark?D.card:'#fff'}}>
+                  {[['board',LayoutGrid,'Department view'],['list',List,'List view']].map(([k,Icon,t])=>(
+                    <button key={k} onClick={()=>setViewMode(k)} title={t} aria-label={t} aria-pressed={viewMode===k} className="flex h-[38px] w-9 items-center justify-center"
+                      style={{backgroundColor:viewMode===k?(isDark?D.raised:'#eff6ff'):'transparent',color:viewMode===k?'#1F6FB2':(isDark?D.dimmer:'#94a3b8')}}><Icon className="w-4 h-4"/></button>
+                  ))}
+                </div>
+                <button onClick={()=>setRefreshKey(k=>k+1)} title="Refresh" aria-label="Refresh" className="flex h-10 w-10 items-center justify-center border"
+                  style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0',color:isDark?D.muted:'#64748b'}}>
+                  <RefreshCw className={`w-4 h-4 ${loading?'animate-spin':''}`}/>
                 </button>
-                <button onClick={()=>setViewMode('list')} title="List View"
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold transition-all"
-                  style={{backgroundColor:viewMode==='list'?(isDark?D.raised:'#f1f5f9'):'transparent',
-                    color:viewMode==='list'?'#1F6FB2':(isDark?D.dimmer:'#94a3b8')}}>
-                  <List className="w-3.5 h-3.5"/><span className="hidden sm:inline">List</span>
-                </button>
-              </div>
-              {filtered.length>0&&<span className="text-xs font-semibold" style={{color:isDark?D.dimmer:'#94a3b8'}}>{filtered.length} types</span>}
               </div>
               )}
             </motion.div>
@@ -4323,10 +3632,6 @@ export default function CompliancePage(){
           /* ── CONTENT ── */
            if (sectionId === 'content') return (
             <React.Fragment key="content">
-              {/* ── Compliance Calendar embedded panel ── */}
-              {pageView === 'compliance' && (
-                <ComplianceCalendarPanel isDark={isDark} showAddCal={showAddCal} setShowAddCal={setShowAddCal} changed={compliance} />
-              )}
               {pageView === 'govtfees' ? (
                 <motion.div variants={itemVariants} className="relative rounded-2xl border overflow-hidden"
                   style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
@@ -4436,64 +3741,60 @@ export default function CompliancePage(){
                     </>
                   )}
                 </motion.div>
-              ) : loading?(
-                <div className="flex items-center justify-center py-20"><Loader2 className="w-7 h-7 text-blue-500 animate-spin"/></div>
-              ):filtered.length===0?(
-                <motion.div variants={itemVariants} className="flex flex-col items-center justify-center py-20 gap-4 rounded-2xl border"
-                  style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
-                  <div className="w-16 h-16 rounded-2xl flex items-center justify-center" style={{backgroundColor:isDark?D.raised:'#f1f5f9'}}>
-                    <ShieldCheck className="w-8 h-8" style={{color:isDark?D.dimmer:'#cbd5e1'}}/>
+              ) : (
+                <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_350px]">
+                  <div className="min-w-0 space-y-3">
+                    {(catFilter!=='all'||dayFilter)&&(
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold" style={{color:isDark?D.muted:'#475569'}}>
+                        Showing {filtered.length} of {tabbed.length}
+                        {catFilter!=='all'&&<button onClick={()=>setCatFilter('all')} className="inline-flex items-center gap-1 border border-[#1F6FB2] px-2 py-1 text-[#1F6FB2]">{CATEGORY_CFG[catFilter]?.label}<X className="w-3 h-3"/></button>}
+                        {dayFilter&&<button onClick={()=>setDayFilter(null)} className="inline-flex items-center gap-1 border border-[#1F6FB2] px-2 py-1 text-[#1F6FB2]">Due {fmtDate(dayFilter)}<X className="w-3 h-3"/></button>}
+                      </div>
+                    )}
+                    {loading&&!compliance.length?(
+                      <div className="flex items-center justify-center py-20"><Loader2 className="w-7 h-7 text-blue-500 animate-spin"/></div>
+                    ):filtered.length===0?(
+                      <div className="flex flex-col items-center justify-center gap-3 border px-4 py-16 text-center" style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
+                        <ShieldCheck className="w-9 h-9" style={{color:isDark?D.dimmer:'#cbd5e1'}}/>
+                        <p className="text-base font-bold" style={{color:isDark?D.text:'#0f172a'}}>{filtering?'Nothing matches':openTab==='closed'?'No closed compliance':compliance.length?'Every compliance is closed':'No compliance yet'}</p>
+                        <p className="text-sm" style={{color:isDark?D.muted:'#64748b'}}>{filtering?'Change the search or the filters.':openTab==='closed'?'Use Close on a compliance when its work is over. It is then kept here.':compliance.length?'Look under Closed.':canManage?'Add a compliance to start tracking.':'Nothing has been added for your department.'}</p>
+                        {filtering?(
+                          <button onClick={()=>{setSearchQ('');setStateFilter('');setDayFilter(null);setCatFilter('all');setFyFilter('all');}} className="border border-[#1F6FB2] px-4 py-2 text-sm font-semibold text-[#1F6FB2]">Clear filters</button>
+                        ):!compliance.length&&canManage&&(
+                          <button onClick={()=>setShowAddModal(true)} className="flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white" style={{backgroundColor:'#1F6FB2'}}><Plus className="w-4 h-4"/>Add First Compliance</button>
+                        )}
+                      </div>
+                    ):viewMode==='list'?(
+                      <>
+                        <div className="border overflow-x-auto" style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
+                          <div className="min-w-[760px]">
+                            <div className="grid px-4 py-2.5 gap-3 text-[10px] font-bold uppercase tracking-wider border-b"
+                              style={{gridTemplateColumns:'4px 1fr 110px 100px 130px 60px 80px 100px',backgroundColor:isDark?D.raised:'#f8fafc',color:isDark?D.dimmer:'#64748b',borderColor:isDark?D.border:'#e2e8f0'}}>
+                              <div/><div>Compliance Name</div><div>FY Year</div><div>Due Date</div><div>Progress</div><div>% Done</div><div>Clients</div><div>{canManage?'Actions':''}</div>
+                            </div>
+                            {pagedCompliance.map(item=>(
+                              <ComplianceListRow key={item.id} item={item} isDark={isDark} viewOnly={!!ownCategories&&!ownCategories.includes(item.category)}
+                                onClick={()=>setDetailItem(item)}
+                                onEdit={canChange(item)?(e=>{e&&e.stopPropagation();setEditingItem(item);}):undefined}
+                                onDelete={isAdmin?(e=>{e&&e.stopPropagation();handleDelete(item.id,item.name);}):undefined}
+                                onClose={canChange(item)?handleClose:undefined}/>
+                            ))}
+                          </div>
+                        </div>
+                        <Pagination page={compliancePage} pageSize={compliancePageSize} total={filtered.length} onPageChange={setCompliancePage}
+                          onPageSizeChange={size=>{setCompliancePageSize(size);setCompliancePage(1);}} isDark={isDark} label="compliance types"/>
+                      </>
+                    ):(
+                      <DepartmentBoard items={filtered} isDark={isDark} ownCategories={ownCategories} canManage={canEdit} isAdmin={isAdmin} hits={companyHits}
+                        activeCategory={catFilter} onCategory={setCatFilter} onOpen={setDetailItem} onEdit={setEditingItem}
+                        onDelete={item=>handleDelete(item.id,item.name)} onClose={handleClose}/>
+                    )}
                   </div>
-                  <div className="text-center">
-                    <p className="text-lg font-bold" style={{color:isDark?D.text:'#0f172a'}}>{searchQ||catFilter!=='all'?'No matching compliance':'No compliance defined yet'}</p>
-                    <p className="text-sm mt-1" style={{color:isDark?D.muted:'#64748b'}}>{searchQ||catFilter!=='all'?'Adjust filters':canManage?'Add a compliance type to start tracking':'No compliance items found for your department'}</p>
-                  </div>
-                  {!searchQ&&catFilter==='all'&&canManage&&(
-                    <button onClick={()=>setShowAddModal(true)} className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold text-white" style={{backgroundColor:'#1F6FB2'}}>
-                      <Plus className="w-4 h-4"/>Add First Compliance
-                    </button>
-                  )}
-                </motion.div>
-              ):viewMode==='list'?(
-                <motion.div className="rounded-2xl border overflow-hidden" variants={containerVariants}
-                  style={{backgroundColor:isDark?D.card:'#fff',borderColor:isDark?D.border:'#e2e8f0'}}>
-                  <div className="grid px-4 py-2.5 text-[10px] font-bold uppercase tracking-wider border-b"
-                    style={{gridTemplateColumns:'4px 1fr 110px 100px 130px 100px 80px 72px',
-                      backgroundColor:isDark?D.raised:'#f8fafc',color:isDark?D.dimmer:'#94a3b8',borderColor:isDark?D.border:'#e2e8f0'}}>
-                    <div/><div>Compliance Name</div><div>FY Year</div><div>Due Date</div>
-                    <div>Progress</div><div>% Done</div><div>Clients</div>
-                    {canManage&&<div>Actions</div>}
-                  </div>
-                  {pagedCompliance.map(item=>(
-                    <ComplianceCard key={item.id} item={item} isDark={isDark} viewMode="list"
-                      canManage={canManage}
-                      onClick={()=>setDetailItem(item)}
-                      onEdit={canManage?(e=>{e&&e.stopPropagation();setEditingItem(item);}):undefined}
-                      onDelete={canManage?(e=>{e&&e.stopPropagation();handleDelete(item.id,item.name);}):undefined}
-                      onClose={canManage?handleClose:undefined}/>
-                  ))}
-                </motion.div>
-              ):(
-                <motion.div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch" variants={containerVariants}>
-                  {pagedCompliance.map(item=>(
-                    <ComplianceCard key={item.id} item={item} isDark={isDark} viewMode="board"
-                      canManage={canManage}
-                      onClick={()=>setDetailItem(item)}
-                      onEdit={canManage?(e=>{e&&e.stopPropagation();setEditingItem(item);}):undefined}
-                      onDelete={canManage?(e=>{e&&e.stopPropagation();handleDelete(item.id,item.name);}):undefined}
-                      onClose={canManage?handleClose:undefined}/>
-                  ))}
-                </motion.div>
+                  <CalendarRail items={compliance} shown={shown} extras={!searchQ.trim()&&!stateFilter&&catFilter==='all'&&fyFilter==='all'&&openTab!=='closed'}
+                    changed={compliance} date={dayFilter} onDate={setDayFilter} onOpen={setDetailItem}
+                    canMarkDone={isAdmin||user?.role==='manager'} showAdd={showAddCal} setShowAdd={setShowAddCal}/>
+                </div>
               )}
-              <Pagination
-                page={compliancePage}
-                pageSize={compliancePageSize}
-                total={filtered.length}
-                onPageChange={setCompliancePage}
-                onPageSizeChange={size=>{setCompliancePageSize(size);setCompliancePage(1);}}
-                isDark={isDark}
-                label="compliance types"
-              />
             </React.Fragment>
           );
 
@@ -4503,8 +3804,8 @@ export default function CompliancePage(){
       </motion.div>
 
       <AnimatePresence>
-        {(showAddModal||editingItem)&&canManage&&(
-          <ComplianceFormModal isDark={isDark} existing={editingItem||undefined}
+        {(showAddModal?canManage:editingItem&&canChange(editingItem))&&(
+          <ComplianceFormModal isDark={isDark} existing={editingItem||undefined} categories={ownCategories||CATEGORIES}
             onClose={()=>{setShowAddModal(false);setEditingItem(null);}}
             onSave={()=>{setShowAddModal(false);setEditingItem(null);setRefreshKey(k=>k+1);}}/>
         )}
@@ -4535,7 +3836,7 @@ export default function CompliancePage(){
           { label: 'Frequency', a: a.frequency,                  b: b.frequency },
           { label: 'Due Date',  a: a.due_date,                   b: b.due_date },
         ]}
-        onEdit={(c) => { setEditingItem(c); setShowDupDialog(false); }}
+        onEdit={(c) => { if(canChange(c)) setEditingItem(c); setShowDupDialog(false); }}
         onDelete={isAdmin ? async (c) => {
           if (!window.confirm(`Delete "${c.name}" and all its assignments?`)) return;
           try {
@@ -4553,7 +3854,7 @@ export default function CompliancePage(){
         onOpenChange={setShowAdhocDialog}
         editing={editingAdhoc}
         clients={adhocClients}
-        onSaved={() => { fetchAdhocFees(); setEditingAdhoc(null); }}
+        onSaved={() => { fetchAdhocFees(); fetchLinkedFees(); setEditingAdhoc(null); }}
       />
 
       {/* ── Linked compliance-payment edit modal ── */}

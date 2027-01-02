@@ -387,4 +387,4 @@ async def import_full(
     content = await file.read(MAX_BYTES + 1)
     if len(content) > MAX_BYTES:
         raise HTTPException(413, "The file is larger than 15 MB")
-    return await load((await aside(read_workbook, content)), current_user.id, get_allowed_categories(current_user))
+    return await load((await aside(read_workbook, content)), current_user.id, get_allowed_categories(current_user, write=True))

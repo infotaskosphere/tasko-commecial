@@ -1017,7 +1017,8 @@ def test_activity_tracker_sits_in_taskosphere_and_is_not_sold_on_the_licence():
 
 
 ADMIN_SET_LISTS = ("view_other_tasks", "view_other_todos", "view_other_attendance", "view_other_visits",
-                   "view_other_reports", "view_other_activity", "assigned_clients", "view_password_departments")
+                   "view_other_reports", "view_other_activity", "assigned_clients", "view_password_departments",
+                   "view_compliance_departments")
 
 
 def test_people_lists_set_by_the_admin_survive_sign_in(client, env):

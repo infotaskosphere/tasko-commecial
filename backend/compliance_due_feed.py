@@ -21,6 +21,14 @@ def _day(value):
         return None
 
 
+def in_tracker_scope(user, rows: list, category_map: dict) -> list:
+    """The stored due dates of the departments whose compliances this person sees in the tracker."""
+    allowed = get_allowed_categories(user)
+    if allowed is None:
+        return rows
+    return [r for r in rows if category_map.get(str(r.get("category") or "OTHER").strip().upper(), "OTHER") in allowed]
+
+
 async def compliance_due_entries(db, user, listed: list) -> list:
     """Due-date rows for the compliances this user may see and that are not
     already in ``listed`` (the stored due dates)."""

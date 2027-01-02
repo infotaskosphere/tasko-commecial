@@ -10,7 +10,7 @@ from backend import pdf_text
 from backend.request_speed import aside
 from backend import answer_cache
 from backend import client_list_cache as read_cache
-from backend.compliance_due_feed import compliance_due_entries
+from backend.compliance_due_feed import compliance_due_entries, in_tracker_scope
 from backend.dependencies import check_permission
 from backend.dependencies import db
 from backend.dependencies import get_current_user
@@ -562,10 +562,10 @@ async def _upcoming_due_dates(days: int, current_user: User):
 
 @api_router.get("/duedates", response_model=List[DueDate])
 async def get_due_dates(
-    include_compliance: bool = False, current_user: User = Depends(get_current_user)
+    include_compliance: bool = False, tracker: bool = False, current_user: User = Depends(get_current_user)
 ):
     query = {}
-    if current_user.role == "admin":
+    if current_user.role == "admin" or tracker:
         pass
     elif current_user.role == "manager":
         if current_user.departments:
@@ -578,6 +578,8 @@ async def get_due_dates(
             else:
                 return []
     due_dates = await read_cache.rows(db, "due_dates", query, {"_id": 0}, limit=1000)
+    if tracker:  # the Compliance Tracker's calendar keeps to the departments its cards keep to
+        due_dates = in_tracker_scope(current_user, due_dates, _CALENDAR_CATEGORY_MAP)
     for dd in due_dates:
         if isinstance(dd.get("created_at"), str):
             dd["created_at"] = datetime.fromisoformat(dd["created_at"])

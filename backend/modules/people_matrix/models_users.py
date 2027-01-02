@@ -488,6 +488,8 @@ class UserPermissions(BaseModel):
     #   admin/manager: True by default; staff: False (update assignments only)
     can_view_compliance: bool = False
     can_manage_compliance: bool = False
+    # other departments whose compliances this person may look at (ROC, GST, ITR, TDS, AUDIT, PF_ESIC, PT, OTHER)
+    view_compliance_departments: List[str] = Field(default_factory=list)
     # ── GST Reconciliation ───────────────────────────────────────────────────
     # can_view_gst_reconciliation → access the GST Reconciliation page
     #   Grant this to GST department users only.

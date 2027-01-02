@@ -16,6 +16,7 @@ import useDark from '@/hooks/useDark';
 import { LoadingState, HUB_COLORS } from '@/components/ui/PageKit';
 import { GovCard } from '@/components/governance/GovCard';
 import ActivityScopePicker, { ALL_PEOPLE } from '@/components/governance/ActivityScopePicker';
+import ComplianceDepartmentsPicker from '@/components/governance/ComplianceDepartmentsPicker';
 import RoleActionMatrix from '@/components/governance/RoleActionMatrix';
 import DataScopeTable from '@/components/governance/DataScopeTable';
 import { GLOBAL_PERMS, OPS_PERMS, EDIT_PERMS } from '@/lib/permissionCatalog';
@@ -235,6 +236,18 @@ export default function PersonPermissionEditor({ permissions, setPermissions, su
       </section>
 
       <DataScopeTable title="2 · Whose data can they see and change?" perms={permissions} setPerms={setPermissions} scope={permissions?.data_scope || {}} setScope={setScopeMap} users={users} selectedUserId={userId} allowPeople name={name} disabled={disabled} />
+
+      {permissions?.can_view_compliance === true && (
+        <section className="space-y-2">
+          <div><h3 className="text-sm font-bold">3 · Compliance Tracker: which departments can they see?</h3><p className="text-xs text-slate-500">Each person sees their own department. Tick another department to approve it for this person.</p></div>
+          <div className="border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+            {isAdminUser ? <p className="text-xs text-slate-500">An Admin sees every department.</p> : (
+              <ComplianceDepartmentsPicker value={permissions?.view_compliance_departments} departments={users.find((u) => u.id === userId)?.departments} name={name} disabled={disabled}
+                onChange={(list) => setPermissions((prev) => ({ ...prev, view_compliance_departments: list }))} />
+            )}
+          </div>
+        </section>
+      )}
 
       <section className="border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
         <button type="button" onClick={() => setAdvancedOpen((v) => !v)} aria-expanded={advancedOpen} className="flex w-full items-center justify-between p-4 text-left">

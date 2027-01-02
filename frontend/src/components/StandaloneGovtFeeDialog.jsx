@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import api from '@/lib/api';
 import { toast } from 'sonner';
+import { ReceiptUploadPanel } from '@/components/ReceiptUpload';
 import {
   IndianRupee, Save as SaveIcon, Loader2, UserPlus, X, ChevronDown,
   Upload, FileText, FileSpreadsheet, CheckCircle2, ArrowLeft, Plus, Trash2,
@@ -468,6 +469,7 @@ export default function StandaloneGovtFeeDialog({
   const [saving,      setSaving]      = useState(false);
   const [clients,     setClients]     = useState(propClients);
   const [showAddCli,  setShowAddCli]  = useState(false);
+  const [tab, setTab] = useState('details'); // 'details' | 'receipt'
   const [multiMode, setMultiMode] = useState(false);
   const [multiPayments, setMultiPayments] = useState([]);
 
@@ -477,6 +479,7 @@ export default function StandaloneGovtFeeDialog({
   useEffect(() => {
     if (!open) return;
     setShowAddCli(false);
+    setTab('details');
     setMultiMode(false);
     setMultiPayments([]);
     if (editing) {
@@ -605,7 +608,7 @@ export default function StandaloneGovtFeeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden p-0">
+      <DialogContent className={`${tab === 'receipt' ? 'max-w-5xl' : 'max-w-3xl'} w-full max-h-[90vh] flex flex-col overflow-hidden p-0`}>
 
         {/* ── Header ── */}
         <DialogHeader icon={IndianRupee} eyebrow="Government fee" className="shrink-0">
@@ -617,6 +620,20 @@ export default function StandaloneGovtFeeDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {!editing && (
+          <div className="shrink-0 px-6 pt-4">
+            <div className="onx-tabs">
+              {[['details', IndianRupee, 'Enter Details'], ['receipt', Upload, 'Upload Receipt']].map(([key, Icon, text]) => (
+                <button key={key} type="button" data-on={tab === key} onClick={() => setTab(key)}><Icon className="h-3.5 w-3.5" />{text}</button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === 'receipt' && !editing ? (
+          <ReceiptUploadPanel clientId={lockClient ? clientId : null} clients={lockClient ? null : clients}
+            onSaved={onSaved} onClose={() => onOpenChange(false)} />
+        ) : (<>
         {/* ── Scrollable body ── */}
         <div className="overflow-y-auto px-6 py-4 flex-1">
           <div className="grid grid-cols-4 gap-x-4 gap-y-3">
@@ -927,6 +944,7 @@ export default function StandaloneGovtFeeDialog({
             </Button>
           </div>
         )}
+        </>)}
 
       </DialogContent>
     </Dialog>

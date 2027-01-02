@@ -940,3 +940,14 @@ main .wa-automation-hero > div.relative {
   font-weight: 800 !important;
   color: #ffffff !important;
 }
+
+/* Compliance Tracker, another department's compliance: rows can be read, opened and their comments seen, not changed
+   (the server refuses a change as well). Cells 3 and 11 are the client name and the comments. */
+.compliance-view-only > * > :not(:nth-child(3)):not(:nth-child(11)) { pointer-events: none; }
+.compliance-view-only [aria-label="Upload Receipt"],
+.compliance-view-only > * > :first-child > *,
+.compliance-view-only > * > :last-child > * { visibility: hidden; }
+
+/* four count cards: in one line, two by two on a phone */
+.compliance-counts.compliance-counts { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+@media (max-width: 767px) { .compliance-counts.compliance-counts { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } }

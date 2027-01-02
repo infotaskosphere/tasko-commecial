@@ -117,6 +117,7 @@ TASKOSPHERE_INCLUDED_PAGES = ("can_view_staff_activity", "can_view_reports", "ca
 ADMIN_SET_LISTS = (
     "view_other_tasks", "view_other_todos", "view_other_attendance", "view_other_visits", "view_other_reports",
     "view_other_activity", "assigned_clients", "view_password_departments",
+    "view_compliance_departments",
 )
 
 COMMERCIAL_LEGACY_PAGE_FLAGS = {

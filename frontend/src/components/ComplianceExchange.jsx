@@ -1,4 +1,5 @@
 /* Compliance Tracker: who referred a client and who audits it, and the full tracker as one Excel file. */
+import { createPortal } from 'react-dom';
 import React, { useRef, useState } from 'react';
 import { Download, Loader2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
@@ -101,7 +102,11 @@ export function ImportTrackerButton({ onDone, isDark }) {
   };
   return (
     <>
-      <input ref={input} type="file" accept=".xlsx" onChange={run} className="hidden" data-testid="tracker-import-file" />
+      {/* Rendered outside the page header so header styles can never show it. */}
+      {typeof document !== 'undefined' && createPortal(
+        <input ref={input} type="file" accept=".xlsx" onChange={run} hidden style={{ display: 'none' }} data-testid="tracker-import-file" />,
+        document.body,
+      )}
       <button type="button" onClick={() => input.current?.click()} disabled={busy} className={BUTTON} style={buttonStyle(isDark)}>
         {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}Import full tracker
       </button>

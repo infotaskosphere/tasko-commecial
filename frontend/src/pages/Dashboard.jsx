@@ -69,6 +69,9 @@ import { currentDepartments } from '@/lib/departments';
 import Batched from '@/components/Batched';
 import { checkSoftware, useSoftwareGate } from '@/lib/softwareGate';
 
+// A stored time without a zone is UTC; one that already says its zone (Z or +05:30) is read as it is.
+const utcTime = (value) => new Date(/(Z|[+-]\d\d:?\d\d)$/.test(String(value)) ? value : `${value}Z`);
+
 const API_BASE = api.defaults.baseURL;
 const getAuthHeader = () => {
   const token = localStorage.getItem('token') || sessionStorage.getItem('token');
@@ -1497,9 +1500,7 @@ export default function Dashboard() {
       return `${Math.floor(mins / 60)}h ${mins % 60}m`;
     }
     const punchInStr  = todayAttendance.punch_in;
-    const punchInDate = new Date(
-      punchInStr.endsWith('Z') ? punchInStr : punchInStr + 'Z'
-    );
+    const punchInDate = utcTime(punchInStr);
     const diffMs = Math.max(0, Date.now() - punchInDate.getTime());
     return `${Math.floor(diffMs / 3600000)}h ${Math.floor((diffMs % 3600000) / 60000)}m`;
   }, [todayAttendance]);
@@ -1509,9 +1510,7 @@ export default function Dashboard() {
     if (!todayAttendance?.punch_in) return 0;
     if (todayAttendance.punch_out) return todayAttendance.duration_minutes || 0;
     const punchInStr  = todayAttendance.punch_in;
-    const punchInDate = new Date(
-      punchInStr.endsWith('Z') ? punchInStr : punchInStr + 'Z'
-    );
+    const punchInDate = utcTime(punchInStr);
     return Math.max(0, Math.floor((Date.now() - punchInDate.getTime()) / 60000));
   }, [todayAttendance]);
 
@@ -1586,10 +1585,8 @@ export default function Dashboard() {
 
   const formatToLocalTime = useCallback((dateString) => {
     if (!dateString) return '--:--';
-    const d = new Date(
-      dateString.endsWith('Z') ? dateString : dateString + 'Z'
-    );
-    return format(d, 'hh:mm a');
+    const d = utcTime(dateString);
+    return Number.isNaN(d.getTime()) ? '--:--' : format(d, 'hh:mm a');
   }, []);
 
   const getGreeting = useCallback(() => {
