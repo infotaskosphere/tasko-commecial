@@ -19,7 +19,7 @@ import { Chip, Note, cx } from '@/components/databridge/ui';
 const TABS = [
   ['purchase', 'Purchase'], ['sales', 'Sales'], ['bank', 'Bank statements'], ['masters', 'Masters'], ['history', 'Export history'], ['rules', 'Mapping rules'],
 ];
-const ADD_CLIENT = '__add_client__';      // last entry of the client picker: opens the "add a client not in your list" popup
+const ADD_CLIENT = '__add_client__';      // first entry of the client picker: opens the "add a client not in your list" popup
 const store = {
   get: (k) => { try { return window.localStorage.getItem(k) || ''; } catch { return ''; } },
   set: (k, v) => { try { window.localStorage.setItem(k, v); } catch { /* storage may be blocked */ } },
@@ -112,13 +112,13 @@ export default function Databridge() {
         <select aria-label="Client" value={clientId} onChange={(e) => { if (e.target.value === ADD_CLIENT) setClientDialog('add'); else pickClient(e.target.value); }}
           className="h-9 w-[230px] max-w-full border border-white/40 bg-white px-2.5 text-sm font-semibold text-[#0D3B66] outline-none">
           <option value="">Choose a client…</option>
+          <option value={ADD_CLIENT}>+ Add a client not in the list…</option>
           {(ctx.other_clients || []).length ? (
             <>
               <optgroup label="Your clients">{ctx.clients.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}</optgroup>
               <optgroup label="Not in your client list">{ctx.other_clients.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}</optgroup>
             </>
           ) : ctx.clients.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}
-          <option value={ADD_CLIENT}>+ Add a client not in the list…</option>
         </select>
       </label>
       <label className="block">
@@ -148,7 +148,7 @@ export default function Databridge() {
       {ctx && (
         <DbProvider ctx={ctx} clientId={clientId} fy={fy}>
           {chosen && !inReview && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border border-amber-200 bg-amber-50 px-4 py-2 text-[13px] dark:border-amber-800 dark:bg-[#2a2310]" data-testid="db-adhoc-strip">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 !mb-3 border border-amber-200 bg-amber-50 px-4 py-2 text-[13px] dark:border-amber-800 dark:bg-[#2a2310]" data-testid="db-adhoc-strip">
               <span className="min-w-0 font-bold text-slate-900 dark:text-slate-100">{chosen.company_name}</span>
               <Chip tone="amber">Not in your client list</Chip>
               <span className="text-slate-500 dark:text-slate-300">{chosen.gstin ? `GSTIN ${chosen.gstin}` : 'No GSTIN added'}</span>
@@ -179,17 +179,23 @@ export default function Databridge() {
             <ExportResult result={result} onDone={() => { setResult(null); setView('tabs'); setTab('history'); changed(); }} onReopened={() => { setResult(null); setView('tabs'); changed(); }} />
           ) : (
             <>
-              <div role="group" aria-label="Databridge sections" className="onx-tabs flex flex-wrap border-b border-slate-200">
-                {TABS.map(([id, label]) => (
-                  <button data-on={tab === id}
-                    key={id} type="button" data-no-save="1" aria-pressed={tab === id} onClick={() => setTab(id)}
-                    className={cx('-mb-px flex items-center gap-2 border-b-2 px-5 py-3 text-[13px] font-bold transition-colors',
-                      tab === id ? 'border-[#1F6FB2] bg-white text-slate-900 shadow-[0_-2px_0_0_#1F6FB2_inset]' : 'border-transparent text-slate-500 hover:text-slate-800')}
-                  >
-                    {label}
-                    <span className={cx('min-w-[22px] px-1.5 py-0.5 text-center text-[11px] font-bold', tab === id ? 'bg-blue-50 text-[#0D3B66]' : 'bg-slate-100 text-slate-500')}>{counts[id] ?? '–'}</span>
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div role="group" aria-label="Databridge sections" className="onx-tabs flex flex-wrap border-b border-slate-200">
+                  {TABS.map(([id, label]) => (
+                    <button data-on={tab === id}
+                      key={id} type="button" data-no-save="1" aria-pressed={tab === id} onClick={() => setTab(id)}
+                      className={cx('-mb-px flex items-center gap-2 border-b-2 px-5 py-3 text-[13px] font-bold transition-colors',
+                        tab === id ? 'border-[#1F6FB2] bg-white text-slate-900 shadow-[0_-2px_0_0_#1F6FB2_inset]' : 'border-transparent text-slate-500 hover:text-slate-800')}
+                    >
+                      {label}
+                      <span className={cx('min-w-[22px] px-1.5 py-0.5 text-center text-[11px] font-bold', tab === id ? 'bg-blue-50 text-[#0D3B66]' : 'bg-slate-100 text-slate-500')}>{counts[id] ?? '–'}</span>
+                    </button>
+                  ))}
+                </div>
+                <button type="button" data-no-save="1" onClick={() => setClientDialog('add')} data-testid="db-add-client" title="Work for someone who is not in your client list"
+                  className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap border border-[#0D3B66] bg-white px-4 text-[13px] font-semibold text-[#0D3B66] transition-colors hover:bg-slate-50 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-200">
+                  <Plus className="h-4 w-4" aria-hidden="true" /> Add new client
+                </button>
               </div>
 
               {(tab === 'purchase' || tab === 'sales') && (
