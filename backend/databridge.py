@@ -6,7 +6,7 @@ ticks "Also use free AI for blurry files" for that upload. No paid API is called
 
 Routes (all under /api/databridge):
   context, clients (add / rename / remove a client that is not in the client list), settings, ledgers, rules
-  documents      upload, list, open, edit, confirm, delete, file preview
+  documents      upload, read again, list, open, edit, confirm, delete, file preview, Excel report with the errors marked
   excel          preview (column matching), import
   masters        template, check, create
   export         preview, run;  batches: list, download, undo, reopen
@@ -42,7 +42,8 @@ router = APIRouter(prefix="/databridge", tags=["Databridge"])
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
 READ_TIMEOUT_S = 100
-INVOICE_EXTS = {"pdf", "png", "jpg", "jpeg", "webp", "txt"}
+INVOICE_EXTS = {"pdf", "png", "jpg", "jpeg", "webp", "txt", "docx", "doc", "tif", "tiff", "bmp"}
+MAX_IN_ONE_FILE = 60                      # invoices read out of one PDF
 SHEET_EXTS = {"xlsx", "xlsm", "xls", "csv", "tsv"}
 TEST_COUNT = 3
 
@@ -80,8 +81,43 @@ def doc_from_reading(result: Dict[str, Any], kind: str, mode: str, client: Dict[
         "invoice_date": str(result.get("invoice_date") or "")[:10], "place_of_supply": str(result.get("place_of_supply") or ""),
         "taxable": dt.r2(result.get("taxable_amount")), "cgst": cg, "sgst": sg, "igst": ig, "cess": ce,
         "round_off": dt.r2(result.get("round_off")), "total": dt.r2(result.get("grand_total")),
-        "items": items, "charges": [], "tds": None, "ledgers": {}, "goods_lines": [],
+        "items": items, "charges": [{"label": str(c.get("label") or ""), "ledger": "", "amount": dt.r2(c.get("amount"))} for c in result.get("charges") or []],
+        "tds": None, "ledgers": {}, "goods_lines": [],
     }
+
+
+# reader warnings that are only true while the field is empty or wrong
+_STILL_TRUE = {
+    "missing_invoice_no": lambda d: not str(d.get("invoice_no") or "").strip(),
+    "missing_supplier": lambda d: not str(d.get("party_name") or "").strip(),
+    "missing_date": lambda d: not dt.iso_date(d.get("invoice_date")), "bad_date": lambda d: not dt.iso_date(d.get("invoice_date")),
+    "missing_total": lambda d: dt.r2(d.get("total")) <= 0,
+    "totals_mismatch": lambda d: dt.r2(d.get("total")) > 0 and (dt.r2(d.get("taxable")) <= 0 or abs(
+        dt.r2(d.get("total")) - sum(dt.r2(d.get(k)) for k in ("taxable", "cgst", "sgst", "igst", "cess"))) > 1.0),
+    "no_items_read": lambda d: d.get("wanted_mode", "item") == "item" and not d.get("items"),
+}
+_FIELD_OF_WARNING = {
+    "supplier_name": "party_name", "buyer_name": "party_name", "supplier_gstin": "party_gstin", "buyer_gstin": "party_gstin", "invoice_no": "invoice_no",
+    "invoice_date": "invoice_date", "grand_total": "total", "taxable_amount": "taxable", "cgst_amount": "cgst", "sgst_amount": "sgst",
+    "igst_amount": "igst", "total_gst": "cgst",
+}
+
+
+def refresh_warnings(doc: Dict[str, Any], changed: Any = (), checked: bool = False) -> None:
+    """Drop what the reader warned about once it is no longer so: the number has been typed in, the field was corrected, or
+    a person pressed "Save" / "Mark as checked" after looking at it. Real errors come back from finalize_doc's own checks."""
+    keep = []
+    for w in doc.get("warnings") or []:
+        code, still = w.get("code"), _STILL_TRUE.get(w.get("code"))
+        if still is not None and not still(doc):
+            continue
+        if w.get("severity") in ("error", "warn") and code != "duplicate" and still is None:
+            if checked or _FIELD_OF_WARNING.get(w.get("field") or "") in changed:
+                continue
+        if code == "no_items_read" and checked:
+            continue
+        keep.append(w)
+    doc["warnings"] = keep
 
 
 def finalize_doc(doc: Dict[str, Any], fy: str, options: Dict[str, Any]) -> Dict[str, Any]:
@@ -374,7 +410,7 @@ async def upload_document(
     if ext in SHEET_EXTS:
         raise HTTPException(415, "That is a spreadsheet. Use 'Upload an Excel file' so its columns can be matched.")
     if ext not in INVOICE_EXTS:
-        raise HTTPException(415, f"'.{ext}' files cannot be read. Upload a PDF, JPG, PNG or WEBP invoice.")
+        raise HTTPException(415, f"'.{ext}' files cannot be read. Upload a PDF, Word, JPG, PNG or WEBP invoice.")
     contents = await read_upload(file, MAX_FILE_BYTES)
     if len(contents) > MAX_FILE_BYTES:
         raise HTTPException(413, f"This file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB.")
@@ -385,55 +421,207 @@ async def upload_document(
     if same:
         return {"duplicate": True, "existing_id": same["id"], "message": f"{filename} was already uploaded ({('invoice ' + same['invoice_no']) if same.get('invoice_no') else 'no invoice number read'}, {same.get('party_name') or 'party not read'})."}
 
+    made = await _read_file(contents, filename, file.content_type or "", client, client_id, kind, fy, mode, _truthy(use_ai), digest, current_user)
+    for doc, part, mime in made:
+        await _keep(doc, part, mime, filename)
+    return {"duplicate": False, "document": _summary(made[0][0]), "documents": [_summary(d) for d, _p, _m in made], "count": len(made)}
+
+
+def _as_readable(contents: bytes, ext: str, mime: str) -> tuple:
+    """(bytes, extension, mime) that the reader and the preview both understand: Word becomes PDF, TIFF and BMP become PNG."""
+    if ext in ("docx", "doc"):
+        import os
+        import tempfile
+        from backend.docmatic.to_pdf import office_to_pdf
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, f"in.{ext}")
+            with open(path, "wb") as fh:
+                fh.write(contents)
+            with open(office_to_pdf(path, f"invoice.{ext}", folder), "rb") as fh:
+                return fh.read(), "pdf", "application/pdf"
+    if ext in ("tif", "tiff", "bmp"):
+        from PIL import Image
+        out = io.BytesIO()
+        Image.open(io.BytesIO(contents)).convert("RGB").save(out, "PNG")
+        return out.getvalue(), "png", "image/png"
+    return contents, ext, mime or {"pdf": "application/pdf", "png": "image/png", "webp": "image/webp", "txt": "text/plain"}.get(ext, "image/jpeg")
+
+
+def _split_pdf(contents: bytes) -> List[bytes]:
+    """One PDF per invoice, when a file holds several (each page with its own invoice number)."""
+    from pypdf import PdfReader, PdfWriter
+    from backend import invoice_layout as il
+    try:
+        reader = PdfReader(io.BytesIO(contents))
+        if len(reader.pages) < 2:
+            return [contents]
+        groups = il.invoice_groups(il.pages_from_pdf(contents))
+        if not 2 <= len(groups) <= MAX_IN_ONE_FILE:
+            return [contents]
+        covered = sum(len(g) for g in groups)
+        groups[-1] += list(range(covered, len(reader.pages)))
+        parts = []
+        for g in groups:
+            w = PdfWriter()
+            for i in g:
+                w.add_page(reader.pages[i])
+            out = io.BytesIO()
+            w.write(out)
+            parts.append(out.getvalue())
+        return parts
+    except Exception:                                               # noqa: BLE001  a file that cannot be split is read whole
+        return [contents]
+
+
+async def _read_file(contents: bytes, filename: str, mime: str, client: Dict[str, Any], client_id: str, kind: str, fy: str, mode: str,
+                     ai_wanted: bool, digest: str, user: Any) -> List[tuple]:
+    """[(document, its file, mime)]: what an uploaded file holds, checked and ready to be kept. Nothing is saved here."""
     from backend import purchase_reader as pr
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    unreadable = ""
+    try:
+        data, ext, mime = await asyncio.to_thread(_as_readable, contents, ext, mime)
+    except Exception as exc:                                        # noqa: BLE001
+        data, unreadable = contents, str(exc) if type(exc).__name__ == "Problem" else "This file could not be opened. Fill the fields by hand."
+    parts = await asyncio.to_thread(_split_pdf, data) if ext == "pdf" and not unreadable else [data]
     st = await get_settings(client_id)
     known = [{"name": d.get("party_name"), "gstin": d.get("party_gstin")} for d in
              await db.databridge_documents.find({"client_id": client_id}, {"_id": 0, "party_name": 1, "party_gstin": 1}).to_list(500)
              if d.get("party_name")]
-    ai_wanted = _truthy(use_ai)
-    try:
-        result = await asyncio.wait_for(pr.read_purchase_invoice(contents, filename, known, use_ai=ai_wanted), timeout=READ_TIMEOUT_S)
-    except Exception as exc:                                        # noqa: BLE001  never lose the upload over a read failure
-        result = pr._blank_result(filename)
-        result["warnings"] = [pr._w("file", "read_failed", "error",
-                                    "Reading took too long." if isinstance(exc, asyncio.TimeoutError) else "This file could not be read. Fill the fields by hand.")]
-        result["extraction_method"] = "none"
+    own_side = "supplier" if kind == "sales" else "buyer"
+    own_hint = {"name": client.get("company_name") or "", "gstin": client.get("gstin") or "", "side": own_side}
+    made: List[tuple] = []
+    for n, part in enumerate(parts):
+        label = filename if len(parts) == 1 else f"{filename} (invoice {n + 1} of {len(parts)})"
+        try:
+            if unreadable:
+                raise ValueError(unreadable)
+            result = await asyncio.wait_for(pr.read_purchase_invoice(part, f"invoice.{ext}", known, use_ai=ai_wanted, own=own_hint), timeout=READ_TIMEOUT_S)
+        except Exception as exc:                                    # noqa: BLE001  never lose the upload over a read failure
+            result = pr._blank_result(filename)
+            result["warnings"] = [pr._w("file", "read_failed", "error", unreadable or (
+                "Reading took too long." if isinstance(exc, asyncio.TimeoutError) else "This file could not be read. Fill the fields by hand."))]
+            result["extraction_method"] = "none"
 
-    doc = doc_from_reading(result, kind, mode, client)
-    warnings = [w for w in (result.get("warnings") or []) if isinstance(w, dict)]
-    own = (client.get("gstin") or "").strip().upper()
-    other_side = (result.get("buyer_gstin") if kind == "purchase" else result.get("supplier_gstin")) or ""
-    wrong_side = (result.get("supplier_gstin") if kind == "purchase" else result.get("buyer_gstin")) or ""
-    if own and wrong_side.upper() == own and other_side.upper() != own:
-        warnings.insert(0, pr._w("party_name", "wrong_kind", "warn",
-                                 f"{client.get('company_name') or 'This client'} is the {'supplier' if kind == 'purchase' else 'buyer'} on this invoice, "
-                                 f"so it looks like a {'sales' if kind == 'purchase' else 'purchase'} invoice."))
-    if mode == "item" and not doc["items"]:
-        warnings.append(pr._w("items", "no_items_read", "warn",
-                              "Item rows were not read from this file. Add them below, or tick 'Also use free AI for blurry files' next time."))
-    doc["ledgers"] = {}
-    ruled = await _apply_party_rule(client_id, doc)
-    if ruled:
-        warnings.append(pr._w("party_name", "rule_applied", "info", "Ledgers filled in from what you chose for this party before."))
-    now = now_iso()
-    did = uid()
-    doc.update({
-        "id": did, "client_id": client_id, "client_name": client.get("company_name") or "", "fy": fy, "source": "upload",
-        "file_name": filename, "file_hash": digest, "file_size": len(contents), "file_mime": file.content_type or "",
-        "pages": result.get("pages") or 0, "extraction_method": result.get("extraction_method") or "none",
-        "confidence": round(float(result.get("parse_confidence") or 0), 2), "ai_used": bool(result.get("ai_used")),
-        "warnings": warnings, "exports": [], "created_by": current_user.id, "created_at": now, "updated_at": now,
-    })
-    dup = await _duplicate_of(client_id, kind, doc)
-    if dup:
-        doc["warnings"].insert(0, pr._w("invoice_no", "duplicate", "error", "An invoice with this number from this party is already in Databridge."))
-    finalize_doc(doc, fy, st["options"])
+        doc = doc_from_reading(result, kind, mode, client)
+        # the reader words its warnings for a purchase bill; on a sales bill the seller is the client, who is known
+        warnings = [w for w in (result.get("warnings") or []) if isinstance(w, dict) and not (
+            kind == "sales" and w.get("field") in ("supplier_name", "supplier_gstin") and w.get("code") != "wrong_kind")]
+        own = (client.get("gstin") or "").strip().upper()
+        other_side = (result.get("buyer_gstin") if kind == "purchase" else result.get("supplier_gstin")) or ""
+        wrong_side = (result.get("supplier_gstin") if kind == "purchase" else result.get("buyer_gstin")) or ""
+        if own and wrong_side.upper() == own and other_side.upper() != own:
+            warnings.insert(0, pr._w("party_name", "wrong_kind", "warn",
+                                     f"{client.get('company_name') or 'This client'} is the {'supplier' if kind == 'purchase' else 'buyer'} on this invoice, "
+                                     f"so it looks like a {'sales' if kind == 'purchase' else 'purchase'} invoice."))
+        if mode == "item" and not doc["items"]:
+            warnings.append(pr._w("items", "no_items_read", "warn",
+                                  "Item rows could not be read from this file, so it was taken as an accounting invoice. Add the items below if you need them."))
+        doc["ledgers"] = {}
+        if await _apply_party_rule(client_id, doc):
+            warnings.append(pr._w("party_name", "rule_applied", "info", "Ledgers filled in from what you chose for this party before."))
+        now = now_iso()
+        doc.update({
+            "id": uid(), "client_id": client_id, "client_name": client.get("company_name") or "", "fy": fy, "source": "upload", "wanted_mode": mode,
+            "file_name": label, "file_hash": digest, "file_size": len(part), "file_mime": mime,
+            "pages": result.get("pages") or 0, "extraction_method": result.get("extraction_method") or "none",
+            "confidence": round(float(result.get("parse_confidence") or 0), 2), "ai_used": bool(result.get("ai_used")),
+            "warnings": warnings, "exports": [], "created_by": user.id, "created_at": now, "updated_at": now,
+        })
+        made.append((doc, part, mime))
+    seen: set = set()
+    for doc, _part, _mime in made:
+        await _settle(doc, st["options"], seen)
+    return made
+
+
+async def _settle(doc: Dict[str, Any], options: Dict[str, Any], seen: Optional[set] = None) -> None:
+    """Duplicate check, sums and the status of a document that has just been read."""
+    key = (norm(doc["invoice_no"]), party_key(doc["party_name"], doc["party_gstin"]))
+    doc["warnings"] = [w for w in doc["warnings"] if w.get("code") != "duplicate"]
+    if (seen is not None and doc["invoice_no"] and key in seen) or await _duplicate_of(doc["client_id"], doc["kind"], doc, exclude_id=doc["id"]):
+        doc["warnings"].insert(0, {"field": "invoice_no", "code": "duplicate", "severity": "error",
+                                   "message": "An invoice with this number from this party is already in Databridge."})
+    if seen is not None:
+        seen.add(key)
+    finalize_doc(doc, doc["fy"], options)
+    refresh_warnings(doc)
     clean = (doc["confidence"] >= 0.85 and not _has_error(doc) and not any(w.get("severity") in ("error", "warn") for w in doc["warnings"]))
     doc["status"] = "ready" if clean else "needs_review"
+
+
+async def _keep(doc: Dict[str, Any], part: bytes, mime: str, filename: str) -> None:
     await db.databridge_documents.insert_one(dict(doc))
-    await db.databridge_files.insert_one({"id": uid(), "doc_id": did, "client_id": client_id, "purpose": "invoice", "name": filename,
-                                          "mime": doc["file_mime"], "content": Binary(contents), "created_at": now})
-    return {"duplicate": False, "document": _summary(doc)}
+    await db.databridge_files.insert_one({"id": uid(), "doc_id": doc["id"], "client_id": doc["client_id"], "purpose": "invoice", "name": filename,
+                                          "mime": mime, "content": Binary(part), "created_at": doc["created_at"]})
+
+
+@router.post("/documents/{doc_id}/reread")
+async def reread_document(doc_id: str, use_ai: bool = Query(False), current_user: User = Depends(get_current_user)):
+    """Read the kept file again, for invoices uploaded before the reader learned their layout. What a person typed in stays."""
+    require_use(current_user)
+    d = await _doc_or_404(current_user, doc_id)
+    if d.get("status") == "exported":
+        raise HTTPException(409, "This invoice was already exported. Re-open its batch under Export history first.")
+    f = await db.databridge_files.find_one({"doc_id": doc_id}, {"_id": 0})
+    if not f:
+        raise HTTPException(404, "The original file of this invoice is not available, so it cannot be read again.")
+    client = await get_client(current_user, d["client_id"])
+    name = str(f.get("name") or d.get("file_name") or "invoice.pdf")
+    mime = str(f.get("mime") or "")
+    if "pdf" in mime and not name.lower().endswith(".pdf"):          # a Word file is kept as the PDF made from it
+        name += ".pdf"
+    elif mime == "image/png" and not name.lower().endswith(".png"):
+        name += ".png"
+    made = await _read_file(bytes(f["content"]), name, mime, client, d["client_id"], d["kind"], d.get("fy") or current_fy(),
+                            d.get("wanted_mode") or ("item" if d.get("mode") == "item" else "accounting"), use_ai, d.get("file_hash") or "", current_user)
+    st = await get_settings(d["client_id"])
+    new = made[0][0]
+    hand = list(d.get("hand_fields") or [])
+    if not hand:                                                     # edited before hand-typed fields were noted: a field the reader had missed
+        codes = {w.get("code") for w in d.get("warnings") or []}
+        hand = [k for k, code in (("invoice_no", "missing_invoice_no"), ("invoice_date", "missing_date"), ("party_name", "missing_supplier"))
+                if code in codes and d.get(k)]
+    for k in hand:
+        new[k] = d.get(k)
+    new.update({"id": doc_id, "created_at": d.get("created_at"), "created_by": d.get("created_by"), "hand_fields": hand, "exports": d.get("exports") or [],
+                "file_name": d.get("file_name") if len(made) == 1 else new["file_name"],
+                "ledgers": {**new["ledgers"], **{k: v for k, v in (d.get("ledgers") or {}).items() if v}}})
+    await _settle(new, st["options"])
+    await db.databridge_documents.replace_one({"id": doc_id}, dict(new))
+    if len(made) > 1:                                                # the file held several invoices: this one and the others
+        await db.databridge_files.update_one({"id": f["id"]}, {"$set": {"content": Binary(made[0][1])}})
+        for doc, part, part_mime in made[1:]:
+            await _settle(doc, st["options"])
+            await _keep(doc, part, part_mime, str(f.get("name") or ""))
+    return {"document": _summary(new), "added": len(made) - 1}
+
+
+class ReportRequest(BaseModel):
+    client_id: str
+    kind: str = "purchase"
+    fy: str = ""
+    ids: List[str] = Field(default_factory=list)                   # empty = every invoice of this kind and year
+
+
+@router.post("/documents/report")
+async def documents_report(body: ReportRequest, current_user: User = Depends(get_current_user)):
+    """An Excel report of what was read, with the errors left in and marked yellow. Nothing needs to be ready first."""
+    require_use(current_user)
+    client = await get_client(current_user, body.client_id)
+    fy = check_fy(body.fy)
+    kind = "sales" if body.kind == "sales" else "purchase"
+    q: Dict[str, Any] = {"client_id": body.client_id, "kind": kind}
+    q.update({"id": {"$in": body.ids[:5000]}} if body.ids else {"fy": fy})
+    docs = await db.databridge_documents.find(q, {"_id": 0, "preview": 0}).to_list(5000)
+    if not docs:
+        raise HTTPException(400, "There are no invoices to put in the report.")
+    docs.sort(key=lambda d: (d.get("invoice_date") or "9999", d.get("invoice_no") or ""))
+    from backend.databridge_report import build_report
+    name = client.get("company_name") or "Client"
+    data = await aside(build_report, docs, name, fy, kind)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe_name(name)} {fy} {kind} invoices report.xlsx"'})
 
 
 @router.get("/documents")
@@ -525,8 +713,12 @@ async def edit_document(doc_id: str, body: DocPatch, current_user: User = Depend
         raise HTTPException(409, "This document was already exported. Re-open its batch under Export history to edit it.")
     changes = body.model_dump(exclude_unset=True, exclude={"confirm", "remember"})
     fields = set(changes)
+    same = lambda a, b: (a or "") == (b or "") or (isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) < 0.005)     # noqa: E731
+    typed = {k for k in fields & {"party_name", "party_gstin", "invoice_no", "invoice_date", "place_of_supply", "taxable", "cgst", "sgst", "igst", "cess", "total"}
+             if not same(changes[k], d.get(k))}                    # the page sends every field each time it saves
     for k, v in changes.items():
         d[k] = v
+    d["hand_fields"] = sorted({*(d.get("hand_fields") or []), *typed})
     if "tds" in fields and not (body.tds or {}).get("amount"):
         d["tds"] = None
     st = await get_settings(d["client_id"])
@@ -536,6 +728,7 @@ async def edit_document(doc_id: str, body: DocPatch, current_user: User = Depend
         d["warnings"].insert(0, {"field": "invoice_no", "code": "duplicate", "severity": "error",
                                  "message": "An invoice with this number from this party is already in Databridge."})
     finalize_doc(d, d.get("fy") or current_fy(), st["options"])
+    refresh_warnings(d, typed, checked=body.confirm)
     blocked = _has_error(d) or any(w.get("severity") == "error" for w in d["warnings"])
     if body.confirm:
         d["status"] = "needs_review" if blocked else "ready"
@@ -563,11 +756,12 @@ async def confirm_documents(body: IdList, current_user: User = Depends(get_curre
         d = await _doc_or_404(current_user, i)
         if d.get("status") == "exported":
             continue
+        refresh_warnings(d, checked=True)
         blocked = _has_error(d) or any(w.get("severity") == "error" for w in d.get("warnings") or [])
         if blocked:
             held.append({"id": i, "party_name": d.get("party_name"), "invoice_no": d.get("invoice_no")})
             continue
-        await db.databridge_documents.update_one({"id": i}, {"$set": {"status": "ready", "updated_at": now_iso(), "reviewed_by": current_user.id}})
+        await db.databridge_documents.update_one({"id": i}, {"$set": {"status": "ready", "warnings": d["warnings"], "updated_at": now_iso(), "reviewed_by": current_user.id}})
         ok += 1
     return {"confirmed": ok, "held": held}
 

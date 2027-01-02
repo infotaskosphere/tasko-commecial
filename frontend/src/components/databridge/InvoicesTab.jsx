@@ -1,8 +1,8 @@
 // Databridge: Purchase and Sales tabs. Upload many files, see what was read, tick what to export.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Upload, FileSpreadsheet, X } from 'lucide-react';
+import { Download, FileSpreadsheet, RefreshCw, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { dbApi, errText, fmtDate, inBatches, inr, inrRs } from './api';
+import { dbApi, downloadInvoiceReport, errText, fmtDate, inBatches, inr, inrRs } from './api';
 import { useDb } from './DbContext';
 import { Btn, Card, Chip, Empty, Note, SquareSwitch, Seg, Stat, Th, Tick, cx, inputBase } from './ui';
 import useDebouncedValue from '@/hooks/useDebouncedValue';
@@ -16,6 +16,8 @@ const ISSUE = {
   missing_date: 'Date missing', bad_date: 'Date not understood', date_missing: 'Date missing', low_confidence: 'Low confidence',
   gstin_checksum: 'Check the GSTIN', bad_gstin: 'Check the GSTIN', same_gstin: 'Buyer and seller are the same',
   gst_split_mismatch: 'Check the GST split', inter_state_cgst: 'Check the GST type', intra_state_igst: 'Check the GST type',
+  taxable_worked_out: 'Check the taxable value', discount_after_tax: 'Check the discount', order_number_used: 'Order no. used',
+  unreadable: 'Could not be read', read_failed: 'Could not be read', rate_mismatch: 'Check the GST rate', lines_not_total: 'Items do not add up', proforma: 'Proforma invoice',
   item_qty: 'Item quantity missing', ledger_missing: 'Ledger missing',
 };
 
@@ -32,7 +34,7 @@ export function StatusChip({ d }) {
 }
 
 export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExcel, onChanged }) {
-  const { clientId, fy, ctx } = useDb();
+  const { clientId, fy, ctx, client } = useDb();
   const noun = kind === 'sales' ? 'sales' : 'purchase';
   const [mode, setModeRaw] = useState(() => { try { return localStorage.getItem('databridge:mode') === 'accounting' ? 'accounting' : 'item'; } catch { return 'item'; } });
   const setMode = (m) => { setModeRaw(m); try { localStorage.setItem('databridge:mode', m); } catch { /* storage is optional */ } };
@@ -95,15 +97,16 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
       onProgress: (done, total) => { setProgress({ done, total }); if (done % 8 === 0) load(); },
     });
     setProgress(null);
-    const problems = [];
+    const problems = []; const split = [];
     let added = 0; let dup = 0;
     results.forEach((r, i) => {
       if (!r.ok) { if (r.error?.message !== 'cancelled') problems.push(`${invoices[i].name}: ${errText(r.error, 'could not be uploaded')}`); return; }
       if (r.value.duplicate) { dup += 1; problems.push(r.value.message); return; }
-      added += 1;
+      added += r.value.count || 1;
+      if (r.value.count > 1) split.push(`${invoices[i].name}: ${r.value.count} invoices found in this file`);
     });
     const cancelled = results.filter((r) => !r.ok && r.error?.message === 'cancelled').length;
-    setReport({ added, dup, problems, cancelled, total: invoices.length });
+    setReport({ added, dup, problems, split, cancelled, total: invoices.length });
     if (added) toast.success(`${added} ${noun} invoice${added === 1 ? '' : 's'} read.`);
     await load();
     onChanged();
@@ -129,6 +132,30 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
     } catch (e) { toast.error(errText(e)); } finally { setBusy(''); }
   }
 
+  async function readAgain() {
+    const list = pickedDocs.filter((d) => d.status !== 'exported' && d.source === 'upload');
+    setBusy('reread');
+    try {
+      const out = await inBatches(list, (d) => dbApi.rereadDocument(d.id, useAi), { size: 2 });
+      const ok = out.filter((r) => r.ok);
+      const more = ok.reduce((s, r) => s + (r.value.added || 0), 0);
+      const clean = ok.filter((r) => !r.value.document.errors).length;
+      if (ok.length) toast.success(`${ok.length} read again, ${clean} without errors${more ? `, ${more} more invoice${more === 1 ? '' : 's'} found` : ''}.`);
+      const bad = out.find((r) => !r.ok);
+      if (bad) toast.error(errText(bad.error, 'Some files could not be read again.'));
+      await load(); onChanged();
+    } finally { setBusy(''); }
+  }
+
+  async function getReport() {
+    setBusy('report');
+    try {
+      const name = (client?.company_name || 'Client').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+      await downloadInvoiceReport({ client_id: clientId, kind, fy, ids: pickedDocs.map((d) => d.id) }, `${name} ${fy} ${kind} invoices report.xlsx`);
+      toast.success('Report downloaded. Yellow cells need a check.');
+    } catch (e) { toast.error(errText(e, 'The report could not be made.')); } finally { setBusy(''); }
+  }
+
   const toggleAll = (on) => setPicked(on ? new Set(docs.map((d) => d.id)) : new Set());
   const toggle = (id, on) => setPicked((p) => { const n = new Set(p); if (on) n.add(id); else n.delete(id); return n; });
   const reviewable = useMemo(() => docs.filter((d) => d.status !== 'exported').map((d) => d.id), [docs]);
@@ -143,7 +170,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
         <Stat value={counts.attention} label="Need attention" tone="red" />
       </div>
 
-      <Card title={`Upload ${noun} invoices`} right={<span>PDF, JPG/PNG or Excel · many files at once</span>}>
+      <Card title={`Upload ${noun} invoices`} right={<span>PDF, Word, JPG/PNG or Excel · many files at once</span>}>
         <div
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
           onDragLeave={() => setDrag(false)}
@@ -154,7 +181,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           <div className="flex h-12 w-12 shrink-0 items-center justify-center bg-[#0D3B66] text-white"><Upload className="h-5 w-5" /></div>
           <div className="min-w-[220px] flex-1">
             <p className="text-[15px] font-bold text-slate-900">Drop files here</p>
-            <p className="text-[13px] text-slate-500">or choose them from your computer. One file per invoice; a spreadsheet opens the Excel upload.</p>
+            <p className="text-[13px] text-slate-500">or choose them from your computer. A PDF with several invoices is split by itself; a spreadsheet opens the Excel upload.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Btn kind="ghost" icon={FileSpreadsheet} onClick={() => onExcel(null, kind)}>Upload Excel</Btn>
@@ -162,7 +189,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           </div>
           <input
             ref={fileRef} type="file" multiple hidden data-testid="db-file-input"
-            accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
+            accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,.xlsx,.xls,.csv"
             onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }}
           />
         </div>
@@ -183,9 +210,10 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           <Note tone={report.problems.length ? 'amber' : 'green'} className="mt-3">
             <div className="min-w-0 flex-1">
               <p>
-                {report.added} of {report.total} files read{report.dup ? ` · ${report.dup} already uploaded` : ''}{report.cancelled ? ` · ${report.cancelled} stopped` : ''}.
+                {report.added} invoice{report.added === 1 ? '' : 's'} read from {report.total} file{report.total === 1 ? '' : 's'}{report.dup ? ` · ${report.dup} already uploaded` : ''}{report.cancelled ? ` · ${report.cancelled} stopped` : ''}.
                 {report.added > 0 && ' Use "Review" below for the ones that need a look.'}
               </p>
+              {report.split?.length > 0 && <p className="mt-1 text-xs font-normal">{report.split.join(' · ')}</p>}
               {report.problems.length > 0 && (
                 <ul className="mt-1 max-h-28 list-disc overflow-auto pl-5 text-xs font-normal">
                   {report.problems.slice(0, 20).map((p, i) => <li key={i}>{p}</li>)}
@@ -209,8 +237,8 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           />
           {!ctx?.reader?.ai && <span className="text-xs text-slate-400">Free AI reader is not set up on this server.</span>}
         </div>
-        {mode === 'item' && !ctx?.reader?.ai && (
-          <p className="mt-2 text-xs text-slate-500">With items: item rows come from Excel files or are typed in on the review screen, because reading item lines from a picture needs the AI reader.</p>
+        {mode === 'item' && (
+          <p className="mt-2 text-xs text-slate-500">With items: the rows are read from the table on the invoice and kept only when they add up to the taxable value. Otherwise add them on the review screen.</p>
         )}
       </Card>
 
@@ -240,10 +268,10 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1090px] text-sm" data-testid="db-docs-table">
+            <table className="w-full min-w-[1114px] text-sm" data-testid="db-docs-table">
               <colgroup>
                 <col style={{ width: 44 }} /><col /><col style={{ width: 150 }} /><col style={{ width: 108 }} /><col style={{ width: 108 }} />
-                <col style={{ width: 92 }} /><col style={{ width: 112 }} /><col style={{ width: 230 }} /><col style={{ width: 80 }} />
+                <col style={{ width: 112 }} /><col style={{ width: 116 }} /><col style={{ width: 230 }} /><col style={{ width: 80 }} />
               </colgroup>
               <thead className="border-b border-slate-200 bg-slate-50">
                 <tr>
@@ -284,6 +312,9 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
             {pickedDocs.length ? <><b>{pickedDocs.length} selected</b> · {inrRs(pickedTotal)}</> : <>{counts.ready} ready · {inrRs(counts.ready_amount || 0)} · tick invoices to export them</>}
           </span>
           <span className="flex flex-wrap gap-2">
+            <Btn small kind="white" icon={Download} disabled={!counts.total} busy={busy === 'report'} onClick={getReport}
+              title="Excel report of what was read, errors included. Yellow cells need a check.">Download report{pickedDocs.length ? ` (${pickedDocs.length})` : ''}</Btn>
+            {pickedDocs.some((d) => d.status !== 'exported' && d.source === 'upload') && <Btn small kind="white" icon={RefreshCw} busy={busy === 'reread'} onClick={readAgain} title="Read the uploaded file again. What you typed in is kept.">Read again</Btn>}
             {pickedDocs.some((d) => d.status === 'needs_review') && <Btn small kind="white" busy={busy === 'check'} onClick={markChecked}>Mark as checked</Btn>}
             <Btn small kind="white" disabled={!pickedDocs.length} busy={busy === 'delete'} onClick={remove}>Delete</Btn>
             <Btn small kind="green" disabled={!pickedDocs.length} onClick={() => onExport({ source: 'documents', kind, ids: pickedDocs.map((d) => d.id) })}>✓ Export selected…</Btn>

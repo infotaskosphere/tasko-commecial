@@ -1,0 +1,157 @@
+"""
+databridge_report.py - the Excel report of what Databridge read, errors included.
+
+Every invoice is in it, whether or not it is ready to export. A figure or name that could not be read, or that does not
+agree, has a yellow cell, and the last column says in words what to check. No database and no web server here.
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from io import BytesIO
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from backend.databridge_tally import _f, iso_date, r2
+
+YELLOW = "FFFF00"
+
+# which column a warning belongs to, by the field the reader names or by the code of the check
+FIELD_COLUMN = {
+    "supplier_name": "party", "buyer_name": "party", "party_name": "party", "supplier_gstin": "gstin", "buyer_gstin": "gstin",
+    "invoice_no": "invoice_no", "invoice_date": "date", "grand_total": "total", "taxable_amount": "taxable", "cgst_amount": "cgst",
+    "sgst_amount": "sgst", "igst_amount": "igst", "cess_amount": "cess", "total_gst": "gst", "items": "items",
+}
+CODE_COLUMN = {
+    "date_missing": "date", "date_outside_fy": "date", "party_missing": "party", "number_missing": "invoice_no", "duplicate": "invoice_no",
+    "totals_mismatch": "total", "not_balanced": "total", "no_items": "items", "item_qty": "items", "item_name_missing": "items",
+    "low_confidence": "file", "unreadable": "file", "read_failed": "file", "wrong_kind": "party",
+}
+# the check says again what the reader already said
+SAID_BY = {"date_missing": "missing_date", "number_missing": "missing_invoice_no", "party_missing": "missing_supplier"}
+NOISE = {"ledger_missing", "zero_line", "no_entries"}          # what follows from a name or an amount that is missing
+STATUS = {"ready": "Ready", "exported": "Exported", "needs_review": "Needs a check"}
+
+
+def problems_of(doc: Dict[str, Any]) -> Tuple[Set[str], List[str]]:
+    """The columns to mark and the reasons in words."""
+    marked: Set[str] = set()
+    said: List[str] = []
+    codes = {w.get("code") for w in doc.get("warnings") or []}
+    for w in [*(doc.get("warnings") or []), *(doc.get("checks") or [])]:
+        if w.get("severity") not in ("error", "warn") or SAID_BY.get(w.get("code") or "") in codes or w.get("code") in NOISE:
+            continue
+        col = CODE_COLUMN.get(w.get("code") or "") or FIELD_COLUMN.get(w.get("field") or "") or "why"
+        marked.update(("cgst", "sgst", "igst") if col == "gst" else (col,))
+        if w.get("code") == "totals_mismatch":
+            marked.update(("taxable", "total"))
+        text = re.sub(r"^[^:]{0,160} / [^:]{0,60}: ", "", str(w.get("message") or "")).strip()
+        text = text[:1].upper() + text[1:]
+        if text and text not in said:
+            said.append(text)
+    for col, empty in (("party", not doc.get("party_name")), ("invoice_no", not doc.get("invoice_no")), ("date", not iso_date(doc.get("invoice_date"))),
+                       ("total", r2(doc.get("total")) <= 0)):
+        if empty:
+            marked.add(col)
+    if r2(doc.get("total")) <= 0 or ("file" in marked and r2(doc.get("taxable")) <= 0):
+        marked.add("taxable")
+    return marked, said
+
+
+def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    head_fill, head_font = PatternFill("solid", fgColor="0D3B66"), Font(bold=True, color="FFFFFF")
+    yellow = PatternFill("solid", fgColor=YELLOW)
+    thin = Side(style="thin", color="D0D5DD")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    money = "[>=10000000]##\\,##\\,##\\,##0.00;[>=100000]##\\,##\\,##0.00;#,##0.00"           # 21,53,423.89
+    party = "Customer" if kind == "sales" else "Supplier"
+
+    def put(ws, row: int, col: int, value: Any, fmt: str = "", mark: bool = False, wrap: bool = False) -> None:
+        cell = ws.cell(row=row, column=col)
+        cell.value = value
+        if isinstance(value, str):
+            cell.data_type = "s"                       # a name that starts with "=" stays a name
+        cell.border = box
+        cell.alignment = Alignment(vertical="top", wrap_text=wrap)
+        if fmt:
+            cell.number_format = fmt
+        if mark:
+            cell.fill = yellow
+
+    def heading(ws, row: int, cols: List[Tuple[str, str, float]]) -> None:
+        for c, (_k, title, width) in enumerate(cols, 1):
+            cell = ws.cell(row=row, column=c, value=title)
+            cell.fill, cell.font, cell.border = head_fill, head_font, box
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.column_dimensions[get_column_letter(c)].width = width
+
+    cols = [("n", "#", 5), ("status", "Status", 15), ("party", party, 34), ("gstin", "GSTIN", 18), ("invoice_no", "Invoice no.", 18),
+            ("date", "Invoice date", 13), ("pos", "Place of supply", 16), ("taxable", "Taxable value", 15), ("cgst", "CGST", 12), ("sgst", "SGST", 12),
+            ("igst", "IGST", 12), ("cess", "Cess", 10), ("round_off", "Round off", 10), ("total", "Invoice total", 15), ("items", "Items read", 9),
+            ("file", "File", 30), ("why", "What to check", 70)]
+    at = {k: i for i, (k, _t, _w) in enumerate(cols, 1)}
+    found = [(d, *problems_of(d)) for d in docs]
+    bad = sum(1 for _d, marked, _s in found if marked)
+
+    ws = wb.active
+    ws.title = "Invoices"
+    ws["A1"] = f"{client} - {'Sales' if kind == 'sales' else 'Purchase'} invoices {fy}"
+    ws["A1"].data_type, ws["A1"].font = "s", Font(bold=True, size=14)
+    ws["A2"] = f"{len(docs)} invoice{'' if len(docs) == 1 else 's'} · {bad} to check · made {datetime.now().strftime('%d-%b-%Y %H:%M')}"
+    ws["A3"] = "Yellow = not read, or does not agree. Check it with the invoice. The last column says what to look at."
+    ws["A3"].font = Font(bold=True)
+    for c in range(1, len(cols) + 1):
+        ws.cell(row=3, column=c).fill = yellow
+    first = 5
+    heading(ws, first, cols)
+    for i, (d, marked, said) in enumerate(found, 1):
+        r = first + i
+        day = iso_date(d.get("invoice_date"))
+        calc = r2(r2(d.get("total")) - sum(r2(d.get(k)) for k in ("taxable", "cgst", "sgst", "igst", "cess")))
+        row = {"n": i, "status": STATUS.get(d.get("status") or "", "Needs a check"), "party": d.get("party_name") or "", "gstin": d.get("party_gstin") or "",
+               "invoice_no": d.get("invoice_no") or "", "date": day or "", "pos": d.get("place_of_supply") or "", "taxable": r2(d.get("taxable")),
+               **{k: r2(d.get(k)) for k in ("cgst", "sgst", "igst", "cess")}, "round_off": calc if abs(calc) <= 1 else 0.0, "total": r2(d.get("total")),
+               "items": len(d.get("items") or []), "file": d.get("file_name") or "", "why": " ".join(said)}
+        for k, c in at.items():
+            put(ws, r, c, row[k], "DD-MMM-YYYY" if k == "date" and day else money if k in ("taxable", "cgst", "sgst", "igst", "cess", "round_off", "total") else "",
+                k in marked or (k in ("status", "why") and bool(marked)), wrap=k in ("party", "file", "why"))
+    last = first + len(docs)
+    if docs:
+        ws.cell(row=last + 1, column=at["party"], value="TOTAL").font = Font(bold=True)
+        for k in ("taxable", "cgst", "sgst", "igst", "cess", "round_off", "total"):
+            col = get_column_letter(at[k])
+            cell = ws.cell(row=last + 1, column=at[k], value=f"=SUBTOTAL(109,{col}{first + 1}:{col}{last})")
+            cell.font, cell.number_format = Font(bold=True), money
+        ws.auto_filter.ref = f"A{first}:{get_column_letter(len(cols))}{last}"
+    ws.freeze_panes = ws.cell(row=first + 1, column=at["gstin"])
+    ws.page_setup.orientation, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+    wi = wb.create_sheet("Items")
+    icols = [("party", party, 34), ("invoice_no", "Invoice no.", 18), ("date", "Invoice date", 13), ("name", "Item", 44), ("hsn", "HSN / SAC", 12),
+             ("qty", "Qty", 10), ("unit", "Unit", 8), ("rate", "Rate", 13), ("amount", "Amount", 14), ("gst_rate", "GST %", 8)]
+    heading(wi, 1, icols)
+    r = 2
+    for d, marked, _said in found:
+        day = iso_date(d.get("invoice_date"))
+        base = {"party": d.get("party_name") or "", "invoice_no": d.get("invoice_no") or "", "date": day or ""}
+        lines = [{"name": it.get("name") or "", "hsn": str(it.get("hsn") or ""), "qty": _f(it.get("qty")), "unit": it.get("unit") or "", "rate": _f(it.get("rate")),
+                  "amount": r2(it.get("amount")), "gst_rate": _f(it.get("gst_rate"))} for it in d.get("items") or []]
+        none = not lines
+        for line in lines or [{"name": "Items were not read from this invoice" if d.get("source") != "excel" else "No items", "hsn": "", "qty": None, "unit": "",
+                               "rate": None, "amount": None, "gst_rate": None}]:
+            full = {**base, **line}
+            for c, (k, _t, _w) in enumerate(icols, 1):
+                put(wi, r, c, full[k], "DD-MMM-YYYY" if k == "date" and day else money if k in ("rate", "amount") else "",
+                    (k in marked and k in ("party", "invoice_no", "date")) or (k == "name" and (none or "items" in marked)), wrap=k in ("party", "name"))
+            r += 1
+    wi.freeze_panes = "A2"
+    if r > 2:
+        wi.auto_filter.ref = f"A1:{get_column_letter(len(icols))}{r - 1}"
+    out = BytesIO()
+    wb.save(out)
+    return out.getvalue()

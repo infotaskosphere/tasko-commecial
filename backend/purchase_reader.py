@@ -307,6 +307,8 @@ def money_tokens(line: str, allow_int: bool = False) -> List[Tuple[float, int, i
         is_dec = "." in raw or "," in raw
         if not is_dec and not allow_int:
             continue
+        if "," not in raw and len(raw.split(".")[0]) > 8:          # an account, phone or IRN number, or two columns read as one
+            continue
         v = to_num(raw)
         if m.group("sign"):
             v = -v
@@ -394,6 +396,7 @@ _G_LABELS = [
     ("total_rs", r"total\s*(?:rs\.?|inr|₹|rupees)(?![a-z])", 8),
     ("total_amount", r"total\s+(?:amount|amt)", 7),
     ("bill_amount", r"(?:bill|invoice)\s+amount", 7),
+    ("pay_amount", r"pay\s+(?:amount|amt)", 7),
     ("amount_paid", r"amount\s+paid", 5),
     ("net_amt_col", r"net\s*amt", 4),
     ("total", r"(?<![a-z])total(?![a-z])", 3),
@@ -403,16 +406,19 @@ _T_LABELS = [
     ("assessable", r"assessable\s+value", 9),
     ("before_tax", r"(?:total\s+)?(?:amount|value)\s+before\s+tax|total\s+before\s+tax", 9),
     ("goods", r"(?:goods|basic)\s+(?:value|amount)", 6),
+    ("untaxed", r"untaxed\s+(?:amount|amt|value)", 9),
+    ("gross", r"gross\s+(?:amount|amt)", 4),
     ("subtotal", r"sub\s*-?\s*total", 5),
 ]
 _C_LABELS = [
-    ("cgst", r"c\s*[-.]?\s*gst", 10),
-    ("sgst", r"s\s*[-.]?\s*gst|utgst", 10),
-    ("igst", r"i\s*[-.]?\s*gst", 10),
+    ("cgst", r"c\s*[-.]?\s*gst|(?<![a-z])central(?:\s*tax)?(?=\s*[@(:]?\s*\d)", 10),
+    ("sgst", r"s\s*[-.]?\s*gst(?:\s*/\s*utgst)?|utgst|(?<![a-z])state\s*/\s*ut(?:\s*tax)?|(?<![a-z])state\s*tax(?=\s*[@(:]?\s*\d)", 10),
+    ("igst", r"i\s*[-.]?\s*gst|(?<![a-z])integrated\s*tax(?=\s*[@(:]?\s*\d)", 10),
     ("cess", r"cess", 6),
 ]
 _X_LABELS = [
     ("total_gst", r"total\s*(?:gst|tax(?:es)?)(?:\s*amount)?|tax\s*amount|gst\s*amount|total\s+taxes?|taxes", 8),
+    ("total_gst", r"(?<![a-z])(?:tax|gst)(?=\s*(?:\(\s*\d+(?:\.\d+)?\s*%\s*\)|@\s*\d+(?:\.\d+)?\s*%)?\s*[:=]?\s*(?:rs\.?|₹|inr)?\s*\d)", 5),
 ]
 _R_LABELS = [
     ("round", r"round(?:ed)?\s*[-.]?\s*off|r\s*\.\s*off|rounding(?:\s+off)?|round(?=\s*[:\-]?\s*[-+]?\d)", 8),
@@ -420,10 +426,13 @@ _R_LABELS = [
 _D_LABELS = [
     ("discount", r"discount|less\s*:", 5),
 ]
+_S_LABELS = [
+    ("shipping", r"(?:shipping|freight|courier|delivery|packing|transport(?:ation)?)(?:\s*(?:and|&)\s*\w+)?(?:\s+(?:charges?|cost|fee))?", 5),
+]
 _A_LABELS = [
     ("advance", r"advance(?:\s+(?:payment|paid|received))?", 8),
 ]
-_ALL_LABELS = _G_LABELS + _T_LABELS + _C_LABELS + _X_LABELS + _R_LABELS + _D_LABELS + _A_LABELS
+_ALL_LABELS = _G_LABELS + _T_LABELS + _C_LABELS + _X_LABELS + _R_LABELS + _D_LABELS + _S_LABELS + _A_LABELS
 _LABEL_COMPILED = [(k, re.compile(rx, re.I), p) for k, rx, p in _ALL_LABELS]
 _G_KEYS = {k for k, _, _ in _G_LABELS}
 _G_EXCLUDE = re.compile(
@@ -464,6 +473,8 @@ def scan_labelled_amounts(lines: List[str]) -> Dict[str, List[Tuple[float, int, 
                     continue
                 if key in ("grand", "net_amount", "inv_total", "total_rs") and re.search(r"(?i)due\s+after|late|advance", line):
                     continue
+                if re.search(r"(?i)\bdue\s+(?:in|within)\b|\bdays\b|items?\s*/\s*qty", seg):          # "Total payment due in 30 days"
+                    continue
             if not toks:
                 continue
             # table rows put the figure last ("Total : 11.00 3449.00 4069.82"); single labels use first
@@ -498,6 +509,21 @@ def _near(vals: List[float], target: float, tol: float) -> bool:
     return any(abs(v - target) <= tol for v in vals)
 
 
+def _with_charge(lab: Dict[str, List[Tuple[float, int, int]]], t_label: Dict[float, int], taxes: set, g_cands: Dict[float, int]) -> Optional[Dict[str, Any]]:
+    """Bills where freight is added, or a discount taken off, after the tax line:  523.81 + tax 26.19 + shipping 99 = 649."""
+    for name, key, sign in (("Shipping", "shipping", 1), ("Discount", "discount", -1)):
+        for c in sorted({round(v, 2) for v, _, _ in lab.get(key, []) if v > 0}, reverse=True):
+            for g in sorted(g_cands, key=lambda v: (-g_cands[v], -v)):
+                if g_cands[g] < 3:
+                    continue
+                for t in sorted(t_label, key=lambda v: (-t_label[v], -v)):
+                    for x in taxes:
+                        if t > 0 and abs(t + x + sign * c - g) <= 0.05 and x / t <= 0.45:
+                            return {"taxable": round(t + sign * c, 2), "gst": x, "round_off": 0.0, "grand_total": g, "score": 9.0, "reconciled": True,
+                                    "charges": [{"label": name, "amount": round(sign * c, 2)}]}
+    return None
+
+
 def reconcile_amounts(lab: Dict[str, List[Tuple[float, int, int]]], pool: List[float],
                       words_val: Optional[float]) -> Dict[str, Any]:
     """
@@ -522,7 +548,7 @@ def reconcile_amounts(lab: Dict[str, List[Tuple[float, int, int]]], pool: List[f
         for v in sorted(pos_pool, reverse=True)[:6]:
             g_cands[v] = 1
 
-    t_label = {round(v, 2): p for k in ("taxable", "assessable", "before_tax", "goods", "subtotal")
+    t_label = {round(v, 2): p for k in ("taxable", "assessable", "before_tax", "untaxed", "goods", "subtotal", "gross")
                for v, p, _ in lab.get(k, []) if v > 0}
     x_label = {round(v, 2) for k in ("total_gst",) for v, _, _ in lab.get(k, []) if v > 0}
     comp_vals = {k: [round(v, 2) for v, _, _ in lab.get(k, []) if v > 0] for k in ("cgst", "sgst", "igst", "cess")}
@@ -586,9 +612,24 @@ def reconcile_amounts(lab: Dict[str, List[Tuple[float, int, int]]], pool: List[f
                 if best is None or s > best["score"]:
                     best = {"taxable": t, "gst": round(x, 2), "round_off": r, "grand_total": g, "score": round(s, 2)}
 
-    if best and best["score"] >= 5.0:
+    # the tax is printed but the best sum leaves it out: freight or a discount stands between them and the total
+    if tax_evidence and (best is None or best["gst"] == 0.0 or best["score"] < 5.0):
+        other = _with_charge(lab, t_label, x_label | comp_sum_labels, g_cands)
+        if other:
+            return other
+
+    if best and best["score"] >= 5.0 and not (best["gst"] == 0.0 and tax_evidence and best["taxable"] not in t_label):
         best["reconciled"] = True
         return best
+
+    # taxable value unreadable, but the total and both halves of the tax are there and give a real GST rate
+    for named in (True, False):                        # first the figures called a total, then any figure on the bill
+        for x in sorted(comp_sum_labels, reverse=True):
+            fit = [g for g in (sorted(v for v, p in g_cands.items() if p >= 3) if named else pos_pool)
+                   if g > x and any(s and abs(x / (g - x) * 100 - s) <= 0.02 for s in _gst_rates())]
+            if fit and max(fit) - min(fit) <= 1.0:
+                g = next((v for v in reversed(fit) if v == int(v)), fit[-1])          # 24,435.33 and 24,436.00: the rounded one is the total
+                return {"taxable": round(g - x, 2), "gst": x, "round_off": 0.0, "grand_total": g, "score": 5.0, "reconciled": True, "worked_out": True}
 
     # Could not prove anything — fall back to labels, flagged as unreconciled.
     g = max(g_cands.items(), key=lambda kv: (kv[1], kv[0]))[0] if g_cands else 0.0
@@ -1050,8 +1091,10 @@ def detect_document_type(text: str) -> str:
     return "tax_invoice"
 
 
-def parse_invoice_text(text: str, known_parties: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Deterministic reader for a document whose text we already have (PDF text layer or OCR)."""
+def parse_invoice_text(text: str, known_parties: Optional[List[Dict[str, Any]]] = None,
+                       extra: Optional[Dict[str, List[float]]] = None) -> Dict[str, Any]:
+    """Deterministic reader for a document whose text we already have (PDF text layer or OCR).
+    extra: labelled amounts the page layout gave, {"cgst": [..], "total": [..]}."""
     text = clean_text(text)
     lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines()]
     lines = [ln for ln in lines if ln]
@@ -1075,6 +1118,10 @@ def parse_invoice_text(text: str, known_parties: Optional[List[Dict[str, Any]]] 
     dt = find_invoice_date(lines)
 
     lab = scan_labelled_amounts(lines)
+    for key, values in (extra or {}).items():
+        for v in list(dict.fromkeys(values))[-3:]:
+            if not any(abs(v - old) <= 0.005 for old, _, _ in lab.get(key, [])):
+                lab.setdefault(key, []).append((v, 6, len(lines)))
     # strip HSN/SAC numbers before building the amount pool
     pool_lines = [re.sub(r"(?i)\b(?:hsn|sac)(?:\s*/\s*(?:sac|hsn))?(?:\s*code)?\s*[:.\-]*\s*\d{3,8}", " ", ln) for ln in lines]
     pool = amount_pool(pool_lines)
@@ -1115,6 +1162,9 @@ def parse_invoice_text(text: str, known_parties: Optional[List[Dict[str, Any]]] 
         "round_off": rec["round_off"] if abs(rec["round_off"]) <= 1.0 else 0.0,
         "grand_total": rec["grand_total"],
         "amount_in_words_value": words_val,
+        "charges": rec.get("charges") or [],
+        "discount_printed": max([v for v, _, _ in lab.get("discount", []) if v > 0] or [0.0]),
+        "taxable_worked_out": bool(rec.get("worked_out")),
         "reconciled": bool(rec["reconciled"]),
         "document_type": detect_document_type(text),
         "advance_info": advance_info,
@@ -1174,8 +1224,15 @@ def validate_extraction(r: Dict[str, Any], today: Optional[date] = None) -> List
                           "One of these amounts was misread — compare with the document."))
         wv = r.get("amount_in_words_value")
         if wv and abs(g - float(wv)) > 0.51:
-            out.append(_w("grand_total", "words_mismatch", "error",
+            # when taxable + GST prove the total, the words are the seller's slip ("Eight eight thousand"): say so, do not block
+            out.append(_w("grand_total", "words_mismatch", "warn" if ok and r.get("reconciled") else "error",
                           f"Grand total ₹{g:,.2f} does not match the amount in words (₹{float(wv):,.2f})."))
+    if r.get("taxable_worked_out"):
+        out.append(_w("taxable_amount", "taxable_worked_out", "warn", "The taxable value could not be read, so it was worked out from the total and the GST. Please check it."))
+    for c in r.get("charges") or []:
+        if to_num(c.get("amount")) < 0:
+            out.append(_w("taxable_amount", "discount_after_tax", "warn", f"A discount of ₹{abs(to_num(c['amount'])):,.2f} is printed next to the tax. "
+                          "The taxable value shown is after this discount: check it with the bill."))
     gst = to_num(r.get("total_gst"))
     comp = sum(to_num(r.get(k)) for k in ("cgst_amount", "sgst_amount", "igst_amount", "cess_amount"))
     if gst > 0 and abs(comp - gst) > 0.05:
@@ -1251,7 +1308,8 @@ def extract_pdf_text(contents: bytes, max_pages: int = 12) -> Tuple[str, int]:
             if n > 4:
                 idx = [0, 1, 2, n - 1]
             picked = idx[:max_pages]
-            texts = [pdf.pages[i].extract_text() or "" for i in picked]
+            # dedupe: some programs make bold by printing each letter twice ("TToottaall")
+            texts = [pdf.pages[i].dedupe_chars(tolerance=1).extract_text() or "" for i in picked]
             for t in pdf_text.repaired(contents, texts, numbers=[i + 1 for i in picked]):
                 if t.strip():
                     pages.append(t.strip())
@@ -1586,8 +1644,39 @@ def _blank_result(filename: str) -> Dict[str, Any]:
     }
 
 
+IMAGE_EXTS = ("png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp")
+
+
+def _read_text(text: str, pages: List[Any], known: Optional[List[Dict[str, Any]]], own: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    """The text and the places of the words, read together."""
+    from backend import invoice_layout as il
+    if not pages:
+        return parse_invoice_text(text, known)
+    try:
+        extra = il.figures_under_headings(pages)
+        for kind, values in il.figures_beside_labels(pages).items():
+            extra[kind] = [*extra.get(kind, []), *values]
+        big = il.biggest_figure(pages)
+        if big:
+            extra["total"] = [*extra.get("total", []), big]
+        text = il.repair_text(text, pages)
+        return il.improve(parse_invoice_text(text, known, extra), pages, own)
+    except Exception:                                               # the plain reading still stands
+        logger.exception("invoice layout reading failed")
+        return parse_invoice_text(text, known)
+
+
+def _worth(r: Optional[Dict[str, Any]]) -> float:
+    """How much of a reading can be used: to choose between two readings of the same photo."""
+    if not r:
+        return -1.0
+    return ((4.0 if r.get("reconciled") and not r.get("taxable_worked_out") else 2.5 if r.get("reconciled") else 0.0)
+            + sum(1.0 for k in ("invoice_no", "invoice_date", "supplier_name", "buyer_name", "supplier_gstin", "buyer_gstin") if r.get(k))
+            + (0.5 if to_num(r.get("grand_total")) > 0 else 0.0) + (1.0 if r.get("line_items") else 0.0))
+
+
 async def read_purchase_invoice(contents: bytes, filename: str, known_parties: Optional[List[Dict[str, Any]]] = None,
-                                use_ai: bool = True) -> Dict[str, Any]:
+                                use_ai: bool = True, own: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """
     Read one uploaded invoice and return the normalised fields, the way they
     were obtained (`extraction_method`), a confidence, and validation warnings.
@@ -1605,24 +1694,37 @@ async def read_purchase_invoice(contents: bytes, filename: str, known_parties: O
 
     parsed: Optional[Dict[str, Any]] = None
     if text.strip():
-        parsed = parse_invoice_text(text, known_parties)
+        from backend import invoice_layout as il
+        layout = (await aside(il.pages_from_pdf, contents)) if ext == "pdf" else []
+        parsed = await aside(_read_text, text, layout, known_parties, own)
         method = "text"
 
     images: List[Tuple[bytes, str]] = []
-    if (not text.strip() or not _complete(parsed)) and ext in ("pdf", "png", "jpg", "jpeg", "webp"):
+    if (not text.strip() or not _complete(parsed)) and ext in ("pdf", *IMAGE_EXTS):
         if not text.strip():
             images = render_pages(contents, ext, resolution=OCR_DPI)
             pages_n = pages_n or len(images)
             ocr_text = await ocr_pages(images)
+            from backend import invoice_layout as il
             if ocr_text.strip() and ocr_quality(ocr_text) >= 4:
-                parsed = parse_invoice_text(ocr_text, known_parties)
+                layout = await asyncio.to_thread(il.pages_from_tesseract, [jpg for jpg, _ in images])
+                parsed = await asyncio.to_thread(_read_text, ocr_text, layout, known_parties, own)
                 method = "ocr"
                 full_text = ocr_text
             elif ocr_text.strip():
                 logger.info("OCR text for %s is too noisy (quality=%s) - not trusting it", filename, ocr_quality(ocr_text))
+            if not _complete(parsed) or parsed.get("taxable_worked_out") or not parsed.get("buyer_name"):
+                # a photo the first reader could not make out: the second one is slower and better with photos
+                found = await asyncio.to_thread(ocr_backup.read, [jpg for jpg, _ in images[:3]])
+                if any(found):
+                    pages2 = il.pages_from_lines(found)
+                    text2 = il.text_of(pages2)
+                    second = await asyncio.to_thread(_read_text, text2, pages2, known_parties, own)
+                    if ocr_quality(text2) >= 3 and _worth(second) > _worth(parsed):
+                        parsed, method, full_text = second, "ocr", text2
 
     ai: Dict[str, Any] = {}
-    if use_ai and not _complete(parsed) and ext in ("pdf", "png", "jpg", "jpeg", "webp") and ai_configured():
+    if use_ai and not _complete(parsed) and ext in ("pdf", *IMAGE_EXTS) and ai_configured():
         if not images:
             images = render_pages(contents, ext)
         ai = await ai_extract(images, known_parties)
@@ -1651,10 +1753,11 @@ async def read_purchase_invoice(contents: bytes, filename: str, known_parties: O
     warnings = validate_extraction(result)
     warnings.extend((result.get("tax_intel") or {}).get("warnings") or [])
     warnings.extend(result.pop("merge_notes", []) or [])
+    warnings.extend(result.pop("layout_notes", []) or [])
     if method == "none":
         why = ("the scan is too faint / not in English and the AI reader could not read it either"
                if result.get("ai_available") else
-               "it is a scan or photo and no AI reader is configured (set GEMINI_API_KEY or GROQ_API_KEY)")
+               "it is handwritten, or a scan or photo that is not clear enough")
         warnings.insert(0, _w("file", "unreadable", "error",
                               f"This file could not be read automatically: {why}. "
                               "Fill the fields by hand while looking at the document shown next to the form."))

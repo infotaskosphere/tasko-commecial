@@ -41,6 +41,7 @@ export const dbApi = {
     post('/databridge/documents/upload', formOf({ file, client_id, kind, fy, mode, use_ai: use_ai ? 'true' : 'false' }), MULTIPART),
   patchDocument: (id, body) => api.patch(`/databridge/documents/${id}`, body).then((r) => r.data),
   confirmDocuments: (ids) => post('/databridge/documents/confirm', { ids }),
+  rereadDocument: (id, use_ai) => api.post(`/databridge/documents/${id}/reread`, {}, { params: { use_ai: !!use_ai }, timeout: 180000 }).then((r) => r.data),
   deleteDocuments: (ids) => post('/databridge/documents/delete', { ids }),
   documentBlob: (id) => api.get(`/databridge/documents/${id}/file`, { responseType: 'blob' }).then((r) => r.data),
 
@@ -71,6 +72,19 @@ export const dbApi = {
   bankAssign: (body) => post('/databridge/bank/assign', body),
   patchLine: (id, body) => api.patch(`/databridge/bank/lines/${id}`, body).then((r) => r.data),
 };
+
+// The Excel report of everything read, errors marked yellow. No ids = every invoice of this kind and year.
+export async function downloadInvoiceReport(body, name) {
+  try {
+    const r = await api.post('/databridge/documents/report', body, { responseType: 'blob', timeout: 120000 });
+    saveAs(r.data, name);
+  } catch (e) {
+    const text = await e?.response?.data?.text?.().catch(() => '');
+    let detail = '';
+    try { detail = JSON.parse(text || '{}').detail || ''; } catch { /* not JSON */ }
+    throw detail ? { response: { data: { detail } } } : e;
+  }
+}
 
 export async function downloadFile(url, name, params) {
   const r = await api.get(url, { responseType: 'blob', params });

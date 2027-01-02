@@ -132,7 +132,7 @@ def invoice_voucher(doc: Dict[str, Any], options: Optional[Dict[str, Any]] = Non
             continue
         label = _s(c.get("label")).lower()
         default = (o["discount_purchase"] if purchase else o["discount_sales"]) if "disc" in label else \
-                  (o["freight_purchase"] if purchase else o["freight_sales"]) if re.search(r"freight|carriage|transport|cartage", label) \
+                  (o["freight_purchase"] if purchase else o["freight_sales"]) if re.search(r"freight|carriage|transport|cartage|shipping|courier", label) \
                   else o["other_charge_ledger"]
         charges.append({"ledger": xml_text(c.get("ledger")) or default, "amount": amt, "label": _s(c.get("label"))})
     charge_sum = round(sum(c["amount"] for c in charges), 2)

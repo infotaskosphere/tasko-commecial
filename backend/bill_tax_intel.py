@@ -188,7 +188,8 @@ def analyse(result: Dict[str, Any], text: str) -> Dict[str, Any]:
     for r, amt in sorted(by_rate.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
         breakup.append({"gst_rate": r, "taxable_amount": round(amt, 2), "gst_amount": round(amt * r / 100, 2) if r is not None else None})
     if items and taxable > 0:
-        line_sum = round(sum(i["taxable_amount"] for i in items), 2)
+        # freight or a discount printed apart from the items is part of the taxable value, not of the items
+        line_sum = round(sum(i["taxable_amount"] for i in items) + sum(float(c.get("amount") or 0) for c in result.get("charges") or []), 2)
         if line_sum > 0 and abs(line_sum - taxable) > max(1.0, taxable * 0.005):
             warnings.append(_w("taxable_amount", "lines_not_total", "warn",
                                f"The item lines add up to ₹{line_sum:,.2f} but the taxable value is ₹{taxable:,.2f}. Check for a missed or doubled line."))

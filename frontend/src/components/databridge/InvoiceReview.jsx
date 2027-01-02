@@ -14,7 +14,7 @@ const str = (n) => (n === null || n === undefined || n === 0 || n === '0' ? '' :
 
 const FIELD_OF = {
   supplier_name: 'party', buyer_name: 'party', party_name: 'party', supplier_gstin: 'gstin', buyer_gstin: 'gstin', invoice_no: 'invoice',
-  invoice_date: 'invoice', grand_total: 'total', taxable_amount: 'taxable', cgst_amount: 'tax', sgst_amount: 'tax', igst_amount: 'tax', total_gst: 'tax', items: 'items',
+  invoice_date: 'invoice', grand_total: 'total', taxable_amount: 'taxable', cgst_amount: 'tax', sgst_amount: 'tax', igst_amount: 'tax', total_gst: 'tax', cess_amount: 'tax', items: 'items',
 };
 const CODE_FIELD = {
   totals_mismatch: 'total', not_balanced: 'total', date_outside_fy: 'invoice', date_missing: 'invoice', party_missing: 'party', number_missing: 'invoice',
@@ -58,7 +58,7 @@ function DocPreview({ doc }) {
     dbApi.documentBlob(doc.id).then((b) => { if (!alive) return; made = URL.createObjectURL(b); setKind((b.type || '').includes('pdf') ? 'pdf' : 'image'); setUrl(made); }).catch(() => alive && setFailed(true));
     return () => { alive = false; if (made) URL.revokeObjectURL(made); };
   }, [doc?.id, doc?.has_file]);
-  const how = { text_layer: 'read from the PDF text', ocr: 'read by the local reader (OCR)', ai: 'read by the free AI reader', excel: 'from your Excel file', none: 'could not be read' }[doc?.extraction_method] || 'read locally';
+  const how = { text: 'read from the file itself', text_layer: 'read from the PDF text', ocr: 'read by the local reader (OCR)', ai: 'read by the free AI reader', excel: 'from your Excel file', none: 'could not be read' }[doc?.extraction_method] || 'read locally';
   return (
     <Card padded={false} className="flex min-h-[520px] flex-col">
       <div className="min-h-[460px] flex-1 bg-slate-100">
@@ -221,7 +221,7 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
     try {
       await flush();
       const res = await persist(true);
-      if (!res?.saved_ok) { toast.error('Some fields still need a look. They are marked on this page.'); return; }
+      if (!res?.saved_ok) { toast.error(`Still to fix: ${[...(res?.warnings || []), ...(res?.checks || [])].filter((w) => w.severity === 'error').slice(0, 2).map((w) => w.message.replace(/^[^:]*: /, '')).join(' ') || 'some fields are marked on this page.'}`); return; }
       toast.success('Saved. This invoice is ready to export.');
       onNext(true);
     } catch (e) { toast.error(errText(e, 'Could not save this invoice.')); } finally { setBusy(''); }
@@ -250,7 +250,7 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
   const defaultFor = (l) => {
     if (l.kind === 'tds') return o.tds_ledger || '';
     if (l.kind === 'discount') return (purchase ? o.discount_purchase : o.discount_sales) || '';
-    return /freight|carriage|transport|cartage/i.test(l.label) ? ((purchase ? o.freight_purchase : o.freight_sales) || '') : (o.other_charge_ledger || '');
+    return /freight|carriage|transport|cartage|shipping|courier/i.test(l.label) ? ((purchase ? o.freight_purchase : o.freight_sales) || '') : (o.other_charge_ledger || '');
   };
   const setLine = (i, patch) => set({ lines: f.lines.map((l, k) => (k === i ? { ...l, ...patch } : l)) });
   const setItem = (i, patch) => set({ items: f.items.map((it, k) => {
