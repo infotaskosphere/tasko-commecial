@@ -5,10 +5,16 @@ import { toast } from 'sonner';
 import { dbApi, downloadInvoiceReport, errText, fmtDate, inBatches, inr, inrRs } from './api';
 import { useDb } from './DbContext';
 import { Btn, Card, Chip, Empty, Note, SquareSwitch, Seg, Stat, Th, Tick, cx, inputBase } from './ui';
+import { unzip } from '@/lib/unzip';
 import useDebouncedValue from '@/hooks/useDebouncedValue';
 
 const SHEET = /\.(xlsx|xls|xlsm|csv)$/i;
+const ZIP = /\.zip$/i;
+const INVOICE = /\.(pdf|docx?|jpe?g|png|webp|tiff?|bmp)$/i;
+const MAX_ZIP_FILES = 1000; const MAX_FILE = 15 * 1024 * 1024;
+const holes = (g) => g.missing.map((m) => (m.count === 1 ? m.from : `${m.from} to ${m.to} (${m.count})`));
 const ISSUE = {
+  pos_gst_mismatch: 'Place of supply and GST',
   duplicate: 'Duplicate invoice', wrong_kind: 'Looks like the other side', no_items_read: 'Add the items', no_items: 'Add the items',
   totals_mismatch: 'Totals do not add up', words_mismatch: 'Total in words differs', not_balanced: 'Does not balance',
   date_outside_fy: 'Date outside the year', party_missing: 'Party missing', missing_supplier: 'Party missing',
@@ -73,6 +79,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
   const pickedDocs = docs.filter((d) => picked.has(d.id));
   const pickedTotal = pickedDocs.reduce((s, d) => s + (Number(d.total) || 0), 0);
   const allOnPage = docs.length > 0 && docs.every((d) => picked.has(d.id));
+  const missing = (data.gaps || []).reduce((s, g) => s + g.count, 0);
   const pages = Math.max(1, Math.ceil((data.total || 0) / PAGE));
 
   async function handleFiles(list) {
@@ -80,24 +87,43 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
     if (!files.length) return;
     if (!clientId) { toast.error('Choose a client first.'); return; }
     const sheets = files.filter((f) => SHEET.test(f.name));
-    const invoices = files.filter((f) => !SHEET.test(f.name));
+    const invoices = files.filter((f) => !SHEET.test(f.name) && !ZIP.test(f.name)).map((f) => ({ name: f.name, get: async () => f }));
+    const skipped = [];
+    for (const z of files.filter((f) => ZIP.test(f.name))) {
+      try {
+        const inside = await unzip(z);
+        inside.forEach((e) => {
+          if (SHEET.test(e.name)) skipped.push(`${e.path}: a spreadsheet, use Upload Excel for it`);
+          else if (!INVOICE.test(e.name)) skipped.push(`${e.path}: not an invoice file`);
+          else if (e.size > MAX_FILE) skipped.push(`${e.path}: larger than 15 MB`);
+          else invoices.push({ name: e.path, get: e.read });
+        });
+        if (!inside.length) skipped.push(`${z.name}: nothing inside`);
+      } catch (e) { skipped.push(`${z.name}: ${e.message || 'could not be opened'}`); }
+    }
+    if (invoices.length > MAX_ZIP_FILES) { toast.error(`${invoices.length} files at once is too many. Upload up to ${MAX_ZIP_FILES} at a time.`); return; }
     if (sheets.length) {
       toast.info('Spreadsheets are matched column by column. Opening the Excel upload.');
       onExcel(sheets[0], kind);
     }
-    if (!invoices.length) return;
+    if (!invoices.length) {
+      if (skipped.length) setReport({ added: 0, dup: 0, problems: skipped, split: [], cancelled: 0, total: skipped.length });
+      return;
+    }
     cancelRef.current = false;
     setReport(null);
     setProgress({ done: 0, total: invoices.length });
-    const results = await inBatches(invoices, (f) => {
+    const results = await inBatches(invoices, async (f) => {
       if (cancelRef.current) throw new Error('cancelled');
-      return dbApi.uploadDocument(f, { client_id: clientId, kind, fy, mode, use_ai: useAi });
+      let file;
+      try { file = await f.get(); } catch (e) { throw Object.assign(new Error('zip'), { response: { data: { detail: e.message || 'could not be opened' } } }); }
+      return dbApi.uploadDocument(file, { client_id: clientId, kind, fy, mode, use_ai: useAi });
     }, {
       size: 3,
       onProgress: (done, total) => { setProgress({ done, total }); if (done % 8 === 0) load(); },
     });
     setProgress(null);
-    const problems = []; const split = [];
+    const problems = [...skipped]; const split = [];
     let added = 0; let dup = 0;
     results.forEach((r, i) => {
       if (!r.ok) { if (r.error?.message !== 'cancelled') problems.push(`${invoices[i].name}: ${errText(r.error, 'could not be uploaded')}`); return; }
@@ -170,7 +196,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
         <Stat value={counts.attention} label="Need attention" tone="red" />
       </div>
 
-      <Card title={`Upload ${noun} invoices`} right={<span>PDF, Word, JPG/PNG or Excel · many files at once</span>}>
+      <Card title={`Upload ${noun} invoices`} right={<span>PDF, Word, JPG/PNG, Excel or ZIP · many files at once</span>}>
         <div
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
           onDragLeave={() => setDrag(false)}
@@ -181,7 +207,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           <div className="flex h-12 w-12 shrink-0 items-center justify-center bg-[#0D3B66] text-white"><Upload className="h-5 w-5" /></div>
           <div className="min-w-[220px] flex-1">
             <p className="text-[15px] font-bold text-slate-900">Drop files here</p>
-            <p className="text-[13px] text-slate-500">or choose them from your computer. A PDF with several invoices is split by itself; a spreadsheet opens the Excel upload.</p>
+            <p className="text-[13px] text-slate-500">or choose them from your computer. A ZIP of invoices is opened by itself, and a PDF with several invoices is split. A spreadsheet opens the Excel upload.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Btn kind="ghost" icon={FileSpreadsheet} onClick={() => onExcel(null, kind)}>Upload Excel</Btn>
@@ -189,7 +215,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           </div>
           <input
             ref={fileRef} type="file" multiple hidden data-testid="db-file-input"
-            accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,.xlsx,.xls,.csv"
+            accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,.zip,.xlsx,.xls,.csv"
             onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }}
           />
         </div>
@@ -261,6 +287,16 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           </>
         )}
       >
+        {data.gaps?.length > 0 && (
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-[13px] text-slate-800 dark:border-amber-800 dark:bg-[#2a2310] dark:text-slate-100" data-testid="db-gaps">
+            <p className="font-bold">{missing === 1 ? '1 invoice number is missing' : `${missing} invoice numbers are missing`} in {fy}. Upload {missing === 1 ? 'it' : 'them'}, or check if cancelled.</p>
+            <ul className="mt-1 max-h-24 space-y-0.5 overflow-auto">
+              {data.gaps.map((g) => (
+                <li key={g.series}><span className="text-slate-500 dark:text-slate-300">{g.first} to {g.last}:</span> <span className="break-words font-mono text-[12.5px] font-bold text-red-700 dark:text-red-300">{holes(g).join(', ')}</span></li>
+              ))}
+            </ul>
+          </div>
+        )}
         {docs.length === 0 ? (
           <Empty
             title={loading ? 'Loading…' : filter || q ? 'Nothing matches this filter.' : `No ${noun} invoices yet`}

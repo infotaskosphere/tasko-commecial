@@ -260,3 +260,57 @@ def test_a_total_without_a_taxable_value_stays_an_error(api, env):
     url = f"/api/databridge/documents/{d['id']}"
     assert api.patch(url, json={"confirm": True}, headers=H(env)).json()["saved_ok"] is False
     assert api.patch(url, json={"taxable": 4820.0, "confirm": True}, headers=H(env)).json()["saved_ok"] is True
+
+
+# ------------------------------------------------------------------ place of supply, and missing numbers
+
+
+def test_state_is_told_from_any_way_of_writing_it():
+    from backend.databridge_checks import state_code
+    assert [state_code(t) for t in ("Gujarat", "24-Gujarat", "Gujarat (24)", "24", "3 - Punjab", "SERILINGAMPALLY-(TELANGANA)", "Jammu and Kashmir", SELLER, "", "Dubai")] == [
+        "24", "24", "24", "24", "03", "36", "01", "24", "", ""]
+
+
+def test_gst_type_is_judged_by_the_place_of_supply():
+    from backend.databridge_checks import gst_type_problem
+    sale = {"kind": "sales", "own_state": "24", "place_of_supply": "Gujarat"}
+    assert "CGST + SGST is expected" in gst_type_problem({**sale, "igst": 90})["message"]
+    assert gst_type_problem({**sale, "cgst": 45, "sgst": 45}) is None
+    far = {**sale, "place_of_supply": "Karnataka"}
+    assert "IGST is expected" in gst_type_problem({**far, "cgst": 45, "sgst": 45})["message"] and gst_type_problem({**far, "igst": 90}) is None
+    assert gst_type_problem(far) is None and gst_type_problem({**sale, "place_of_supply": "", "igst": 90}) is None
+    buy = {"kind": "purchase", "party_gstin": FAR, "own_state": "24", "place_of_supply": "Gujarat"}        # from Maharashtra to Gujarat
+    assert gst_type_problem({**buy, "igst": 90}) is None and gst_type_problem({**buy, "cgst": 45, "sgst": 45})
+
+
+def test_missing_numbers_in_a_series():
+    from backend.databridge_checks import missing_numbers
+    found = missing_numbers(["INV-2627-031", "INV-2627-033", "inv-2627-036", "INV-2627-036", "12/26-27", "14/26-27", "7", "", None, "CN-1", "CN-900"], "2026-27")
+    assert [(g["series"], [(m["from"], m["to"], m["count"]) for m in g["missing"]]) for g in found] == [
+        ("…/26-27", [("13/26-27", "13/26-27", 1)]), ("INV-2627-…", [("INV-2627-032", "INV-2627-032", 1), ("INV-2627-034", "INV-2627-035", 2)])]
+    assert missing_numbers(["HH/INV/26-27/009", "HH/INV/26-27/010", "HH/INV/26-27/011"], "2026-27") == []
+
+
+def test_mismatch_waits_for_a_look_and_goes_when_corrected(api, env):
+    page = [(x, y, t.replace("Gujarat (24)", "Karnataka (29)"), *r) for x, y, t, *r in zoho(no="POS-031", buyer="PLACE SAMPLE LLP")]
+    d = up(api, env, pdf(page), name="pos.pdf")["document"]
+    url = f"/api/databridge/documents/{d['id']}"
+    codes = lambda j: [w["code"] for w in j["warnings"] if w["severity"] == "warn"]                                   # noqa: E731
+    assert d["status"] == "needs_review" and codes(api.get(url, headers=H(env)).json()) == ["pos_gst_mismatch"]
+    ws = load_workbook(io.BytesIO(api.post("/api/databridge/documents/report", json={"client_id": "s1", "kind": "sales", "fy": FY, "ids": [d["id"]]}, headers=H(env)).content))["Invoices"]
+    row = {h.value: c for h, c in zip(ws[5], ws[6])}
+    marked = [h for h, c in row.items() if c.fill.fill_type == "solid"]
+    assert marked == ["Status", "Place of supply", "CGST", "SGST", "What to check"]
+    assert codes(api.patch(url, json={"place_of_supply": "Kerala"}, headers=H(env)).json()) == ["pos_gst_mismatch"]
+    assert codes(api.patch(url, json={"place_of_supply": "Gujarat"}, headers=H(env)).json()) == []
+
+
+def test_gaps_are_shown_for_sales_and_written_in_the_report(api, env):
+    up(api, env, pdf(zoho(no="POS-033", buyer="SERIES SAMPLE LLP")), name="series.pdf")
+    listed = api.get(f"/api/databridge/documents?client_id=s1&kind=sales&fy={FY}&q=zzz", headers=H(env)).json()               # whatever is searched for
+    gap = next(g for g in listed["gaps"] if g["series"] == "POS-…")
+    assert gap["missing"] == [{"from": "POS-032", "to": "POS-032", "count": 1}]
+    assert api.get(f"/api/databridge/documents?client_id=s1&kind=purchase&fy={FY}", headers=H(env)).json()["gaps"] == []
+    wb = load_workbook(io.BytesIO(api.post("/api/databridge/documents/report", json={"client_id": "s1", "kind": "sales", "fy": FY}, headers=H(env)).content))
+    rows = [[c.value for c in r] for r in wb["Missing numbers"].iter_rows(min_row=2)]
+    assert ["POS-…", "POS-032", "POS-032", 1] in [r[:4] for r in rows] and "missing" in wb["Invoices"]["A2"].value

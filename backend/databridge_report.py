@@ -19,7 +19,7 @@ YELLOW = "FFFF00"
 FIELD_COLUMN = {
     "supplier_name": "party", "buyer_name": "party", "party_name": "party", "supplier_gstin": "gstin", "buyer_gstin": "gstin",
     "invoice_no": "invoice_no", "invoice_date": "date", "grand_total": "total", "taxable_amount": "taxable", "cgst_amount": "cgst",
-    "sgst_amount": "sgst", "igst_amount": "igst", "cess_amount": "cess", "total_gst": "gst", "items": "items",
+    "place_of_supply": "pos", "sgst_amount": "sgst", "igst_amount": "igst", "cess_amount": "cess", "total_gst": "gst", "items": "items",
 }
 CODE_COLUMN = {
     "date_missing": "date", "date_outside_fy": "date", "party_missing": "party", "number_missing": "invoice_no", "duplicate": "invoice_no",
@@ -42,6 +42,8 @@ def problems_of(doc: Dict[str, Any]) -> Tuple[Set[str], List[str]]:
             continue
         col = CODE_COLUMN.get(w.get("code") or "") or FIELD_COLUMN.get(w.get("field") or "") or "why"
         marked.update(("cgst", "sgst", "igst") if col == "gst" else (col,))
+        if w.get("code") == "pos_gst_mismatch":                       # the place and the tax charged: one of them is wrong
+            marked.update(k for k in ("cgst", "sgst", "igst") if r2(doc.get(k)) > 0)
         if w.get("code") == "totals_mismatch":
             marked.update(("taxable", "total"))
         text = re.sub(r"^[^:]{0,160} / [^:]{0,60}: ", "", str(w.get("message") or "")).strip()
@@ -57,7 +59,7 @@ def problems_of(doc: Dict[str, Any]) -> Tuple[Set[str], List[str]]:
     return marked, said
 
 
-def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str) -> bytes:
+def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str, gaps: Optional[List[Dict[str, Any]]] = None) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -102,6 +104,9 @@ def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str) ->
     ws["A1"] = f"{client} - {'Sales' if kind == 'sales' else 'Purchase'} invoices {fy}"
     ws["A1"].data_type, ws["A1"].font = "s", Font(bold=True, size=14)
     ws["A2"] = f"{len(docs)} invoice{'' if len(docs) == 1 else 's'} · {bad} to check · made {datetime.now().strftime('%d-%b-%Y %H:%M')}"
+    lost = sum(g["count"] for g in gaps or [])
+    if lost:
+        ws["A2"] = f"{ws['A2'].value} · {lost} invoice number{'' if lost == 1 else 's'} missing (see the sheet Missing numbers)"
     ws["A3"] = "Yellow = not read, or does not agree. Check it with the invoice. The last column says what to look at."
     ws["A3"].font = Font(bold=True)
     for c in range(1, len(cols) + 1):
@@ -152,6 +157,20 @@ def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str) ->
     wi.freeze_panes = "A2"
     if r > 2:
         wi.auto_filter.ref = f"A1:{get_column_letter(len(icols))}{r - 1}"
+    if gaps is not None:
+        wg = wb.create_sheet("Missing numbers")
+        heading(wg, 1, [("series", "Series", 24), ("from", "Missing from", 20), ("to", "Missing to", 20), ("count", "How many", 10),
+                        ("range", "Series runs from - to", 40), ("note", "What to do", 60)])
+        r = 2
+        for g in gaps:
+            for hole in g["missing"]:
+                for c, v in enumerate((g["series"], hole["from"], hole["to"], hole["count"], f"{g['first']} - {g['last']} ({g['found']} found)",
+                                       "Upload this invoice, or note that it was cancelled."), 1):
+                    put(wg, r, c, v, mark=c in (2, 3, 4))
+                r += 1
+        if r == 2:
+            put(wg, 2, 1, "No number is missing between the first and the last invoice of each series.")
+        wg.freeze_panes = "A2"
     out = BytesIO()
     wb.save(out)
     return out.getvalue()

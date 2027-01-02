@@ -14,12 +14,15 @@ const str = (n) => (n === null || n === undefined || n === 0 || n === '0' ? '' :
 
 const FIELD_OF = {
   supplier_name: 'party', buyer_name: 'party', party_name: 'party', supplier_gstin: 'gstin', buyer_gstin: 'gstin', invoice_no: 'invoice',
-  invoice_date: 'invoice', grand_total: 'total', taxable_amount: 'taxable', cgst_amount: 'tax', sgst_amount: 'tax', igst_amount: 'tax', total_gst: 'tax', cess_amount: 'tax', items: 'items',
+  invoice_date: 'invoice', grand_total: 'total', taxable_amount: 'taxable', cgst_amount: 'tax', sgst_amount: 'tax', igst_amount: 'tax', total_gst: 'tax', cess_amount: 'tax', place_of_supply: 'pos', items: 'items',
 };
 const CODE_FIELD = {
   totals_mismatch: 'total', not_balanced: 'total', date_outside_fy: 'invoice', date_missing: 'invoice', party_missing: 'party', number_missing: 'invoice',
   no_items: 'items', item_qty: 'items', item_name_missing: 'items', duplicate: 'invoice', missing_invoice_no: 'invoice', missing_total: 'total',
 };
+const STATES = ['Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat',
+  'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland',
+  'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal'];
 const TAX_HEADS = [['cgst', 'CGST'], ['sgst', 'SGST'], ['igst', 'IGST'], ['cess', 'Cess']];
 
 function formFromDoc(d) {
@@ -295,6 +298,10 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
               <Row label="Invoice no. / date" issues={forField('invoice')} wide="grid-cols-2">
                 <input className={cx(inputCls, monoCls)} aria-label="Invoice number" value={f.invoice_no} onChange={(e) => set({ invoice_no: e.target.value })} />
                 <input type="date" className={inputCls} aria-label="Invoice date" value={f.invoice_date} onChange={(e) => set({ invoice_date: e.target.value })} />
+              </Row>
+              <Row label="Place of supply" issues={forField('pos')}>
+                <input className={inputCls} aria-label="Place of supply" list="db-states" placeholder="State printed on the invoice" value={f.place_of_supply} onChange={(e) => set({ place_of_supply: e.target.value })} />
+                <datalist id="db-states">{STATES.map((s) => <option key={s} value={s} />)}</datalist>
               </Row>
               <Row label="Taxable value" issues={forField('taxable')}>
                 <input className={cx(inputCls, 'text-right tabular-nums')} aria-label="Taxable value" inputMode="decimal"

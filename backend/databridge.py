@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from backend import databridge_excel as dx
 from backend import databridge_tally as dt
+from backend.databridge_checks import gst_type_problem, missing_numbers
 from backend.databridge_common import (
     ADHOC_PREFIX, adhoc_as_client, adhoc_query, can_post_finix, can_see_finix, check_fy, current_fy, db, fy_choices, get_client, get_settings, now_iso, norm,
     party_key, require_use, rule_for, save_rule, uid,
@@ -99,7 +100,7 @@ _STILL_TRUE = {
 _FIELD_OF_WARNING = {
     "supplier_name": "party_name", "buyer_name": "party_name", "supplier_gstin": "party_gstin", "buyer_gstin": "party_gstin", "invoice_no": "invoice_no",
     "invoice_date": "invoice_date", "grand_total": "total", "taxable_amount": "taxable", "cgst_amount": "cgst", "sgst_amount": "sgst",
-    "igst_amount": "igst", "total_gst": "cgst",
+    "igst_amount": "igst", "total_gst": "cgst", "place_of_supply": "place_of_supply",
 }
 
 
@@ -118,6 +119,23 @@ def refresh_warnings(doc: Dict[str, Any], changed: Any = (), checked: bool = Fal
             continue
         keep.append(w)
     doc["warnings"] = keep
+
+
+STATE_CODES = ("inter_state_cgst", "intra_state_igst")           # the reader's guess from the two GSTINs
+
+
+def check_gst_type(doc: Dict[str, Any], own_gstin: str = "") -> None:
+    """Does the GST charged fit the place of supply? Where that is printed it decides (goods billed to one state and supplied in
+    another), so the reader's guess from the two GSTINs is dropped."""
+    from backend.databridge_checks import state_code
+    if own_gstin and not doc.get("own_state"):
+        doc["own_state"] = own_gstin[:2]
+    seller = doc.get("own_state") if doc.get("kind") == "sales" else doc.get("party_gstin")
+    decided = bool(state_code(doc.get("place_of_supply")) and state_code(seller))
+    doc["warnings"] = [w for w in doc.get("warnings") or [] if w.get("code") != "pos_gst_mismatch" and not (decided and w.get("code") in STATE_CODES)]
+    problem = gst_type_problem(doc, own_gstin)
+    if problem:
+        doc["warnings"].append(problem)
 
 
 def finalize_doc(doc: Dict[str, Any], fy: str, options: Dict[str, Any]) -> Dict[str, Any]:
@@ -517,6 +535,9 @@ async def _read_file(contents: bytes, filename: str, mime: str, client: Dict[str
         if mode == "item" and not doc["items"]:
             warnings.append(pr._w("items", "no_items_read", "warn",
                                   "Item rows could not be read from this file, so it was taken as an accounting invoice. Add the items below if you need them."))
+        doc["warnings"] = warnings
+        check_gst_type(doc, own or str(result.get("supplier_gstin" if kind == "sales" else "buyer_gstin") or "").upper())
+        warnings = doc["warnings"]
         doc["ledgers"] = {}
         if await _apply_party_rule(client_id, doc):
             warnings.append(pr._w("party_name", "rule_applied", "info", "Ledgers filled in from what you chose for this party before."))
@@ -617,9 +638,14 @@ async def documents_report(body: ReportRequest, current_user: User = Depends(get
     if not docs:
         raise HTTPException(400, "There are no invoices to put in the report.")
     docs.sort(key=lambda d: (d.get("invoice_date") or "9999", d.get("invoice_no") or ""))
+    own = str(client.get("gstin") or "").upper()
+    for d in docs:                                                # uploaded before this check existed, and not yet looked at by a person
+        if "own_state" not in d and d.get("source") != "excel" and not d.get("reviewed_by") and d.get("status") != "exported":
+            check_gst_type(d, own)
+    gaps = missing_numbers([d.get("invoice_no") for d in docs], fy) if kind == "sales" and not body.ids else None
     from backend.databridge_report import build_report
     name = client.get("company_name") or "Client"
-    data = await aside(build_report, docs, name, fy, kind)
+    data = await aside(build_report, docs, name, fy, kind, gaps)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{safe_name(name)} {fy} {kind} invoices report.xlsx"'})
 
@@ -644,14 +670,18 @@ async def list_documents(
     total = await db.databridge_documents.count_documents(query)
     rows = await db.databridge_documents.find(query, {"_id": 0}).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     counts = {"total": 0, "needs_review": 0, "ready": 0, "exported": 0, "ready_amount": 0.0, "attention": 0}
-    for d in await db.databridge_documents.find(base, {"_id": 0, "status": 1, "total": 1, "checks": 1, "warnings": 1}).to_list(50000):
+    numbers: List[str] = []
+    for d in await db.databridge_documents.find(base, {"_id": 0, "status": 1, "total": 1, "checks": 1, "warnings": 1, "invoice_no": 1}).to_list(50000):
+        numbers.append(d.get("invoice_no") or "")
         counts["total"] += 1
         if d.get("status") != "exported" and any(x.get("severity") == "error" for x in [*(d.get("checks") or []), *(d.get("warnings") or [])]):
             counts["attention"] += 1
         counts[d.get("status") or "needs_review"] = counts.get(d.get("status") or "needs_review", 0) + 1
         if d.get("status") == "ready":
             counts["ready_amount"] = round(counts["ready_amount"] + dt.r2(d.get("total")), 2)
-    return {"documents": [_summary(d) for d in rows], "total": total, "page": page, "page_size": page_size, "counts": counts}
+    return {"documents": [_summary(d) for d in rows], "total": total, "page": page, "page_size": page_size, "counts": counts,
+            # only the client's own sales bills run in one series; a year must be chosen, as most start again each April
+            "gaps": missing_numbers(numbers, base["fy"]) if base["kind"] == "sales" and base.get("fy") else []}
 
 
 async def _doc_or_404(user: User, doc_id: str) -> Dict[str, Any]:
@@ -729,6 +759,8 @@ async def edit_document(doc_id: str, body: DocPatch, current_user: User = Depend
                                  "message": "An invoice with this number from this party is already in Databridge."})
     finalize_doc(d, d.get("fy") or current_fy(), st["options"])
     refresh_warnings(d, typed, checked=body.confirm)
+    if not body.confirm and typed & {"place_of_supply", "party_gstin", "cgst", "sgst", "igst"}:
+        check_gst_type(d, str((await get_client(current_user, d["client_id"])).get("gstin") or "").upper())
     blocked = _has_error(d) or any(w.get("severity") == "error" for w in d["warnings"])
     if body.confirm:
         d["status"] = "needs_review" if blocked else "ready"
@@ -853,13 +885,16 @@ async def excel_import(body: ExcelImport, current_user: User = Depends(get_curre
             continue
         seen.add(key)
         finalize_doc(doc, fy, st["options"])
-        doc["status"] = "needs_review" if _has_error(doc) else "ready"
+        if kind == "sales":                     # a purchase sheet's "State" is the supplier's own, not the place of supply
+            check_gst_type(doc, str(client.get("gstin") or "").upper())
+        doc["status"] = "needs_review" if _has_error(doc) or doc["warnings"] else "ready"
         docs.append(doc)
     summary = {"invoices": len(docs), "ready": sum(1 for d in docs if d["status"] == "ready"),
                "needs_review": sum(1 for d in docs if d["status"] == "needs_review"),
                "total": round(sum(d["total"] for d in docs), 2), "rows_read": out["rows_read"], "skipped": len(out["invoices"]) - len(docs),
                "rates": out.get("rates", [])}
-    sample = [{**_summary(d), "problems": [c["message"] for c in d["checks"] if c["severity"] == "error"][:2]} for d in docs[:100]]
+    sample = [{**_summary(d), "problems": [c["message"] for c in [*d["checks"], *d["warnings"]] if c["severity"] == "error" or c["code"] == "pos_gst_mismatch"][:2]}
+              for d in docs[:100]]
     if body.dry_run:
         return {"dry_run": True, "summary": summary, "sample": sample, "problems": problems[:200], "problem_count": len(problems)}
     if docs:
