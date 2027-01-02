@@ -6,7 +6,7 @@ import { dbApi, errText, fmtWhen } from './api';
 import { useDb } from './DbContext';
 import { Btn, Card, Chip, Empty, Seg, Th, inputCls } from './ui';
 
-const KIND = { party_ledger: 'Invoice party', bank_ledger: 'Bank line', excel_mapping: 'Excel columns' };
+const KIND = { party_ledger: 'Invoice party', party_ledger_return: 'Returns party', bank_ledger: 'Bank line', excel_mapping: 'Excel columns' };
 
 function summary(r) {
   const v = r.value || {};

@@ -1037,7 +1037,8 @@ def _find(names: List[str], *keys: str, last: bool = False, within: Optional[str
 
 
 def parse_gstr2b_excel(sheets: List[Tuple[str, List[List[Any]]]], filename: str, make_rec: Callable[..., dict],
-                       parse_date: Callable[[Any], str]) -> Dict[str, Any]:
+                       parse_date: Callable[[Any], str], with_value: bool = False) -> Dict[str, Any]:
+    """with_value: also give each record the invoice value printed in the sheet (used by Databridge)."""
     period, gstin, fy_start = "", "", None
     for _s, rows in sheets[:2]:
         for row in rows[:20]:
@@ -1086,6 +1087,7 @@ def parse_gstr2b_excel(sheets: List[Tuple[str, List[List[Any]]]], filename: str,
         c_pos = _find(names, "place of supply", last=True)
         c_rcm = _find(names, "reverse charge", last=True)
         c_tx = _find(names, "taxable value", last=True)
+        c_val = _find(names, "invoice value", "note value", last=True) if with_value else None
         grp = "tax amount" if any("tax amount" in n for n in names) else "amount of tax" if any("amount of tax" in n for n in names) else \
             "input tax distribution" if any("input tax distribution" in n for n in names) else None
         c_i = _find(names, "integrated tax", within=grp, last=bool(amended and grp is None))
@@ -1118,7 +1120,8 @@ def parse_gstr2b_excel(sheets: List[Tuple[str, List[List[Any]]]], filename: str,
                 rcm=str(cell(row, c_rcm) or "No").strip().lower() in ("yes", "y"),
                 itc_avl=not (itc.startswith("no") or itc == "n"),
                 txval=0 if cat == "ISD" else amount(cell(row, c_tx)) or 0, iamt=amount(cell(row, c_i)) or 0,
-                camt=amount(cell(row, c_c)) or 0, samt=amount(cell(row, c_s)) or 0, csamt=amount(cell(row, c_cs)) or 0))
+                camt=amount(cell(row, c_c)) or 0, samt=amount(cell(row, c_s)) or 0, csamt=amount(cell(row, c_cs)) or 0,
+                **({"val": amount(cell(row, c_val)) or 0} if with_value else {})))
             n += 1
         per_sheet[title] = n
     warnings = []

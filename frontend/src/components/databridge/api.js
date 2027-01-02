@@ -37,15 +37,15 @@ export const dbApi = {
 
   documents: (params) => get('/databridge/documents', params),
   document: (id) => get(`/databridge/documents/${id}`),
-  uploadDocument: (file, { client_id, kind, fy, mode, use_ai }) =>
-    post('/databridge/documents/upload', formOf({ file, client_id, kind, fy, mode, use_ai: use_ai ? 'true' : 'false' }), MULTIPART),
+  uploadDocument: (file, { client_id, kind, fy, mode, use_ai, is_return }) =>
+    post('/databridge/documents/upload', formOf({ file, client_id, kind, fy, mode, use_ai: use_ai ? 'true' : 'false', is_return: is_return ? 'true' : 'false' }), MULTIPART),
   patchDocument: (id, body) => api.patch(`/databridge/documents/${id}`, body).then((r) => r.data),
   confirmDocuments: (ids) => post('/databridge/documents/confirm', { ids }),
   rereadDocument: (id, use_ai) => api.post(`/databridge/documents/${id}/reread`, {}, { params: { use_ai: !!use_ai }, timeout: 180000 }).then((r) => r.data),
   deleteDocuments: (ids) => post('/databridge/documents/delete', { ids }),
   documentBlob: (id) => api.get(`/databridge/documents/${id}/file`, { responseType: 'blob' }).then((r) => r.data),
 
-  excelPreview: (file, client_id, kind) => post('/databridge/excel/preview', formOf({ file, client_id, kind }), MULTIPART),
+  excelPreview: (file, client_id, kind, returns) => post('/databridge/excel/preview', formOf({ file, client_id, kind, is_return: returns ? 'true' : 'false' }), MULTIPART),
   excelImport: (body) => post('/databridge/excel/import', body),
 
   mastersCheck: (file, client_id, finix_company_id) =>
@@ -55,6 +55,19 @@ export const dbApi = {
   mastersTallyFile: (client_id, tally_company) =>
     api.post('/databridge/masters/tally-file', { client_id, tally_company: tally_company || '', only_new: true }, { responseType: 'blob' })
       .then((r) => ({ blob: r.data, count: Number(r.headers?.['x-masters-count'] || 0) })),
+
+  mastersCount: (client_id) => get('/databridge/masters', { client_id, count_only: true }),
+  tallyNames: (file, client_id, company = '') => post('/databridge/tally-names', formOf({ file, client_id, company }), MULTIPART),
+  forgetTallyNames: (client_id) => api.delete('/databridge/tally-names', { params: { client_id } }).then((r) => r.data),
+
+  read2b: (file, client_id) => post('/databridge/gstr2b/read', formOf({ file, client_id }), MULTIPART),
+  create2b: (body) => post('/databridge/gstr2b/create', body, { timeout: 180000 }),
+
+  sendPieces: (id) => get(`/databridge/tally-send/${id}`),
+  sendAnswers: (id, body) => post(`/databridge/tally-send/${id}/answers`, body),
+  sendAgain: (id, ids) => post(`/databridge/tally-send/${id}/again`, { ids }),
+  sendFound: (id, ids) => post(`/databridge/tally-send/${id}/found`, { ids }),
+  sendGiveBack: (id) => post(`/databridge/tally-send/${id}/give-back`, {}),
 
   exportPreview: (body) => post('/databridge/export/preview', body),
   exportRun: (body) => post('/databridge/export/run', body),
@@ -70,6 +83,10 @@ export const dbApi = {
   bankLines: (params) => get('/databridge/bank/lines', params),
   bankParties: (params) => get('/databridge/bank/parties', params),
   bankAssign: (body) => post('/databridge/bank/assign', body),
+  lineBills: (id) => get(`/databridge/bank/lines/${id}/bills`),
+  setLineBills: (id, bills) => api.put(`/databridge/bank/lines/${id}/bills`, { bills }).then((r) => r.data),
+  setLineSplits: (id, splits) => api.put(`/databridge/bank/lines/${id}/splits`, { splits }).then((r) => r.data),
+  matchBills: (statement_id) => post('/databridge/bank/match', { statement_id }),
   patchLine: (id, body) => api.patch(`/databridge/bank/lines/${id}`, body).then((r) => r.data),
 };
 

@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { dbApi, errText, inrRs } from './api';
 import { useDb } from './DbContext';
 import Modal from './Modal';
+import TallyStatus, { useTally } from './TallyStatus';
 import { Btn, Chip, Note, SquareSwitch, Tick, cx, inputCls } from './ui';
 
 function Choice({ on, onPick, title, children, tag, disabled, testId }) {
@@ -27,7 +28,7 @@ function Choice({ on, onPick, title, children, tag, disabled, testId }) {
 export default function ExportDialog({ spec, onClose, onDone }) {
   const { clientId, fy, client, ctx, settings } = useDb();
   const open = !!spec;
-  const [target, setTarget] = useState('tally');
+  const [target, setTarget] = useState('tally');         // tally (files) | direct (straight into Tally) | finix
   const [fmt, setFmt] = useState('xml');
   const [version, setVersion] = useState('');
   const [company, setCompany] = useState('');
@@ -41,6 +42,8 @@ export default function ExportDialog({ spec, onClose, onDone }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const tallyPc = useTally(open && target === 'direct');
+  const direct = target === 'direct';
   const canFinix = !!ctx?.finix?.visible && !!ctx?.finix?.can_post && (ctx?.companies || []).length > 0;
   const versions = ctx?.tally_versions || [];
 
@@ -56,13 +59,13 @@ export default function ExportDialog({ spec, onClose, onDone }) {
 
   const body = useMemo(() => ({
     client_id: clientId, fy, source: spec?.source || 'documents', kind: spec?.kind || 'purchase', ids: spec?.ids || [], statement_id: spec?.statement_id || '',
-    target, fmt: target === 'tally' ? fmt : 'xml', tally_company: company, tally_version: version, create_masters: masters,
+    target: direct ? 'tally' : target, direct, fmt: target === 'tally' ? fmt : 'xml', tally_company: direct ? tallyPc.company : company, tally_version: version, create_masters: masters,
     with_register: withRegister, finix_company_id: target === 'finix' ? finixCo : '', create_missing: createMissing, test_first: target === 'tally' && testFirst,
-  }), [clientId, fy, spec, target, fmt, company, version, masters, withRegister, finixCo, createMissing, testFirst]);
+  }), [direct, tallyPc.company, clientId, fy, spec, target, fmt, company, version, masters, withRegister, finixCo, createMissing, testFirst]);
 
   useEffect(() => {
     if (!open) return undefined;
-    if (target === 'finix' && !finixCo) { setPreview(null); setErr(''); return undefined; }
+    if ((target === 'finix' && !finixCo) || (direct && !tallyPc.company)) { setPreview(null); setErr(''); return undefined; }
     let alive = true;
     setChecking(true);
     const t = setTimeout(async () => {
@@ -71,17 +74,17 @@ export default function ExportDialog({ spec, onClose, onDone }) {
       finally { if (alive) setChecking(false); }
     }, 350);
     return () => { alive = false; clearTimeout(t); };
-  }, [open, body, target, finixCo]);
+  }, [open, body, target, finixCo, direct, tallyPc.company]);
 
   const finixProblems = preview?.finix?.problems || [];
   const count = preview?.count || 0;
-  const canRun = !!preview && count > 0 && !checking && !busy && !(target === 'finix' && (!finixCo || (finixProblems.length > 0)));
+  const canRun = !!preview && count > 0 && !checking && !busy && !(direct && (tallyPc.state !== 'open' || !tallyPc.company)) && !(target === 'finix' && (!finixCo || (finixProblems.length > 0)));
 
   async function run() {
     setBusy(true);
     try {
       const r = await dbApi.exportRun(body);
-      toast.success(target === 'finix' ? `${r.batch.count} entries posted to ${r.batch.finix_company_name || 'Finix'}.` : `${r.batch.files.length} file${r.batch.files.length === 1 ? '' : 's'} ready.`);
+      if (!direct) toast.success(target === 'finix' ? `${r.batch.count} entries posted to ${r.batch.finix_company_name || 'Finix'}.` : `${r.batch.files.length} file${r.batch.files.length === 1 ? '' : 's'} ready.`);
       onDone(r);
     } catch (e) { toast.error(errText(e, 'The export could not be completed. Nothing was changed.')); } finally { setBusy(false); }
   }
@@ -91,17 +94,18 @@ export default function ExportDialog({ spec, onClose, onDone }) {
 
   return (
     <Modal open={open} onClose={onClose} busy={busy} wide testId="db-export-dialog" title={`Where should these ${count || spec?.ids?.length || spec?.count || ''} ${noun} go?`}
-      subtitle="Pick a Tally file or post straight into Finix. You can go back from Export history."
+      subtitle="Straight into Tally, a file for Tally, or Finix. You can go back from Export history."
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose} disabled={busy}>← Back</Btn>
-          <Btn kind="green" busy={busy} disabled={!canRun} onClick={run}>✓ {target === 'finix' ? `Post ${count} entries` : testFirst ? `Test with ${count} entries` : `Export ${count} entries`}</Btn>
+          <Btn kind="green" busy={busy} disabled={!canRun} onClick={run}>✓ {direct ? (count ? `Send ${count} entr${count === 1 ? 'y' : 'ies'} to Tally` : 'Send to Tally') : target === 'finix' ? `Post ${count} entries` : testFirst ? `Test with ${count} entries` : `Export ${count} entries`}</Btn>
         </>
       )}
     >
       <div className="space-y-4">
-        <div role="radiogroup" aria-label="Where to send" className="grid gap-3 md:grid-cols-2">
-          <Choice on={target === 'tally'} onPick={() => setTarget('tally')} title="Tally file" testId="db-target-tally">Download files and import them into Tally yourself. No connector needed.</Choice>
+        <div role="radiogroup" aria-label="Where to send" className="grid gap-3 md:grid-cols-3">
+          <Choice on={direct} onPick={() => setTarget('direct')} title="Straight into Tally" testId="db-target-direct">One button, no file to import. Needs the OneNexa software on the computer where Tally is open.</Choice>
+          <Choice on={target === 'tally'} onPick={() => setTarget('tally')} title="Tally file" testId="db-target-tally">Download files and import them into Tally yourself. Works with any computer.</Choice>
           <Choice on={target === 'finix'} onPick={() => setTarget('finix')} title="Finix" disabled={!canFinix} testId="db-target-finix">
             Post the vouchers straight into a company's books in Finix.
             {!canFinix && <span className="mt-1 block text-xs text-amber-700">{ctx?.finix?.visible ? 'You do not have permission to post in Finix.' : 'Finix is not part of this licence.'}</span>}
@@ -113,6 +117,11 @@ export default function ExportDialog({ spec, onClose, onDone }) {
             )}
           </Choice>
         </div>
+
+        {direct && <TallyStatus tally={tallyPc} prefer={settings?.tally_company || ''} />}
+        {direct && tallyPc.state === 'open' && (
+          <SquareSwitch on={masters} onChange={setMasters} label="Also create missing ledgers and stock items" hint="(ledgers already in Tally stay as they are)" />
+        )}
 
         {target === 'tally' && (
           <>
@@ -150,6 +159,7 @@ export default function ExportDialog({ spec, onClose, onDone }) {
         <div className="border border-slate-200 bg-slate-50 px-4 py-3 text-[13px]" data-testid="db-export-check" aria-live="polite">
           {checking && <p className="text-slate-500">Checking the entries…</p>}
           {!checking && err && <p className="font-semibold text-red-700">{err}</p>}
+          {!checking && !err && direct && !tallyPc.company && <p className="text-slate-500">Choose the Tally company first. The entries are then checked here before anything is sent.</p>}
           {!checking && !err && target === 'finix' && !finixCo && <p className="text-slate-500">Choose the company to check the entries against its books.</p>}
           {!checking && !err && preview && (
             <div className="space-y-1.5">
@@ -157,8 +167,9 @@ export default function ExportDialog({ spec, onClose, onDone }) {
                 <b>Before you export:</b> {preview.count} voucher{preview.count === 1 ? '' : 's'} · {inrRs(preview.total)}
                 {Object.keys(preview.by_type || {}).length > 1 && <> ({Object.entries(preview.by_type).map(([k, v]) => `${v} ${k}`).join(', ')})</>}
                 {preview.count > 0 && <> · debits equal credits in every voucher</>}
-                {target === 'tally' && preview.will_create && masters && fmt === 'xml' && <> · {preview.will_create.ledgers} ledger{preview.will_create.ledgers === 1 ? '' : 's'}{preview.will_create.stock_items ? ` and ${preview.will_create.stock_items} stock item${preview.will_create.stock_items === 1 ? '' : 's'}` : ''} go in the masters file</>}
-                {preview.files?.length > 1 && <> · {preview.files.length} files{preview.count > 250 ? ' (vouchers are split into files of 250)' : ''}</>}
+                {target !== 'finix' && preview.will_create && masters && (direct || fmt === 'xml') && preview.will_create.ledgers + preview.will_create.stock_items > 0 && <> · {preview.will_create.ledgers} ledger{preview.will_create.ledgers === 1 ? '' : 's'}{preview.will_create.stock_items ? ` and ${preview.will_create.stock_items} stock item${preview.will_create.stock_items === 1 ? '' : 's'}` : ''} {direct ? 'made if Tally does not have them' : 'go in the masters file'}</>}
+                {target !== 'finix' && preview.already_in_tally > 0 && <> · {preview.already_in_tally} ledger{preview.already_in_tally === 1 ? '' : 's'} already in Tally</>}
+                {!direct && preview.files?.length > 1 && <> · {preview.files.length} files{preview.count > 250 ? ' (vouchers are split into files of 250)' : ''}</>}
               </p>
               {target === 'finix' && preview.finix && (
                 <>

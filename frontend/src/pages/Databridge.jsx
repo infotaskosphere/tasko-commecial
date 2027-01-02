@@ -11,6 +11,7 @@ import MastersTab from '@/components/databridge/MastersTab';
 import HistoryTab from '@/components/databridge/HistoryTab';
 import RulesTab from '@/components/databridge/RulesTab';
 import ExcelFlow from '@/components/databridge/ExcelFlow';
+import Gstr2bFlow from '@/components/databridge/Gstr2bFlow';
 import ExportDialog from '@/components/databridge/ExportDialog';
 import ExportResult from '@/components/databridge/ExportResult';
 import ClientDialog from '@/components/databridge/ClientDialog';
@@ -31,9 +32,9 @@ export default function Databridge() {
   const [clientId, setClientId] = useState('');
   const [fy, setFy] = useState('');
   const [tab, setTab] = useState('purchase');
-  const [view, setView] = useState('tabs');                 // tabs | review | excel | result
+  const [view, setView] = useState('tabs');                 // tabs | review | excel | gstr2b | result
   const [review, setReview] = useState({ ids: [], index: 0 });
-  const [excel, setExcel] = useState(null);                 // { kind, file }
+  const [excel, setExcel] = useState(null);                 // { kind, file, returns }
   const [exportSpec, setExportSpec] = useState(null);
   const [result, setResult] = useState(null);
   const [bump, setBump] = useState(0);
@@ -60,16 +61,15 @@ export default function Databridge() {
     let alive = true;
     (async () => {
       const safe = (p, f) => p.then(f).catch(() => 0);
-      const [purchase, sales, bank, ledgers, items, history, rules] = await Promise.all([
-        safe(dbApi.documents({ client_id: clientId, fy, kind: 'purchase', page_size: 1 }), (r) => r.counts.total),
-        safe(dbApi.documents({ client_id: clientId, fy, kind: 'sales', page_size: 1 }), (r) => r.counts.total),
+      const [purchase, sales, bank, masters, history, rules] = await Promise.all([
+        safe(dbApi.documents({ client_id: clientId, fy, kind: 'purchase', page_size: 1 }), (r) => r.counts.total + (r.other_total || 0)),
+        safe(dbApi.documents({ client_id: clientId, fy, kind: 'sales', page_size: 1 }), (r) => r.counts.total + (r.other_total || 0)),
         safe(dbApi.statements(clientId), (r) => (r.statements || []).filter((s) => s.fy === fy).length),
-        safe(dbApi.masters(clientId, 'ledger'), (r) => r.rows.length),
-        safe(dbApi.masters(clientId, 'item'), (r) => r.rows.length),
+        safe(dbApi.mastersCount(clientId), (r) => r.count),
         safe(dbApi.batches(clientId, 1), (r) => r.total),
         safe(dbApi.rules(clientId), (r) => r.rules.length),
       ]);
-      if (alive) setCounts({ purchase, sales, bank, masters: ledgers + items, history, rules });
+      if (alive) setCounts({ purchase, sales, bank, masters, history, rules });
     })();
     return () => { alive = false; };
   }, [clientId, fy, bump]);
@@ -98,7 +98,7 @@ export default function Databridge() {
     });
     changed();
   };
-  const startExcel = (file, kind) => { setExcel({ kind, file }); setView('excel'); };
+  const startExcel = (file, kind, returns = false) => { setExcel({ kind, file, returns }); setView('excel'); };
   const finishExcel = () => { const k = excel?.kind || 'purchase'; setExcel(null); setView('tabs'); setTab(k); changed(); };
   const exported = (r) => { setExportSpec(null); setResult(r); setView('result'); changed(); };
 
@@ -174,7 +174,9 @@ export default function Databridge() {
               onNext={nextReview}
             />
           ) : view === 'excel' ? (
-            <ExcelFlow kind={excel?.kind} initialFile={excel?.file} onClose={() => { setExcel(null); setView('tabs'); }} onDone={finishExcel} />
+            <ExcelFlow kind={excel?.kind} returns={excel?.returns} initialFile={excel?.file} onClose={() => { setExcel(null); setView('tabs'); }} onDone={finishExcel} />
+          ) : view === 'gstr2b' ? (
+            <Gstr2bFlow onClose={() => setView('tabs')} onDone={() => { setView('tabs'); setTab('purchase'); changed(); }} />
           ) : view === 'result' && result ? (
             <ExportResult result={result} onDone={() => { setResult(null); setView('tabs'); setTab('history'); changed(); }} onReopened={() => { setResult(null); setView('tabs'); changed(); }} />
           ) : (
@@ -200,7 +202,7 @@ export default function Databridge() {
 
               {(tab === 'purchase' || tab === 'sales') && (
                 <InvoicesTab key={tab} kind={tab} refreshKey={bump} onOpen={openReview} onChanged={changed}
-                  onExport={setExportSpec} onExcel={startExcel} />
+                  onExport={setExportSpec} onExcel={startExcel} on2b={() => setView('gstr2b')} />
               )}
               {tab === 'bank' && <BankTab refreshKey={bump} onExport={setExportSpec} onChanged={changed} />}
               {tab === 'masters' && <MastersTab onChanged={changed} />}

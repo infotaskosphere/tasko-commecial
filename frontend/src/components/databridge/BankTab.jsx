@@ -1,8 +1,9 @@
 // Databridge: bank statements. Read once, decide once per party, then export. Built for statements with hundreds of lines.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileUp, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileUp, Link2, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { dbApi, errText, fmtDate, inr, inrRs } from './api';
+import { BillsDialog, LineMarks, SplitDialog } from './BankLineDialogs';
 import { useDb } from './DbContext';
 import LedgerSelect from './LedgerSelect';
 import { Btn, Card, Chip, Empty, Field, Note, Seg, SquareSwitch, Stat, Th, Tick, cx, inputBase, inputCls, monoCls } from './ui';
@@ -13,12 +14,24 @@ const modeOf = (t) => { const m = MODE.exec(t || ''); return m ? m[1].toUpperCas
 
 function HowChip({ how, status }) {
   if (how === 'rule') return <Chip tone="green">✓ Rule</Chip>;
+  if (how === 'bill') return <Chip tone="green">✓ By its bill</Chip>;
   if (how === 'you') return <Chip tone="green">✓ You chose</Chip>;
   if (how === 'guess' || status === 'guessed') return <Chip tone="amber">✎ Guess</Chip>;
   if (how === 'mixed') return <Chip tone="amber">Mixed</Chip>;
   return <Chip tone="red">! Needs you</Chip>;
 }
 const voucherOf = (debit, credit, vtype) => (vtype === 'Contra' ? 'Contra' : debit > 0 && credit > 0 ? 'Mixed' : debit > 0 ? 'Payment' : credit > 0 ? 'Receipt' : '—');
+// Money between your own accounts settles no bill and cannot be split.
+function LineActions({ line, onSplit, onBills }) {
+  if (line.exported) return <LineMarks line={line} />;
+  const own = line.vtype === 'Contra';
+  return (
+    <span className="inline-flex gap-1">
+      <Btn small className="!h-7 !px-2" disabled={own} title={own ? 'Money between your own accounts' : 'Share this line over two or more ledgers'} onClick={() => onSplit(line)}>Split</Btn>
+      <Btn small className="!h-7 !px-2" disabled={own} title={own ? 'Money between your own accounts' : 'Choose which bills this line settles'} onClick={() => onBills(line)}>Bills</Btn>
+    </span>
+  );
+}
 const VTONE = { Payment: 'bg-[#0D3B66]', Receipt: 'bg-[#0D3B66]', Contra: 'bg-[#0D3B66]', Mixed: 'bg-slate-500', '—': 'bg-slate-400' };
 
 export default function BankTab({ refreshKey, onExport, onChanged }) {
@@ -45,6 +58,9 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
   const [openLines, setOpenLines] = useState([]);
   const [bulkLedger, setBulkLedger] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [splitting, setSplitting] = useState(null);  // the line in the split pop-up
+  const [billing, setBilling] = useState(null);      // the line in the bills pop-up
+  const [matching, setMatching] = useState(false);
   const fileRef = useRef(null);
   const PAGE = 50;
 
@@ -120,6 +136,19 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
     } catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
   }
 
+  const reloadOpen = async () => { if (open) { try { setOpenLines((await dbApi.bankLines({ statement_id: sid, party_key: open, page: 1, page_size: 60 })).lines); } catch { /* the row still works */ } } };
+  const lineSaved = async () => { setSplitting(null); setBilling(null); await Promise.all([refresh(), reloadOpen()]); };
+
+  async function matchBills() {
+    setMatching(true);
+    try {
+      const r = await dbApi.matchBills(sid);
+      if (r.matched) toast.success(`${r.matched} line${r.matched === 1 ? '' : 's'} set against ${r.matched === 1 ? 'its bill' : 'their bills'}.`);
+      else toast.info('No further line has one clear bill. Use Bills on a line to choose yourself.');
+      await Promise.all([refresh(), reloadOpen()]);
+    } catch (e) { toast.error(errText(e)); } finally { setMatching(false); }
+  }
+
   async function removeStatement() {
     const s = detail?.statement;
     if (!s || !window.confirm(`Delete ${s.file_name} and its ${s.count} lines from Databridge? This cannot be undone.`)) return;
@@ -178,7 +207,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
           <Card padded={false}>
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0">
-                <label className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900">
+                <label className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
                   <span>Statement</span>
                   <select className={cx(inputBase, 'h-8 w-auto max-w-[460px] text-[13px]')} aria-label="Statement" value={sid} onChange={(e) => setSid(e.target.value)}>
                     {stmts.map((x) => <option key={x.id} value={x.id}>{x.bank_ledger} · {x.period_from ? `${fmtDate(x.period_from)} to ${fmtDate(x.period_to)}` : x.file_name} · {x.count} lines</option>)}
@@ -190,6 +219,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
                 {s && (balanceOk
                   ? <Chip tone="green">✓ Balance check: opening {inrRs(s.opening)} + credits {inrRs(s.total_credit)} − debits {inrRs(s.total_debit)} = closing {inrRs(s.closing)}</Chip>
                   : <Chip tone="amber" title={(s.warnings || []).join(' ')}>⚠ Balance check could not confirm this statement{s.check?.breaks ? ` (${s.check.breaks} break${s.check.breaks === 1 ? '' : 's'})` : ''}</Chip>)}
+                <Btn small icon={Link2} busy={matching} onClick={matchBills} data-testid="db-match-bills" title="Set receipts against open sales invoices and payments against open purchase bills, where there is only one answer">Match to bills</Btn>
                 <Btn small kind="danger" icon={Trash2} onClick={removeStatement}>Delete statement</Btn>
               </div>
             </div>
@@ -230,7 +260,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
                     ) : (
                       <>
                         <col style={{ width: 40 }} /><col style={{ width: 96 }} /><col /><col style={{ width: 114 }} /><col style={{ width: 100 }} />
-                        <col style={{ width: 98 }} /><col style={{ width: 200 }} /><col style={{ width: 118 }} /><col style={{ width: 100 }} />
+                        <col style={{ width: 98 }} /><col style={{ width: 200 }} /><col style={{ width: 122 }} /><col style={{ width: 100 }} />
                       </>
                     )}
                   </colgroup>
@@ -262,6 +292,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
                           <td className="min-w-[210px] px-3 py-2">
                             <LedgerSelect ariaLabel={`Ledger for ${g.party}`} value={g.ledger} placeholder={g.mixed ? 'Mixed: choose one' : 'Choose ledger'} disabled={busy}
                               onChange={(name, opt) => assign({ ledger: name, group: opt?.group || '', party_keys: [g.key], remember: remembers(g.key) })} />
+                            {(g.split > 0 || g.billed > 0) && <span className="mt-1 flex flex-wrap gap-1">{g.split > 0 && <Chip tone="navy">{g.split} split</Chip>}{g.billed > 0 && <Chip tone="green">{g.billed} with bills</Chip>}</span>}
                           </td>
                           <td className="px-3 py-2"><HowChip how={g.how} status={g.status} /></td>
                           <td className="px-3 py-2"><label className="flex items-center gap-1.5 text-xs text-slate-600"><Tick checked={remembers(g.key)} onChange={(on) => setRemember((m) => ({ ...m, [g.key]: on }))} label={`Remember for ${g.party}`} />remember</label></td>
@@ -271,7 +302,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
                             <td />
                             <td colSpan={9} className="px-3 py-2 text-xs text-slate-600">
                               {openLines.length === 0 ? 'Loading lines…' : openLines.map((l) => (
-                                <div key={l.id} className="flex flex-wrap gap-x-4 py-0.5"><span className="w-24 shrink-0">{fmtDate(l.date)}</span><span className={cx('min-w-0 flex-1 truncate', monoCls)}>{l.narration}</span><span className="w-28 text-right tabular-nums">{inr(l.debit || l.credit)} {l.debit ? 'Dr' : 'Cr'}</span></div>
+                                <div key={l.id} className="flex flex-wrap items-center gap-x-4 py-1"><span className="w-24 shrink-0">{fmtDate(l.date)}</span><span className={cx('min-w-0 flex-1 truncate', monoCls)}>{l.narration}</span>{!l.exported && <LineMarks line={l} />}<span className="w-28 text-right tabular-nums">{inr(l.debit || l.credit)} {l.debit ? 'Dr' : 'Cr'}</span><LineActions line={l} onSplit={setSplitting} onBills={setBilling} /></div>
                               ))}
                               {g.count > openLines.length && openLines.length > 0 && <p className="pt-1 text-slate-400">…and {g.count - openLines.length} more. Use "All lines" to see every one.</p>}
                             </td>
@@ -292,8 +323,10 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
                             onChange={async (name, opt) => {
                               try { await dbApi.patchLine(l.id, { ledger: name, group: opt?.group || '', remember: remembers(l.id) }); await refresh(); } catch (e) { toast.error(errText(e)); }
                             }} />
+                          {!l.exported && <LineMarks line={l} />}
                         </td>
-                        <td className="px-3 py-2"><HowChip how={l.how} status={l.status} /></td>
+
+                        <td className="px-3 py-2"><HowChip how={l.how} status={l.status} />{!l.exported && <span className="mt-1.5 block"><LineActions line={l} onSplit={setSplitting} onBills={setBilling} /></span>}</td>
                         <td className="px-3 py-2"><label className="flex items-center gap-1.5 text-xs text-slate-600"><Tick checked={remembers(l.id)} onChange={(on) => setRemember((m) => ({ ...m, [l.id]: on }))} label="Remember" />remember</label></td>
                       </tr>
                     ))}
@@ -327,6 +360,8 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
           {c.needs > 0 && <Note tone="amber">{c.needs} line{c.needs === 1 ? '' : 's'} still need a ledger. They are left out of the export until you choose one.</Note>}
         </>
       )}
+      <SplitDialog line={splitting} onClose={() => setSplitting(null)} onSaved={lineSaved} />
+      <BillsDialog line={billing} onClose={() => setBilling(null)} onSaved={lineSaved} />
     </div>
   );
 }

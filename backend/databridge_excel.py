@@ -42,6 +42,8 @@ FIELDS: "OrderedDict[str, Tuple[str, Tuple[str, ...]]]" = OrderedDict([
     ("freight", ("Freight / other charges", ("freight", "freightcharges", "othercharges", "transport", "packing", "courier", "shipping", "carriage"))),
     ("tds", ("TDS", ("tds", "tdsamount", "tdsdeducted"))),
     ("round_off", ("Round off", ("roundoff", "roundingoff", "rounding"))),
+    ("original_no", ("Original invoice no. (returns)", ("originalinvoiceno", "originalinvoicenumber", "originalbillno", "againstinvoiceno", "againstbillno", "againstinvoice", "originalinvoice", "refinvoiceno"))),
+    ("original_date", ("Original invoice date (returns)", ("originalinvoicedate", "originalbilldate", "againstinvoicedate"))),
     ("total", ("Invoice total", ("invoicetotal", "total", "totalamount", "grandtotal", "invoicevalue", "invoiceamount", "billamount", "netpayable", "totalinvoicevalue", "amount"))),
 ])
 
@@ -222,16 +224,20 @@ def _party_state(gstin: str, pos: str) -> str:
 
 def invoices_from_rows(headers: List[str], rows: List[List[Any]], mapping: Dict[str, str], kind: str,
                        own_state_code: str = "", rate_ledgers: Optional[Dict[str, str]] = None,
-                       default_unit: str = "Nos") -> Dict[str, Any]:
+                       default_unit: str = "Nos", is_return: bool = False) -> Dict[str, Any]:
     """Group sheet rows into Databridge documents.
 
     mapping: field -> column header. rate_ledgers: {"18": "Purchase 18%"} to post each GST rate to its own ledger.
+    A sheet of returns (is_return) may show its figures with a minus sign; they are kept without it.
     Returns {"invoices": [...], "problems": [{"row", "message"}], "rows_read": n}."""
     idx = {f: headers.index(c) for f, c in mapping.items() if c in headers}
     problems: List[Dict[str, Any]] = []
 
     def get(r: List[Any], f: str) -> Any:
-        return r[idx[f]] if f in idx and idx[f] < len(r) else None
+        v = r[idx[f]] if f in idx and idx[f] < len(r) else None
+        if is_return and f in ("qty", "taxable", "cgst", "sgst", "igst", "cess", "total", "freight"):
+            return abs(num(v)) if _s(v) else v
+        return v
 
     groups: "OrderedDict[Tuple[str, str], List[Tuple[int, List[Any]]]]" = OrderedDict()
     for n, r in enumerate(rows, 1):
@@ -267,7 +273,7 @@ def invoices_from_rows(headers: List[str], rows: List[List[Any]], mapping: Dict[
             gr = num(get(r, "gst_rate"))
             line_cg, line_sg, line_ig, line_ce = (num(get(r, k)) for k in ("cgst", "sgst", "igst", "cess"))
             if gr and not (line_cg or line_sg or line_ig):
-                if _party_state(gstin, _s(get(r, "place_of_supply"))) in ("", own_state_code):
+                if not own_state_code or _party_state(gstin, _s(get(r, "place_of_supply"))) in ("", own_state_code):
                     line_cg = line_sg = round(amt * gr / 200, 2)        # same state (or unknown): CGST + SGST
                 else:
                     line_ig = round(amt * gr / 100, 2)
@@ -313,6 +319,8 @@ def invoices_from_rows(headers: List[str], rows: List[List[Any]], mapping: Dict[
             "cess": round(ce, 2), "total": round(total, 2), "items": items, "charges": charges,
             "tds": {"amount": round(abs(tds), 2)} if tds else None, "round_off": round(ro, 2),
             "source_rows": [n for n, _r in lines],
+            "original_no": _s(get(first, "original_no")) if is_return else "",
+            "original_date": (parse_date(get(first, "original_date")) or "") if is_return else "",
         }
         if rate_ledgers and not items:
             gl = [{"ledger": rate_ledgers.get(k) or rate_ledgers.get("*") or "", "amount": round(v, 2)} for k, v in by_rate.items()]

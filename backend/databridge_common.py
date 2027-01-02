@@ -142,7 +142,8 @@ async def get_settings(client_id: str) -> Dict[str, Any]:
     options = {**DEFAULT_OPTIONS, **(saved.get("options") or {})}
     return {"client_id": client_id, "options": options, "tally_version": saved.get("tally_version") or "",
             "tally_company": saved.get("tally_company") or "", "finix_company_id": saved.get("finix_company_id") or "",
-            "bank_ledgers": saved.get("bank_ledgers") or [], "rate_ledgers": saved.get("rate_ledgers") or {"purchase": {}, "sales": {}}}
+            "bank_ledgers": saved.get("bank_ledgers") or [], "rate_ledgers": saved.get("rate_ledgers") or {"purchase": {}, "sales": {}},
+            "tally_names": saved.get("tally_names") or None}
 
 
 # ---------------------------------------------------------------------------- learned rules

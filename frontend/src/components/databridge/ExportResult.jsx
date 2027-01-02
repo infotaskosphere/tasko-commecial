@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { ArrowLeft, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { downloadBatchFile, downloadBatchZip, dbApi, errText, inrRs } from './api';
+import TallySend from './TallySend';
 import { Btn, Card, Chip, Note, Th } from './ui';
 
 export function TallySteps({ batch }) {
@@ -38,7 +39,11 @@ function whatIsIn(f, batch, nVoucherFiles) {
   return `Excel register of the same ${batch.count} entr${batch.count === 1 ? 'y' : 'ies'}, for checking`;
 }
 
-export default function ExportResult({ result, onDone, onReopened }) {
+export default function ExportResult(props) {
+  return props.result.batch.direct ? <TallySend {...props} batch={props.result.batch} /> : <FilesResult {...props} />;
+}
+
+function FilesResult({ result, onDone, onReopened }) {
   const batch = result.batch;
   const [busy, setBusy] = useState(false);
   const tally = batch.target === 'tally';

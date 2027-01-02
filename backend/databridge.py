@@ -62,10 +62,22 @@ def safe_name(s: str) -> str:
 # ---------------------------------------------------------------------------- documents: build, check, save
 
 
-def doc_from_reading(result: Dict[str, Any], kind: str, mode: str, client: Dict[str, Any]) -> Dict[str, Any]:
+def returns_query(is_return: bool) -> Dict[str, Any]:
+    """Credit and debit notes are kept apart from the invoices: their own list, their own numbers."""
+    return {"is_return": True if is_return else {"$ne": True}}
+
+
+NOTE_NAME = {"purchase": "debit note", "sales": "credit note"}
+
+
+def doc_from_reading(result: Dict[str, Any], kind: str, mode: str, client: Dict[str, Any], is_return: bool = False) -> Dict[str, Any]:
     purchase = kind == "purchase"
-    party = result.get("supplier_name" if purchase else "buyer_name") or ""
-    gstin = result.get("supplier_gstin" if purchase else "buyer_gstin") or ""
+    party_side = "supplier" if purchase else "buyer"
+    own = str(client.get("gstin") or "").strip().upper()
+    if is_return and own and str(result.get(f"{party_side}_gstin") or "").upper() == own:
+        party_side = "buyer" if purchase else "supplier"           # the client wrote this note itself (or the customer did)
+    party = result.get(f"{party_side}_name") or ""
+    gstin = result.get(f"{party_side}_gstin") or ""
     cg, sg, ig, ce = (dt.r2(result.get(k)) for k in ("cgst_amount", "sgst_amount", "igst_amount", "cess_amount"))
     items: List[Dict[str, Any]] = []
     if mode == "item":
@@ -83,7 +95,9 @@ def doc_from_reading(result: Dict[str, Any], kind: str, mode: str, client: Dict[
         "taxable": dt.r2(result.get("taxable_amount")), "cgst": cg, "sgst": sg, "igst": ig, "cess": ce,
         "round_off": dt.r2(result.get("round_off")), "total": dt.r2(result.get("grand_total")),
         "items": items, "charges": [{"label": str(c.get("label") or ""), "ledger": "", "amount": dt.r2(c.get("amount"))} for c in result.get("charges") or []],
-        "tds": None, "ledgers": {}, "goods_lines": [],
+        "tds": None, "ledgers": {}, "goods_lines": [], "is_return": bool(is_return),
+        "original_no": str(result.get("original_invoice_no") or "").strip() if is_return else "",
+        "original_date": str(result.get("original_invoice_date") or "")[:10] if is_return else "",
     }
 
 
@@ -145,6 +159,11 @@ def finalize_doc(doc: Dict[str, Any], fy: str, options: Dict[str, Any]) -> Dict[
     doc["party_gstin"] = re.sub(r"\s+", "", str(doc.get("party_gstin") or "")).upper()
     doc["party_name"] = re.sub(r"\s+", " ", str(doc.get("party_name") or "")).strip()
     doc["invoice_no"] = str(doc.get("invoice_no") or "").strip()
+    doc["is_return"] = bool(doc.get("is_return"))
+    doc["original_no"] = str(doc.get("original_no") or "").strip() if doc["is_return"] else ""
+    doc["original_date"] = str(doc.get("original_date") or "")[:10] if doc["is_return"] else ""
+    if doc["is_return"]:
+        doc["tds"] = None
     items = []
     for it in doc.get("items") or []:
         if not (str(it.get("name") or "").strip() or dt.r2(it.get("amount"))):
@@ -191,7 +210,7 @@ def _summary(d: Dict[str, Any]) -> Dict[str, Any]:
     ws = d.get("warnings") or []
     ch = d.get("checks") or []
     return {
-        "id": d["id"], "kind": d.get("kind"), "mode": d.get("mode"), "status": d.get("status"), "party_name": d.get("party_name"),
+        "id": d["id"], "kind": d.get("kind"), "is_return": bool(d.get("is_return")), "original_no": d.get("original_no") or "", "mode": d.get("mode"), "status": d.get("status"), "party_name": d.get("party_name"),
         "party_gstin": d.get("party_gstin"), "invoice_no": d.get("invoice_no"), "invoice_date": d.get("invoice_date"),
         "taxable": d.get("taxable"), "gst": round(sum(dt.r2(d.get(k)) for k in ("cgst", "sgst", "igst", "cess")), 2),
         "total": d.get("total"), "file_name": d.get("file_name"), "source": d.get("source"),
@@ -206,10 +225,13 @@ def _summary(d: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+DUPLICATE_TEXT = "An invoice with this number from this party is already in Databridge."
+
+
 async def _duplicate_of(client_id: str, kind: str, doc: Dict[str, Any], exclude_id: str = "") -> Optional[Dict[str, Any]]:
     if not doc.get("invoice_no"):
         return None
-    q: Dict[str, Any] = {"client_id": client_id, "kind": kind, "invoice_no": doc["invoice_no"]}
+    q: Dict[str, Any] = {"client_id": client_id, "kind": kind, "invoice_no": doc["invoice_no"], **returns_query(bool(doc.get("is_return")))}
     if exclude_id:
         q["id"] = {"$ne": exclude_id}
     for other in await db.databridge_documents.find(q, {"_id": 0, "id": 1, "party_name": 1, "party_gstin": 1}).to_list(20):
@@ -219,8 +241,13 @@ async def _duplicate_of(client_id: str, kind: str, doc: Dict[str, Any], exclude_
 
 
 async def _apply_party_rule(client_id: str, doc: Dict[str, Any]) -> bool:
-    r = await rule_for(client_id, "party_ledger", party_key(doc.get("party_name"), doc.get("party_gstin")))
+    from backend.databridge_tally_names import tally_party
+    key = party_key(doc.get("party_name"), doc.get("party_gstin"))
+    r = (await rule_for(client_id, "party_ledger_return", key) if doc.get("is_return") else None) or await rule_for(client_id, "party_ledger", key)
     if not r:
+        name = await tally_party(client_id, doc.get("party_name"), doc.get("party_gstin"))
+        if name:                                                    # the name this party already has in the client's Tally
+            doc["ledgers"] = {"party": name, **{k: v for k, v in (doc.get("ledgers") or {}).items() if v}}
         return False
     doc["ledgers"] = {**(doc.get("ledgers") or {}), **{k: v for k, v in (r.get("value") or {}).items() if v}}
     return True
@@ -363,9 +390,9 @@ async def ledger_names(client_id: str = Query(...), q: str = Query(""), limit: i
         if name and norm(name) not in seen:
             seen[norm(name)] = {"name": name, "group": group, "source": src}
 
-    for l in await db.databridge_ledgers.find({"client_id": client_id, "type": "ledger"}, {"_id": 0}).to_list(5000):
+    for l in await db.databridge_ledgers.find({"client_id": client_id, "type": "ledger"}, {"_id": 0, "name": 1, "group": 1}).to_list(40000):
         add(l["name"], l.get("group", ""), "yours")
-    for r in await db.databridge_rules.find({"client_id": client_id, "kind": {"$in": ["bank_ledger", "party_ledger"]}}, {"_id": 0}).to_list(5000):
+    for r in await db.databridge_rules.find({"client_id": client_id, "kind": {"$in": ["bank_ledger", "party_ledger", "party_ledger_return"]}}, {"_id": 0}).to_list(5000):
         v = r.get("value") or {}
         add(v.get("ledger") or v.get("party"), v.get("group", ""), "learned")
     for name in st["bank_ledgers"]:
@@ -416,7 +443,7 @@ async def delete_rule(rule_id: str, current_user: User = Depends(get_current_use
 @router.post("/documents/upload")
 async def upload_document(
     file: UploadFile = File(...), client_id: str = Form(...), kind: str = Form("purchase"), fy: str = Form(""),
-    mode: str = Form("accounting"), use_ai: str = Form("false"), current_user: User = Depends(get_current_user),
+    mode: str = Form("accounting"), use_ai: str = Form("false"), is_return: str = Form("false"), current_user: User = Depends(get_current_user),
 ):
     """Read one invoice file. The page sends files one at a time so it can show progress for hundreds of them."""
     require_use(current_user)
@@ -439,7 +466,8 @@ async def upload_document(
     if same:
         return {"duplicate": True, "existing_id": same["id"], "message": f"{filename} was already uploaded ({('invoice ' + same['invoice_no']) if same.get('invoice_no') else 'no invoice number read'}, {same.get('party_name') or 'party not read'})."}
 
-    made = await _read_file(contents, filename, file.content_type or "", client, client_id, kind, fy, mode, _truthy(use_ai), digest, current_user)
+    made = await _read_file(contents, filename, file.content_type or "", client, client_id, kind, fy, mode, _truthy(use_ai), digest, current_user,
+                            _truthy(is_return))
     for doc, part, mime in made:
         await _keep(doc, part, mime, filename)
     return {"duplicate": False, "document": _summary(made[0][0]), "documents": [_summary(d) for d, _p, _m in made], "count": len(made)}
@@ -492,8 +520,9 @@ def _split_pdf(contents: bytes) -> List[bytes]:
 
 
 async def _read_file(contents: bytes, filename: str, mime: str, client: Dict[str, Any], client_id: str, kind: str, fy: str, mode: str,
-                     ai_wanted: bool, digest: str, user: Any) -> List[tuple]:
-    """[(document, its file, mime)]: what an uploaded file holds, checked and ready to be kept. Nothing is saved here."""
+                     ai_wanted: bool, digest: str, user: Any, is_return: Optional[bool] = False) -> List[tuple]:
+    """[(document, its file, mime)]: what an uploaded file holds, checked and ready to be kept. Nothing is saved here.
+    A file headed CREDIT NOTE is taken as a return by itself, whichever list it was dropped on."""
     from backend import purchase_reader as pr
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     unreadable = ""
@@ -521,14 +550,20 @@ async def _read_file(contents: bytes, filename: str, mime: str, client: Dict[str
                 "Reading took too long." if isinstance(exc, asyncio.TimeoutError) else "This file could not be read. Fill the fields by hand."))]
             result["extraction_method"] = "none"
 
-        doc = doc_from_reading(result, kind, mode, client)
+        returned = bool(is_return) or result.get("document_type") == "credit_note"
+        if returned:
+            from backend.databridge_notes import read_note
+            read_note(result)
+        doc = doc_from_reading(result, kind, mode, client, returned)
         # the reader words its warnings for a purchase bill; on a sales bill the seller is the client, who is known
         warnings = [w for w in (result.get("warnings") or []) if isinstance(w, dict) and not (
             kind == "sales" and w.get("field") in ("supplier_name", "supplier_gstin") and w.get("code") != "wrong_kind")]
         own = (client.get("gstin") or "").strip().upper()
         other_side = (result.get("buyer_gstin") if kind == "purchase" else result.get("supplier_gstin")) or ""
         wrong_side = (result.get("supplier_gstin") if kind == "purchase" else result.get("buyer_gstin")) or ""
-        if own and wrong_side.upper() == own and other_side.upper() != own:
+        if returned and not is_return:
+            warnings.insert(0, pr._w("document_type", "taken_as_return", "info", f"This file is headed Credit Note, so it was taken as a {NOTE_NAME[kind]}."))
+        if own and not returned and wrong_side.upper() == own and other_side.upper() != own:
             warnings.insert(0, pr._w("party_name", "wrong_kind", "warn",
                                      f"{client.get('company_name') or 'This client'} is the {'supplier' if kind == 'purchase' else 'buyer'} on this invoice, "
                                      f"so it looks like a {'sales' if kind == 'purchase' else 'purchase'} invoice."))
@@ -562,7 +597,7 @@ async def _settle(doc: Dict[str, Any], options: Dict[str, Any], seen: Optional[s
     doc["warnings"] = [w for w in doc["warnings"] if w.get("code") != "duplicate"]
     if (seen is not None and doc["invoice_no"] and key in seen) or await _duplicate_of(doc["client_id"], doc["kind"], doc, exclude_id=doc["id"]):
         doc["warnings"].insert(0, {"field": "invoice_no", "code": "duplicate", "severity": "error",
-                                   "message": "An invoice with this number from this party is already in Databridge."})
+                                   "message": DUPLICATE_TEXT})
     if seen is not None:
         seen.add(key)
     finalize_doc(doc, doc["fy"], options)
@@ -595,7 +630,7 @@ async def reread_document(doc_id: str, use_ai: bool = Query(False), current_user
     elif mime == "image/png" and not name.lower().endswith(".png"):
         name += ".png"
     made = await _read_file(bytes(f["content"]), name, mime, client, d["client_id"], d["kind"], d.get("fy") or current_fy(),
-                            d.get("wanted_mode") or ("item" if d.get("mode") == "item" else "accounting"), use_ai, d.get("file_hash") or "", current_user)
+                            d.get("wanted_mode") or ("item" if d.get("mode") == "item" else "accounting"), use_ai, d.get("file_hash") or "", current_user, bool(d.get("is_return")))
     st = await get_settings(d["client_id"])
     new = made[0][0]
     hand = list(d.get("hand_fields") or [])
@@ -605,6 +640,10 @@ async def reread_document(doc_id: str, use_ai: bool = Query(False), current_user
                 if code in codes and d.get(k)]
     for k in hand:
         new[k] = d.get(k)
+    if "is_return" in hand or d.get("is_return"):
+        new["is_return"] = bool(d.get("is_return"))
+        for k in ("original_no", "original_date"):
+            new[k] = d.get(k) or new.get(k) or ""
     new.update({"id": doc_id, "created_at": d.get("created_at"), "created_by": d.get("created_by"), "hand_fields": hand, "exports": d.get("exports") or [],
                 "file_name": d.get("file_name") if len(made) == 1 else new["file_name"],
                 "ledgers": {**new["ledgers"], **{k: v for k, v in (d.get("ledgers") or {}).items() if v}}})
@@ -622,6 +661,7 @@ class ReportRequest(BaseModel):
     client_id: str
     kind: str = "purchase"
     fy: str = ""
+    returns: bool = False                                          # the credit / debit notes instead of the invoices
     ids: List[str] = Field(default_factory=list)                   # empty = every invoice of this kind and year
 
 
@@ -633,7 +673,7 @@ async def documents_report(body: ReportRequest, current_user: User = Depends(get
     fy = check_fy(body.fy)
     kind = "sales" if body.kind == "sales" else "purchase"
     q: Dict[str, Any] = {"client_id": body.client_id, "kind": kind}
-    q.update({"id": {"$in": body.ids[:5000]}} if body.ids else {"fy": fy})
+    q.update({"id": {"$in": body.ids[:5000]}} if body.ids else {"fy": fy, **returns_query(body.returns)})
     docs = await db.databridge_documents.find(q, {"_id": 0, "preview": 0}).to_list(5000)
     if not docs:
         raise HTTPException(400, "There are no invoices to put in the report.")
@@ -645,20 +685,21 @@ async def documents_report(body: ReportRequest, current_user: User = Depends(get
     gaps = missing_numbers([d.get("invoice_no") for d in docs], fy) if kind == "sales" and not body.ids else None
     from backend.databridge_report import build_report
     name = client.get("company_name") or "Client"
-    data = await aside(build_report, docs, name, fy, kind, gaps)
+    data = await aside(build_report, docs, name, fy, kind, gaps, body.returns)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="{safe_name(name)} {fy} {kind} invoices report.xlsx"'})
+                    headers={"Content-Disposition": f'attachment; filename="{safe_name(name)} {fy} {NOTE_NAME[kind] + "s" if body.returns else kind + " invoices"} report.xlsx"'})
 
 
 @router.get("/documents")
 async def list_documents(
     client_id: str = Query(...), fy: str = Query(""), kind: str = Query("purchase"), status: str = Query(""),
-    q: str = Query(""), page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    q: str = Query(""), page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200), returns: bool = Query(False),
     current_user: User = Depends(get_current_user),
 ):
     require_use(current_user)
     await get_client(current_user, client_id)
-    base: Dict[str, Any] = {"client_id": client_id, "kind": "sales" if kind == "sales" else "purchase"}
+    side = {"client_id": client_id, "kind": "sales" if kind == "sales" else "purchase"}
+    base: Dict[str, Any] = {**side, **returns_query(returns)}
     if fy:
         base["fy"] = check_fy(fy)
     query = dict(base)
@@ -680,6 +721,7 @@ async def list_documents(
         if d.get("status") == "ready":
             counts["ready_amount"] = round(counts["ready_amount"] + dt.r2(d.get("total")), 2)
     return {"documents": [_summary(d) for d in rows], "total": total, "page": page, "page_size": page_size, "counts": counts,
+            "other_total": await db.databridge_documents.count_documents({**side, **({"fy": base["fy"]} if base.get("fy") else {}), **returns_query(not returns)}),
             # only the client's own sales bills run in one series; a year must be chosen, as most start again each April
             "gaps": missing_numbers(numbers, base["fy"]) if base["kind"] == "sales" and base.get("fy") else []}
 
@@ -730,6 +772,9 @@ class DocPatch(BaseModel):
     tds: Optional[Dict[str, Any]] = None
     ledgers: Optional[Dict[str, str]] = None
     goods_lines: Optional[List[Dict[str, Any]]] = None
+    is_return: Optional[bool] = None
+    original_no: Optional[str] = None
+    original_date: Optional[str] = None
     confirm: bool = False
     remember: bool = False
 
@@ -746,6 +791,8 @@ async def edit_document(doc_id: str, body: DocPatch, current_user: User = Depend
     same = lambda a, b: (a or "") == (b or "") or (isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) < 0.005)     # noqa: E731
     typed = {k for k in fields & {"party_name", "party_gstin", "invoice_no", "invoice_date", "place_of_supply", "taxable", "cgst", "sgst", "igst", "cess", "total"}
              if not same(changes[k], d.get(k))}                    # the page sends every field each time it saves
+    if "is_return" in fields and bool(changes["is_return"]) != bool(d.get("is_return")):
+        typed.add("is_return")
     for k, v in changes.items():
         d[k] = v
     d["hand_fields"] = sorted({*(d.get("hand_fields") or []), *typed})
@@ -756,7 +803,7 @@ async def edit_document(doc_id: str, body: DocPatch, current_user: User = Depend
     dup = await _duplicate_of(d["client_id"], d["kind"], d, exclude_id=d["id"])
     if dup:
         d["warnings"].insert(0, {"field": "invoice_no", "code": "duplicate", "severity": "error",
-                                 "message": "An invoice with this number from this party is already in Databridge."})
+                                 "message": DUPLICATE_TEXT})
     finalize_doc(d, d.get("fy") or current_fy(), st["options"])
     refresh_warnings(d, typed, checked=body.confirm)
     if not body.confirm and typed & {"place_of_supply", "party_gstin", "cgst", "sgst", "igst"}:
@@ -770,7 +817,7 @@ async def edit_document(doc_id: str, body: DocPatch, current_user: User = Depend
     d["reviewed_by"] = current_user.id if body.confirm and not blocked else d.get("reviewed_by")
     await db.databridge_documents.replace_one({"id": doc_id}, d)
     if body.remember and d.get("ledgers"):
-        await save_rule(d["client_id"], "party_ledger", party_key(d["party_name"], d["party_gstin"]),
+        await save_rule(d["client_id"], "party_ledger_return" if d.get("is_return") else "party_ledger", party_key(d["party_name"], d["party_gstin"]),
                         {k: v for k, v in d["ledgers"].items() if v}, current_user.id, label=d["party_name"])
     return {**d, "saved_ok": not blocked}
 
@@ -817,7 +864,7 @@ async def delete_documents(body: IdList, current_user: User = Depends(get_curren
 
 
 @router.post("/excel/preview")
-async def excel_preview(file: UploadFile = File(...), client_id: str = Form(...), kind: str = Form("purchase"),
+async def excel_preview(file: UploadFile = File(...), client_id: str = Form(...), kind: str = Form("purchase"), is_return: str = Form("false"),
                         current_user: User = Depends(get_current_user)):
     """Step 1 of the Excel upload: read the sheet, match its columns (last time's mapping first), keep the file for step 2."""
     require_use(current_user)
@@ -830,7 +877,7 @@ async def excel_preview(file: UploadFile = File(...), client_id: str = Form(...)
         table = await asyncio.to_thread(dx.read_table, contents, file.filename or "sheet.xlsx")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    saved = await rule_for(client_id, "excel_mapping", kind)
+    saved = await rule_for(client_id, "excel_mapping", kind + ("_return" if _truthy(is_return) else ""))
     mapping = dx.auto_map(table["headers"], (saved or {}).get("value", {}).get("mapping"))
     upload_id = uid()
     await db.databridge_files.insert_one({"id": upload_id, "client_id": client_id, "purpose": "excel", "name": file.filename or "sheet",
@@ -850,6 +897,7 @@ class ExcelImport(BaseModel):
     save_mapping: bool = True
     mapping_name: str = ""
     dry_run: bool = True
+    is_return: bool = False
     own_state_code: str = ""
 
 
@@ -868,20 +916,20 @@ async def excel_import(body: ExcelImport, current_user: User = Depends(get_curre
         raise HTTPException(404, "The uploaded sheet is no longer here. Upload it again.")
     table = await asyncio.to_thread(dx.read_table, bytes(f["content"]), f.get("name") or "sheet.xlsx")
     own = body.own_state_code or (client.get("gstin") or "")[:2]
-    out = await asyncio.to_thread(dx.invoices_from_rows, table["headers"], table["rows"], body.mapping, kind, own, body.rate_ledgers)
+    out = await asyncio.to_thread(dx.invoices_from_rows, table["headers"], table["rows"], body.mapping, kind, own, body.rate_ledgers, "Nos", body.is_return)
     st = await get_settings(body.client_id)
     docs, problems = [], list(out["problems"])
     seen: set = set()
     now = now_iso()
     for inv in out["invoices"]:
-        doc = {**inv, "ledgers": {}, "warnings": [], "exports": [], "id": uid(), "client_id": body.client_id,
+        doc = {**inv, "is_return": body.is_return, "ledgers": {}, "warnings": [], "exports": [], "id": uid(), "client_id": body.client_id,
                "client_name": client.get("company_name") or "", "fy": fy, "source": "excel", "file_name": f.get("name"),
                "confidence": 1.0, "extraction_method": "excel", "ai_used": False, "created_by": current_user.id,
                "created_at": now, "updated_at": now}
         await _apply_party_rule(body.client_id, doc)
         key = (norm(doc["invoice_no"]), party_key(doc["party_name"], doc["party_gstin"]))
         if key in seen or await _duplicate_of(body.client_id, kind, doc):
-            problems.append({"row": (doc.get("source_rows") or [0])[0], "message": f"Invoice {doc['invoice_no']} from {doc['party_name']} is already in Databridge - skipped."})
+            problems.append({"row": (doc.get("source_rows") or [0])[0], "message": f"{'Note' if body.is_return else 'Invoice'} {doc['invoice_no']} from {doc['party_name']} is already in Databridge - skipped."})
             continue
         seen.add(key)
         finalize_doc(doc, fy, st["options"])
@@ -900,7 +948,7 @@ async def excel_import(body: ExcelImport, current_user: User = Depends(get_curre
     if docs:
         await db.databridge_documents.insert_many([dict(d) for d in docs])
     if body.save_mapping:
-        await save_rule(body.client_id, "excel_mapping", kind, {"mapping": {col: fld for fld, col in body.mapping.items()}},
+        await save_rule(body.client_id, "excel_mapping", kind + ("_return" if body.is_return else ""), {"mapping": {col: fld for fld, col in body.mapping.items()}},
                         current_user.id, label=(body.mapping_name or "").strip()[:60] or f"{kind} sheet columns")
     await db.databridge_files.delete_one({"id": body.upload_id})
     return {"dry_run": False, "summary": summary, "sample": sample, "problems": problems[:200], "problem_count": len(problems)}
@@ -988,10 +1036,12 @@ async def masters_create(body: MastersCreate, current_user: User = Depends(get_c
 
 
 @router.get("/masters")
-async def masters_list(client_id: str = Query(...), kind: str = Query("ledger"), current_user: User = Depends(get_current_user)):
+async def masters_list(client_id: str = Query(...), kind: str = Query("ledger"), count_only: bool = Query(False), current_user: User = Depends(get_current_user)):
     require_use(current_user)
     await get_client(current_user, client_id)
-    rows = await db.databridge_ledgers.find({"client_id": client_id, "type": "item" if kind == "item" else "ledger"}, {"_id": 0}).sort("name", 1).to_list(5000)
+    if count_only:
+        return {"count": await db.databridge_ledgers.count_documents({"client_id": client_id})}
+    rows = await db.databridge_ledgers.find({"client_id": client_id, "type": "item" if kind == "item" else "ledger"}, {"_id": 0}).sort("name", 1).to_list(20000)
     return {"rows": rows}
 
 
@@ -1046,6 +1096,7 @@ class ExportRequest(BaseModel):
     create_missing: bool = False
     test_first: bool = False
     include_exported: bool = False
+    direct: bool = False                      # the OneNexa software puts it into Tally; see databridge_tally_send.py
     options: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -1117,12 +1168,31 @@ async def _prepare(req: ExportRequest, user: User) -> Dict[str, Any]:
             vouchers = keep
         from backend.databridge_finix import plan_accounts
         plan = await plan_accounts(req.finix_company_id, vouchers, req.create_missing)
+    if req.direct:
+        if req.target != "tally" or req.fmt != "xml":
+            raise HTTPException(400, "Only Tally entries can be sent straight to Tally.")
+        if req.test_first:
+            raise HTTPException(400, "To try it out, open a test company in Tally and choose that one.")
+        if not company:
+            raise HTTPException(400, "Choose the company that is open in Tally.")
     if req.test_first:
         vouchers = vouchers[:TEST_COUNT]
     masters = dt.collect_masters(vouchers) if vouchers else {"ledgers": [], "units": [], "items": []}
+    already, fresh = 0, None
+    if req.target == "tally":
+        from backend.databridge_tally_names import in_tally
+        there = await in_tally(req.client_id)
+        if there["ledger"] or there["item"]:
+            keep_l = [x for x in masters["ledgers"] if x["name"].lower() not in there["ledger"]]
+            keep_i = [x for x in masters["items"] if x["name"].lower() not in there["item"]]
+            already = len(masters["ledgers"]) + len(masters["items"]) - len(keep_l) - len(keep_i)
+            used = {x.get("unit") for x in keep_i}
+            fresh = {"ledgers": keep_l, "items": keep_i, "units": [u for u in masters["units"] if u in used]}
+    # a file must leave out what Tally had when its names were brought in; sent straight, Tally itself is asked at that moment
+    masters, sent = fresh or masters, masters
     sources = [v.get("source_id", "") for v in vouchers]
     return {"client": client, "fy": fy, "opts": opts, "company": company, "vouchers": vouchers, "left": left, "warnings": warnings,
-            "plan": plan, "finix_name": finix_name, "masters": masters, "sources": sources,
+            "plan": plan, "finix_name": finix_name, "masters": masters, "masters_file": sent if req.direct else masters, "sources": sources, "already_in_tally": already,
             "total": round(sum(dt.r2(v.get("total")) for v in vouchers), 2)}
 
 
@@ -1133,7 +1203,8 @@ def _preview_payload(req: ExportRequest, p: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "count": len(p["vouchers"]), "total": p["total"], "by_type": by_type, "left_out": p["left"][:300], "left_out_count": len(p["left"]),
         "warnings": p["warnings"][:50], "tally_company": p["company"], "files": [],
-        "will_create": {"ledgers": len(p["masters"]["ledgers"]), "stock_items": len(p["masters"]["items"]), "units": len(p["masters"]["units"])},
+        "will_create": {"ledgers": len(p["masters"]["ledgers"]), "stock_items": len(p["masters"]["items"]), "units": len(p["masters"]["units"]), "names": [x["name"] for x in p["masters"]["ledgers"]][:60]},
+        "already_in_tally": p.get("already_in_tally", 0),
     }
     if req.target == "tally" and req.fmt == "xml":
         if req.create_masters and (p["masters"]["ledgers"] or p["masters"]["items"]):
@@ -1182,8 +1253,8 @@ async def export_run(req: ExportRequest, current_user: User = Depends(get_curren
                           "bytes": (await aside(dt.build_register_xlsx, p["vouchers"], {"client": client_name, "fy": p["fy"], "title": "Databridge register"}))})
     else:
         if req.fmt == "xml":
-            if req.create_masters and (p["masters"]["ledgers"] or p["masters"]["items"]):
-                m = dt.build_masters_xml(p["masters"], p["company"])
+            if req.create_masters and (p["masters_file"]["ledgers"] or p["masters_file"]["items"]):
+                m = dt.build_masters_xml(p["masters_file"], p["company"])
                 bad = dt.verify_xml(m["xml"])
                 if bad:
                     raise HTTPException(500, "The masters file failed its own check: " + bad[0])
@@ -1208,6 +1279,7 @@ async def export_run(req: ExportRequest, current_user: User = Depends(get_curren
         "count": len(p["vouchers"]), "total": p["total"], "tally_company": p["company"], "tally_version": req.tally_version,
         "finix_company_id": req.finix_company_id if req.target == "finix" else "", "finix_company_name": p["finix_name"],
         "entry_ids": entry_ids, "created_account_ids": created_accounts, "source_ids": p["sources"],
+        **({"direct": True, "sent_order": p["sources"]} if req.direct else {}),
         "files": [{"name": f["name"], "kind": f["kind"], "size": len(f["bytes"]), "count": f.get("count")} for f in files],
         "left_out": p["left"][:500], "warnings": p["warnings"][:100], "status": "active", "created_by": current_user.id,
         "created_by_name": getattr(current_user, "full_name", "") or getattr(current_user, "name", "") or "", "created_at": now,
@@ -1243,7 +1315,11 @@ async def list_batches(client_id: str = Query(...), page: int = Query(1, ge=1), 
                        current_user: User = Depends(get_current_user)):
     require_use(current_user)
     await get_client(current_user, client_id)
-    rows = await db.databridge_batches.find({"client_id": client_id}, {"_id": 0, "entry_ids": 0, "source_ids": 0}).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    rows = await db.databridge_batches.find({"client_id": client_id}, {"_id": 0, "entry_ids": 0, "source_ids": 0, "sent_order": 0}).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    for r in rows:
+        if r.get("tally"):                                          # counts are enough for the list
+            r["tally"] = {"done": len(r["tally"].get("done") or []), "failed": len(r["tally"].get("failed") or []), "unsure": len(r["tally"].get("unsure") or []),
+                          "company": r["tally"].get("company") or "", "at": r["tally"].get("at")}
     posted = [r for r in rows if r["target"] == "finix" and r["status"] == "active"]
     if posted:
         from backend.databridge_finix import undo_checks

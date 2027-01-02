@@ -137,9 +137,9 @@ export function compareVersions(a, b) {
 
 
 /** For the web app's "set up this computer" pop-up: talk to the app on this computer (onenexa.in only). */
-export async function agentWeb(path, body) {
+export async function agentWeb(path, body, waitMs = 0) {
   const res = await fetch(`${AGENT_URL}${path}`, {
-    method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: AbortSignal.timeout(body && path === '/web/pick-folder' ? 600000 : 15000),
+    method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: AbortSignal.timeout(waitMs || (body && path === '/web/pick-folder' ? 600000 : 15000)),
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
   });
   let data = {};

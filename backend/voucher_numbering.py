@@ -38,6 +38,8 @@ _SOURCE_KIND = {
     "purchase": "purchase",
     "databridge_sales": "sales",            # Databridge (CompliGenie): invoices posted into Finix
     "databridge_purchase": "purchase",
+    "databridge_debit_note": "debit_note",
+    "databridge_credit_note": "credit_note",
     "payment": "receipt",            # money received against a sales invoice
     "purchase_payment": "payment",   # money paid against a purchase bill
     "voucher_payment": "payment",

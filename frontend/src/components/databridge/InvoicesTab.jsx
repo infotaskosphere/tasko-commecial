@@ -1,6 +1,6 @@
 // Databridge: Purchase and Sales tabs. Upload many files, see what was read, tick what to export.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FileSpreadsheet, RefreshCw, Upload, X } from 'lucide-react';
+import { Download, FileSpreadsheet, Landmark, RefreshCw, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { dbApi, downloadInvoiceReport, errText, fmtDate, inBatches, inr, inrRs } from './api';
 import { useDb } from './DbContext';
@@ -24,8 +24,10 @@ const ISSUE = {
   gst_split_mismatch: 'Check the GST split', inter_state_cgst: 'Check the GST type', intra_state_igst: 'Check the GST type',
   taxable_worked_out: 'Check the taxable value', discount_after_tax: 'Check the discount', order_number_used: 'Order no. used',
   unreadable: 'Could not be read', read_failed: 'Could not be read', rate_mismatch: 'Check the GST rate', lines_not_total: 'Items do not add up', proforma: 'Proforma invoice',
-  item_qty: 'Item quantity missing', ledger_missing: 'Ledger missing',
+  item_qty: 'Item quantity missing', ledger_missing: 'Ledger missing', reverse_charge: 'Reverse charge', itc_not_available: 'ITC not available',
 };
+// What a return is called on each side, in Tally's words.
+export const NOTE = { sales: ['credit note', 'Credit notes', 'sales return'], purchase: ['debit note', 'Debit notes', 'purchase return'] };
 
 export function StatusChip({ d }) {
   if (d.status === 'exported') {
@@ -39,9 +41,10 @@ export function StatusChip({ d }) {
   return <Chip tone={first?.severity === 'error' ? 'red' : 'amber'}>{first?.severity === 'error' ? '! ' : ''}Review: {label}</Chip>;
 }
 
-export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExcel, onChanged }) {
+export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExcel, on2b, onChanged }) {
   const { clientId, fy, ctx, client } = useDb();
-  const noun = kind === 'sales' ? 'sales' : 'purchase';
+  const [returns, setReturns] = useState(false);
+  const noun = returns ? NOTE[kind][0] : kind === 'sales' ? 'sales invoice' : 'purchase invoice';
   const [mode, setModeRaw] = useState(() => { try { return localStorage.getItem('databridge:mode') === 'accounting' ? 'accounting' : 'item'; } catch { return 'item'; } });
   const setMode = (m) => { setModeRaw(m); try { localStorage.setItem('databridge:mode', m); } catch { /* storage is optional */ } };
   const [useAi, setUseAi] = useState(false);
@@ -64,15 +67,15 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
     if (!clientId) return;
     setLoading(true);
     try {
-      const r = await dbApi.documents({ client_id: clientId, fy, kind, status: filter, q: settledQ, page, page_size: PAGE });
+      const r = await dbApi.documents({ client_id: clientId, fy, kind, returns, status: filter, q: settledQ, page, page_size: PAGE });
       setData(r);
       if (!keepPicks) setPicked(new Set());
       else setPicked((p) => new Set([...p].filter((id) => r.documents.some((d) => d.id === id))));
     } catch (e) { toast.error(errText(e, 'Could not load the invoices.')); } finally { setLoading(false); }
-  }, [clientId, fy, kind, filter, settledQ, page]);
+  }, [clientId, fy, kind, returns, filter, settledQ, page]);
 
   useEffect(() => { load(false); }, [load, refreshKey]);
-  useEffect(() => { setPage(1); }, [clientId, fy, kind, filter, q]);
+  useEffect(() => { setPage(1); }, [clientId, fy, kind, returns, filter, q]);
 
   const docs = data.documents;
   const counts = data.counts;
@@ -104,7 +107,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
     if (invoices.length > MAX_ZIP_FILES) { toast.error(`${invoices.length} files at once is too many. Upload up to ${MAX_ZIP_FILES} at a time.`); return; }
     if (sheets.length) {
       toast.info('Spreadsheets are matched column by column. Opening the Excel upload.');
-      onExcel(sheets[0], kind);
+      onExcel(sheets[0], kind, returns);
     }
     if (!invoices.length) {
       if (skipped.length) setReport({ added: 0, dup: 0, problems: skipped, split: [], cancelled: 0, total: skipped.length });
@@ -117,23 +120,25 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
       if (cancelRef.current) throw new Error('cancelled');
       let file;
       try { file = await f.get(); } catch (e) { throw Object.assign(new Error('zip'), { response: { data: { detail: e.message || 'could not be opened' } } }); }
-      return dbApi.uploadDocument(file, { client_id: clientId, kind, fy, mode, use_ai: useAi });
+      return dbApi.uploadDocument(file, { client_id: clientId, kind, fy, mode, use_ai: useAi, is_return: returns });
     }, {
       size: 3,
       onProgress: (done, total) => { setProgress({ done, total }); if (done % 8 === 0) load(); },
     });
     setProgress(null);
     const problems = [...skipped]; const split = [];
-    let added = 0; let dup = 0;
+    let added = 0; let dup = 0; let notes = 0;
     results.forEach((r, i) => {
       if (!r.ok) { if (r.error?.message !== 'cancelled') problems.push(`${invoices[i].name}: ${errText(r.error, 'could not be uploaded')}`); return; }
       if (r.value.duplicate) { dup += 1; problems.push(r.value.message); return; }
       added += r.value.count || 1;
+      if (!returns) notes += (r.value.documents || []).filter((d) => d.is_return).length;
       if (r.value.count > 1) split.push(`${invoices[i].name}: ${r.value.count} invoices found in this file`);
     });
     const cancelled = results.filter((r) => !r.ok && r.error?.message === 'cancelled').length;
+    if (notes) split.push(`${notes} ${notes === 1 ? 'file is a credit note and was' : 'files are credit notes and were'} put under ${NOTE[kind][1]}`);
     setReport({ added, dup, problems, split, cancelled, total: invoices.length });
-    if (added) toast.success(`${added} ${noun} invoice${added === 1 ? '' : 's'} read.`);
+    if (added) toast.success(`${added} ${noun}${added === 1 ? '' : 's'} read.`);
     await load();
     onChanged();
   }
@@ -149,7 +154,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
   }
 
   async function remove() {
-    if (!window.confirm(`Delete ${pickedDocs.length} ${noun} invoice${pickedDocs.length === 1 ? '' : 's'} from Databridge? The uploaded files are removed too. This cannot be undone.`)) return;
+    if (!window.confirm(`Delete ${pickedDocs.length} ${noun}${pickedDocs.length === 1 ? '' : 's'} from Databridge? The uploaded files are removed too. This cannot be undone.`)) return;
     setBusy('delete');
     try {
       const r = await dbApi.deleteDocuments(pickedDocs.map((d) => d.id));
@@ -177,7 +182,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
     setBusy('report');
     try {
       const name = (client?.company_name || 'Client').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim();
-      await downloadInvoiceReport({ client_id: clientId, kind, fy, ids: pickedDocs.map((d) => d.id) }, `${name} ${fy} ${kind} invoices report.xlsx`);
+      await downloadInvoiceReport({ client_id: clientId, kind, fy, returns, ids: pickedDocs.map((d) => d.id) }, `${name} ${fy} ${returns ? NOTE[kind][1] : `${kind} invoices`} report.xlsx`);
       toast.success('Report downloaded. Yellow cells need a check.');
     } catch (e) { toast.error(errText(e, 'The report could not be made.')); } finally { setBusy(''); }
   }
@@ -188,6 +193,11 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="db-returns-switch">
+        <Seg label="Invoices or returns" value={returns ? 'returns' : 'invoices'} onChange={(v) => { setReturns(v === 'returns'); setFilter(''); setPicked(new Set()); setReport(null); }}
+          options={[{ value: 'invoices', label: 'Invoices', count: returns ? data.other_total : counts.total }, { value: 'returns', label: NOTE[kind][1], count: returns ? counts.total : data.other_total }]} />
+        <span className="text-xs text-slate-500">{returns ? `A ${NOTE[kind][2]} becomes a ${kind === 'sales' ? 'Credit Note' : 'Debit Note'} voucher in Tally, set against the original invoice.` : `${NOTE[kind][2][0].toUpperCase()}${NOTE[kind][2].slice(1)}s are kept separately under ${NOTE[kind][1]}.`}</span>
+      </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         <Stat value={counts.total} label="Files uploaded" tone="blue" onClick={() => setFilter('')} active={filter === ''} />
         <Stat value={counts.needs_review} label="Need review" tone="amber" onClick={() => setFilter('needs_review')} active={filter === 'needs_review'} />
@@ -196,7 +206,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
         <Stat value={counts.attention} label="Need attention" tone="red" />
       </div>
 
-      <Card title={`Upload ${noun} invoices`} right={<span>PDF, Word, JPG/PNG, Excel or ZIP · many files at once</span>}>
+      <Card title={`Upload ${noun}s`} right={<span>PDF, Word, JPG/PNG, Excel or ZIP · many files at once</span>}>
         <div
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
           onDragLeave={() => setDrag(false)}
@@ -210,7 +220,8 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
             <p className="text-[13px] text-slate-500">or choose them from your computer. A ZIP of invoices is opened by itself, and a PDF with several invoices is split. A spreadsheet opens the Excel upload.</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Btn kind="ghost" icon={FileSpreadsheet} onClick={() => onExcel(null, kind)}>Upload Excel</Btn>
+            {kind === 'purchase' && !returns && <Btn kind="ghost" icon={Landmark} onClick={on2b} data-testid="db-2b-open" title="Make purchase entries from the GSTR-2B of the GST portal">From GSTR-2B</Btn>}
+            <Btn kind="ghost" icon={FileSpreadsheet} onClick={() => onExcel(null, kind, returns)}>Upload Excel</Btn>
             <Btn kind="navy" onClick={() => fileRef.current?.click()} disabled={!!progress}>Choose files</Btn>
           </div>
           <input
@@ -236,7 +247,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           <Note tone={report.problems.length ? 'amber' : 'green'} className="mt-3">
             <div className="min-w-0 flex-1">
               <p>
-                {report.added} invoice{report.added === 1 ? '' : 's'} read from {report.total} file{report.total === 1 ? '' : 's'}{report.dup ? ` · ${report.dup} already uploaded` : ''}{report.cancelled ? ` · ${report.cancelled} stopped` : ''}.
+                {report.added} {returns ? noun : 'invoice'}{report.added === 1 ? '' : 's'} read from {report.total} file{report.total === 1 ? '' : 's'}{report.dup ? ` · ${report.dup} already uploaded` : ''}{report.cancelled ? ` · ${report.cancelled} stopped` : ''}.
                 {report.added > 0 && ' Use "Review" below for the ones that need a look.'}
               </p>
               {report.split?.length > 0 && <p className="mt-1 text-xs font-normal">{report.split.join(' · ')}</p>}
@@ -269,7 +280,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
       </Card>
 
       <Card
-        title={`${kind === 'sales' ? 'Sales' : 'Purchase'} invoices`}
+        title={returns ? `${NOTE[kind][1]} (${NOTE[kind][2]}s)` : `${kind === 'sales' ? 'Sales' : 'Purchase'} invoices`}
         padded={false}
         right={(
           <>
@@ -279,7 +290,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
                 <React.Fragment key={v}>
                   {i > 0 && <span className="text-slate-300">·</span>}
                   <button type="button" data-no-save="1" aria-pressed={filter === v} onClick={() => setFilter(v)}
-                    className={cx('hover:underline', filter === v ? 'font-bold text-slate-900' : 'text-slate-500')}>{l}</button>
+                    className={cx('hover:underline', filter === v ? 'font-bold text-slate-900 dark:text-white' : 'text-slate-500')}>{l}</button>
                 </React.Fragment>
               ))}
             </span>
@@ -299,8 +310,8 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
         )}
         {docs.length === 0 ? (
           <Empty
-            title={loading ? 'Loading…' : filter || q ? 'Nothing matches this filter.' : `No ${noun} invoices yet`}
-            hint={filter || q ? 'Clear the filter or search to see everything.' : 'Drop invoice files above, or use Upload Excel for a sales or purchase register.'}
+            title={loading ? 'Loading…' : filter || q ? 'Nothing matches this filter.' : `No ${noun}s yet`}
+            hint={filter || q ? 'Clear the filter or search to see everything.' : returns ? `Drop ${noun} files above, or use Upload Excel for a list of returns.` : 'Drop invoice files above, or use Upload Excel for a sales or purchase register.'}
           />
         ) : (
           <div className="overflow-x-auto">
@@ -312,7 +323,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
               <thead className="border-b border-slate-200 bg-slate-50">
                 <tr>
                   <th className="w-10 px-3 py-2"><Tick checked={allOnPage} onChange={toggleAll} label="Select all on this page" /></th>
-                  <Th>Party / GSTIN</Th><Th>Invoice no.</Th><Th>Date</Th><Th right>Taxable</Th><Th right>GST</Th><Th right>Total</Th><Th>Status</Th><th className="w-20" />
+                  <Th>Party / GSTIN</Th><Th>{returns ? 'Note no.' : 'Invoice no.'}</Th><Th>Date</Th><Th right>Taxable</Th><Th right>GST</Th><Th right>Total</Th><Th>Status</Th><th className="w-20" />
                 </tr>
               </thead>
               <tbody>
@@ -323,7 +334,7 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
                       <div className="truncate font-semibold text-slate-900">{d.party_name || d.file_name || '(no name)'}</div>
                       <div className="truncate font-mono text-[11.5px] text-slate-500">{d.party_gstin || (d.party_name ? 'no GSTIN' : '')}</div>
                     </td>
-                    <td className="px-3 py-2.5 font-mono text-[12.5px]">{d.invoice_no || '—'}</td>
+                    <td className="px-3 py-2.5 font-mono text-[12.5px]">{d.invoice_no || '—'}{returns && <div className={cx('truncate text-[11px]', d.original_no ? 'text-slate-500' : 'text-amber-700')}>{d.original_no ? `against ${d.original_no}` : 'no original invoice'}</div>}</td>
                     <td className="px-3 py-2.5 text-[13px]">{d.invoice_date ? fmtDate(d.invoice_date) : '—'}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{d.taxable ? inr(d.taxable) : '—'}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{d.gst ? inr(d.gst) : '—'}</td>
@@ -339,13 +350,13 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
         {pages > 1 && (
           <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-4 py-2 text-xs text-slate-500">
             <Btn small kind="ghost" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Btn>
-            <span>Page {page} of {pages} · {data.total} invoices</span>
+            <span>Page {page} of {pages} · {data.total} {returns ? 'notes' : 'invoices'}</span>
             <Btn small kind="ghost" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Btn>
           </div>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0D3B66] px-4 py-3 text-[13px] text-white">
           <span>
-            {pickedDocs.length ? <><b>{pickedDocs.length} selected</b> · {inrRs(pickedTotal)}</> : <>{counts.ready} ready · {inrRs(counts.ready_amount || 0)} · tick invoices to export them</>}
+            {pickedDocs.length ? <><b>{pickedDocs.length} selected</b> · {inrRs(pickedTotal)}</> : <>{counts.ready} ready · {inrRs(counts.ready_amount || 0)} · tick {returns ? 'notes' : 'invoices'} to export them</>}
           </span>
           <span className="flex flex-wrap gap-2">
             <Btn small kind="white" icon={Download} disabled={!counts.total} busy={busy === 'report'} onClick={getReport}

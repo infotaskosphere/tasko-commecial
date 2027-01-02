@@ -30,7 +30,7 @@ function formFromDoc(d) {
   if (d.tds && Number(d.tds.amount) > 0) lines.push({ kind: 'tds', label: `TDS${d.tds.rate ? ` @ ${d.tds.rate}%` : ''}`, amount: String(d.tds.amount), ledger: d.tds.ledger || '', rate: d.tds.rate || '' });
   return {
     party_name: d.party_name || '', party_gstin: d.party_gstin || '', invoice_no: d.invoice_no || '', invoice_date: (d.invoice_date || '').slice(0, 10),
-    place_of_supply: d.place_of_supply || '', mode: d.mode === 'item' ? 'item' : 'accounting',
+    place_of_supply: d.place_of_supply || '', is_return: !!d.is_return, original_no: d.original_no || '', original_date: (d.original_date || '').slice(0, 10), mode: d.mode === 'item' ? 'item' : 'accounting',
     taxable: str(d.taxable), cgst: str(d.cgst), sgst: str(d.sgst), igst: str(d.igst), cess: str(d.cess), total: str(d.total),
     items: (d.items || []).map((i) => ({ name: i.name || '', hsn: i.hsn || '', qty: str(i.qty), unit: i.unit || 'Nos', rate: str(i.rate), amount: str(i.amount), gst_rate: str(i.gst_rate), ledger: i.ledger || '' })),
     lines, ledgers: { ...(d.ledgers || {}) },
@@ -41,9 +41,10 @@ function bodyFromForm(f, purchase) {
   const charges = f.lines.filter((l) => l.kind !== 'tds' && num(l.amount)).map((l) => ({
     label: l.label, ledger: l.ledger, amount: l.kind === 'discount' ? -Math.abs(num(l.amount)) : Math.abs(num(l.amount)),
   }));
-  const t = purchase ? f.lines.find((l) => l.kind === 'tds' && num(l.amount)) : null;
+  const t = purchase && !f.is_return ? f.lines.find((l) => l.kind === 'tds' && num(l.amount)) : null;
   return {
     party_name: f.party_name, party_gstin: f.party_gstin, invoice_no: f.invoice_no, invoice_date: f.invoice_date, place_of_supply: f.place_of_supply, mode: f.mode,
+    is_return: f.is_return, original_no: f.is_return ? f.original_no : '', original_date: f.is_return ? f.original_date : '',
     taxable: num(f.taxable), cgst: num(f.cgst), sgst: num(f.sgst), igst: num(f.igst), cess: num(f.cess), total: num(f.total),
     items: f.items.map((i) => ({ name: i.name, hsn: i.hsn, qty: num(i.qty), unit: i.unit, rate: num(i.rate), amount: num(i.amount), gst_rate: num(i.gst_rate), ledger: i.ledger })),
     charges, tds: t ? { rate: num(t.rate) || null, amount: num(t.amount), ledger: t.ledger } : null, ledgers: f.ledgers,
@@ -61,7 +62,7 @@ function DocPreview({ doc }) {
     dbApi.documentBlob(doc.id).then((b) => { if (!alive) return; made = URL.createObjectURL(b); setKind((b.type || '').includes('pdf') ? 'pdf' : 'image'); setUrl(made); }).catch(() => alive && setFailed(true));
     return () => { alive = false; if (made) URL.revokeObjectURL(made); };
   }, [doc?.id, doc?.has_file]);
-  const how = { text: 'read from the file itself', text_layer: 'read from the PDF text', ocr: 'read by the local reader (OCR)', ai: 'read by the free AI reader', excel: 'from your Excel file', none: 'could not be read' }[doc?.extraction_method] || 'read locally';
+  const how = { text: 'read from the file itself', text_layer: 'read from the PDF text', ocr: 'read by the local reader (OCR)', ai: 'read by the free AI reader', excel: 'from your Excel file', gstr2b: 'from the GSTR-2B', none: 'could not be read' }[doc?.extraction_method] || 'read locally';
   return (
     <Card padded={false} className="flex min-h-[520px] flex-col">
       <div className="min-h-[460px] flex-1 bg-slate-100">
@@ -70,7 +71,8 @@ function DocPreview({ doc }) {
         {!url && !failed && doc?.has_file && <p className="p-6 text-sm text-slate-500">Loading the document…</p>}
         {(failed || (doc && !doc.has_file)) && (
           <div className="p-6 text-sm text-slate-600">
-            <p className="font-bold text-slate-800">{doc?.source === 'excel' ? 'This invoice came from your Excel file' : 'The original file is not available'}</p>
+            <p className="font-bold text-slate-800">{doc?.source === 'excel' ? 'This invoice came from your Excel file' : doc?.source === 'gstr2b' ? 'This entry was made from the GSTR-2B' : 'The original file is not available'}</p>
+            {doc?.source === 'gstr2b' && <p className="mt-1 text-xs">{doc.file_name}{doc.gstr2b?.itc === false ? ' · ITC not available' : ''}{doc.gstr2b?.rcm ? ' · reverse charge' : ''}. The bill itself is not uploaded, so its items are not known.</p>}
             {doc?.source === 'excel' && <p className="mt-1 text-xs">{doc.file_name}{doc.source_rows?.length ? ` · rows ${doc.source_rows[0]}${doc.source_rows.length > 1 ? ` to ${doc.source_rows[doc.source_rows.length - 1]}` : ''}` : ''}</p>}
           </div>
         )}
@@ -199,7 +201,7 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
     if (!f) return {};
     const itemsSum = r2(f.items.reduce((s, i) => s + num(i.amount), 0));
     const charge = r2(f.lines.filter((l) => l.kind !== 'tds').reduce((s, l) => s + (l.kind === 'discount' ? -Math.abs(num(l.amount)) : Math.abs(num(l.amount))), 0));
-    const tds = purchase ? r2(f.lines.filter((l) => l.kind === 'tds').reduce((s, l) => s + Math.abs(num(l.amount)), 0)) : 0;
+    const tds = purchase && !f.is_return ? r2(f.lines.filter((l) => l.kind === 'tds').reduce((s, l) => s + Math.abs(num(l.amount)), 0)) : 0;
     const itemMode = f.mode === 'item' && f.items.length > 0;
     const taxable = itemMode ? r2(itemsSum + charge) : num(f.taxable);
     const gst = r2(num(f.cgst) + num(f.sgst) + num(f.igst) + num(f.cess));
@@ -247,6 +249,7 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
     <div className="space-y-4"><Btn icon={ArrowLeft} onClick={onBack}>Back to list</Btn><p className="text-sm text-slate-500">Opening the invoice…</p></div>
   );
 
+  const note = f.is_return ? (purchase ? 'Debit Note' : 'Credit Note') : '';
   const goods = purchase ? 'purchase' : 'sales';
   const goodsDefault = purchase ? o.purchase_ledger : o.sales_ledger;
   const defaultTax = (k) => o[`${k}_${purchase ? 'in' : 'out'}`] || '';
@@ -295,10 +298,21 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
               <Row label="Party GSTIN" issues={forField('gstin')}>
                 <input className={cx(inputCls, monoCls)} aria-label="Party GSTIN" value={f.party_gstin} onChange={(e) => set({ party_gstin: e.target.value.toUpperCase().replace(/\s/g, '') })} />
               </Row>
-              <Row label="Invoice no. / date" issues={forField('invoice')} wide="grid-cols-2">
+              <Row label="This is a">
+                <Seg label="Invoice or return" small value={f.is_return ? 'return' : 'invoice'} onChange={(v) => set({ is_return: v === 'return' })}
+                  options={[{ value: 'invoice', label: purchase ? 'Purchase bill' : 'Sales invoice' }, { value: 'return', label: purchase ? 'Purchase return (debit note)' : 'Sales return (credit note)' }]} />
+              </Row>
+              <Row label={note ? 'Note no. / date' : 'Invoice no. / date'} issues={forField('invoice')} wide="grid-cols-2">
                 <input className={cx(inputCls, monoCls)} aria-label="Invoice number" value={f.invoice_no} onChange={(e) => set({ invoice_no: e.target.value })} />
                 <input type="date" className={inputCls} aria-label="Invoice date" value={f.invoice_date} onChange={(e) => set({ invoice_date: e.target.value })} />
               </Row>
+              {note && (
+                <Row label="Against invoice" wide="grid-cols-2">
+                  <input className={cx(inputCls, monoCls)} aria-label="Original invoice number" placeholder="Original invoice no." value={f.original_no} onChange={(e) => set({ original_no: e.target.value })} />
+                  <input type="date" className={inputCls} aria-label="Original invoice date" value={f.original_date} onChange={(e) => set({ original_date: e.target.value })} />
+                  {!f.original_no && <span className="col-span-2 text-[11.5px] text-slate-500">Without it the note stands on its own in the party's outstanding bills.</span>}
+                </Row>
+              )}
               <Row label="Place of supply" issues={forField('pos')}>
                 <input className={inputCls} aria-label="Place of supply" list="db-states" placeholder="State printed on the invoice" value={f.place_of_supply} onChange={(e) => set({ place_of_supply: e.target.value })} />
                 <datalist id="db-states">{STATES.map((s) => <option key={s} value={s} />)}</datalist>
@@ -313,7 +327,7 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
                   <input key={k} className={cx(inputCls, 'text-right tabular-nums')} aria-label={l} placeholder={l} inputMode="decimal" value={f[k]} onChange={(e) => set({ [k]: e.target.value })} />
                 ))}
               </Row>
-              <Row label="Invoice total" issues={forField('total')}>
+              <Row label={note ? 'Note total' : 'Invoice total'} issues={forField('total')}>
                 <input className={cx(inputCls, 'text-right font-bold tabular-nums')} aria-label="Invoice total" inputMode="decimal" value={f.total} onChange={(e) => set({ total: e.target.value })} />
               </Row>
             </fieldset>
@@ -344,7 +358,7 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
                 {taxHeads.map(([k, l]) => <LedgerSelect key={k} ariaLabel={`${l} ledger`} value={f.ledgers[k] || defaultTax(k)} onChange={(v) => setLed(k, v)} group="Duties & Taxes" />)}
               </Row>
               <Row label="Voucher type / no." wide="grid-cols-2">
-                <input className={inputCls} readOnly value={purchase ? 'Purchase' : 'Sales'} aria-label="Voucher type" />
+                <input className={inputCls} readOnly value={note || (purchase ? 'Purchase' : 'Sales')} aria-label="Voucher type" />
                 <input className={cx(inputCls, monoCls)} readOnly value={f.invoice_no} aria-label="Voucher number" />
               </Row>
             </fieldset>
@@ -419,7 +433,7 @@ export default function InvoiceReview({ docId, position, onBack, onNext }) {
           <div className="flex flex-wrap gap-2 px-4 py-2.5">
             <Btn small icon={Plus} onClick={() => set({ lines: [...f.lines, { kind: 'discount', label: 'Trade discount', amount: '', ledger: '' }] })}>Discount</Btn>
             <Btn small icon={Plus} onClick={() => set({ lines: [...f.lines, { kind: 'add', label: 'Freight and packing', amount: '', ledger: '' }] })}>Freight or other charge</Btn>
-            {purchase && !f.lines.some((l) => l.kind === 'tds') && <Btn small icon={Plus} onClick={() => set({ lines: [...f.lines, { kind: 'tds', label: 'TDS', amount: '', ledger: '', rate: '' }] })}>TDS</Btn>}
+            {purchase && !note && !f.lines.some((l) => l.kind === 'tds') && <Btn small icon={Plus} onClick={() => set({ lines: [...f.lines, { kind: 'tds', label: 'TDS', amount: '', ledger: '', rate: '' }] })}>TDS</Btn>}
           </div>
         </div>
 

@@ -59,7 +59,8 @@ def problems_of(doc: Dict[str, Any]) -> Tuple[Set[str], List[str]]:
     return marked, said
 
 
-def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str, gaps: Optional[List[Dict[str, Any]]] = None) -> bytes:
+def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str, gaps: Optional[List[Dict[str, Any]]] = None,
+                 returns: bool = False) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -95,15 +96,19 @@ def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str, ga
             ("date", "Invoice date", 13), ("pos", "Place of supply", 16), ("taxable", "Taxable value", 15), ("cgst", "CGST", 12), ("sgst", "SGST", 12),
             ("igst", "IGST", 12), ("cess", "Cess", 10), ("round_off", "Round off", 10), ("total", "Invoice total", 15), ("items", "Items read", 9),
             ("file", "File", 30), ("why", "What to check", 70)]
+    if returns:
+        cols = [(k, {"invoice_no": "Note no.", "date": "Note date", "total": "Note total"}.get(k, t), w) for k, t, w in cols]
+        cols.insert(6, ("orig", "Against invoice", 18))
     at = {k: i for i, (k, _t, _w) in enumerate(cols, 1)}
     found = [(d, *problems_of(d)) for d in docs]
     bad = sum(1 for _d, marked, _s in found if marked)
 
     ws = wb.active
-    ws.title = "Invoices"
-    ws["A1"] = f"{client} - {'Sales' if kind == 'sales' else 'Purchase'} invoices {fy}"
+    word = ("credit note" if kind == "sales" else "debit note") if returns else "invoice"
+    ws.title = "Returns" if returns else "Invoices"
+    ws["A1"] = f"{client} - {'Sales' if kind == 'sales' else 'Purchase'} {'returns (' + word + 's)' if returns else 'invoices'} {fy}"
     ws["A1"].data_type, ws["A1"].font = "s", Font(bold=True, size=14)
-    ws["A2"] = f"{len(docs)} invoice{'' if len(docs) == 1 else 's'} · {bad} to check · made {datetime.now().strftime('%d-%b-%Y %H:%M')}"
+    ws["A2"] = f"{len(docs)} {word}{'' if len(docs) == 1 else 's'} · {bad} to check · made {datetime.now().strftime('%d-%b-%Y %H:%M')}"
     lost = sum(g["count"] for g in gaps or [])
     if lost:
         ws["A2"] = f"{ws['A2'].value} · {lost} invoice number{'' if lost == 1 else 's'} missing (see the sheet Missing numbers)"
@@ -118,7 +123,7 @@ def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str, ga
         day = iso_date(d.get("invoice_date"))
         calc = r2(r2(d.get("total")) - sum(r2(d.get(k)) for k in ("taxable", "cgst", "sgst", "igst", "cess")))
         row = {"n": i, "status": STATUS.get(d.get("status") or "", "Needs a check"), "party": d.get("party_name") or "", "gstin": d.get("party_gstin") or "",
-               "invoice_no": d.get("invoice_no") or "", "date": day or "", "pos": d.get("place_of_supply") or "", "taxable": r2(d.get("taxable")),
+               "invoice_no": d.get("invoice_no") or "", "orig": d.get("original_no") or "", "date": day or "", "pos": d.get("place_of_supply") or "", "taxable": r2(d.get("taxable")),
                **{k: r2(d.get(k)) for k in ("cgst", "sgst", "igst", "cess")}, "round_off": calc if abs(calc) <= 1 else 0.0, "total": r2(d.get("total")),
                "items": len(d.get("items") or []), "file": d.get("file_name") or "", "why": " ".join(said)}
         for k, c in at.items():

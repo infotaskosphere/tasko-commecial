@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from pydantic import BaseModel, Field
 
 from backend import databridge_tally as dt
-from backend.databridge_common import check_fy, db, get_client, get_settings, now_iso, require_use, rule_for, save_rule, uid
+from backend.databridge_common import check_fy, db, get_client, get_settings, norm, now_iso, require_use, rule_for, save_rule, uid
 from backend.dependencies import get_current_user
 from backend.models import User
 from backend.upload_limits import read_upload
@@ -52,7 +52,7 @@ CASH_GROUPS = ("Bank Accounts", "Cash-in-hand")
 
 
 def status_of(how: str) -> str:
-    return {"rule": "matched", "you": "matched", "guess": "guessed"}.get(how or "", "needs")
+    return {"rule": "matched", "you": "matched", "bill": "matched", "guess": "guessed"}.get(how or "", "needs")
 
 
 def guess_for(narration: str, debit: float, credit: float) -> Optional[Dict[str, str]]:
@@ -253,7 +253,7 @@ def _line_query(statement_id: str, status: str = "", q: str = "") -> Dict[str, A
     elif status == "guessed":
         query["how"] = "guess"
     elif status == "matched":
-        query["how"] = {"$in": ["rule", "you"]}
+        query["how"] = {"$in": ["rule", "you", "bill"]}
     if q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         query["$or"] = [{"narration": rx}, {"party": rx}, {"ledger": rx}, {"reference": rx}]
@@ -290,7 +290,10 @@ async def parties(statement_id: str = Query(...), status: str = Query(""), q: st
         key = r.get("party_key") or f"line:{r['id']}"
         g = groups.setdefault(key, {"key": key, "party": r.get("party") or r.get("narration", "")[:60] or "(no name)", "count": 0,
                                     "debit": 0.0, "credit": 0.0, "ledgers": {}, "how": {}, "sample": r.get("narration", "")[:90],
-                                    "first_date": r["date"], "last_date": r["date"], "line_ids": [], "stored": bool(r.get("party_key")), "contra": 0})
+                                    "first_date": r["date"], "last_date": r["date"], "line_ids": [], "stored": bool(r.get("party_key")), "contra": 0,
+                                    "split": 0, "billed": 0})
+        g["split"] += 1 if r.get("splits") else 0
+        g["billed"] += 1 if r.get("bills") else 0
         g["count"] += 1
         if r.get("vtype") == "Contra":
             g["contra"] += 1
@@ -356,8 +359,9 @@ async def assign(body: AssignBody, current_user: User = Depends(get_current_user
     if not affected:
         return {"updated": 0, "remembered": 0}
     contra = group in CASH_GROUPS
-    await db.databridge_bank_lines.update_many({"id": {"$in": [a["id"] for a in affected]}},
-                                               {"$set": {"ledger": ledger, "group": group, "vtype": "Contra" if contra else "", "how": "you"}})
+    ids = {"id": {"$in": [a["id"] for a in affected]}}
+    await db.databridge_bank_lines.update_many({**ids, "ledger": {"$ne": ledger}}, {"$set": {"bills": []}})       # those bills were another party's
+    await db.databridge_bank_lines.update_many(ids, {"$set": {"ledger": ledger, "group": group, "vtype": "Contra" if contra else "", "how": "you", "splits": []}})
     remembered = 0
     if body.remember:
         for key in {a.get("party_key") for a in affected if a.get("party_key")}:
@@ -386,7 +390,9 @@ async def patch_line(line_id: str, body: LinePatch, current_user: User = Depends
         raise HTTPException(409, "This line was already exported. Re-open its batch under Export history first.")
     sets: Dict[str, Any] = {}
     if body.ledger is not None:
-        sets.update(ledger=body.ledger.strip(), how="you" if body.ledger.strip() else "")
+        sets.update(ledger=body.ledger.strip(), how="you" if body.ledger.strip() else "", splits=[])
+        if norm(body.ledger) != norm(ln.get("ledger")):
+            sets["bills"] = []
         if body.group is not None:
             sets["group"] = body.group.strip()
             sets["vtype"] = "Contra" if body.group.strip() in CASH_GROUPS else ""
@@ -434,7 +440,8 @@ async def bank_vouchers_for(statement_id: str, fy: str, include_exported: bool =
             left.append({"id": r["id"], "label": tag, "reason": "no ledger chosen"})
             continue
         v = dt.bank_voucher({"id": r["id"], "date": r["date"], "debit": r["debit"], "credit": r["credit"], "ledger": r["ledger"],
-                             "group": r.get("group"), "vtype": r.get("vtype"), "narration": r.get("narration"), "ref": r.get("reference")},
+                             "group": r.get("group"), "vtype": r.get("vtype"), "narration": r.get("narration"), "ref": r.get("reference"),
+                             "splits": r.get("splits"), "bills": r.get("bills")},
                             s["bank_ledger"])
         probs = [p for p in dt.check_voucher(v, fy) if p["severity"] == "error"]
         if probs:

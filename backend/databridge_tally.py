@@ -7,7 +7,8 @@ What it makes
   * a VOUCHERS file (REPORTNAME "Vouchers") - import this second
   * a register workbook (Excel) for reading, filing or checking by eye
 
-Voucher types: Purchase, Sales (accounting mode or item/inventory mode), Payment, Receipt, Contra.
+Voucher types: Purchase, Sales, Debit Note (purchase return), Credit Note (sales return), in accounting mode or
+item/inventory mode; Payment, Receipt, Contra.
 
 Every voucher is built as a plain dict first (see `invoice_voucher` / `bank_voucher`), checked by
 `check_voucher`, and only then written as XML. Amounts use Tally's own sign: NEGATIVE = debit,
@@ -16,6 +17,7 @@ add up to exactly 0.00 is never written.
 
 Voucher dict
 ------------
+  Party and bank lines may carry "bills": [{"ref", "amount", "type": "New Ref"|"Agst Ref"|"On Account"}] (Tally's sign).
   {"vtype", "date" (YYYY-MM-DD), "number", "reference", "party", "party_gstin", "pos" (state name),
    "narration", "mode": "accounting" | "item",
    "entries": [{"ledger", "amount", "role", "group", "party": bool, "bill_ref", "duty"}],
@@ -54,8 +56,15 @@ DEFAULT_OPTIONS: Dict[str, Any] = {
     "bill_allocations": True,               # carry the bill number into Tally's bill-wise outstanding
     "narration_purchase": "Purchase from {party} - Bill No. {invoice_no} dt. {date}",
     "narration_sales": "Sale to {party} - Invoice No. {invoice_no} dt. {date}",
+    "narration_purchase_return": "Purchase return to {party} - Debit Note No. {invoice_no} dt. {date}",
+    "narration_sales_return": "Sales return from {party} - Credit Note No. {invoice_no} dt. {date}",
     "fy_start": "",                         # YYYY-MM-DD, used as "applicable from" on ledger GST details
 }
+
+# the voucher types made from an invoice or a return, and the side their goods are on
+GOODS_VOUCHERS = ("Purchase", "Sales", "Debit Note", "Credit Note")
+PURCHASE_SIDE = ("Purchase", "Debit Note")
+GOODS_DEBITED = ("Purchase", "Credit Note")          # goods come in: debit = negative in Tally
 
 DUTY_HEAD = {"cgst": "Central Tax", "sgst": "State Tax", "igst": "Integrated Tax", "cess": "Cess"}
 
@@ -106,16 +115,18 @@ def _rate_name(base: str, tax: float, taxable: float, parts: int) -> str:
 
 
 def invoice_voucher(doc: Dict[str, Any], options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Purchase or Sales voucher from a Databridge document.
+    """Purchase or Sales voucher from a Databridge document, or Debit Note / Credit Note when it is a return.
 
     doc: kind ("purchase"|"sales"), mode ("accounting"|"item"), party_name, party_gstin, invoice_no,
          invoice_date, place_of_supply, taxable, cgst, sgst, igst, cess, total, items[], charges[], tds{},
          ledgers{party, purchase|sales, cgst, sgst, igst, cess, round_off, tds}.
+    A return (is_return) carries the original bill as original_no / original_date, and every side is the other way round.
     Charges: [{"label", "ledger", "amount"}] - positive adds to the bill (freight), negative takes off (discount).
     """
     o = opts_with(options)
     purchase = _s(doc.get("kind")) != "sales"
-    s = -1.0 if purchase else 1.0            # sign of goods / tax / charge-added lines (purchase: debit = negative)
+    ret = bool(doc.get("is_return"))
+    s = -1.0 if purchase != ret else 1.0     # sign of goods / tax / charge-added lines (purchase: debit = negative)
     led = doc.get("ledgers") or {}
     mode = "item" if _s(doc.get("mode")) == "item" and doc.get("items") else "accounting"
     party = xml_text(led.get("party") or doc.get("party_name"))
@@ -123,7 +134,7 @@ def invoice_voucher(doc: Dict[str, Any], options: Optional[Dict[str, Any]] = Non
     total = r2(doc.get("total"))
     cg, sg, ig, ce = (r2(doc.get(k)) for k in ("cgst", "sgst", "igst", "cess"))
     gst = round(cg + sg + ig + ce, 2)
-    tds_amt = r2((doc.get("tds") or {}).get("amount")) if purchase else 0.0
+    tds_amt = r2((doc.get("tds") or {}).get("amount")) if purchase and not ret else 0.0
 
     charges: List[Dict[str, Any]] = []
     for c in doc.get("charges") or []:
@@ -158,8 +169,11 @@ def invoice_voucher(doc: Dict[str, Any], options: Optional[Dict[str, Any]] = Non
     taxable_for_rate = round(base + charge_sum, 2)
 
     entries: List[Dict[str, Any]] = []
-    entries.append({"ledger": party, "amount": round(-s * (total - tds_amt), 2), "role": "party", "party": True,
-                    "bill_ref": inv_no, "group": "Sundry Creditors" if purchase else "Sundry Debtors"})
+    party_amt = round(-s * (total - tds_amt), 2)
+    orig_no = xml_text(doc.get("original_no")) if ret else ""
+    ref = orig_no or inv_no
+    entries.append({"ledger": party, "amount": party_amt, "role": "party", "party": True, "bill_ref": ref,
+                    "bills": [{"ref": ref, "amount": party_amt, "type": "Agst Ref" if orig_no else "New Ref"}] if ref else [], "group": "Sundry Creditors" if purchase else "Sundry Debtors"})
     if mode == "accounting" and base != 0:
         split = [(xml_text(g.get("ledger")) or goods_ledger, r2(g.get("amount"))) for g in doc.get("goods_lines") or []
                  if r2(g.get("amount")) != 0]
@@ -190,53 +204,67 @@ def invoice_voucher(doc: Dict[str, Any], options: Optional[Dict[str, Any]] = Non
                         "amount": round(-s * tds_amt, 2), "role": "tds", "group": "Duties & Taxes"})
 
     date_iso = _s(doc.get("invoice_date"))[:10]
-    tmpl = o["narration_purchase"] if purchase else o["narration_sales"]
+    tmpl = o[("narration_purchase" if purchase else "narration_sales") + ("_return" if ret else "")]
     try:
         narr = tmpl.format(party=party, invoice_no=inv_no, date=fmt_dmy(date_iso), total=_amt(total))
     except (KeyError, IndexError, ValueError):
         narr = f"{party} - {inv_no}"
+    if orig_no:
+        narr += f" against {'Bill' if purchase else 'Invoice'} No. {orig_no}" + (f" dt. {fmt_dmy(doc['original_date'])}" if iso_date(doc.get("original_date")) else "")
     gstin = _s(doc.get("party_gstin")).upper()
     pos = _s(doc.get("place_of_supply")) or state_name(_s(doc.get("buyer_gstin") or gstin))
     return {
-        "vtype": "Purchase" if purchase else "Sales", "date": date_iso, "number": inv_no, "reference": inv_no,
+        "vtype": ("Debit Note" if purchase else "Credit Note") if ret else ("Purchase" if purchase else "Sales"),
+        "date": date_iso, "number": inv_no, "reference": inv_no if purchase else (orig_no or inv_no),
+        "reference_date": _s(doc.get("original_date"))[:10] if orig_no and not purchase else "",
         "party": party, "party_gstin": gstin if GSTIN_RE.fullmatch(gstin) else "", "pos": pos,
         "narration": xml_text(narr), "mode": mode, "entries": entries, "items": items,
         "source_id": _s(doc.get("id")), "round_off": round_off, "total": total,
     }
 
 
+PARTY_GROUPS = ("Sundry Creditors", "Sundry Debtors")
+
+
 def bank_voucher(line: Dict[str, Any], bank_ledger: str) -> Dict[str, Any]:
     """Payment / Receipt / Contra for one bank statement line.
 
     line: date, narration, debit (money out), credit (money in), ledger (the other side),
-          vtype ("Payment"|"Receipt"|"Contra"), ref (cheque / UTR number).
+          vtype ("Payment"|"Receipt"|"Contra"), ref (cheque / UTR number),
+          splits [{ledger, group, amount}] when one payment goes to several ledgers (together the whole amount),
+          bills [{ref, amount}] the bills this payment settles; what is left over is kept on account.
     """
     debit, credit = r2(line.get("debit")), r2(line.get("credit"))
     out = debit > 0
     amount = debit if out else credit
     vtype = _s(line.get("vtype")) or ("Payment" if out else "Receipt")
-    other = xml_text(line.get("ledger")) or "Suspense"
     bank = xml_text(bank_ledger)
-    if vtype == "Contra":
-        # money leaves this bank and lands in the other one (or the reverse)
-        entries = [
-            {"ledger": bank, "amount": round(-amount if not out else amount, 2), "role": "bank", "group": "Bank Accounts"},
-            {"ledger": other, "amount": round(amount if not out else -amount, 2), "role": "contra", "group": "Bank Accounts"},
-        ]
-    elif out:   # Payment: bank credited, other ledger debited
-        entries = [{"ledger": other, "amount": -amount, "role": "other", "group": "Indirect Expenses",
-                    "party": True},
-                   {"ledger": bank, "amount": amount, "role": "bank", "group": "Bank Accounts"}]
-    else:       # Receipt: bank debited, other ledger credited
-        entries = [{"ledger": bank, "amount": -amount, "role": "bank", "group": "Bank Accounts"},
-                   {"ledger": other, "amount": amount, "role": "other", "group": "Indirect Incomes", "party": True}]
-    if _s(line.get("group")):
-        for e in entries:
-            if e["role"] in ("other", "contra"):
-                e["group"] = _s(line["group"])
+    sign = -1.0 if out else 1.0                 # the other side: a payment debits it, a receipt credits it
+    splits = [x for x in line.get("splits") or [] if r2(x.get("amount"))]
+    if splits:
+        sides = [(xml_text(x.get("ledger")), r2(x.get("amount")), _s(x.get("group"))) for x in splits]
+    else:
+        sides = [(xml_text(line.get("ledger")) or "Suspense", amount, _s(line.get("group")))]
+    default_group = "Bank Accounts" if vtype == "Contra" else "Indirect Expenses" if out else "Indirect Incomes"
+    others: List[Dict[str, Any]] = []
+    for name, amt, group in sides:
+        others.append({"ledger": name, "amount": round(sign * amt, 2), "role": "contra" if vtype == "Contra" else "other",
+                       "group": group or default_group, **({} if vtype == "Contra" else {"party": True})})
+    bills = [(xml_text(x.get("ref")), r2(x.get("amount"))) for x in line.get("bills") or [] if _s(x.get("ref")) and r2(x.get("amount")) > 0]
+    if bills and vtype != "Contra":
+        # the bills belong to the party's line: the first debtor or creditor, else the first line
+        at = next((i for i, e in enumerate(others) if e["group"] in PARTY_GROUPS), 0)
+        rows = [{"ref": ref, "amount": round(sign * amt, 2), "type": "Agst Ref"} for ref, amt in bills]
+        rest = round(others[at]["amount"] - sum(x["amount"] for x in rows), 2)
+        if abs(rest) >= 0.005:
+            rows.append({"ref": "", "amount": rest, "type": "On Account"})
+        others[at]["bills"] = rows
+    bank_side = {"ledger": bank, "amount": round(-sign * amount, 2), "role": "bank", "group": "Bank Accounts"}
+    entries = [*others, bank_side] if out else [bank_side, *others]
     return {
         "vtype": vtype, "date": _s(line.get("date"))[:10], "number": "", "reference": xml_text(line.get("ref")),
-        "party": other, "party_gstin": "", "pos": "", "narration": xml_text(line.get("narration"))[:250],
+        "party": next((e["ledger"] for e in others if e.get("bills")), others[0]["ledger"]), "party_gstin": "", "pos": "",
+        "narration": xml_text(line.get("narration"))[:250],
         "mode": "accounting", "entries": entries, "items": [], "source_id": _s(line.get("id")),
         "round_off": 0.0, "total": amount,
     }
@@ -275,13 +303,17 @@ def check_voucher(v: Dict[str, Any], fy: str = "") -> List[Dict[str, str]]:
     # item mode: the item allocations carry the goods amount (same sign as the goods side)
     inv_signed = 0.0
     if v.get("items"):
-        inv_signed = -inv_total if v.get("vtype") == "Purchase" else inv_total
+        inv_signed = -inv_total if v.get("vtype") in GOODS_DEBITED else inv_total
     net = round(sum(_f(e.get("amount")) for e in entries) + inv_signed, 2)
     if abs(net) > 0.005:
         add("not_balanced", f"debits and credits differ by {abs(net):,.2f}. Check the amounts.")
     if abs(_f(v.get("round_off"))) > 1.0:
         add("totals_mismatch", f"the invoice total does not match items + tax (difference {abs(_f(v['round_off'])):,.2f}).")
-    if v.get("vtype") in ("Purchase", "Sales") and not _s(v.get("number")) and v.get("_need_number"):
+    for e in entries:
+        over = [x for x in e.get("bills") or [] if x["type"] == "On Account" and x["amount"] * _f(e.get("amount")) < 0]
+        if over:
+            add("bills_over", f"the bills chosen add up to more than the amount, by {abs(over[0]['amount']):,.2f}.")
+    if v.get("vtype") in GOODS_VOUCHERS and not _s(v.get("number")) and v.get("_need_number"):
         add("number_missing", "the invoice number is missing.")
     if v.get("items"):
         for it in v["items"]:
@@ -299,12 +331,12 @@ def flat_lines(v: Dict[str, Any]) -> List[Dict[str, Any]]:
     Same sign rule as the XML: negative = debit, positive = credit."""
     lines = [dict(e) for e in v["entries"]]
     if v.get("items"):
-        purchase = v.get("vtype") == "Purchase"
+        debit, purchase = v.get("vtype") in GOODS_DEBITED, v.get("vtype") in PURCHASE_SIDE
         goods: "OrderedDict[str, float]" = OrderedDict()
         for it in v["items"]:
             goods[it["ledger"]] = round(goods.get(it["ledger"], 0.0) + _f(it["amount"]), 2)
         for led, amt in goods.items():
-            lines.append({"ledger": led, "amount": -amt if purchase else amt, "role": "goods",
+            lines.append({"ledger": led, "amount": -amt if debit else amt, "role": "goods",
                           "group": "Purchase Accounts" if purchase else "Sales Accounts"})
     return lines
 
@@ -312,7 +344,7 @@ def flat_lines(v: Dict[str, Any]) -> List[Dict[str, Any]]:
 def duplicate_numbers(vouchers: Iterable[Dict[str, Any]]) -> List[str]:
     seen: Dict[Tuple[str, str], int] = {}
     for v in vouchers:
-        if v.get("vtype") in ("Purchase", "Sales") and _s(v.get("number")):
+        if v.get("vtype") in GOODS_VOUCHERS and _s(v.get("number")):
             k = (v["vtype"], v["number"].lower())
             seen[k] = seen.get(k, 0) + 1
     return [f"{t} voucher number {n} appears {c} times in this file." for (t, n), c in seen.items() if c > 1]
@@ -341,11 +373,11 @@ def _message(data: ET.Element) -> ET.Element:
     return _sub(data, "TALLYMESSAGE", **{"xmlns:UDF": "TallyUDF"})
 
 
-def _inventory_entry(v: ET.Element, it: Dict[str, Any], purchase: bool) -> None:
+def _inventory_entry(v: ET.Element, it: Dict[str, Any], debit: bool) -> None:
     ie = _sub(v, "ALLINVENTORYENTRIES.LIST")
     _sub(ie, "STOCKITEMNAME", xml_text(it["name"]))
-    _sub(ie, "ISDEEMEDPOSITIVE", "Yes" if purchase else "No")
-    amt = -it["amount"] if purchase else it["amount"]
+    _sub(ie, "ISDEEMEDPOSITIVE", "Yes" if debit else "No")
+    amt = -it["amount"] if debit else it["amount"]
     rate = it["rate"]
     rate_txt = f"{rate:.2f}" if abs(round(rate, 2) * it["qty"] - it["amount"]) <= 0.01 else f"{rate:.4f}"
     unit = xml_text(it["unit"])
@@ -356,7 +388,7 @@ def _inventory_entry(v: ET.Element, it: Dict[str, Any], purchase: bool) -> None:
     _sub(ie, "BILLEDQTY", f" {qty} {unit}")
     aa = _sub(ie, "ACCOUNTINGALLOCATIONS.LIST")
     _sub(aa, "LEDGERNAME", xml_text(it["ledger"]))
-    _sub(aa, "ISDEEMEDPOSITIVE", "Yes" if purchase else "No")
+    _sub(aa, "ISDEEMEDPOSITIVE", "Yes" if debit else "No")
     _sub(aa, "AMOUNT", _amt(amt))
 
 
@@ -368,11 +400,12 @@ def _ledger_entry(v: ET.Element, e: Dict[str, Any], bill_alloc: bool) -> None:
     if e.get("role") == "party":
         _sub(le, "ISPARTYLEDGER", "Yes")
     _sub(le, "AMOUNT", _amt(amount))
-    if e.get("role") == "party" and bill_alloc and _s(e.get("bill_ref")):
+    for b in (e.get("bills") or []) if bill_alloc else []:
         ba = _sub(le, "BILLALLOCATIONS.LIST")
-        _sub(ba, "NAME", xml_text(e["bill_ref"]))
-        _sub(ba, "BILLTYPE", "New Ref")
-        _sub(ba, "AMOUNT", _amt(amount))
+        if _s(b.get("ref")):
+            _sub(ba, "NAME", xml_text(b["ref"]))
+        _sub(ba, "BILLTYPE", b["type"])
+        _sub(ba, "AMOUNT", _amt(b["amount"]))
 
 
 def build_vouchers_xml(vouchers: List[Dict[str, Any]], company: str = "", bill_allocations: bool = True,
@@ -381,7 +414,7 @@ def build_vouchers_xml(vouchers: List[Dict[str, Any]], company: str = "", bill_a
     env, data = _envelope("Vouchers", company)
     grand = 0.0
     for v in vouchers:
-        purchase = v["vtype"] == "Purchase"
+        purchase = v["vtype"] in PURCHASE_SIDE
         item_mode = v.get("mode") == "item" and bool(v.get("items"))
         view = "Invoice Voucher View" if item_mode else "Accounting Voucher View"
         msg = _message(data)
@@ -392,10 +425,10 @@ def build_vouchers_xml(vouchers: List[Dict[str, Any]], company: str = "", bill_a
         _sub(el, "VOUCHERTYPENAME", v["vtype"])
         if number_mode != "auto" and _s(v.get("number")):
             _sub(el, "VOUCHERNUMBER", xml_text(v["number"]))
-        if v["vtype"] in ("Purchase", "Sales"):
+        if v["vtype"] in GOODS_VOUCHERS:
             if _s(v.get("reference")):
                 _sub(el, "REFERENCE", xml_text(v["reference"]))
-                _sub(el, "REFERENCEDATE", d)
+                _sub(el, "REFERENCEDATE", tally_date(v["reference_date"]) if iso_date(v.get("reference_date")) else d)
             _sub(el, "PARTYLEDGERNAME", xml_text(v["party"]))
             _sub(el, "PARTYNAME", xml_text(v["party"]))
             if not purchase:
@@ -417,7 +450,7 @@ def build_vouchers_xml(vouchers: List[Dict[str, Any]], company: str = "", bill_a
         _sub(el, "ISINVOICE", "Yes" if item_mode else "No")
         if item_mode:
             for it in v["items"]:
-                _inventory_entry(el, it, purchase)
+                _inventory_entry(el, it, v["vtype"] in GOODS_DEBITED)
         for e in v["entries"]:
             _ledger_entry(el, e, bill_allocations)
         grand += _f(v.get("total"))
@@ -445,12 +478,14 @@ def collect_masters(vouchers: List[Dict[str, Any]], party_info: Optional[Dict[st
                 if GSTIN_RE.fullmatch(g):
                     info["gstin"] = g
                 info["bill_wise"] = True
+            elif e.get("bills"):
+                info["bill_wise"] = True
             ledgers[name] = info
         for it in v.get("items") or []:
             units[it["unit"]] = None
             led = xml_text(it["ledger"])
             if led and led not in ledgers:
-                ledgers[led] = {"name": led, "group": "Purchase Accounts" if v["vtype"] == "Purchase" else "Sales Accounts"}
+                ledgers[led] = {"name": led, "group": "Purchase Accounts" if v["vtype"] in PURCHASE_SIDE else "Sales Accounts"}
             items.setdefault(xml_text(it["name"]), {"name": xml_text(it["name"]), "unit": it["unit"],
                                                     "hsn": it.get("hsn", ""), "gst_rate": it.get("gst_rate", 0)})
     for l in extra_ledgers or []:
@@ -535,6 +570,9 @@ def verify_xml(xml: str, expect_vouchers: Optional[int] = None) -> List[str]:
         for le in v.findall("./LEDGERENTRIES.LIST"):
             amt = float(le.findtext("AMOUNT") or 0)
             flag = le.findtext("ISDEEMEDPOSITIVE")
+            bills = [float(x.text or 0) for x in le.findall("./BILLALLOCATIONS.LIST/AMOUNT")]
+            if bills and abs(sum(bills) - amt) > 0.005:
+                problems.append(f"{label}: the bills of {le.findtext('LEDGERNAME')} add up to {sum(bills):.2f}, not {amt:.2f}.")
             if (amt < 0) != (flag == "Yes"):
                 problems.append(f"{label}: {le.findtext('LEDGERNAME')} has a sign that does not match its Dr/Cr flag.")
     return problems

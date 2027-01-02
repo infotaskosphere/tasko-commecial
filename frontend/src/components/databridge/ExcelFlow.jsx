@@ -19,9 +19,9 @@ function Step({ n, title, sub, state }) {
   );
 }
 
-export default function ExcelFlow({ kind, initialFile, onClose, onDone }) {
+export default function ExcelFlow({ kind, returns = false, initialFile, onClose, onDone }) {
   const { clientId, fy, ctx, client, settings, setSettings } = useDb();
-  const noun = kind === 'sales' ? 'sales' : 'purchase';
+  const noun = returns ? (kind === 'sales' ? 'sales return' : 'purchase return') : kind === 'sales' ? 'sales' : 'purchase';
   const [pre, setPre] = useState(null);                 // preview from the server
   const [fieldCol, setFieldCol] = useState({});         // field -> column
   const [how, setHow] = useState({});                   // field -> saved | auto | check
@@ -36,21 +36,21 @@ export default function ExcelFlow({ kind, initialFile, onClose, onDone }) {
   const timer = useRef(null);
   const seq = useRef(0);
 
-  const fields = ctx?.fields || [];
+  const fields = (ctx?.fields || []).filter((f) => returns || !f.field.startsWith('original_'));
   const step = pre ? 2 : 1;
 
   const upload = useCallback(async (f) => {
     if (!f) return;
     setLoading(true);
     try {
-      const r = await dbApi.excelPreview(f, clientId, kind);
+      const r = await dbApi.excelPreview(f, clientId, kind, returns);
       const fc = {}; const hw = {};
       (r.mapping || []).forEach((m) => { if (m.field) { fc[m.field] = m.column; hw[m.field] = m.how; } });
       setPre(r); setFieldCol(fc); setHow(hw); setCheck(null);
       setName(`${client?.company_name || 'Client'} ${noun} sheet`);
       setRateLed(settings?.rate_ledgers?.[kind] || {});
     } catch (e) { toast.error(errText(e, 'This file could not be read.')); } finally { setLoading(false); }
-  }, [clientId, kind, client, noun, settings]);
+  }, [clientId, kind, returns, client, noun, settings]);
 
   useEffect(() => { if (initialFile) upload(initialFile); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
 
@@ -63,8 +63,8 @@ export default function ExcelFlow({ kind, initialFile, onClose, onDone }) {
 
   const body = useCallback((dry) => ({
     upload_id: pre.upload_id, client_id: clientId, kind, fy, mapping: fieldCol, rate_ledgers: rateLed,
-    save_mapping: saveIt, mapping_name: name, dry_run: dry,
-  }), [pre, clientId, kind, fy, fieldCol, rateLed, saveIt, name]);
+    save_mapping: saveIt, mapping_name: name, dry_run: dry, is_return: returns,
+  }), [returns, pre, clientId, kind, fy, fieldCol, rateLed, saveIt, name]);
 
   // Re-check the sheet a moment after the mapping changes.
   useEffect(() => {
@@ -91,7 +91,7 @@ export default function ExcelFlow({ kind, initialFile, onClose, onDone }) {
           setSettings(next);
         } catch { /* the import itself worked */ }
       }
-      toast.success(`${r.summary.invoices} ${noun} invoice${r.summary.invoices === 1 ? '' : 's'} added${r.summary.skipped ? `, ${r.summary.skipped} skipped` : ''}.`);
+      toast.success(`${r.summary.invoices} ${noun}${returns ? '' : ' invoice'}${r.summary.invoices === 1 ? '' : 's'} added${r.summary.skipped ? `, ${r.summary.skipped} skipped` : ''}.`);
       onDone(r);
     } catch (e) { toast.error(errText(e, 'The import failed.')); } finally { setImporting(false); }
   }
@@ -163,7 +163,7 @@ export default function ExcelFlow({ kind, initialFile, onClose, onDone }) {
 
           <div className="min-w-0 space-y-4">
             <Card title="Ledgers by GST rate" right={<span>{rates.length ? 'Pick a ledger for each rate, or leave blank' : 'Shown once the sheet is checked'}</span>} padded={false}>
-              {rates.length === 0 && <p className="px-4 py-3 text-xs text-slate-500">Without this, the whole taxable value of each invoice goes to the {noun} ledger. Use it to post 5%, 12% or 18% sales or purchases to separate ledgers.</p>}
+              {rates.length === 0 && <p className="px-4 py-3 text-xs text-slate-500">Without this, the whole taxable value of each invoice goes to the {kind === 'sales' ? 'sales' : 'purchase'} ledger. Use it to post 5%, 12% or 18% sales or purchases to separate ledgers.</p>}
               {rates.map((r) => (
                 <div key={r} className="grid grid-cols-[110px_minmax(0,1fr)] items-center gap-3 border-b border-slate-100 px-4 py-2">
                   <span className="text-[13px] font-semibold">{kind === 'sales' ? 'Sales' : 'Purchase'} @ {Number(r)}%</span>

@@ -29,6 +29,10 @@ from backend.automation_engine import service_expiry_alert_job
 from backend.bank_accounts import router as bank_accounts_router
 from backend.databridge import router as databridge_router
 from backend.databridge_bank import router as databridge_bank_router
+from backend.databridge_bills import router as databridge_bills_router
+from backend.databridge_2b import router as databridge_2b_router
+from backend.databridge_tally_names import router as databridge_tally_names_router
+from backend.databridge_tally_send import router as databridge_tally_send_router
 from backend.client_portal_autoconnect import router as portal_autoconnect_router
 from backend.documents_depot import router as documents_depot_router
 from backend.chatpilot import router as chatpilot_router
@@ -837,6 +841,10 @@ api_router.include_router(quotation_router)
 api_router.include_router(purchases_router)
 api_router.include_router(databridge_router)        # CompliGenie > Databridge: invoices and bank statements to Tally files or Finix entries
 api_router.include_router(databridge_bank_router)
+api_router.include_router(databridge_bills_router)          # bank lines: bill matching and splits
+api_router.include_router(databridge_2b_router)             # purchase entries from GSTR-2B
+api_router.include_router(databridge_tally_names_router)    # the client's own ledger names, from Tally
+api_router.include_router(databridge_tally_send_router)     # export batches sent straight to Tally by the OneNexa software
 api_router.include_router(chatpilot_router)              # EngageX > ChatPilot: WhatsApp question-and-answer auto replies
 api_router.include_router(workbox_router)                # EngageX > WorkBox: tasks, to-dos and leads by messaging yourself
 api_router.include_router(workbox_webhook_router)

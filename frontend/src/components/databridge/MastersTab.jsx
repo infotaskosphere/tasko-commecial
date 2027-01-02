@@ -5,6 +5,7 @@ import { Download, FileSpreadsheet } from 'lucide-react';
 import { toast } from 'sonner';
 import { dbApi, downloadMastersTemplate, errText } from './api';
 import { useDb } from './DbContext';
+import TallyNames from './TallyNames';
 import { Btn, Card, Chip, Empty, Note, Seg, Th, cx, inputBase } from './ui';
 
 function Step({ n, title, sub, state }) {
@@ -94,6 +95,7 @@ export default function MastersTab({ onChanged }) {
 
   return (
     <div className="space-y-4">
+      <TallyNames onChanged={onChanged} />
       <Card padded={false}>
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex flex-wrap items-center gap-3">

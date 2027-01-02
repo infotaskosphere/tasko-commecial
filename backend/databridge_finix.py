@@ -41,7 +41,8 @@ GROUP_TYPES: Dict[str, Tuple[str, str]] = {
     "Suspense A/c": ("liability", "current_liability"),
 }
 
-SOURCE_FOR = {"Purchase": "databridge_purchase", "Sales": "databridge_sales"}
+SOURCE_FOR = {"Purchase": "databridge_purchase", "Sales": "databridge_sales",
+              "Debit Note": "databridge_debit_note", "Credit Note": "databridge_credit_note"}
 
 
 def _source(v: Dict[str, Any]) -> str:
