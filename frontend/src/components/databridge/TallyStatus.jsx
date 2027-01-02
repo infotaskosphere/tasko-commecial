@@ -59,7 +59,7 @@ export default function TallyStatus({ tally, prefer = '' }) {
         <>
           <ol className="list-decimal space-y-0.5 pl-5">
             <li>Open Tally and the client's company.</li>
-            <li>In TallyPrime press <b>F1</b> (Help) → <b>Settings</b> → <b>Connectivity</b> → <b>Client/Server configuration</b>.</li>
+            <li>In TallyPrime press <b>F1</b> (Help) → <b>Settings</b> → <b>Connectivity</b> (in some versions <b>Advanced Configuration</b>) → <b>Client/Server configuration</b>.</li>
             <li>Set <b>TallyPrime acts as</b> to <b>Both</b> and <b>Port</b> to <b>9000</b>. Save, and let Tally restart.</li>
           </ol>
           <div className="flex flex-wrap items-end gap-2 pt-1">

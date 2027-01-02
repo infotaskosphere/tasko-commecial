@@ -123,12 +123,16 @@ def test_the_browser_on_the_same_computer_is_held_back_too(api, env):
     assert state(api, env, WINDOWS)["blocked"] is False
 
 
-def test_an_older_desktop_agent_running_now_counts(api, env):
+def test_an_older_desktop_agent_running_now_counts(api, env, released):
     from backend import desktop_agent_pairing as pairing
 
     run(env[1].desktop_agents.insert_one({"user_id": f"{CO}-admin", "company_id": CO, "agent_version": "4.7.0",
                                           "platform": "win32", "machine_name": "OLD-PC",
                                           "last_heartbeat": pairing._now().isoformat()}))
+    assert state(api, env, WINDOWS)["blocked"] is False          # the release that carries the newest agent is not out yet
+    from backend import desktop_software_version as sv
+    released["text"] = f"version: {sv.AGENT_SHIPPED_IN}\n"
+    sv._release["until"] = 0.0
     s = state(api, env, WINDOWS)
     assert s["blocked"] is True and s["machine_name"] == "OLD-PC"
 
@@ -149,4 +153,4 @@ def test_the_shipped_agent_release_is_noted():
     from backend import desktop_software_version as sv
 
     # A new LATEST_AGENT ships in a new software release: note that release in AGENT_SHIPPED_IN.
-    assert (setup.LATEST_AGENT, sv.AGENT_SHIPPED_IN) == ("4.12.0", "1.5.19")
+    assert (setup.LATEST_AGENT, sv.AGENT_SHIPPED_IN) == ("4.13.0", "1.5.21")

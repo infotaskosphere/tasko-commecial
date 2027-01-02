@@ -139,6 +139,7 @@ const waArchive = require('./modules/waArchive').create({ apiClient: inbox.api, 
 const docHistory = require('./modules/docHistory').create({ apiClient: inbox.api, clock: inbox.clock, getToken: () => authToken, agentId: AGENT_ID });
 const docmatic = require('./modules/docmatic').create({ apiClient: inbox.api, clock: inbox.clock, getToken: () => authToken, agentId: AGENT_ID });
 // Nightly backup, saved on the super admin's computer (Documents\OneNexa Backups).
+const tallyModule = require('./modules/tally');
 const nightlyBackup = require('./modules/nightlyBackup').create({ apiClient, getToken: () => authToken, getUserId: () => authUserId, agentId: AGENT_ID });
 
 // Everything done on this computer: folders and files, websites, idle periods, turned on / off, printing ... The full
@@ -542,6 +543,7 @@ app.use((req, res, next) => {
   }
   next();
 });
+app.use('/web/tally', express.json({ limit: '30mb' }));       // a lot of vouchers is larger than the usual request
 app.use(express.json());
 
 // Exact allowlist. A wildcard such as *.onrender.com lets ANY site hosted on
@@ -599,7 +601,7 @@ app.get('/health', (req, res) => {
       'idle-detection', 'productivity', 'notifications',
       'offline-queue', 'auto-update', 'system-tray',
       'cross-platform', 'encrypted-storage', 'admin-rules', 'consent', 'screenshots', 'remote-commands',
-      'computer-activity', 'nightly-backup',
+      'computer-activity', 'nightly-backup', 'tally',
     ],
     platform: process.platform,
     computer_activity: computerActivity.status(),
@@ -726,6 +728,9 @@ app.post('/web/backup/run', (req, res) => {
   nightlyBackup.run();
   res.json({ ok: true, ...nightlyBackup.status() });
 });
+
+// Databridge: entries straight into Tally, and the client's ledger names out of it.
+tallyModule.mount(app, { fromWebApp });
 
 app.post('/api/auth', (req, res) => webAuth(req, res, 'Agent authenticated and monitoring'));
 app.post('/activity/auth', (req, res) => webAuth(req, res, 'Auth set for all modules'));

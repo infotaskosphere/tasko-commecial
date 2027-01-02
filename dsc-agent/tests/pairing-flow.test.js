@@ -181,6 +181,12 @@ test('after installing, no window opens on the desktop: the web app connects the
     const ok = await (await web('/web/depot-folder', { folder: clients })).json();
     assert.equal(ok.folder, clients);
     assert.equal((await (await web('/web/setup')).json()).folder, clients);
+    // Databridge asks this computer about Tally: closed here, so it says so instead of failing. Another website gets nothing.
+    assert.ok((await (await fetch('http://127.0.0.1:7432/health')).json()).features.includes('tally'));
+    const t = await (await web('/web/tally/status', { port: 9 })).json();
+    assert.deepEqual([t.ok, t.running], [true, false]);
+    const stranger = await fetch('http://127.0.0.1:7432/web/tally/status', { method: 'POST', headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(stranger.status, 403);
   } finally { await stop(agent); backend.server.close(); }
 });
 

@@ -38,7 +38,7 @@ LATEST_YML = DOWNLOAD_URL.rsplit("/", 1)[0] + "/latest.yml"
 MAC_DOWNLOAD_URL = DOWNLOAD_URL.rsplit("/", 1)[0] + "/OneNexa-mac.dmg"
 # The first software release carrying LATEST_AGENT. An older agent only holds someone back once that release is out,
 # so a web deploy that goes ahead of its release never asks for an update that cannot be downloaded yet.
-AGENT_SHIPPED_IN = "1.5.19"
+AGENT_SHIPPED_IN = "1.5.21"
 SEEN = "desktop_software_seen"          # small: one per person and system {user_id, platform, version, seen_at}
 BELIEVED_FOR = timedelta(days=7)        # how long a reported version speaks for that person's computer
 KEEP_SECONDS, RETRY_SECONDS = 300, 60
