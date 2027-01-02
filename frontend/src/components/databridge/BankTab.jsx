@@ -1,8 +1,8 @@
 // Databridge: bank statements. Read once, decide once per party, then export. Built for statements with hundreds of lines.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileUp, Link2, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, FileUp, Link2, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { dbApi, errText, fmtDate, inr, inrRs } from './api';
+import { dbApi, downloadBankExcel, errText, fmtDate, inr, inrRs } from './api';
 import { BillsDialog, LineMarks, SplitDialog } from './BankLineDialogs';
 import { useDb } from './DbContext';
 import LedgerSelect from './LedgerSelect';
@@ -35,7 +35,7 @@ function LineActions({ line, onSplit, onBills }) {
 const VTONE = { Payment: 'bg-[#0D3B66]', Receipt: 'bg-[#0D3B66]', Contra: 'bg-[#0D3B66]', Mixed: 'bg-slate-500', '—': 'bg-slate-400' };
 
 export default function BankTab({ refreshKey, onExport, onChanged }) {
-  const { clientId, fy, settings, ctx } = useDb();
+  const { clientId, client, fy, settings, ctx } = useDb();
   const [stmts, setStmts] = useState([]);
   const [sid, setSid] = useState('');
   const [detail, setDetail] = useState(null);       // { statement, counts }
@@ -147,6 +147,12 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
       else toast.info('No further line has one clear bill. Use Bills on a line to choose yourself.');
       await Promise.all([refresh(), reloadOpen()]);
     } catch (e) { toast.error(errText(e)); } finally { setMatching(false); }
+  }
+
+  const [excelBusy, setExcelBusy] = useState(false);
+  async function excelOnly() {
+    setExcelBusy(true);
+    try { await downloadBankExcel(sid, `${(client?.company_name || 'Client').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').trim()} ${fy} bank entries.xlsx`); toast.success('Excel downloaded. Yellow cells need a check.'); } catch (e) { toast.error(errText(e, 'The Excel file could not be made.')); } finally { setExcelBusy(false); }
   }
 
   async function removeStatement() {
@@ -353,6 +359,7 @@ export default function BankTab({ refreshKey, onExport, onChanged }) {
                 {pages > 1 && <span className="text-xs text-white/80">Page {page} of {pages}</span>}
                 {pages > 1 && <Btn small kind="white" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Btn>}
                 {pages > 1 && <Btn small kind="white" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Btn>}
+                <Btn small kind="white" icon={Download} busy={excelBusy} disabled={!c.total} onClick={excelOnly} data-testid="db-bank-excel" title="Every line with its ledger, and the entries, in one Excel file. Nothing is marked as exported.">Excel only</Btn>
                 <Btn small kind="green" disabled={!c.total} onClick={() => onExport({ source: 'bank', statement_id: sid, count: c.total - c.exported, needs: c.needs })}>✓ Export…</Btn>
               </span>
             </div>

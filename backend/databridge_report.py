@@ -11,7 +11,7 @@ from datetime import datetime
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from backend.databridge_tally import _f, iso_date, r2
+from backend.databridge_tally import _f, flat_lines, iso_date, r2
 
 YELLOW = "FFFF00"
 
@@ -59,8 +59,95 @@ def problems_of(doc: Dict[str, Any]) -> Tuple[Set[str], List[str]]:
     return marked, said
 
 
+MONEY = "[>=10000000]##\\,##\\,##\\,##0.00;[>=100000]##\\,##\\,##0.00;#,##0.00"           # 21,53,423.89
+
+
+def _sheet(ws, cols: List[Tuple[str, float]], rows: List[List[Any]], dates: Set[int], amounts: Set[int], yellow: Set[Tuple[int, int]] = frozenset(), at: int = 1) -> None:
+    """A plain table from row `at`: headings, borders, Indian figures, yellow cells given as (row from 0, column from 0)."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    thin = Side(style="thin", color="D0D5DD")
+    box, mark = Border(left=thin, right=thin, top=thin, bottom=thin), PatternFill("solid", fgColor=YELLOW)
+    for c, (title, width) in enumerate(cols, 1):
+        cell = ws.cell(row=at, column=c, value=title)
+        cell.fill, cell.font, cell.border = PatternFill("solid", fgColor="0D3B66"), Font(bold=True, color="FFFFFF"), box
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.column_dimensions[get_column_letter(c)].width = width
+    for r, row in enumerate(rows):
+        for c, v in enumerate(row):
+            cell = ws.cell(row=at + 1 + r, column=c + 1, value=v)
+            if isinstance(v, str):
+                cell.data_type = "s"                   # a name that starts with "=" stays a name
+            cell.border, cell.alignment = box, Alignment(vertical="top", wrap_text=isinstance(v, str) and len(v) > cols[c][1])
+            if c in dates and v:
+                cell.number_format = "DD-MMM-YYYY"
+            if c in amounts:
+                cell.number_format = MONEY
+            if (r, c) in yellow:
+                cell.fill = mark
+    if rows:
+        ws.auto_filter.ref = f"A{at}:{get_column_letter(len(cols))}{at + len(rows)}"
+        ws.cell(row=at + len(rows) + 1, column=1, value="TOTAL").font = Font(bold=True)
+        for c in amounts:
+            col = get_column_letter(c + 1)
+            cell = ws.cell(row=at + len(rows) + 1, column=c + 1, value=f"=SUBTOTAL(109,{col}{at + 1}:{col}{at + len(rows)})")
+            cell.font, cell.number_format = Font(bold=True), MONEY
+    ws.freeze_panes = ws.cell(row=at + 1, column=1)
+
+
+def ledger_sheet(wb, vouchers: List[Dict[str, Any]], left_out: int = 0) -> None:
+    """The entries as they would go to Tally or Finix: one row for each ledger, debit and credit."""
+    from openpyxl.styles import Font
+    ws = wb.create_sheet("Ledger entries")
+    if left_out:
+        ws["A1"] = f"{left_out} entr{'y is' if left_out == 1 else 'ies are'} not here yet: see the yellow cells on the first sheet."
+        ws["A1"].font = Font(bold=True)
+    rows = []
+    for v in vouchers:
+        for e in flat_lines(v):
+            amt = r2(e["amount"])
+            rows.append([iso_date(v["date"]) or "", v["vtype"], v.get("number") or "", e["ledger"], e.get("group") or "", -amt if amt < 0 else None, amt if amt > 0 else None,
+                         ", ".join(b["ref"] or "On account" for b in e.get("bills") or []), v.get("narration") or ""])
+    _sheet(ws, [("Date", 13), ("Voucher", 13), ("Number", 18), ("Ledger", 36), ("Under", 20), ("Debit", 15), ("Credit", 15), ("Bill", 22), ("Narration", 60)],
+           rows, {0}, {5, 6}, at=3 if left_out else 1)
+
+
+def build_bank_excel(lines: List[Dict[str, Any]], statement: Dict[str, Any], client: str, vouchers: List[Dict[str, Any]]) -> bytes:
+    """A bank statement with the ledger of every line. Lines that still need one are yellow."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Bank lines"
+    need = sum(1 for x in lines if not x.get("ledger"))
+    ws["A1"] = f"{client} - {statement.get('bank_ledger') or 'Bank'} {statement.get('fy') or ''}"
+    ws["A1"].data_type, ws["A1"].font = "s", Font(bold=True, size=14)
+    ws["A2"] = f"{len(lines)} lines · {need} without a ledger (yellow) · made {datetime.now().strftime('%d-%b-%Y %H:%M')}"
+    how = {"rule": "Your rule", "you": "You chose", "bill": "By its bill", "guess": "Guess: please check"}
+    kind = lambda x: x.get("vtype") or ("Payment" if r2(x.get("debit")) > 0 else "Receipt")                 # noqa: E731
+    rows, yellow = [], set()
+    for i, x in enumerate(lines):
+        splits = x.get("splits") or []
+        rows.append([iso_date(x.get("date")) or "", x.get("narration") or "", x.get("reference") or "", r2(x.get("debit")) or None, r2(x.get("credit")) or None,
+                     x.get("balance"), kind(x), " + ".join(f"{s['ledger']} {r2(s['amount']):,.2f}" for s in splits) or x.get("ledger") or "",
+                     x.get("group") or "" if not splits else "Split", ", ".join(f"{b['ref']} {r2(b['amount']):,.2f}" for b in x.get("bills") or []),
+                     how.get(x.get("how") or "", "Needs a ledger")])
+        if not x.get("ledger"):
+            yellow |= {(i, 7), (i, 10)}
+        elif x.get("how") == "guess":
+            yellow.add((i, 10))
+    _sheet(ws, [("Date", 13), ("Narration", 60), ("Reference", 20), ("Withdrawal", 15), ("Deposit", 15), ("Balance", 15), ("Voucher", 11), ("Ledger", 36), ("Under", 20),
+                ("Bills settled", 26), ("How chosen", 20)], rows, {0}, {3, 4}, yellow, at=4)
+    for r in range(5, 5 + len(rows)):
+        ws.cell(row=r, column=6).number_format = MONEY
+    ledger_sheet(wb, vouchers, len(lines) - len(vouchers))
+    out = BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str, gaps: Optional[List[Dict[str, Any]]] = None,
-                 returns: bool = False) -> bytes:
+                 returns: bool = False, vouchers: Optional[List[Dict[str, Any]]] = None) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -162,6 +249,8 @@ def build_report(docs: List[Dict[str, Any]], client: str, fy: str, kind: str, ga
     wi.freeze_panes = "A2"
     if r > 2:
         wi.auto_filter.ref = f"A1:{get_column_letter(len(icols))}{r - 1}"
+    if vouchers is not None:
+        ledger_sheet(wb, vouchers, len(docs) - len(vouchers))
     if gaps is not None:
         wg = wb.create_sheet("Missing numbers")
         heading(wg, 1, [("series", "Series", 24), ("from", "Missing from", 20), ("to", "Missing to", 20), ("count", "How many", 10),

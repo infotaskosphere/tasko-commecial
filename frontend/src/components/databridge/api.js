@@ -103,6 +103,9 @@ export async function downloadInvoiceReport(body, name) {
   }
 }
 
+// The bank statement with its ledgers, as Excel. Nothing is marked as exported.
+export const downloadBankExcel = (statementId, name) => downloadFile(`/databridge/bank/statements/${statementId}/excel`, name);
+
 export async function downloadFile(url, name, params) {
   const r = await api.get(url, { responseType: 'blob', params });
   saveAs(r.data, name);

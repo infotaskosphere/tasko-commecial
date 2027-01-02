@@ -400,3 +400,32 @@ def test_a_batch_sent_straight_to_tally(api):
     assert row["tally"]["done"] == 3 and row["count"] == 3 and "sent_order" not in row
     plain = ok(api("post", "/export/run", json={"client_id": "cl-f", "fy": FY, "kind": "sales", "ids": [label["F-2"]], "target": "tally"}))["batch"]
     assert api("get", f"/tally-send/{plain['id']}").status_code == 400                                # made as files: never sent as well
+
+
+# ------------------------------------------------------------------ only an Excel file
+
+
+def test_excel_only_has_the_entries_and_marks_nothing(api):
+    ids = {x["invoice_no"]: x["id"] for x in docs(api, "cl-c")["documents"]}
+    before = {x["invoice_no"]: x["status"] for x in docs(api, "cl-c")["documents"]}
+    batches = ok(api("get", "/batches", params={"client_id": "cl-c"}))["total"]
+    wb = load_workbook(io.BytesIO(api("post", "/documents/report", json={"client_id": "cl-c", "kind": "sales", "fy": FY, "ids": [ids["INV-201"], ids["INV-202"]]}).content))
+    rows = [r for r in wb["Ledger entries"].iter_rows(min_row=2, values_only=True) if r[3]]
+    assert [(r[2], r[3], r[5], r[6]) for r in rows][:4] == [("INV-201", "Lotus Sample LLP", 1180, None), ("INV-201", "Sales", None, 1000), ("INV-201", "Output CGST", None, 90), ("INV-201", "Output SGST", None, 90)]
+    assert sum(r[5] or 0 for r in rows) == sum(r[6] or 0 for r in rows) == 3540
+    assert {x["invoice_no"]: x["status"] for x in docs(api, "cl-c")["documents"]} == before and ok(api("get", "/batches", params={"client_id": "cl-c"}))["total"] == batches
+
+    sid, _lines = statement(api, "cl-c", [("05/12/2026", "NEFT DR-SAMPLE PROPERTIES-DEC RENT", 11800, None), ("06/12/2026", "NEFT CR-XQZ UNKNOWN WORKS-UTR77", None, 50), ("07/12/2026", "SMS CHG DEC", 17.7, None)])
+    r = api("get", f"/bank/statements/{sid}/excel")
+    assert r.status_code == 200
+    wb = load_workbook(io.BytesIO(r.content))
+    ws = wb["Bank lines"]
+    assert [ws.cell(5, c).value for c in (2, 4, 7)] == ["NEFT DR-SAMPLE PROPERTIES-DEC RENT", 11800, "Payment"]
+    from backend.databridge_report import build_bank_excel
+    raw = build_bank_excel([{"date": "2026-12-07", "narration": "=1+1", "debit": 5, "credit": 0, "ledger": "Bank Charges", "how": "rule"}], {"bank_ledger": "B"}, "C", [])
+    cell = load_workbook(io.BytesIO(raw))["Bank lines"]["B5"]
+    assert cell.value == "=1+1" and cell.data_type != "f"                                            # text that looks like a formula stays text
+    lacking = [n for n in range(5, 8) if not ws.cell(n, 8).value]
+    assert lacking and all(ws.cell(n, 8).fill.fgColor.rgb.endswith("FFFF00") for n in lacking)
+    assert str(wb["Ledger entries"]["A1"].value).startswith(f"{len(lacking)} entr")
+    assert not any(x.get("exported") for x in ok(api("get", "/bank/lines", params={"statement_id": sid}))["lines"])

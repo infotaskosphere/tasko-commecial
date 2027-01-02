@@ -15,12 +15,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from bson import Binary
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from backend import databridge_tally as dt
 from backend.databridge_common import check_fy, db, get_client, get_settings, norm, now_iso, require_use, rule_for, save_rule, uid
 from backend.dependencies import get_current_user
 from backend.models import User
+from backend.request_speed import aside
 from backend.upload_limits import read_upload
 
 router = APIRouter(prefix="/databridge/bank", tags=["Databridge"])
@@ -318,6 +320,21 @@ async def parties(statement_id: str = Query(...), status: str = Query(""), q: st
     out.sort(key=lambda g: (-g["count"], g["party"].lower()))
     start = (page - 1) * page_size
     return {"parties": out[start:start + page_size], "total": len(out), "page": page, "page_size": page_size, "lines": len(rows)}
+
+
+@router.get("/statements/{statement_id}/excel")
+async def statement_excel(statement_id: str, current_user: User = Depends(get_current_user)):
+    """The statement with its ledgers as an Excel file. Nothing is marked as exported."""
+    require_use(current_user)
+    s = await _statement_or_404(current_user, statement_id)
+    client = (await get_client(current_user, s["client_id"])).get("company_name") or "Client"
+    rows = await db.databridge_bank_lines.find({"statement_id": statement_id}, {"_id": 0}).sort("seq", 1).to_list(MAX_LINES + 10)
+    vouchers, _left = await bank_vouchers_for(statement_id, "", include_exported=True)
+    from backend.databridge import safe_name
+    from backend.databridge_report import build_bank_excel
+    data = await aside(build_bank_excel, rows, s, client, vouchers)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe_name(client)} {s.get("fy") or ""} bank entries.xlsx"'})
 
 
 class AssignBody(BaseModel):

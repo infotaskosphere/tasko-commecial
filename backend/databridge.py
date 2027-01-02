@@ -684,8 +684,15 @@ async def documents_report(body: ReportRequest, current_user: User = Depends(get
             check_gst_type(d, own)
     gaps = missing_numbers([d.get("invoice_no") for d in docs], fy) if kind == "sales" and not body.ids else None
     from backend.databridge_report import build_report
+    opts = (await get_settings(body.client_id))["options"]
+    vouchers = []
+    for d in docs:                                                # the entries of every invoice that is complete; none is marked as exported
+        if not any(x.get("severity") == "error" for x in [*(d.get("checks") or []), *(d.get("warnings") or [])]):
+            v = dt.invoice_voucher(d, opts)
+            if not any(p["severity"] == "error" for p in dt.check_voucher(v)):
+                vouchers.append(v)
     name = client.get("company_name") or "Client"
-    data = await aside(build_report, docs, name, fy, kind, gaps, body.returns)
+    data = await aside(build_report, docs, name, fy, kind, gaps, body.returns, vouchers)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{safe_name(name)} {fy} {NOTE_NAME[kind] + "s" if body.returns else kind + " invoices"} report.xlsx"'})
 

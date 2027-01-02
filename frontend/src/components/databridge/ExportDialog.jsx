@@ -1,7 +1,8 @@
 // Databridge: "Where should these entries go?" A Tally file or a Finix company, with a check before anything is made.
 import React, { useEffect, useMemo, useState } from 'react';
+import { FileSpreadsheet } from 'lucide-react';
 import { toast } from 'sonner';
-import { dbApi, errText, inrRs } from './api';
+import { dbApi, downloadBankExcel, downloadInvoiceReport, errText, inrRs } from './api';
 import { useDb } from './DbContext';
 import Modal from './Modal';
 import TallyStatus, { useTally } from './TallyStatus';
@@ -89,6 +90,19 @@ export default function ExportDialog({ spec, onClose, onDone }) {
     } catch (e) { toast.error(errText(e, 'The export could not be completed. Nothing was changed.')); } finally { setBusy(false); }
   }
 
+  // Skip this page: just the Excel file. Nothing is marked as exported, so the entries can still go to Tally or Finix later.
+  const [excelBusy, setExcelBusy] = useState(false);
+  async function excelOnly() {
+    setExcelBusy(true);
+    try {
+      const name = (client?.company_name || 'Client').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (spec.source === 'bank') await downloadBankExcel(spec.statement_id, `${name} ${fy} bank entries.xlsx`);
+      else await downloadInvoiceReport({ client_id: clientId, kind: spec.kind, fy, returns: !!spec.returns, ids: spec.ids }, `${name} ${fy} ${spec.returns ? (spec.kind === 'sales' ? 'credit notes' : 'debit notes') : `${spec.kind} invoices`}.xlsx`);
+      toast.success('Excel downloaded. Nothing was marked as exported.');
+      onClose();
+    } catch (e) { toast.error(errText(e, 'The Excel file could not be made.')); } finally { setExcelBusy(false); }
+  }
+
   const noun = spec?.source === 'bank' ? 'entries' : 'entries';
   const leftOut = preview?.left_out || [];
 
@@ -97,6 +111,7 @@ export default function ExportDialog({ spec, onClose, onDone }) {
       subtitle="Straight into Tally, a file for Tally, or Finix. You can go back from Export history."
       footer={(
         <>
+          <Btn kind="ghost" icon={FileSpreadsheet} className="mr-auto" busy={excelBusy} disabled={busy} onClick={excelOnly} data-testid="db-excel-only" title="Skip this page and download only an Excel file. Nothing is marked as exported.">Skip, only Excel</Btn>
           <Btn kind="ghost" onClick={onClose} disabled={busy}>← Back</Btn>
           <Btn kind="green" busy={busy} disabled={!canRun} onClick={run}>✓ {direct ? (count ? `Send ${count} entr${count === 1 ? 'y' : 'ies'} to Tally` : 'Send to Tally') : target === 'finix' ? `Post ${count} entries` : testFirst ? `Test with ${count} entries` : `Export ${count} entries`}</Btn>
         </>

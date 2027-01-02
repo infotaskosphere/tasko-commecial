@@ -182,8 +182,8 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
     setBusy('report');
     try {
       const name = (client?.company_name || 'Client').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim();
-      await downloadInvoiceReport({ client_id: clientId, kind, fy, returns, ids: pickedDocs.map((d) => d.id) }, `${name} ${fy} ${returns ? NOTE[kind][1] : `${kind} invoices`} report.xlsx`);
-      toast.success('Report downloaded. Yellow cells need a check.');
+      await downloadInvoiceReport({ client_id: clientId, kind, fy, returns, ids: pickedDocs.map((d) => d.id) }, `${name} ${fy} ${returns ? NOTE[kind][1].toLowerCase() : `${kind} invoices`}.xlsx`);
+      toast.success('Excel downloaded. Yellow cells need a check.');
     } catch (e) { toast.error(errText(e, 'The report could not be made.')); } finally { setBusy(''); }
   }
 
@@ -360,11 +360,11 @@ export default function InvoicesTab({ kind, refreshKey, onOpen, onExport, onExce
           </span>
           <span className="flex flex-wrap gap-2">
             <Btn small kind="white" icon={Download} disabled={!counts.total} busy={busy === 'report'} onClick={getReport}
-              title="Excel report of what was read, errors included. Yellow cells need a check.">Download report{pickedDocs.length ? ` (${pickedDocs.length})` : ''}</Btn>
+              title="Invoices, items and ledger entries in one Excel file. Yellow cells need a check. Nothing is marked as exported.">Excel only{pickedDocs.length ? ` (${pickedDocs.length})` : ''}</Btn>
             {pickedDocs.some((d) => d.status !== 'exported' && d.source === 'upload') && <Btn small kind="white" icon={RefreshCw} busy={busy === 'reread'} onClick={readAgain} title="Read the uploaded file again. What you typed in is kept.">Read again</Btn>}
             {pickedDocs.some((d) => d.status === 'needs_review') && <Btn small kind="white" busy={busy === 'check'} onClick={markChecked}>Mark as checked</Btn>}
             <Btn small kind="white" disabled={!pickedDocs.length} busy={busy === 'delete'} onClick={remove}>Delete</Btn>
-            <Btn small kind="green" disabled={!pickedDocs.length} onClick={() => onExport({ source: 'documents', kind, ids: pickedDocs.map((d) => d.id) })}>✓ Export selected…</Btn>
+            <Btn small kind="green" disabled={!pickedDocs.length} onClick={() => onExport({ source: 'documents', kind, returns, ids: pickedDocs.map((d) => d.id) })}>✓ Export selected…</Btn>
           </span>
         </div>
       </Card>
